@@ -258,16 +258,6 @@ class TailscaleBox(private val context: Context) {
         runCatching { stopLocked() }.onFailure { Diagnostics.event(LOG_TAG, "stop failed: ${it.message}") }
     }
 
-    /**
-     * Stops the node off the caller's thread; closing it talks to the control plane. A failure
-     * here must not reach the default handler: that would kill the app over a stop it wanted.
-     */
-    fun stopAsync() {
-        Thread({
-            runCatching { stop() }.onFailure { Diagnostics.event(LOG_TAG, "stop failed: ${it.message}") }
-        }, "tailscale-stop").start()
-    }
-
     private fun stopLocked() {
         unwatchNetwork()
         val current = node

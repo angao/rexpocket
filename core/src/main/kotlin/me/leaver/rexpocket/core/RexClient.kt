@@ -332,14 +332,6 @@ class RexClient(
             }
             .build()
 
-        /** A client whose sockets go through the app's own Tailscale inbound on [socksPort]. */
-        fun forSocksPort(
-            socksPort: Int,
-            apiRevision: Int = SERVER_ACTIONS_API_REVISION,
-            client: ClientInfo = ClientInfo(),
-        ): RexClient =
-            RexClient(defaultHttp(socksPort), apiRevision = apiRevision, client = client)
-
         /** A client whose sockets are exec channels on [tunnel], so Rex is reached over SSH. */
         fun forSsh(
             tunnel: SshTunnel,

@@ -2045,10 +2045,6 @@ class PocketSession(
         }
     }
 
-    private suspend fun disownQuietly() {
-        ownership.withLock { releaseAllClaims(clientRef.get()) }
-    }
-
     /**
      * Reads each pane's status and directory once, the first time it is in a known view; after that
      * Rex's events keep them current. Over a slow tailnet every call is a round trip, so polling

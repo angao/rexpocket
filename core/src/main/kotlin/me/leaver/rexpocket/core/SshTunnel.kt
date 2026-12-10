@@ -124,9 +124,6 @@ class SshTunnel(
     /** The client every Rex connection over this SSH host uses. */
     fun http(): OkHttpClient = httpClient()
 
-    /** The fingerprint this tunnel last saw, for a report or a trust prompt. */
-    fun seenHostKey(): String? = hostKey
-
     /** The last transport failure, when OkHttp reduced it to "exhausted all routes" and lost the
      * reason. A missing `rex`, a refused key or a changed host key still reaches the screen.
      */
