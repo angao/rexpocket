@@ -95,7 +95,7 @@ object HostAddressParser {
     fun isTailnet(host: String): Boolean {
         val name = host.trim().trim('[', ']').lowercase()
         if (name.endsWith(".ts.net")) return true
-        if (name.startsWith("fd7a:115c:a1e0")) return true
+        if (name.startsWith("fd7a:115c:a1e0:")) return true
         val parts = name.split('.')
         if (parts.size != 4) return false
         val octets = parts.map { it.toIntOrNull() ?: return false }
@@ -103,7 +103,7 @@ object HostAddressParser {
         return octets[0] == 100 && octets[1] in 64..127
     }
 
-    /** Splits `host:port`, keeping an IPv6 literal in brackets as the host. */
+    /** Splits `host:port`, keeping an IPv6 literal in brackets or bare multi-colon form as the host. */
     private fun splitHostPort(text: String): Pair<String, String?>? {
         if (text.startsWith('[')) {
             val close = text.indexOf(']')
@@ -116,12 +116,14 @@ object HostAddressParser {
                 else -> null
             }
         }
-        val colon = text.lastIndexOf(':')
-        if (colon > 0) {
+        val colons = text.count { it == ':' }
+        if (colons > 1) return text to null
+        if (colons == 1) {
+            val colon = text.indexOf(':')
+            if (colon == 0) return null
             val tail = text.substring(colon + 1)
             if (tail.isNotEmpty() && tail.all { it.isDigit() }) return text.substring(0, colon) to tail
-            // One colon that is not a port is a mistyped host:port; several mean a bare IPv6 literal.
-            if (text.count { it == ':' } == 1) return null
+            return null
         }
         return text to null
     }

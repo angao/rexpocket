@@ -19,6 +19,16 @@ internal class EchoPredictor {
 
     private val pending = ArrayList<Cell>(16)
 
+    /**
+     * Characters that were predicted at a cell and then locally backspaced while still in flight.
+     * The server may echo them transiently before processing the backspace; seeing one of them
+     * must not trigger a false mismatch cooldown.
+     */
+    private val transientChars = HashMap<Long, MutableSet<Int>>()
+    /** Cells that were locally backspaced and have not yet been overwritten by a retyped prediction. */
+    private val openBackspaces = HashSet<Long>()
+    private var transientUntilMs: Long = 0L
+
     @Volatile
     private var remoteEchoEnabled: Boolean = false
     private var cooldownUntilMs: Long = 0L
@@ -41,8 +51,15 @@ internal class EchoPredictor {
 
     fun clear() {
         pending.clear()
+        clearTransients()
         cursorX = -1
         cursorY = -1
+    }
+
+    private fun clearTransients() {
+        transientChars.clear()
+        openBackspaces.clear()
+        transientUntilMs = 0L
     }
 
     /**
@@ -63,18 +80,30 @@ internal class EchoPredictor {
                 v !in 0x20..0x7E && v != 0x7F && v != 0x08
             }
         ) {
-            if (pending.isEmpty()) return false
+            val hadPredictions = pending.isNotEmpty()
             clear()
-            return true
+            return hadPredictions
         }
 
         var changed = false
+        if (transientChars.isNotEmpty() && nowMs > transientUntilMs) {
+            clearTransients()
+        }
+        if (pending.isNotEmpty() && (frame.cursorY != pending[0].row || frame.cursorX < pending[0].column)) {
+            clear()
+            changed = true
+        }
         for (b in bytes) {
             val v = b.toInt() and 0xFF
             if (v == 0x7F || v == 0x08) {
                 // Only predict deleting our own unconfirmed characters, never server-owned text.
                 if (pending.isNotEmpty()) {
                     val removed = pending.removeAt(pending.lastIndex)
+                    val key = cellKey(removed.column, removed.row)
+                    transientChars.getOrPut(key) { HashSet(2) }
+                        .add(removed.ch.code)
+                    openBackspaces.add(key)
+                    transientUntilMs = nowMs + maxOf(srttMs * 3L, MIN_EXPIRY_MS)
                     cursorX = removed.column
                     cursorY = removed.row
                     if (pending.isEmpty()) {
@@ -87,11 +116,12 @@ internal class EchoPredictor {
                 }
             } else {
                 if (pending.size >= MAX_PENDING) break
-                val col = if (pending.isEmpty()) frame.cursorX else cursorX
                 val row = if (pending.isEmpty()) frame.cursorY else cursorY
+                val col = if (pending.isEmpty()) logicalCursorX(frame, row) else cursorX
                 // Stop before the last column and avoid mid-line insertion over existing text.
                 if (col < 0 || row < 0 || col >= frame.columns - 1 || row >= frame.rows) break
-                if (!frame.isBlank(frame.index(col, row))) break
+                if (!isPredictableCell(frame, col, row)) break
+                openBackspaces.remove(cellKey(col, row))
                 pending.add(Cell(col, row, v.toChar(), nowMs))
                 cursorX = col + 1
                 cursorY = row
@@ -107,12 +137,17 @@ internal class EchoPredictor {
      * cooldown (protecting non-echoing prompts such as sudo passwords).
      */
     fun reconcile(frame: TerminalFrame, nowMs: Long, srttMs: Long): Boolean {
-        if (pending.isEmpty()) return false
+        if (pending.isEmpty()) {
+            if (transientChars.isNotEmpty() && (!remoteEchoEnabled || !canPredictFrame(frame) || nowMs > transientUntilMs)) {
+                clearTransients()
+            }
+            return false
+        }
         if (!remoteEchoEnabled || !canPredictFrame(frame)) {
             clear()
             return true
         }
-        if (frame.cursorY != pending[0].row) {
+        if (frame.cursorY != pending[0].row || frame.cursorX < pending[0].column) {
             clear()
             return true
         }
@@ -126,15 +161,26 @@ internal class EchoPredictor {
             }
             val idx = frame.index(head.column, head.row)
             val cp = frame.singleCodePoint(idx)
+            val key = cellKey(head.column, head.row)
             val matched = (cp == head.ch.code || (head.ch == ' ' && frame.isBlank(idx))) &&
-                frame.cursorX > head.column
+                frame.cursorX > head.column &&
+                !(transientChars[key]?.contains(cp) == true && hasVisibleTransientAfter(frame, head.column, head.row))
             if (matched) {
                 pending.removeAt(0)
+                // Only clear transient history at this cell once a distinct character is confirmed;
+                // if the same char was backspaced and retyped (a, BS, a), the first echo is ambiguous.
+                if (transientChars[key]?.contains(head.ch.code) != true) {
+                    transientChars.remove(key)
+                }
                 changed = true
                 continue
             }
-            // We only predict into blank cells, so any different visible glyph means server diverged.
+            // We only predict into blank cells, so any different visible glyph means server diverged,
+            // unless it is a character we locally backspaced at this exact cell while still in flight.
             if (!frame.isBlank(idx) && cp != head.ch.code) {
+                if (transientChars[key]?.contains(cp) == true) {
+                    break
+                }
                 clear()
                 cooldownUntilMs = nowMs + MISMATCH_COOLDOWN_MS
                 return true
@@ -159,6 +205,40 @@ internal class EchoPredictor {
         }
         return changed
     }
+
+    /**
+     * Logical cursor column when [pending] is empty: steps left over any contiguous visible
+     * locally-backspaced characters whose backspace is still in flight and not yet retyped.
+     */
+    private fun logicalCursorX(frame: TerminalFrame, row: Int): Int {
+        var col = frame.cursorX
+        if (openBackspaces.isEmpty() || row !in 0 until frame.rows) return col
+        while (col > 0 && cellKey(col - 1, row) in openBackspaces && isVisibleTransientAt(frame, col - 1, row)) {
+            col--
+        }
+        return col
+    }
+
+    private fun isPredictableCell(frame: TerminalFrame, col: Int, row: Int): Boolean {
+        val idx = frame.index(col, row)
+        if (frame.isBlank(idx)) return true
+        return isVisibleTransientAt(frame, col, row)
+    }
+
+    private fun hasVisibleTransientAfter(frame: TerminalFrame, column: Int, row: Int): Boolean {
+        for (c in (column + 1) until frame.cursorX.coerceAtMost(frame.columns)) {
+            if (isVisibleTransientAt(frame, c, row)) return true
+        }
+        return false
+    }
+
+    private fun isVisibleTransientAt(frame: TerminalFrame, col: Int, row: Int): Boolean {
+        val chars = transientChars[cellKey(col, row)] ?: return false
+        return frame.singleCodePoint(frame.index(col, row)) in chars
+    }
+
+    private fun cellKey(column: Int, row: Int): Long =
+        (row.toLong() shl 32) or (column.toLong() and 0xFFFFFFFFL)
 
     private fun canPredictFrame(frame: TerminalFrame): Boolean =
         !frame.alternateScreen &&

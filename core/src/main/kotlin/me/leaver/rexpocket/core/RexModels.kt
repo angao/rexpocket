@@ -37,6 +37,7 @@ data class Endpoint(
         val slash = h.indexOf('/')
         if (slash >= 0) h = h.substring(0, slash)
         if (h.startsWith('[') && h.contains(']')) return h.substring(0, h.indexOf(']') + 1)
+        if (h.count { it == ':' } > 1) return "[$h]"
         val colon = h.lastIndexOf(':')
         if (colon > 0 && h.substring(colon + 1).all { it.isDigit() }) return h.substring(0, colon)
         return h

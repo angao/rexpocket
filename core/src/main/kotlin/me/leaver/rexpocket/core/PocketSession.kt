@@ -1892,9 +1892,9 @@ class PocketSession(
             markReleased()
             return
         }
-        if (me != null && settledOwner != null && settledOwner != me) {
-            trace("pane $block: take did not win; $settledOwner has it")
-            releasedBlocks.add(block)
+        if (me != null && settledOwner != me) {
+            trace("pane $block: take did not win; ${settledOwner ?: "no owner"} has it")
+            if (settledOwner != null) releasedBlocks.add(block)
             markReleased()
             releaseTrackedClaim(client)
             return

@@ -61,16 +61,7 @@ internal fun HostDialog(
     var label by remember { mutableStateOf(initial?.label ?: "") }
     var confirmDelete by remember { mutableStateOf(false) }
     var address by remember {
-        mutableStateOf(
-            initial?.let { host ->
-                if (host.viaSsh) {
-                    "ssh://${host.host}:${host.port}"
-                } else {
-                    val scheme = if (host.plaintext) "ws" else "wss"
-                    "$scheme://${host.host}:${host.port}"
-                }
-            } ?: "",
-        )
+        mutableStateOf(initial?.let(::formatHostAddress) ?: "")
     }
     var sshUser by remember { mutableStateOf(initial?.sshUser.orEmpty()) }
     var password by remember { mutableStateOf(initial?.sshPassword.orEmpty()) }
@@ -83,7 +74,7 @@ internal fun HostDialog(
         if (parsed == null) null
         else existingHosts.firstOrNull { existing ->
             existing.id != initial?.id &&
-                existing.host.equals(parsed.host, ignoreCase = true) &&
+                sameHostLiteral(existing.host, parsed.host) &&
                 existing.port == parsed.port &&
                 existing.viaSsh == parsed.viaSsh
         }
@@ -104,7 +95,7 @@ internal fun HostDialog(
     }
     val user = parsed?.sshUser?.takeIf { it.isNotBlank() } ?: sshUser.trim()
     val sameSshHost = initial != null && initial.viaSsh && parsed != null &&
-        initial.host == parsed.host && initial.port == parsed.port && initial.sshUser == user
+        sameHostLiteral(initial.host, parsed.host) && initial.port == parsed.port && initial.sshUser == user
     val pinned = if (sameSshHost) initial.sshHostKey else ""
     val identityReady = !ssh || (user.isNotBlank() && (!useKey || privateKey.isNotBlank()))
     val canSave = parsed != null && identityReady
@@ -292,6 +283,19 @@ internal fun HostDialog(
         )
     }
 }
+
+internal fun formatHostAddress(host: SavedHost): String {
+    val hostText = if (host.host.contains(':') && !host.host.startsWith('[')) "[${host.host}]" else host.host
+    return if (host.viaSsh) {
+        "ssh://$hostText:${host.port}"
+    } else {
+        val scheme = if (host.plaintext) "ws" else "wss"
+        "$scheme://$hostText:${host.port}"
+    }
+}
+
+internal fun sameHostLiteral(a: String, b: String): Boolean =
+    a.trim('[', ']').equals(b.trim('[', ']'), ignoreCase = true)
 
 internal fun asSavedHost(
     initial: SavedHost?,

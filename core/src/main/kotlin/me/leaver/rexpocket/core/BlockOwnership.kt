@@ -51,17 +51,15 @@ internal class BlockOwnership {
     private var pending: String? = null
 
     /**
-     * Counts the changes that name another client, which are the ones a claim's answer can lose a
-     * race with. A change that names nobody, or this phone, says nothing against the answer.
+     * True once an event for the pending block arrived that should prevent its RPC answer from
+     * overwriting [owners]: either a change naming another client, or any change away from this
+     * phone after [claimSeen].
      */
-    private var epoch = 0L
-
-    /** The [epoch] the pending claim was sent in. */
-    private var claimEpoch = 0L
+    private var claimTouched = false
 
     /**
      * True once a change naming this phone arrives while its claim is on the wire, so a later
-     * change naming another client is a takeover after the claim took effect, not a stale one.
+     * change away from this phone is a takeover or loss after the claim took effect, not a stale one.
      */
     private var claimSeen = false
 
@@ -70,6 +68,7 @@ internal class BlockOwnership {
     fun reset() {
         owners.clear()
         pending = null
+        claimTouched = false
         claimSeen = false
     }
 
@@ -92,6 +91,7 @@ internal class BlockOwnership {
         owners.remove(blockId)
         if (pending == blockId) {
             pending = null
+            claimTouched = false
             claimSeen = false
         }
     }
@@ -135,11 +135,14 @@ internal class BlockOwnership {
         released: Boolean,
         change: OwnerChange,
     ): OwnershipDecision {
-        if (change.owner != null && change.owner != me) epoch++
         owners[blockId] = change.owner
         // A claim for this pane is on the wire: its answer decides, not an older change.
         if (pending == blockId) {
-            if (change.owner == me) claimSeen = true
+            if (change.owner == me) {
+                claimSeen = true
+            } else if (change.owner != null || claimSeen) {
+                claimTouched = true
+            }
             return OwnershipDecision.Idle
         }
         if (change.owner == me) return OwnershipDecision.Owned
@@ -165,13 +168,14 @@ internal class BlockOwnership {
      */
     @Synchronized
     fun claimSettled(blockId: String, owner: String?): String? {
-        // An answer that arrives after a change of owner is older than that change, so it only
-        // settles the claim: it must not name an owner the events already replaced.
+        // An answer that arrives after a change of owner on this block is older than that change,
+        // so it only settles the claim: it must not name an owner the events already replaced.
         val isPending = pending == blockId
-        val current = isPending && claimEpoch == epoch
-        val superseded = isPending && claimSeen && owners[blockId] != null && owners[blockId] != owner
+        val current = isPending && !claimTouched
+        val superseded = isPending && claimSeen && owners[blockId] != owner
         if (isPending) {
             pending = null
+            claimTouched = false
             claimSeen = false
         }
         if (owner != null && current) owners[blockId] = owner
@@ -183,6 +187,7 @@ internal class BlockOwnership {
     fun abandonClaim(blockId: String) {
         if (pending == blockId) {
             pending = null
+            claimTouched = false
             claimSeen = false
         }
     }
@@ -196,7 +201,7 @@ internal class BlockOwnership {
     fun openClaim(blockId: String) {
         if (pending == blockId) return
         pending = blockId
-        claimEpoch = epoch
+        claimTouched = false
         claimSeen = false
     }
 
@@ -204,7 +209,7 @@ internal class BlockOwnership {
         // One claim per pane on the wire: an answer still being waited for is not sent again.
         if (pending == blockId) return OwnershipDecision.Idle
         pending = blockId
-        claimEpoch = epoch
+        claimTouched = false
         claimSeen = false
         return OwnershipDecision.Claim
     }
