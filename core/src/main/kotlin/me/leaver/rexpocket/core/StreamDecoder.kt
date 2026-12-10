@@ -1,5 +1,7 @@
 package me.leaver.rexpocket.core
 
+import org.json.JSONObject
+
 /** Splits the first bytes of a Rex terminal stream off: they are a `GHOSTSNP` snapshot of the pane. */
 internal object SnapshotFrame {
     private val MAGIC = "GHOSTSNP".toByteArray(Charsets.US_ASCII)
@@ -47,13 +49,18 @@ sealed interface TerminalFeed {
 
     /** Program output, with Rex's own messages taken out. */
     class Output(val bytes: ByteArray) : TerminalFeed
+
+    /** Server-authoritative grid resize barrier embedded at the exact PTY byte boundary. */
+    data class Resize(val columns: Int, val rows: Int, val cellWidthPx: Int = 0, val cellHeightPx: Int = 0) : TerminalFeed
 }
 
 /**
  * Turns the bytes of a terminal data stream into what the emulator takes. A stream begins with a
  * `GHOSTSNP` snapshot; after it, program output arrives with Rex's own messages in it, each an
- * `ESC _ rex1;<nonce>;<json> ESC \` carrying a resize or a theme. Those are the client's own
- * business, and are dropped here; one whose nonce differs was printed by a program and is kept.
+ * `ESC _ rex1;<nonce>;<json> ESC \` carrying a resize or a theme. Valid resize messages become
+ * ordered [TerminalFeed.Resize] barriers so the emulator changes grid size at the exact byte
+ * boundary the server resized the PTY; other Rex messages are dropped here, while one whose nonce
+ * differs was printed by a program and is kept.
  *
  * Not thread-safe: one reader feeds it in order.
  */
@@ -86,13 +93,7 @@ internal class StreamDecoder(private val nonce: ULong) {
                 }
             }
         }
-        val text = stripRexMessages(buffer, at, size)
-        if (text != null) {
-            if (text.first.isNotEmpty()) out += TerminalFeed.Output(text.first)
-            consume(text.second)
-        } else {
-            size = 0
-        }
+        consume(stripRexMessages(buffer, at, size, out))
         return out
     }
 
@@ -114,22 +115,36 @@ internal class StreamDecoder(private val nonce: ULong) {
         size = rest.size
     }
 
-    /** Output from [from], up to [end], and the unfinished message held back (if any). */
-    private fun stripRexMessages(buffer: ByteArray, from: Int, end: Int): Pair<ByteArray, ByteArray>? {
+    /** Appends output and in-band resize events from [from]..[end] to [feeds], returning held trailing bytes. */
+    private fun stripRexMessages(buffer: ByteArray, from: Int, end: Int, feeds: MutableList<TerminalFeed>): ByteArray {
         val out = java.io.ByteArrayOutputStream(end - from)
+        fun flushOutput() {
+            if (out.size() > 0) {
+                feeds += TerminalFeed.Output(out.toByteArray())
+                out.reset()
+            }
+        }
         var i = from
         while (i < end) {
             // An escape sequence split by the end of this message: the next byte says whether it is
             // one of Rex's, so it waits.
             if (buffer[i] == ESC && i + 1 >= end) {
-                return out.toByteArray() to buffer.copyOfRange(i, end)
+                flushOutput()
+                return buffer.copyOfRange(i, end)
             }
             if (buffer[i] == ESC && buffer[i + 1] == APC) {
                 when (val match = matchRexMessage(buffer, i, end)) {
-                    is RexMatch.Mine -> i = match.end
+                    is RexMatch.Mine -> {
+                        parseRexResize(buffer, match.payloadStart, match.payloadEnd)?.let { resize ->
+                            flushOutput()
+                            feeds += resize
+                        }
+                        i = match.end
+                    }
                     RexMatch.Partial -> {
                         if (end - i <= MAX_HELD) {
-                            return out.toByteArray() to buffer.copyOfRange(i, end)
+                            flushOutput()
+                            return buffer.copyOfRange(i, end)
                         }
                         out.write(buffer[i].toInt())
                         i++
@@ -144,7 +159,8 @@ internal class StreamDecoder(private val nonce: ULong) {
             out.write(buffer[i].toInt())
             i++
         }
-        return out.toByteArray() to ByteArray(0)
+        flushOutput()
+        return ByteArray(0)
     }
 
     /** Whether the APC at [start] is one of Rex's, complete ([RexMatch.Mine]) or still arriving. */
@@ -163,15 +179,37 @@ internal class StreamDecoder(private val nonce: ULong) {
         if (i >= end) return RexMatch.Partial
         if (buffer[i] != SEMICOLON) return RexMatch.NotMine
         i++
+        val payloadStart = i
         while (i < end) {
-            if (buffer[i] == ESC && i + 1 < end && buffer[i + 1] == ST) return RexMatch.Mine(i + 2)
+            if (buffer[i] == ESC && i + 1 < end && buffer[i + 1] == ST) {
+                return RexMatch.Mine(payloadStart, i, i + 2)
+            }
             i++
         }
         return RexMatch.Partial
     }
 
+    private fun parseRexResize(buffer: ByteArray, start: Int, end: Int): TerminalFeed.Resize? {
+        if (start >= end) return null
+        return try {
+            val json = JSONObject(String(buffer, start, end - start, Charsets.UTF_8))
+            if (json.optString("type") != "resize") return null
+            val cols = json.optInt("cols", 0)
+            val rows = json.optInt("rows", 0)
+            if (cols <= 0 || rows <= 0) return null
+            TerminalFeed.Resize(
+                columns = cols,
+                rows = rows,
+                cellWidthPx = json.optInt("cell_width_px", 0).coerceAtLeast(0),
+                cellHeightPx = json.optInt("cell_height_px", 0).coerceAtLeast(0),
+            )
+        } catch (_: Exception) {
+            null
+        }
+    }
+
     private sealed interface RexMatch {
-        class Mine(val end: Int) : RexMatch
+        class Mine(val payloadStart: Int, val payloadEnd: Int, val end: Int) : RexMatch
         data object Partial : RexMatch
         data object NotMine : RexMatch
     }

@@ -49,6 +49,7 @@ class StreamDecoderTest {
                 when (feed) {
                     is TerminalFeed.Snapshot -> snapshots++
                     is TerminalFeed.Output -> out.write(feed.bytes)
+                    is TerminalFeed.Resize -> Unit
                 }
             }
         }
@@ -101,6 +102,50 @@ class StreamDecoderTest {
         assertEquals("before", (first.last() as TerminalFeed.Output).bytes.decodeToString())
         val second = decoder.feed("pe\":\"resize\"}\u001b\\after".toByteArray())
         assertEquals("after", (second.single() as TerminalFeed.Output).bytes.decodeToString())
+    }
+
+    @Test
+    fun inBandResizeIsEmittedAtExactByteBoundaryBetweenOutputChunks() {
+        val stream = snapshot() +
+            "before".toByteArray() +
+            rex("""{"type":"resize","cols":93,"rows":31,"cell_width_px":8,"cell_height_px":16,"owner":"client:a"}""") +
+            "after".toByteArray()
+        val feeds = StreamDecoder(nonce).feed(stream)
+
+        assertEquals(4, feeds.size)
+        assertTrue(feeds[0] is TerminalFeed.Snapshot)
+        assertEquals("before", (feeds[1] as TerminalFeed.Output).bytes.decodeToString())
+        assertEquals(TerminalFeed.Resize(93, 31, 8, 16), feeds[2])
+        assertEquals("after", (feeds[3] as TerminalFeed.Output).bytes.decodeToString())
+    }
+
+    @Test
+    fun inBandResizeSplitOneByteAtATimePreservesOrderAndDimensions() {
+        val stream = snapshot() +
+            "old".toByteArray() +
+            rex("""{"type":"resize","cols":60,"rows":20,"cell_width_px":10,"cell_height_px":22}""") +
+            "new".toByteArray()
+        val decoder = StreamDecoder(nonce)
+        val events = mutableListOf<String>()
+        for (b in stream) {
+            for (feed in decoder.feed(byteArrayOf(b))) {
+                when (feed) {
+                    is TerminalFeed.Snapshot -> events += "SNAP"
+                    is TerminalFeed.Resize -> events += "RESIZE:${feed.columns}x${feed.rows}@${feed.cellWidthPx}x${feed.cellHeightPx}"
+                    is TerminalFeed.Output -> events += "OUT:${feed.bytes.decodeToString()}"
+                }
+            }
+        }
+        val merged = buildList<String> {
+            for (e in events) {
+                if (e.startsWith("OUT:") && lastOrNull()?.startsWith("OUT:") == true) {
+                    set(lastIndex, last() + e.removePrefix("OUT:"))
+                } else {
+                    add(e)
+                }
+            }
+        }
+        assertEquals(listOf("SNAP", "OUT:old", "RESIZE:60x20@10x22", "OUT:new"), merged)
     }
 }
 

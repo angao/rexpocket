@@ -166,7 +166,7 @@ internal fun TerminalPane(
                     is TerminalFeed.Snapshot -> {
                         Diagnostics.event(CONN_TAG, "pane $blockId: ${feed.bytes.size} bytes after ${SystemClock.elapsedRealtime() - askedAt}ms")
                         val restored = withContext(Dispatchers.Default) {
-                            TerminalSession.restore(feed.bytes)
+                            TerminalSession.restore(feed.bytes, remoteSized = true)
                         }
                         if (restored == null) {
                             Diagnostics.event(CONN_TAG, "pane $blockId: the snapshot did not restore")
@@ -189,6 +189,12 @@ internal fun TerminalPane(
                         onSession(restored)
                         scheduleEchoProbe(0L)
                         withContext(Dispatchers.Default) { previous?.close() }
+                    }
+                    is TerminalFeed.Resize -> {
+                        // Applied strictly in stream order between pre-resize bytes and post-resize redraw.
+                        withContext(Dispatchers.Default) {
+                            session?.applyRemoteResize(feed.columns, feed.rows, feed.cellWidthPx, feed.cellHeightPx)
+                        }
                     }
                     is TerminalFeed.Output -> {
                         // One reader, in order: a second coroutine would interleave the bytes.
@@ -312,9 +318,9 @@ private fun bind(
             mainHandler.post { rawInput.value(data) }
         }
 
-        override fun sendResize(columns: Int, rows: Int, widthPixels: Int, heightPixels: Int) {
+        override fun sendResize(columns: Int, rows: Int, cellWidthPx: Int, cellHeightPx: Int) {
             Diagnostics.event(CONN_TAG, "resize to ${columns}x$rows")
-            resize.value(columns, rows, widthPixels, heightPixels)
+            resize.value(columns, rows, cellWidthPx, cellHeightPx)
         }
     }
     session.clipboard = object : TerminalSession.Clipboard {

@@ -288,6 +288,7 @@ internal class TerminalView(context: Context) : View(context) {
     override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
         clearSelection()
         fitGrid()
+        invalidate()
     }
 
     private fun fitGrid() {
@@ -298,15 +299,19 @@ internal class TerminalView(context: Context) : View(context) {
         active.resize(columns, rows, cellWidth.roundToInt(), cellHeight.roundToInt())
     }
 
-    private fun reportContentBounds(frame: TerminalFrame) {
+    private fun frameScale(frame: TerminalFrame): Float =
+        frameScaleFor(width, height, frame.columns, frame.rows, cellWidth, cellHeight)
+
+    private fun reportContentBounds(frame: TerminalFrame, scale: Float) {
         val callback = onContentBoundsChanged ?: return
-        if (frame === lastReportedFrame && cellHeight == lastReportedCellHeight) return
+        val effectiveCellHeight = cellHeight * scale
+        if (frame === lastReportedFrame && effectiveCellHeight == lastReportedCellHeight) return
         lastReportedFrame = frame
         val bottomRow = frame.contentBottomRow()
-        if (bottomRow == lastReportedBottomRow && cellHeight == lastReportedCellHeight) return
+        if (bottomRow == lastReportedBottomRow && effectiveCellHeight == lastReportedCellHeight) return
         lastReportedBottomRow = bottomRow
-        lastReportedCellHeight = cellHeight
-        callback(bottomRow, cellHeight)
+        lastReportedCellHeight = effectiveCellHeight
+        callback(bottomRow, effectiveCellHeight)
     }
 
     private fun currentFrame(): TerminalFrame? {
@@ -317,8 +322,9 @@ internal class TerminalView(context: Context) : View(context) {
 
     private fun cellAt(x: Float, y: Float): Pair<Int, Int> {
         val frame = currentFrame()
-        val column = floor(x / cellWidth).toInt().coerceIn(0, (frame?.columns ?: 1) - 1)
-        val row = floor(y / cellHeight).toInt().coerceIn(0, (frame?.rows ?: 1) - 1)
+        val scale = frame?.let(::frameScale) ?: 1f
+        val column = floor(x / (cellWidth * scale)).toInt().coerceIn(0, (frame?.columns ?: 1) - 1)
+        val row = floor(y / (cellHeight * scale)).toInt().coerceIn(0, (frame?.rows ?: 1) - 1)
         return column to row
     }
 
@@ -328,16 +334,21 @@ internal class TerminalView(context: Context) : View(context) {
         val frame = selection?.frame ?: currentFrame()
         canvas.drawColor(frame?.background ?: theme.background)
         if (frame == null) return
-        reportContentBounds(frame)
-        val columns = min(frame.columns, ceil(width / cellWidth).toInt())
-        val rows = min(frame.rows, ceil(height / cellHeight).toInt())
+        val scale = frameScale(frame)
+        reportContentBounds(frame, scale)
+        val columns = if (scale < 1f) frame.columns else min(frame.columns, ceil(width / cellWidth).toInt())
+        val rows = if (scale < 1f) frame.rows else min(frame.rows, ceil(height / cellHeight).toInt())
         val images = if (frame.images.isEmpty()) emptyList() else frame.images.sortedWith(compareBy({ it.layer }, { it.z }))
         keepBitmaps(images)
-        drawImages(canvas, frame, images, TerminalImage.LAYER_BELOW_BACKGROUND)
+        if (scale < 1f) {
+            canvas.save()
+            canvas.scale(scale, scale)
+        }
+        drawImages(canvas, frame, images, TerminalImage.LAYER_BELOW_BACKGROUND, scale)
         for (row in 0 until rows) drawBackgrounds(canvas, frame, row, columns)
-        drawImages(canvas, frame, images, TerminalImage.LAYER_BELOW_TEXT)
+        drawImages(canvas, frame, images, TerminalImage.LAYER_BELOW_TEXT, scale)
         for (row in 0 until rows) drawText(canvas, frame, row, columns)
-        drawImages(canvas, frame, images, TerminalImage.LAYER_ABOVE_TEXT)
+        drawImages(canvas, frame, images, TerminalImage.LAYER_ABOVE_TEXT, scale)
         if (selection == null) {
             echoPredictor.reconcile(frame, SystemClock.uptimeMillis(), rttMsProvider())
             drawPredictedEcho(canvas, frame)
@@ -346,6 +357,7 @@ internal class TerminalView(context: Context) : View(context) {
             if (echoPredictor.hasPredictions) postDelayed(predictionTick, PREDICTION_TICK_MS)
         }
         drawHandles(canvas)
+        if (scale < 1f) canvas.restore()
         drawScrollbar(canvas, frame)
     }
 
@@ -377,12 +389,12 @@ internal class TerminalView(context: Context) : View(context) {
      * is on screen before the resize lands, so they are scaled cell for cell. Clipped to the view: an
      * image can start above it or run past its edge.
      */
-    private fun drawImages(canvas: Canvas, frame: TerminalFrame, images: List<TerminalImage>, layer: Int) {
+    private fun drawImages(canvas: Canvas, frame: TerminalFrame, images: List<TerminalImage>, layer: Int, scale: Float) {
         if (images.isEmpty() || frame.cellWidthPx <= 0 || frame.cellHeightPx <= 0) return
         val scaleX = cellWidth / frame.cellWidthPx
         val scaleY = cellHeight / frame.cellHeightPx
         canvas.save()
-        canvas.clipRect(0f, 0f, width.toFloat(), height.toFloat())
+        canvas.clipRect(0f, 0f, width / scale, height / scale)
         for (image in images) {
             if (image.layer != layer || image.width <= 0 || image.height <= 0) continue
             val bitmap = bitmapFor(image) ?: continue
@@ -623,10 +635,12 @@ internal class TerminalView(context: Context) : View(context) {
     // ---- Scrolling -------------------------------------------------------------------------
 
     private fun scrollByPixels(pixels: Float, x: Float, y: Float) {
+        val scale = currentFrame()?.let(::frameScale) ?: 1f
+        val scaledCellHeight = (cellHeight * scale).coerceAtLeast(1f)
         scrollRemainder += pixels
-        val lines = (scrollRemainder / cellHeight).toInt()
+        val lines = (scrollRemainder / scaledCellHeight).toInt()
         if (lines == 0) return
-        scrollRemainder -= lines * cellHeight
+        scrollRemainder -= lines * scaledCellHeight
         val (column, row) = cellAt(x, y)
         scrollLines(lines, column, row)
     }
@@ -735,8 +749,9 @@ internal class TerminalView(context: Context) : View(context) {
         when (event.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
                 selectionDrag = true
-                val toStart = hypot(event.x - x(current.first.column), event.y - (current.first.row + 1) * cellHeight)
-                val toEnd = hypot(event.x - x(current.endColumn(current.last)), event.y - (current.last.row + 1) * cellHeight)
+                val scale = frameScale(current.frame)
+                val toStart = hypot(event.x - x(current.first.column) * scale, event.y - (current.first.row + 1) * cellHeight * scale)
+                val toEnd = hypot(event.x - x(current.endColumn(current.last)) * scale, event.y - (current.last.row + 1) * cellHeight * scale)
                 if (min(toStart, toEnd) <= HANDLE_REACH_DP * density) {
                     // The start handle is the anchor unless the selection was dragged backwards.
                     grabbedAnchor = (toStart < toEnd) == (current.anchor <= current.extent)
@@ -793,11 +808,12 @@ internal class TerminalView(context: Context) : View(context) {
 
                 override fun onGetContentRect(mode: ActionMode, view: View, outRect: Rect) {
                     val s = selection ?: return super.onGetContentRect(mode, view, outRect)
+                    val scale = frameScale(s.frame)
                     outRect.set(
-                        x(s.first.column).toInt(),
-                        (s.first.row * cellHeight).toInt(),
-                        min(width, x(s.endColumn(s.last)).toInt()),
-                        min(height, ((s.last.row + 1) * cellHeight).toInt()),
+                        (x(s.first.column) * scale).toInt(),
+                        (s.first.row * cellHeight * scale).toInt(),
+                        min(width, (x(s.endColumn(s.last)) * scale).toInt()),
+                        min(height, ((s.last.row + 1) * cellHeight * scale).toInt()),
                     )
                 }
             },
@@ -891,3 +907,25 @@ internal class TerminalView(context: Context) : View(context) {
         const val DELETE = 0x7f
     }
 }
+
+/**
+ * Uniform scale factor to fit a server grid inside the view without clipping when the grid is
+ * larger than the view (e.g. during rotation/split-screen resize in flight, or while a desktop
+ * client owns the pane). Returns 1f whenever the grid already fits.
+ */
+internal fun frameScaleFor(
+    viewWidth: Int,
+    viewHeight: Int,
+    columns: Int,
+    rows: Int,
+    cellWidth: Float,
+    cellHeight: Float,
+): Float {
+    if (viewWidth <= 0 || viewHeight <= 0 || columns <= 0 || rows <= 0 || cellWidth <= 0f || cellHeight <= 0f) return 1f
+    val gridWidth = columns * cellWidth
+    val gridHeight = rows * cellHeight
+    if (gridWidth <= viewWidth && gridHeight <= viewHeight) return 1f
+    return min(viewWidth / gridWidth, viewHeight / gridHeight).coerceAtLeast(MIN_FRAME_SCALE)
+}
+
+private const val MIN_FRAME_SCALE = 0.1f

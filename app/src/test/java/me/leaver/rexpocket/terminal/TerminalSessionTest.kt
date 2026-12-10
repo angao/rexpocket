@@ -252,7 +252,7 @@ class TerminalSessionTest {
                 sent.append(String(data))
             }
 
-            override fun sendResize(columns: Int, rows: Int, widthPixels: Int, heightPixels: Int) = Unit
+            override fun sendResize(columns: Int, rows: Int, cellWidthPx: Int, cellHeightPx: Int) = Unit
         }
         session.scroll(-5)
         assertFalse(session.frameOf().atBottom)
@@ -389,7 +389,7 @@ class TerminalSessionTest {
             replies += String(data, Charsets.UTF_8)
         }
 
-        override fun sendResize(columns: Int, rows: Int, widthPixels: Int, heightPixels: Int) = Unit
+        override fun sendResize(columns: Int, rows: Int, cellWidthPx: Int, cellHeightPx: Int) = Unit
     }
 
     @Test
@@ -515,6 +515,58 @@ class TerminalSessionTest {
         assertTrue(clipboard.writes.isEmpty())
         session.feedOutput("\u001b]52;c;${b64("after-restore")}\u0007".toByteArray())
         assertEquals(listOf("after-restore"), clipboard.writes)
+    }
+
+    @Test
+    fun remoteSizedSessionIgnoresSpeculativeLocalResizeAndAppliesInBandResizeInOrder() {
+        val stream = javaClass.getResourceAsStream("/rex-stream.bin")!!.readBytes()
+        val session = requireNotNull(
+            TerminalSession.restore(stream.copyOfRange(0, SNAPSHOT_BYTES), remoteSized = true),
+        ) { "did not restore" }
+        sessions += session
+
+        // Populate alternate screen so a speculative shrink would permanently destroy rows.
+        session.feedOutput("\u001b[?1049h\u001b[1;1HTOP\u001b[10;1HBOTTOM".toByteArray())
+        val initial = session.frameOf()
+        val initialCols = initial.columns
+        val initialRows = initial.rows
+
+        // Transient view jitter (e.g. keyboard/animation/rotation) must not mutate local GhosttyVt.
+        session.resize(initialCols, 4, 8, 16)
+        session.resize(initialCols, initialRows, 8, 16)
+        val afterJitter = session.frameOf()
+        assertEquals(initialCols, afterJitter.columns)
+        assertEquals(initialRows, afterJitter.rows)
+        assertEquals("TOP", afterJitter.rowText(0).trimEnd())
+        assertEquals("BOTTOM", afterJitter.rowText(9).trimEnd())
+
+        // Server-authoritative in-band resize applies immediately at the stream boundary.
+        session.applyRemoteResize(93, 31, 9, 18)
+        val resized = session.frameOf()
+        assertEquals(93, resized.columns)
+        assertEquals(31, resized.rows)
+        assertEquals(9, resized.cellWidthPx)
+        assertEquals(18, resized.cellHeightPx)
+
+        // Omitted cell pixel dimensions in a subsequent resize retain known cell size instead of 1x1.
+        session.resize(80, 24, 10, 20)
+        session.applyRemoteResize(80, 24, 0, 0)
+        val preserved = session.frameOf()
+        assertEquals(80, preserved.columns)
+        assertEquals(24, preserved.rows)
+        assertEquals(10, preserved.cellWidthPx)
+        assertEquals(20, preserved.cellHeightPx)
+    }
+
+    @Test
+    fun frameScaleFitsOversizedServerGridWithoutClippingAndStaysNativeWhenFitting() {
+        assertEquals(1f, frameScaleFor(viewWidth = 800, viewHeight = 600, columns = 80, rows = 30, cellWidth = 10f, cellHeight = 20f), 0.001f)
+        // Width exceeds view (1600 > 800) -> scales by 0.5.
+        assertEquals(0.5f, frameScaleFor(viewWidth = 800, viewHeight = 600, columns = 160, rows = 30, cellWidth = 10f, cellHeight = 20f), 0.001f)
+        // Height exceeds view more than width -> height ratio wins (600 / 1200 = 0.5).
+        assertEquals(0.5f, frameScaleFor(viewWidth = 800, viewHeight = 600, columns = 100, rows = 60, cellWidth = 10f, cellHeight = 20f), 0.001f)
+        // Extreme grid clamps to minimum scale rather than collapsing to zero.
+        assertEquals(0.1f, frameScaleFor(viewWidth = 100, viewHeight = 100, columns = 400, rows = 200, cellWidth = 20f, cellHeight = 40f), 0.001f)
     }
 
     private companion object {

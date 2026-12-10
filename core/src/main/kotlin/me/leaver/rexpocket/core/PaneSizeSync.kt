@@ -1,6 +1,7 @@
 package me.leaver.rexpocket.core
 
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.first
@@ -11,6 +12,7 @@ import java.util.concurrent.atomic.AtomicReference
  */
 internal class PaneSizeSync(initial: TermSize = TermSize(80, 24, 8, 16)) {
     private val sizeRef = AtomicReference(initial)
+    private val wake = Channel<Unit>(Channel.CONFLATED)
     @Volatile private var lastResize: TermSize? = null
 
     fun update(cols: Int, rows: Int, cellWidthPx: Int, cellHeightPx: Int) {
@@ -23,12 +25,14 @@ internal class PaneSizeSync(initial: TermSize = TermSize(80, 24, 8, 16)) {
         if (sizeRef.get() != next) {
             sizeRef.set(next)
             lastResize = null
+            wake.trySend(Unit)
         }
     }
 
     /** Forces the next [run] iteration to re-send the current size. */
     fun invalidate() {
         lastResize = null
+        wake.trySend(Unit)
     }
 
     /** Applies the phone's size to the pane whenever it changes, while this phone owns it. */
@@ -59,8 +63,9 @@ internal class PaneSizeSync(initial: TermSize = TermSize(80, 24, 8, 16)) {
                     continue
                 }
             }
-            // update() forgets lastResize; nothing else changes it, so this is the wait for a new size.
-            while (lastResize == size) delay(100)
+            // update() and invalidate() wake this channel immediately so rotation/split resizes
+            // do not stall behind a polling interval.
+            while (lastResize == size && sizeRef.get() == size) wake.receive()
         }
     }
 

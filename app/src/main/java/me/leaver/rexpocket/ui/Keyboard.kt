@@ -3,6 +3,8 @@ package me.leaver.rexpocket.ui
 import android.content.res.Configuration
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
 
 // The two keyboards a terminal has to live with: the screen's, which comes and goes over the pane,
 // and a real one on the desk, which needs the screen's bar out of the way.
@@ -63,4 +65,40 @@ internal fun imeShift(
     val contentBottomPx = (contentBottomRow + 1) * cellHeightPx
     val visibleHeightPx = paneHeightPx - coveredPx
     return (contentBottomPx - visibleHeightPx).coerceIn(0f, maxShift)
+}
+
+/**
+ * How far the pane slides up when the bottom overlay (IME or navigation bar plus floating dock)
+ * rises above the pane's resting bottom edge ([restingNavPx] + [restingDockPx]).
+ */
+internal fun overlayShift(
+    imePx: Int,
+    navBarPx: Int,
+    dockPx: Int,
+    restingNavPx: Int,
+    restingDockPx: Int,
+    paneHeightPx: Int,
+    contentBottomRow: Int? = null,
+    cellHeightPx: Float = 0f,
+): Float = imeShift(
+    imePx = maxOf(imePx, navBarPx) + dockPx,
+    paneHeightPx = paneHeightPx,
+    contentBottomRow = contentBottomRow,
+    cellHeightPx = cellHeightPx,
+    bottomInsetPx = restingNavPx + restingDockPx,
+)
+
+/**
+ * Resting height of the terminal's bottom chrome when no transient overlay (IME, compose input,
+ * upload pill, or expanded multi-pane key bar) is active.
+ */
+internal fun restingDockDp(
+    splitPanes: Boolean,
+    dock: Boolean,
+    keyBarWithKeyboard: Boolean,
+    live: Boolean,
+): Dp = when {
+    splitPanes -> if (dock && keyBarWithKeyboard) 116.dp else 62.dp
+    dock || live -> 64.dp
+    else -> 0.dp
 }

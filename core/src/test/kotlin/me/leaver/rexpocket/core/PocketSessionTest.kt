@@ -836,6 +836,7 @@ private fun collectPane(scope: CoroutineScope, session: PocketSession, blockId: 
                         into.setLength(into.length)
                     }
                     is TerminalFeed.Output -> into.append(feed.bytes.toString(Charsets.UTF_8))
+                    is TerminalFeed.Resize -> Unit
                 }
             }
         }

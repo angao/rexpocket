@@ -48,7 +48,7 @@ class TerminalImeTest {
                 sent.append(String(data, Charsets.UTF_8))
             }
 
-            override fun sendResize(columns: Int, rows: Int, widthPixels: Int, heightPixels: Int) = Unit
+            override fun sendResize(columns: Int, rows: Int, cellWidthPx: Int, cellHeightPx: Int) = Unit
         }
         pane = TerminalView(context)
         pane.session = session
@@ -227,7 +227,7 @@ class TerminalImeTest {
         val writes = mutableListOf<String>()
         session.transport = object : TerminalSession.Transport {
             override fun sendInput(data: ByteArray) { writes += data.toString(Charsets.UTF_8) }
-            override fun sendResize(columns: Int, rows: Int, widthPixels: Int, heightPixels: Int) = Unit
+            override fun sendResize(columns: Int, rows: Int, cellWidthPx: Int, cellHeightPx: Int) = Unit
         }
         var ctrl = true
         keyboard.onModifiedCommit = { commit ->

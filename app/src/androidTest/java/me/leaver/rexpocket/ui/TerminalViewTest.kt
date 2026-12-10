@@ -45,7 +45,7 @@ class TerminalViewTest {
                 sent.append(String(data, Charsets.UTF_8))
             }
 
-            override fun sendResize(columns: Int, rows: Int, widthPixels: Int, heightPixels: Int) {
+            override fun sendResize(columns: Int, rows: Int, cellWidthPx: Int, cellHeightPx: Int) {
                 resized = listOf(columns, rows)
             }
         }

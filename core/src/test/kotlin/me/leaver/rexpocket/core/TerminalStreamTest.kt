@@ -74,6 +74,7 @@ class TerminalStreamTest {
                         when (feed) {
                             is TerminalFeed.Snapshot -> synchronized(snapshot) { snapshot.append(feed.bytes.decodeToString(0, 8)) }
                             is TerminalFeed.Output -> synchronized(output) { output.append(feed.bytes.decodeToString()) }
+                            is TerminalFeed.Resize -> Unit
                         }
                     }
                 }

@@ -1,5 +1,6 @@
 package me.leaver.rexpocket.ui
 
+import androidx.compose.ui.unit.dp
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -123,5 +124,103 @@ class KeyboardTest {
         assertTrue(keyBarShown(hardwareKeyboard = true, always = true))
         assertTrue(keyBarShown(hardwareKeyboard = false, always = false))
         assertTrue(keyBarShown(hardwareKeyboard = false, always = true))
+    }
+
+    @Test
+    fun `overlayShift stays zero at rest and tracks expanded multi-pane dock without resizing pane`() {
+        // Closed keyboard: resting nav 75px + resting PaneBar 186px == live dock 186px -> 0 shift.
+        assertEquals(
+            0f,
+            overlayShift(
+                imePx = 0,
+                navBarPx = 75,
+                dockPx = 186,
+                restingNavPx = 75,
+                restingDockPx = 186,
+                paneHeightPx = 1200,
+                contentBottomRow = 39,
+                cellHeightPx = 30f,
+            ),
+            0.01f,
+        )
+        // Keyboard opens (700px) and KeyBar expands dock from 186px to 348px (+162px):
+        // total coverage above resting bottom = (700 + 348) - (75 + 186) = 787px.
+        assertEquals(
+            787f,
+            overlayShift(
+                imePx = 700,
+                navBarPx = 75,
+                dockPx = 348,
+                restingNavPx = 75,
+                restingDockPx = 186,
+                paneHeightPx = 1200,
+                contentBottomRow = 39,
+                cellHeightPx = 30f,
+            ),
+            0.01f,
+        )
+    }
+
+    @Test
+    fun `overlayShift handles tablet taskbar hiding while IME is open and returns to zero on close`() {
+        // Tablet resting taskbar 180px hides to 0px while IME (800px) is open; dock stays 160px.
+        // Coverage above resting bottom = (800 + 160) - (180 + 160) = 620px.
+        assertEquals(
+            620f,
+            overlayShift(
+                imePx = 800,
+                navBarPx = 0,
+                dockPx = 160,
+                restingNavPx = 180,
+                restingDockPx = 160,
+                paneHeightPx = 1000,
+                contentBottomRow = 49,
+                cellHeightPx = 20f,
+            ),
+            0.01f,
+        )
+        // IME closes while taskbar is still restoring (navBarPx = 0): coveredPx clamps to 0.
+        assertEquals(
+            0f,
+            overlayShift(
+                imePx = 0,
+                navBarPx = 0,
+                dockPx = 160,
+                restingNavPx = 180,
+                restingDockPx = 160,
+                paneHeightPx = 1000,
+                contentBottomRow = 49,
+                cellHeightPx = 20f,
+            ),
+            0.01f,
+        )
+    }
+
+    @Test
+    fun `overlayShift clears compose bar or floating keyboard dock expansion even when imePx is zero`() {
+        // Floating keyboard or ComposeInputBar expands dock from 160px to 420px while imePx = 0.
+        assertEquals(
+            260f,
+            overlayShift(
+                imePx = 0,
+                navBarPx = 75,
+                dockPx = 420,
+                restingNavPx = 75,
+                restingDockPx = 160,
+                paneHeightPx = 1000,
+                contentBottomRow = 49,
+                cellHeightPx = 20f,
+            ),
+            0.01f,
+        )
+    }
+
+    @Test
+    fun `restingDockDp returns the static resting height for each chrome configuration`() {
+        assertEquals(64.dp, restingDockDp(splitPanes = false, dock = true, keyBarWithKeyboard = false, live = true))
+        assertEquals(64.dp, restingDockDp(splitPanes = false, dock = false, keyBarWithKeyboard = false, live = true))
+        assertEquals(0.dp, restingDockDp(splitPanes = false, dock = false, keyBarWithKeyboard = false, live = false))
+        assertEquals(62.dp, restingDockDp(splitPanes = true, dock = true, keyBarWithKeyboard = false, live = true))
+        assertEquals(116.dp, restingDockDp(splitPanes = true, dock = true, keyBarWithKeyboard = true, live = true))
     }
 }
