@@ -65,6 +65,7 @@ internal fun TerminalPane(
     feeds: (String) -> Flow<TerminalFeed>,
     fontScale: Float,
     terminalTypeface: android.graphics.Typeface,
+    cjkFallbackTypeface: android.graphics.Typeface? = null,
     cursorSettings: TerminalCursorSettings = TerminalCursorSettings(),
     onFont: (Float) -> Unit,
     onInput: (ByteArray) -> Unit,
@@ -266,6 +267,7 @@ internal fun TerminalPane(
                 view.theme = theme
                 view.cursorConfig = cursorSettings.toTerminalConfig()
                 view.typeface = terminalTypeface
+                view.cjkFallbackTypeface = cjkFallbackTypeface
                 view.fontSizeSp = 12f * fontScale
                 view.hardwareKeys = hardwareKeyboard
                 view.session = session

@@ -10,16 +10,17 @@ Open the home screen's Settings → Terminal font to choose a font. The default 
 | Fira Code Nerd Font | About 5 MB | Nerd Fonts 3.4.0 |
 | Hack Nerd Font | About 11 MB | Nerd Fonts 3.4.0 |
 | Meslo LGL Nerd Font | About 11 MB | Nerd Fonts 3.4.0 |
+| Roboto Mono Nerd Font | Built-in (Regular) | Nerd Fonts 3.4.0 |
 
-Use a Nerd Font for prompt/file icons such as U+F07B, U+E718 and U+F024B. Remote connections transmit terminal content, not fonts installed on the host. Each Nerd Font uses the Mono variant to fit icons to the terminal grid. Fira Code has regular and bold faces (italic is synthesized); the other downloadable families have all four styles.
+Use a Nerd Font for prompt/file icons such as U+F07B, U+E718 and U+F024B. Remote connections transmit terminal content, not fonts installed on the host. Each Nerd Font uses the Mono variant to fit icons to the terminal grid. Roboto Mono Nerd Font bundles its Regular face in the APK (bold and italic are synthesized, no download required); Fira Code has regular and bold faces (italic is synthesized); the other downloadable families have all four styles.
 
-Selecting JetBrains Mono downloads its regular, bold, italic and bold italic faces once, about 1.1 MB in total. Downloads come directly from the JetBrains Mono repository on GitHub at a pinned commit, with a SHA-256 check for each file. No font binaries are bundled in the APK. The SIL Open Font License is included in `app/src/main/assets/licenses/JetBrainsMono-OFL.txt`.
+Selecting JetBrains Mono downloads its regular, bold, italic and bold italic faces once, about 1.1 MB in total. Downloads come directly from the JetBrains Mono repository on GitHub at a pinned commit, with a SHA-256 check for each file. Downloadable catalog font binaries are not bundled in the APK. The SIL Open Font License is included in `app/src/main/assets/licenses/JetBrainsMono-OFL.txt`.
 
 Nerd Font files come from the pinned Nerd Fonts 3.4.0 commit, also checked individually against SHA-256. Sources, styles, checksums and cache versions live in `data/FontCatalog.kt`. Font licenses and the Nerd Fonts attribution/license list are included in `app/src/main/assets/licenses/`. Each family has its own verified cache. Existing JetBrains Mono downloads and the previous boolean font preference migrate without downloading again.
 
 The complete verified family is saved in private application files and the selection in preferences. After downloading, it works offline, including after restarting the app or switching to system monospace and back. A failed or incomplete download keeps the previous selection; tap the font again to retry. Network access to GitHub is needed for the first download.
 
-On Android 10+, a custom font family supplies all four styles with the same ASCII advance (0.6 em). Android 8–9 uses the downloaded regular face with synthetic styles. JetBrains Mono does not include Chinese glyphs; CJK continues to use Android font fallback.
+On Android 10+, a custom font family supplies all four styles with the same ASCII advance (0.6 em). Android 8–9 uses the downloaded regular face with synthetic styles. For Chinese text and CJK punctuation, RexPocket bundles `LXGWWenKaiMonoLite-Regular.ttf` (`app/src/main/assets/fonts/`, licensed under SIL OFL 1.1 in `app/src/main/assets/licenses/LxgwWenKai-OFL.txt`) and applies it per code point in `TerminalView` so ASCII, Nerd icons, box-drawing characters, symbols and emoji remain on the primary or system symbol fonts; characters missing from Lite fall back to system CJK fonts.
 
 ## Importing custom fonts and removing saved fonts
 

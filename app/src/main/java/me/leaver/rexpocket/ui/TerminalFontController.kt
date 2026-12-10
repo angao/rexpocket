@@ -21,7 +21,9 @@ import me.leaver.rexpocket.data.SYSTEM_FONT
 import me.leaver.rexpocket.data.TerminalFontAction
 import me.leaver.rexpocket.data.TerminalFontError
 import me.leaver.rexpocket.data.TerminalFontState
+import me.leaver.rexpocket.data.bundledTypeface
 import me.leaver.rexpocket.data.downloadedTypeface
+import me.leaver.rexpocket.data.loadBundledCjkTypeface
 import java.io.File
 
 /**
@@ -33,17 +35,18 @@ internal class TerminalFontController(
     private val scope: CoroutineScope,
 ) {
     private val fontRoot = File(app.filesDir, "terminal-fonts")
-    private val fontFiles = FontCatalog.fonts.associate { it.id to FontFiles(fontRoot, it) }
+    private val fontFiles = FontCatalog.fonts.filterNot { it.bundled }.associate { it.id to FontFiles(fontRoot, it) }
     private val importedFonts = ImportedFonts(File(fontRoot, "imported"))
     private val fontFaces = mutableMapOf<String, Typeface>()
 
     val terminalTypeface = MutableStateFlow(Typeface.MONOSPACE)
+    val cjkFallbackTypeface = MutableStateFlow<Typeface?>(null)
     val terminalFont = MutableStateFlow(TerminalFontState())
 
     fun restore() {
         scope.launch {
             val saved = store.terminalFont()
-            val (restored, face) = withContext(Dispatchers.IO) {
+            val (restored, face, cjkFace) = withContext(Dispatchers.IO) {
                 val available = fontFiles.filterValues { it.available() }.keys.toSet()
                 val imported = importedFonts.list()
                 val savedImport = imported.firstOrNull { it.id == saved }
@@ -51,23 +54,30 @@ internal class TerminalFontController(
                 val face = runCatching {
                     when {
                         savedImport != null -> importedFonts.load(savedImport)
+                        font != null && font.bundled -> bundledTypeface(app.assets, font)
                         font != null && saved in available -> downloadedTypeface(fontFiles.getValue(saved).directory, font)
                         else -> null
                     }
                 }.getOrNull()
+                val cjkFace = loadBundledCjkTypeface(app.assets)
                 val error = when {
                     saved == SYSTEM_FONT || face != null -> null
-                    saved.startsWith(IMPORTED_FONT_PREFIX) -> TerminalFontError.Unreadable
+                    saved.startsWith(IMPORTED_FONT_PREFIX) || font?.bundled == true -> TerminalFontError.Unreadable
                     else -> TerminalFontError.DownloadFailed
                 }
-                TerminalFontState(
-                    selected = if (face != null) saved else SYSTEM_FONT,
-                    available = available,
-                    initializing = false,
-                    imported = imported,
-                    error = error,
-                ) to face
+                Triple(
+                    TerminalFontState(
+                        selected = if (face != null) saved else SYSTEM_FONT,
+                        available = available,
+                        initializing = false,
+                        imported = imported,
+                        error = error,
+                    ),
+                    face,
+                    cjkFace,
+                )
             }
+            cjkFallbackTypeface.value = cjkFace
             apply(restored.selected, face ?: Typeface.MONOSPACE)
             terminalFont.value = restored
         }
@@ -88,22 +98,27 @@ internal class TerminalFontController(
         val font = FontCatalog.find(id)
         val imported = state.imported.firstOrNull { it.id == id }
         if (font == null && imported == null) return
-        val failure = if (font != null) TerminalFontError.DownloadFailed else TerminalFontError.Unreadable
-        val downloading = font?.id?.takeIf { it !in state.available }
+        val failure = if (font != null && !font.bundled) TerminalFontError.DownloadFailed else TerminalFontError.Unreadable
+        val downloading = font?.id?.takeIf { !font.bundled && it !in state.available }
         change(failure, downloading = downloading) {
             val face = fontFaces[id] ?: withContext(Dispatchers.IO) {
-                if (font == null) {
-                    importedFonts.load(checkNotNull(imported))
-                } else {
-                    val files = fontFiles.getValue(id).install(progress = { progress ->
-                        // A previously available family may be downloaded again if its files are damaged.
-                        terminalFont.update { it.copy(downloading = font.id, progress = progress) }
-                    })
-                    downloadedTypeface(files, font)
+                when {
+                    font == null -> importedFonts.load(checkNotNull(imported))
+                    font.bundled -> bundledTypeface(app.assets, font)
+                    else -> {
+                        val files = fontFiles.getValue(id).install(progress = { progress ->
+                            // A previously available family may be downloaded again if its files are damaged.
+                            terminalFont.update { it.copy(downloading = font.id, progress = progress) }
+                        })
+                        downloadedTypeface(files, font)
+                    }
                 }
             }
             apply(id, face)
-            terminalFont.update { it.copy(selected = id, available = it.available + listOfNotNull(font?.id)) }
+            terminalFont.update {
+                val added = font?.id?.takeIf { !font.bundled }
+                it.copy(selected = id, available = it.available + listOfNotNull(added))
+            }
         }
     }
 

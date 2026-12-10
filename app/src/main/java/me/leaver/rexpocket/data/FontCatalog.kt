@@ -9,7 +9,9 @@ internal data class TerminalFont(
     val assets: List<FontAsset>,
     val downloadMb: Int,
     val nerd: Boolean = false,
+    val bundledAssetDir: String? = null,
 ) {
+    val bundled: Boolean get() = bundledAssetDir != null
     val cacheKey: String get() = if (id == "jetbrains-mono") "jetbrains-mono-v1" else "$id-v3.4.0"
 }
 
@@ -47,12 +49,15 @@ internal object FontCatalog {
             FontAsset("MesloLGLNerdFontMono-Italic.ttf", "abc8011f5060f1315146b4a55a3aa7700fd53d07028c243bc2cfe8379bcacc2d", "Italic", italic = true),
             FontAsset("MesloLGLNerdFontMono-BoldItalic.ttf", "51ae8c922457fd0c87a88657afe04fcfbd25585f76a4aefe1b51f50e6dc4700b", "Bold-Italic", 700, true),
         ), 11, nerd = true),
-        TerminalFont("roboto-mono-nerd", "Roboto Mono Nerd Font", "$NERD/RobotoMono", listOf(
-            FontAsset("RobotoMonoNerdFontMono-Regular.ttf", "b34b5b95d78fb5788d52af55339adb2e2ca91279c2043c60d0fb1208b88c7533", "Regular"),
-            FontAsset("RobotoMonoNerdFontMono-Bold.ttf", "6ee21e0e6fae4efa1cf6294fa1e53a021d6a21c98bab4c2022790d0156e83082", "Bold", 700),
-            FontAsset("RobotoMonoNerdFontMono-Italic.ttf", "accf83db01798984f0995fd79d6f4c0687b0dcc065d3520ee5d1c7a8997cb9b6", "Italic", italic = true),
-            FontAsset("RobotoMonoNerdFontMono-BoldItalic.ttf", "ac090631d31b05ac8f8862666b8ebbdf3f775b1e1c3785b1e9c4200730d0b8b9", "Bold-Italic", 700, true),
-        ), 10, nerd = true),
+        TerminalFont(
+            "roboto-mono-nerd", "Roboto Mono Nerd Font", "$NERD/RobotoMono",
+            listOf(
+                FontAsset("RobotoMonoNerdFontMono-Regular.ttf", "b34b5b95d78fb5788d52af55339adb2e2ca91279c2043c60d0fb1208b88c7533", "Regular"),
+            ),
+            downloadMb = 0,
+            nerd = true,
+            bundledAssetDir = "fonts/roboto-mono-nerd",
+        ),
     )
 
     fun find(id: String): TerminalFont? = fonts.find { it.id == id }

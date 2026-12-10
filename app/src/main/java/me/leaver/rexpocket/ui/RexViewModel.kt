@@ -222,6 +222,7 @@ class RexViewModel(app: Application) : AndroidViewModel(app) {
     val fontScale = MutableStateFlow(store.fontScale())
     private val fontController = TerminalFontController(app, store, viewModelScope)
     val terminalTypeface = fontController.terminalTypeface
+    val terminalCjkTypeface = fontController.cjkFallbackTypeface
     internal val terminalFont = fontController.terminalFont
 
     internal fun clearTerminalFontError() = fontController.clearError()

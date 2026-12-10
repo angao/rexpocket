@@ -67,6 +67,7 @@ fun RexPocketApp(model: RexViewModel) {
     val hostStates by model.hostStates.collectAsState()
     val font by model.fontScale.collectAsState()
     val terminalTypeface by model.terminalTypeface.collectAsState()
+    val terminalCjkTypeface by model.terminalCjkTypeface.collectAsState()
     val terminalFont by model.terminalFont.collectAsState()
     var fontSettingsOpen by rememberSaveable { mutableStateOf(false) }
     val fontPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
@@ -211,6 +212,7 @@ fun RexPocketApp(model: RexViewModel) {
                     state = pocket,
                     fontScale = font,
                     terminalTypeface = terminalTypeface,
+                    cjkFallbackTypeface = terminalCjkTypeface,
                     cursorSettings = terminalCursor,
                     onFont = model::setFont,
                     onBack = { model.showHome(epoch) },
@@ -271,7 +273,7 @@ fun RexPocketApp(model: RexViewModel) {
         }
         if (fontSettingsOpen) {
             FontSettingsDialog(
-                terminalFont, terminalTypeface, model::selectTerminalFont,
+                terminalFont, terminalTypeface, terminalCjkTypeface, model::selectTerminalFont,
                 onImport = { fontPicker.launch(arrayOf("*/*")) },
                 onRemove = model::removeTerminalFont,
             ) {

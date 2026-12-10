@@ -16,6 +16,7 @@ import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
@@ -35,11 +36,13 @@ import me.leaver.rexpocket.data.FontCatalog
 import me.leaver.rexpocket.data.SYSTEM_FONT
 import me.leaver.rexpocket.data.TerminalFontError
 import me.leaver.rexpocket.data.TerminalFontState
+import me.leaver.rexpocket.data.containsCjkFallback
 
 @Composable
 internal fun FontSettingsDialog(
     state: TerminalFontState,
     typeface: Typeface,
+    cjkFallbackTypeface: Typeface? = null,
     onSelect: (String) -> Unit,
     onImport: () -> Unit,
     onRemove: (String) -> Unit,
@@ -48,7 +51,7 @@ internal fun FontSettingsDialog(
     val enabled = !state.busy
     ActionSheet(onDismiss = onDismiss, title = stringResource(R.string.terminal_font_title)) {
         Spacer(Modifier.height(Space.s))
-        FontPreviewCard(typeface)
+        FontPreviewCard(typeface, cjkFallbackTypeface)
 
         val error = when (state.error) {
             TerminalFontError.TooLarge -> R.string.terminal_font_import_size
@@ -122,6 +125,7 @@ internal fun FontSettingsDialog(
             for (font in FontCatalog.fonts) {
                 val downloaded = font.id in state.available
                 val detail = when {
+                    font.bundled -> stringResource(R.string.terminal_font_bundled)
                     state.downloading == font.id -> stringResource(R.string.terminal_font_downloading, (state.progress * 100).toInt())
                     downloaded -> stringResource(R.string.terminal_font_saved)
                     else -> stringResource(R.string.terminal_font_download, font.downloadMb)
@@ -149,8 +153,10 @@ internal fun FontSettingsDialog(
 }
 
 @Composable
-private fun FontPreviewCard(typeface: Typeface) {
-    val family = FontFamily(typeface)
+private fun FontPreviewCard(typeface: Typeface, cjkFallbackTypeface: Typeface?) {
+    val family = remember(typeface) { FontFamily(typeface) }
+    val cjkFamily = remember(cjkFallbackTypeface) { cjkFallbackTypeface?.let(::FontFamily) }
+    val preview = stringResource(R.string.terminal_font_preview_text)
     Column(
         Modifier
             .fillMaxWidth()
@@ -172,7 +178,14 @@ private fun FontPreviewCard(typeface: Typeface) {
         )
         Spacer(Modifier.height(Space.xs))
         Text(
-            stringResource(R.string.terminal_font_preview_text) + "  \uE0B0 \uF07B \uE718 \uDB80\uDE4B",
+            buildAnnotatedString {
+                if (cjkFamily != null && containsCjkFallback(preview)) {
+                    withStyle(SpanStyle(fontFamily = cjkFamily)) { append(preview) }
+                } else {
+                    append(preview)
+                }
+                append("  \uE0B0 \uF07B \uE718 \uDB80\uDE4B")
+            },
             color = Colors.muted,
             fontFamily = family,
             fontSize = TextStyles.subhead,

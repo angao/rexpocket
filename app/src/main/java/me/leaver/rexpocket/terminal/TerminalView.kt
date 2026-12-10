@@ -21,6 +21,8 @@ import android.view.MotionEvent
 import android.view.ScaleGestureDetector
 import android.view.View
 import android.widget.OverScroller
+import me.leaver.rexpocket.data.containsCjkFallback
+import me.leaver.rexpocket.data.isCjkFallbackCodePoint
 import kotlin.math.abs
 import kotlin.math.ceil
 import kotlin.math.floor
@@ -92,6 +94,14 @@ internal class TerminalView(context: Context) : View(context) {
             if (field === value) return
             field = value
             measureFont()
+        }
+
+    var cjkFallbackTypeface: Typeface? = null
+        set(value) {
+            if (field === value) return
+            field = value
+            updateCjkFallback()
+            invalidate()
         }
 
     var fontSizeSp: Float = 12f
@@ -179,6 +189,10 @@ internal class TerminalView(context: Context) : View(context) {
     private val bold = Paint(regular)
     private val italic = Paint(regular)
     private val boldItalic = Paint(regular)
+    private val cjkRegular = Paint(regular)
+    private val cjkBold = Paint(regular)
+    private val cjkItalic = Paint(regular)
+    private val cjkBoldItalic = Paint(regular)
     private val fill = Paint()
     private val imagePaint = Paint(Paint.FILTER_BITMAP_FLAG)
     private val imageSource = Rect()
@@ -306,13 +320,23 @@ internal class TerminalView(context: Context) : View(context) {
 
     // ---- Layout ----------------------------------------------------------------------------
 
+    private fun updateCjkFallback() {
+        val face = cjkFallbackTypeface ?: return
+        cjkRegular.typeface = face
+        cjkBold.typeface = Typeface.create(face, Typeface.BOLD)
+        cjkItalic.typeface = Typeface.create(face, Typeface.ITALIC)
+        cjkBoldItalic.typeface = Typeface.create(face, Typeface.BOLD_ITALIC)
+    }
+
     private fun measureFont() {
         val px = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, fontSizeSp, resources.displayMetrics)
         regular.typeface = typeface
         bold.typeface = Typeface.create(typeface, Typeface.BOLD)
         italic.typeface = Typeface.create(typeface, Typeface.ITALIC)
         boldItalic.typeface = Typeface.create(typeface, Typeface.BOLD_ITALIC)
-        for (paint in listOf(regular, bold, italic, boldItalic)) paint.textSize = px
+        for (paint in listOf(regular, bold, italic, boldItalic, cjkRegular, cjkBold, cjkItalic, cjkBoldItalic)) {
+            paint.textSize = px
+        }
         cellWidth = regular.measureText("M").coerceAtLeast(1f)
         val metrics = regular.fontMetrics
         cellHeight = ceil(metrics.descent - metrics.ascent).coerceAtLeast(1f)
@@ -519,11 +543,20 @@ internal class TerminalView(context: Context) : View(context) {
         flush()
     }
 
-    private fun paintFor(flags: Int): Paint = when {
-        flags and TerminalFrame.FLAG_BOLD != 0 && flags and TerminalFrame.FLAG_ITALIC != 0 -> boldItalic
-        flags and TerminalFrame.FLAG_BOLD != 0 -> bold
-        flags and TerminalFrame.FLAG_ITALIC != 0 -> italic
-        else -> regular
+    private fun paintFor(flags: Int, cjk: Boolean = false): Paint = if (cjk && cjkFallbackTypeface != null) {
+        when {
+            flags and TerminalFrame.FLAG_BOLD != 0 && flags and TerminalFrame.FLAG_ITALIC != 0 -> cjkBoldItalic
+            flags and TerminalFrame.FLAG_BOLD != 0 -> cjkBold
+            flags and TerminalFrame.FLAG_ITALIC != 0 -> cjkItalic
+            else -> cjkRegular
+        }
+    } else {
+        when {
+            flags and TerminalFrame.FLAG_BOLD != 0 && flags and TerminalFrame.FLAG_ITALIC != 0 -> boldItalic
+            flags and TerminalFrame.FLAG_BOLD != 0 -> bold
+            flags and TerminalFrame.FLAG_ITALIC != 0 -> italic
+            else -> regular
+        }
     }
 
     /** The colour a cell's text is drawn in, with what it is drawn on already settled. */
@@ -577,10 +610,10 @@ internal class TerminalView(context: Context) : View(context) {
     /** One cell's text, squeezed into the cell if the font made it wider than the cell allows. */
     private fun drawGlyph(canvas: Canvas, frame: TerminalFrame, i: Int, column: Int, row: Int, color: Int) {
         val flags = frame.flags[i]
-        val paint = paintFor(flags)
+        val text = frame.cellText(i)
+        val paint = paintFor(flags, isCjkFallbackCodePoint(text.codePointAt(0)))
         paint.color = color
         paint.alpha = if (flags and TerminalFrame.FLAG_FAINT != 0) FAINT_ALPHA else 255
-        val text = frame.cellText(i)
         val left = x(column)
         val y = row * cellHeight + baseline
         val allowed = max(1, frame.width(i)) * cellWidth
@@ -661,12 +694,13 @@ internal class TerminalView(context: Context) : View(context) {
 
     /** What the keyboard is still composing, over the cursor and underlined: it is not input yet. */
     private fun drawComposing(canvas: Canvas, left: Float, top: Float) {
-        val width = max(cellWidth, regular.measureText(composing))
+        val paint = if (cjkFallbackTypeface != null && containsCjkFallback(composing)) cjkRegular else regular
+        val width = max(cellWidth, paint.measureText(composing))
         fill.color = theme.background
         canvas.drawRect(left, top, left + width, top + cellHeight, fill)
-        regular.color = theme.foreground
-        regular.alpha = 255
-        canvas.drawText(composing, left, top + baseline, regular)
+        paint.color = theme.foreground
+        paint.alpha = 255
+        canvas.drawText(composing, left, top + baseline, paint)
         stroke.color = theme.foreground
         stroke.strokeWidth = density.coerceAtLeast(1f)
         canvas.drawLine(left, top + baseline + 2f, left + width, top + baseline + 2f, stroke)
