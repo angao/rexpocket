@@ -186,8 +186,10 @@ internal fun TermScreen(
     keyBarWithKeyboard: Boolean = false,
     keyBarShift: Boolean = false,
     keyBarAlt: Boolean = false,
-    /** True when this pane shares the window with the list, which is then the way back. */
-    embedded: Boolean = false,
+    /** True while the side host list is collapsed in two-pane mode so the terminal takes the full width. */
+    sidebarCollapsed: Boolean = false,
+    /** Collapses or expands the side host list in two-pane mode; null in single-column layouts (shows Back instead). */
+    onToggleSidebar: (() -> Unit)? = null,
     /** Display label of the host this terminal belongs to, shown in the session grid switcher. */
     hostLabel: String? = null,
     /** True just after the shown pane changed: draw where the pane sits in its tab for a moment. */
@@ -367,7 +369,8 @@ internal fun TermScreen(
                 tab = tab,
                 status = status,
                 onBack = onBack,
-                showBack = !embedded,
+                sidebarCollapsed = sidebarCollapsed,
+                onToggleSidebar = onToggleSidebar,
                 onNavigate = { if (view != null) sheet = Sheet.Navigator },
                 onMore = { sheet = Sheet.Actions },
             )
@@ -652,6 +655,17 @@ internal fun TermScreen(
             val sessionGroup = stringResource(R.string.level_session)
             val tabTitles = view?.windows?.associate { it.id to tabTitle(view, it, state).text }.orEmpty()
             val commands = buildList {
+                if (onToggleSidebar != null) {
+                    add(
+                        PaletteCommand(
+                            navGroup,
+                            stringResource(if (sidebarCollapsed) R.string.action_show_sidebar else R.string.action_hide_sidebar),
+                            icon = if (sidebarCollapsed) R.drawable.ic_sidebar_open else R.drawable.ic_sidebar_close,
+                            keywords = "sidebar panel fullscreen expand collapse",
+                            onRun = onToggleSidebar,
+                        ),
+                    )
+                }
                 if (view != null) {
                     add(PaletteCommand(navGroup, stringResource(R.string.command_tabs_overview), icon = R.drawable.ic_sessions, keywords = "tabs grid switcher") { sheet = Sheet.Navigator })
                 }
@@ -958,8 +972,9 @@ private fun SessionTopBar(
     tab: WindowInfo?,
     status: ProgramRecord?,
     onBack: () -> Unit,
-    /** False while the list stands beside this pane: there the pane has no way back to leave. */
-    showBack: Boolean,
+    sidebarCollapsed: Boolean,
+    /** Non-null in two-pane mode: replaces the Back button with a sidebar collapse/expand control. */
+    onToggleSidebar: (() -> Unit)?,
     onNavigate: () -> Unit,
     onMore: () -> Unit,
 ) {
@@ -975,7 +990,15 @@ private fun SessionTopBar(
         Modifier.fillMaxWidth().height(64.dp).padding(horizontal = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        if (showBack) {
+        if (onToggleSidebar != null) {
+            RoundButton(
+                if (sidebarCollapsed) R.drawable.ic_sidebar_open else R.drawable.ic_sidebar_close,
+                stringResource(if (sidebarCollapsed) R.string.action_show_sidebar else R.string.action_hide_sidebar),
+                onToggleSidebar,
+                modifier = Modifier.floating(),
+                size = 42.dp,
+            )
+        } else {
             RoundButton(
                 R.drawable.ic_back,
                 stringResource(R.string.action_back),
@@ -983,8 +1006,6 @@ private fun SessionTopBar(
                 modifier = Modifier.floating(),
                 size = 42.dp,
             )
-        } else {
-            Spacer(Modifier.width(4.dp))
         }
         Row(
             Modifier.weight(1f).height(56.dp).clip(RoundedCornerShape(Radius.card))

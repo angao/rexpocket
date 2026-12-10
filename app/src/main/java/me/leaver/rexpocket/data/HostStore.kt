@@ -252,6 +252,13 @@ class HostStore(context: Context) {
         prefs.edit().putBoolean(KEY_KEY_BAR_ALT, on).apply()
     }
 
+    /** Whether the tablet side host list is collapsed while a terminal pane is open. */
+    fun sidebarCollapsed(): Boolean = prefs.getBoolean(KEY_SIDEBAR_COLLAPSED, false)
+
+    fun setSidebarCollapsed(collapsed: Boolean) {
+        prefs.edit().putBoolean(KEY_SIDEBAR_COLLAPSED, collapsed).apply()
+    }
+
     fun fontScale(): Float = prefs.getFloat(KEY_FONT, 1f)
 
     fun terminalFont(): String = prefs.getString("terminal_font", null)
@@ -300,6 +307,7 @@ class HostStore(context: Context) {
         private const val KEY_KEY_BAR = "key_bar_always"
         private const val KEY_KEY_BAR_SHIFT = "keybar_shift"
         private const val KEY_KEY_BAR_ALT = "keybar_alt"
+        private const val KEY_SIDEBAR_COLLAPSED = "sidebar_collapsed"
         private const val KEY_TAILSCALE_MODE = "tailscale_mode"
         private const val KEY_TAILSCALE_ENABLED = "tailscale_enabled"
         private const val KEY_TAILSCALE_HOSTNAME = "tailscale_hostname"

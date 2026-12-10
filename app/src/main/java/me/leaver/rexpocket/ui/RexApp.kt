@@ -84,6 +84,7 @@ fun RexPocketApp(model: RexViewModel) {
     val keyBarShift by model.keyBarShift.collectAsState()
     val keyBarAlt by model.keyBarAlt.collectAsState()
     val keyBar by model.keyBar.collectAsState()
+    val sidebarCollapsed by model.sidebarCollapsed.collectAsState()
     val upload by model.upload.collectAsState()
     val update by model.update.collectAsState()
     val updateChannel by model.updateChannel.collectAsState()
@@ -200,7 +201,8 @@ fun RexPocketApp(model: RexViewModel) {
                     paneHint = false
                 }
                 key(epoch, target?.hostId, target?.sessionId, target?.blockId) { TermScreen(
-                    embedded = embedded,
+                    sidebarCollapsed = sidebarCollapsed,
+                    onToggleSidebar = if (embedded) model::toggleSidebar else null,
                     hostLabel = hostLabel,
                     paneHint = paneHint,
                     keyBarWithKeyboard = keyBar,
@@ -231,9 +233,12 @@ fun RexPocketApp(model: RexViewModel) {
                 WindowLayout.ListDetail -> BoxWithConstraints(Modifier.fillMaxSize()) {
                     val list = listPaneWidth(maxWidth)
                     val open = route == Route.Term
+                    val showSidebar = showListSidebar(terminalOpen = open, sidebarCollapsed = sidebarCollapsed)
                     Row(Modifier.fillMaxSize()) {
-                        Box(Modifier.width(list).fillMaxHeight()) { home(open) }
-                        Box(Modifier.width(1.dp).fillMaxHeight().background(Colors.line))
+                        if (showSidebar) {
+                            Box(Modifier.width(list).fillMaxHeight()) { home(open) }
+                            Box(Modifier.width(1.dp).fillMaxHeight().background(Colors.line))
+                        }
                         Box(Modifier.weight(1f).fillMaxHeight()) { if (open) term(true) else NoPaneOpen() }
                     }
                 }

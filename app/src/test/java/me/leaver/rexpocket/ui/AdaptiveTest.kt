@@ -59,4 +59,12 @@ class AdaptiveTest {
         assertEquals(420.dp, listPaneWidth(2560.dp))
         assertEquals(320.dp, listPaneWidth(600.dp))
     }
+
+    @Test
+    fun `collapsing the sidebar hides it only while a terminal pane is open`() {
+        assertEquals(true, showListSidebar(terminalOpen = true, sidebarCollapsed = false))
+        assertEquals(false, showListSidebar(terminalOpen = true, sidebarCollapsed = true))
+        assertEquals(true, showListSidebar(terminalOpen = false, sidebarCollapsed = true))
+        assertEquals(true, showListSidebar(terminalOpen = false, sidebarCollapsed = false))
+    }
 }

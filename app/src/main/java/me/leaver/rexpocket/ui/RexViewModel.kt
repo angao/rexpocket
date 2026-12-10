@@ -270,6 +270,7 @@ class RexViewModel(app: Application) : AndroidViewModel(app) {
     val keyBar = MutableStateFlow(store.keyBarAlways())
     val keyBarShift = MutableStateFlow(store.keyBarShift())
     val keyBarAlt = MutableStateFlow(store.keyBarAlt())
+    val sidebarCollapsed = MutableStateFlow(store.sidebarCollapsed())
     private var foreground = true
     private var tailnetJob: Job? = null
     private val tailnetMutex = Mutex()
@@ -356,6 +357,12 @@ class RexViewModel(app: Application) : AndroidViewModel(app) {
     fun setKeyBarAlt(on: Boolean) {
         store.setKeyBarAlt(on)
         keyBarAlt.value = on
+    }
+
+    fun toggleSidebar() {
+        val next = !sidebarCollapsed.value
+        store.setSidebarCollapsed(next)
+        sidebarCollapsed.value = next
     }
 
     fun setAlerts(on: Boolean) {
