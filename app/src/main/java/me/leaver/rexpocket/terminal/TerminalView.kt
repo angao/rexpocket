@@ -49,6 +49,8 @@ internal class TerminalView(context: Context) : View(context) {
                 it.selection = null
             }
             field = value
+            removeCallbacks(predictionTick)
+            echoPredictor.clear()
             // Image ids belong to one emulator; a new session's image 1 is another picture.
             dropBitmaps()
             value?.let {
@@ -101,6 +103,40 @@ internal class TerminalView(context: Context) : View(context) {
 
     /** Reported when the lowest visible row with content or the cell height changes. */
     var onContentBoundsChanged: ((contentBottomRow: Int, cellHeightPx: Float) -> Unit)? = null
+
+    /** Current smoothed control-plane RTT in ms, used to gate adaptive local echo prediction. */
+    var rttMsProvider: () -> Long = { 0L }
+
+    /** Called when local echo prediction times out without server confirmation so the caller can re-probe PTY echo. */
+    var onEchoStalled: (() -> Unit)? = null
+
+    /** Pure overlay predictor drawn on top of libghostty-vt frames when RTT is high. */
+    val echoPredictor = EchoPredictor().also {
+        it.onEchoStalled = { onEchoStalled?.invoke() }
+    }
+
+    private val predictionTick = Runnable { invalidate() }
+
+    fun onLocalInput(bytes: ByteArray) {
+        if (echoPredictor.onInput(bytes, currentFrame(), SystemClock.uptimeMillis(), rttMsProvider())) {
+            invalidate()
+        }
+    }
+
+    val isAlternateScreen: Boolean get() = currentFrame()?.alternateScreen == true
+
+    fun setRemoteEcho(enabled: Boolean) {
+        echoPredictor.setRemoteEcho(enabled)
+        if (!enabled) {
+            post {
+                removeCallbacks(predictionTick)
+                if (echoPredictor.hasPredictions) {
+                    echoPredictor.clear()
+                    invalidate()
+                }
+            }
+        }
+    }
 
     private val regular = Paint(Paint.ANTI_ALIAS_FLAG).apply { isSubpixelText = true }
     private val bold = Paint(regular)
@@ -302,9 +338,37 @@ internal class TerminalView(context: Context) : View(context) {
         drawImages(canvas, frame, images, TerminalImage.LAYER_BELOW_TEXT)
         for (row in 0 until rows) drawText(canvas, frame, row, columns)
         drawImages(canvas, frame, images, TerminalImage.LAYER_ABOVE_TEXT)
-        if (selection == null) drawCursor(canvas, frame)
+        if (selection == null) {
+            echoPredictor.reconcile(frame, SystemClock.uptimeMillis(), rttMsProvider())
+            drawPredictedEcho(canvas, frame)
+            drawCursor(canvas, frame)
+            removeCallbacks(predictionTick)
+            if (echoPredictor.hasPredictions) postDelayed(predictionTick, PREDICTION_TICK_MS)
+        }
         drawHandles(canvas)
         drawScrollbar(canvas, frame)
+    }
+
+    private fun drawPredictedEcho(canvas: Canvas, frame: TerminalFrame) {
+        if (!echoPredictor.hasPredictions) return
+        val cells = echoPredictor.cells()
+        regular.color = frame.foreground
+        regular.alpha = PREDICTION_ALPHA
+        stroke.color = frame.foreground
+        stroke.alpha = PREDICTION_UNDERLINE_ALPHA
+        stroke.strokeWidth = density.coerceAtLeast(1f)
+        for (cell in cells) {
+            if (cell.column !in 0 until frame.columns || cell.row !in 0 until frame.rows) continue
+            val left = x(cell.column)
+            val top = cell.row * cellHeight
+            fill.color = frame.background
+            canvas.drawRect(left, top, left + cellWidth, top + cellHeight, fill)
+            glyphs[0] = cell.ch
+            canvas.drawText(glyphs, 0, 1, left, top + baseline, regular)
+            canvas.drawLine(left, top + baseline + 2f, left + cellWidth, top + baseline + 2f, stroke)
+        }
+        regular.alpha = 255
+        stroke.alpha = 255
     }
 
     /**
@@ -490,11 +554,16 @@ internal class TerminalView(context: Context) : View(context) {
     }
 
     private fun drawCursor(canvas: Canvas, frame: TerminalFrame) {
-        if (frame.cursorX < 0 || frame.cursorY < 0 || frame.cursorX >= frame.columns || frame.cursorY >= frame.rows) return
-        val i = frame.index(frame.cursorX, frame.cursorY)
+        val usePredicted = echoPredictor.hasPredictions &&
+            echoPredictor.cursorX in 0 until frame.columns &&
+            echoPredictor.cursorY in 0 until frame.rows
+        val cx = if (usePredicted) echoPredictor.cursorX else frame.cursorX
+        val cy = if (usePredicted) echoPredictor.cursorY else frame.cursorY
+        if (cx < 0 || cy < 0 || cx >= frame.columns || cy >= frame.rows) return
+        val i = frame.index(cx, cy)
         val span = max(1, frame.width(i))
-        val left = x(frame.cursorX)
-        val top = frame.cursorY * cellHeight
+        val left = x(cx)
+        val top = cy * cellHeight
         val right = left + span * cellWidth
         val bottom = top + cellHeight
         fill.color = theme.cursor
@@ -511,7 +580,7 @@ internal class TerminalView(context: Context) : View(context) {
             else -> {
                 canvas.drawRect(left, top, right, bottom, fill)
                 if (!frame.isBlank(i) && frame.flags[i] and TerminalFrame.FLAG_INVISIBLE == 0) {
-                    drawGlyph(canvas, frame, i, frame.cursorX, frame.cursorY, frame.background)
+                    drawGlyph(canvas, frame, i, cx, cy, frame.background)
                 }
             }
         }
@@ -746,6 +815,7 @@ internal class TerminalView(context: Context) : View(context) {
     }
 
     override fun onDetachedFromWindow() {
+        removeCallbacks(predictionTick)
         clearSelection()
         dropBitmaps()
         scroller.abortAnimation()
@@ -813,6 +883,9 @@ internal class TerminalView(context: Context) : View(context) {
         const val MAX_STEPS_PER_MOVE = 12
         const val WHEEL_LINES = 3
         const val FAINT_ALPHA = 150
+        const val PREDICTION_ALPHA = 185
+        const val PREDICTION_UNDERLINE_ALPHA = 110
+        const val PREDICTION_TICK_MS = 120L
         const val SCROLLBAR_MS = 900L
         const val COMBINING_ACCENT = Int.MIN_VALUE
         const val DELETE = 0x7f

@@ -1,0 +1,152 @@
+package me.leaver.rexpocket.terminal
+
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class EchoPredictorTest {
+    @Test
+    fun staysDormantUntilRemoteEchoIsConfirmed() {
+        val predictor = EchoPredictor()
+        val frame = frameOf(cursorX = 2, cursorY = 0)
+        assertFalse(predictor.onInput("a".toByteArray(), frame, nowMs = 1_000L, srttMs = 200L))
+        assertFalse(predictor.hasPredictions)
+    }
+
+    @Test
+    fun staysDormantWhenRttIsLow() {
+        val predictor = EchoPredictor().apply { setRemoteEcho(true) }
+        val frame = frameOf(cursorX = 2, cursorY = 0)
+        assertFalse(predictor.onInput("a".toByteArray(), frame, nowMs = 1_000L, srttMs = 20L))
+        assertFalse(predictor.hasPredictions)
+    }
+
+    @Test
+    fun predictsAsciiAtHighRttAndReconcilesWhenEchoArrives() {
+        val predictor = EchoPredictor().apply { setRemoteEcho(true) }
+        val initial = frameOf(cursorX = 2, cursorY = 0)
+        assertTrue(predictor.onInput("hi".toByteArray(), initial, nowMs = 1_000L, srttMs = 150L))
+        assertEquals(2, predictor.cells().size)
+        assertEquals(4, predictor.cursorX)
+        assertEquals(0, predictor.cursorY)
+
+        // First character echoed back by Rex.
+        val partial = frameOf(cursorX = 3, cursorY = 0, cells = mapOf((2 to 0) to 'h'))
+        assertTrue(predictor.reconcile(partial, nowMs = 1_120L, srttMs = 150L))
+        assertEquals(1, predictor.cells().size)
+        assertEquals('i', predictor.cells()[0].ch)
+
+        // Second character echoed back.
+        val complete = frameOf(cursorX = 4, cursorY = 0, cells = mapOf((2 to 0) to 'h', (3 to 0) to 'i'))
+        assertTrue(predictor.reconcile(complete, nowMs = 1_180L, srttMs = 150L))
+        assertFalse(predictor.hasPredictions)
+        assertEquals(-1, predictor.cursorX)
+    }
+
+    @Test
+    fun backspaceOnlyUndoesUnconfirmedPredictions() {
+        val predictor = EchoPredictor().apply { setRemoteEcho(true) }
+        val frame = frameOf(cursorX = 5, cursorY = 0)
+        assertTrue(predictor.onInput("ab".toByteArray(), frame, nowMs = 1_000L, srttMs = 120L))
+        assertTrue(predictor.onInput(byteArrayOf(0x7F), frame, nowMs = 1_010L, srttMs = 120L))
+        assertEquals(1, predictor.cells().size)
+        assertEquals('a', predictor.cells()[0].ch)
+        assertEquals(6, predictor.cursorX)
+
+        assertTrue(predictor.onInput(byteArrayOf(0x7F), frame, nowMs = 1_020L, srttMs = 120L))
+        assertFalse(predictor.hasPredictions)
+        // Additional backspace does not predict deleting server-side prompt text.
+        assertFalse(predictor.onInput(byteArrayOf(0x7F), frame, nowMs = 1_030L, srttMs = 120L))
+    }
+
+    @Test
+    fun skipsPredictionWhenRemoteEchoDisabledOrOnAlternateScreen() {
+        val predictor = EchoPredictor()
+        val normal = frameOf(cursorX = 2, cursorY = 0)
+        predictor.setRemoteEcho(false)
+        assertFalse(predictor.onInput("secret".toByteArray(), normal, nowMs = 1_000L, srttMs = 200L))
+        assertFalse(predictor.hasPredictions)
+
+        predictor.setRemoteEcho(true)
+        val altScreen = frameOf(cursorX = 2, cursorY = 0, inputFlags = TerminalFrame.INPUT_ALT_SCREEN)
+        assertFalse(predictor.onInput("j".toByteArray(), altScreen, nowMs = 1_000L, srttMs = 200L))
+        assertFalse(predictor.hasPredictions)
+    }
+
+    @Test
+    fun skipsMidLinePredictionOverExistingText() {
+        val predictor = EchoPredictor().apply { setRemoteEcho(true) }
+        val frame = frameOf(cursorX = 2, cursorY = 0, cells = mapOf((2 to 0) to 'x'))
+        assertFalse(predictor.onInput("a".toByteArray(), frame, nowMs = 1_000L, srttMs = 150L))
+        assertFalse(predictor.hasPredictions)
+    }
+
+    @Test
+    fun expiresUnconfirmedPredictionFailsClosedAndSignalsStall() {
+        var stalledCount = 0
+        val predictor = EchoPredictor().apply {
+            setRemoteEcho(true)
+            onEchoStalled = { stalledCount++ }
+        }
+        val frame = frameOf(cursorX = 2, cursorY = 0)
+        assertTrue(predictor.onInput("p".toByteArray(), frame, nowMs = 1_000L, srttMs = 100L))
+        assertTrue(predictor.reconcile(frame, nowMs = 1_700L, srttMs = 100L))
+        assertFalse(predictor.hasPredictions)
+        assertEquals(1, stalledCount)
+        // Stays disabled even after cooldown until remote echo is explicitly re-confirmed.
+        assertFalse(predictor.onInput("w".toByteArray(), frame, nowMs = 1_800L, srttMs = 100L))
+        assertFalse(predictor.onInput("w".toByteArray(), frame, nowMs = 4_000L, srttMs = 100L))
+        predictor.setRemoteEcho(true)
+        assertTrue(predictor.onInput("w".toByteArray(), frame, nowMs = 4_000L, srttMs = 100L))
+    }
+
+    private fun frameOf(
+        columns: Int = 20,
+        rows: Int = 5,
+        cursorX: Int = 0,
+        cursorY: Int = 0,
+        inputFlags: Int = 0,
+        cells: Map<Pair<Int, Int>, Char> = emptyMap(),
+    ): TerminalFrame {
+        val total = columns * rows
+        val flags = IntArray(total) { TerminalFrame.FLAG_FG_DEFAULT or TerminalFrame.FLAG_BG_DEFAULT }
+        val fg = IntArray(total) { 0xFFFFFFFF.toInt() }
+        val bg = IntArray(total) { 0xFF000000.toInt() }
+        val widths = ByteArray(total) { 1 }
+        val links = BooleanArray(total)
+        val textStart = IntArray(total)
+        val textLength = IntArray(total)
+        val codePoints = ArrayList<Int>()
+        for ((pos, ch) in cells) {
+            val idx = pos.second * columns + pos.first
+            textStart[idx] = codePoints.size
+            textLength[idx] = 1
+            codePoints.add(ch.code)
+        }
+        return TerminalFrame(
+            columns = columns,
+            rows = rows,
+            cursorX = cursorX,
+            cursorY = cursorY,
+            cursorStyle = TerminalFrame.CURSOR_BLOCK,
+            foreground = 0xFFFFFFFF.toInt(),
+            background = 0xFF000000.toInt(),
+            scrollTotal = rows,
+            scrollOffset = 0,
+            scrollVisible = rows,
+            inputFlags = inputFlags,
+            cellWidthPx = 10,
+            cellHeightPx = 20,
+            images = emptyList(),
+            flags = flags,
+            fg = fg,
+            bg = bg,
+            widths = widths,
+            links = links,
+            textStart = textStart,
+            textLength = textLength,
+            text = codePoints.toIntArray(),
+        )
+    }
+}

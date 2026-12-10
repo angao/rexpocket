@@ -20,7 +20,19 @@ import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 
 internal const val TERMINAL_WRITE = "com.superlogical.terminal.write"
+internal const val TERMINAL_INPUT_MODE = "com.superlogical.terminal.input_mode"
 private const val CALL_TIMEOUT_MS = 20_000L
+private const val MAX_RTT_SAMPLE_MS = 5_000L
+
+private fun isRttSampleMethod(method: String): Boolean = when (method) {
+    TERMINAL_WRITE,
+    TERMINAL_INPUT_MODE,
+    "session.list",
+    "data.connect",
+    "com.superlogical.terminal.status",
+    -> true
+    else -> false
+}
 
 private fun terminalChunkEnd(text: String, start: Int, budget: Int): Int {
     require(budget > 0) { "Rex's message limit is too small for a terminal write" }
@@ -87,6 +99,23 @@ class RexClient(
     var welcome: Welcome? = null
         private set
 
+    private val srttUs = AtomicLong(0L)
+    @Volatile private var helloSentAtNs = 0L
+
+    /** EWMA smoothed control-plane RTT in milliseconds; 0 until the first reply arrives. */
+    val smoothedRttMs: Long
+        get() {
+            val us = srttUs.get()
+            return if (us == 0L) 0L else (us + 500L) / 1_000L
+        }
+
+    private fun recordRttSample(sentAtNs: Long) {
+        if (sentAtNs <= 0L) return
+        val sampleUs = ((System.nanoTime() - sentAtNs) / 1_000L).coerceAtLeast(1_000L)
+        if (sampleUs > MAX_RTT_SAMPLE_MS * 1_000L) return
+        srttUs.updateAndGet { prev -> if (prev == 0L) sampleUs else (prev * 7L + sampleUs) / 8L }
+    }
+
     suspend fun connect(endpoint: Endpoint, reconnectToken: String? = null): Welcome {
         val request = Request.Builder()
             .url(endpoint.ws("/api/control"))
@@ -148,6 +177,7 @@ class RexClient(
         }
         val waiter = CompletableDeferred<JSONObject>()
         pending[id] = waiter
+        val sentAtNs = if (isRttSampleMethod(method)) System.nanoTime() else 0L
         if (closed.get() || !ws.send(msg.toString())) {
             pending.remove(id)
             // A connection that went away under a call is a drop, which the app says in its own
@@ -157,6 +187,7 @@ class RexClient(
         try {
             val response = withTimeoutOrNull(timeoutMs) { waiter.await() }
                 ?: throw RexTimeoutException("$method got no answer within ${timeoutMs / 1000}s")
+            recordRttSample(sentAtNs)
             if (response.has("error") && !response.isNull("error")) {
                 val err = response.getJSONObject("error")
                 throw RexCallException(
@@ -217,6 +248,7 @@ class RexClient(
                         .put("version", client.version),
                 )
             if (!reconnectToken.isNullOrBlank()) hello.put("reconnect_token", reconnectToken)
+            helloSentAtNs = System.nanoTime()
             webSocket.send(hello.toString())
         }
 
@@ -228,6 +260,7 @@ class RexClient(
             }
             when (obj.optString("type")) {
                 "welcome" -> {
+                    recordRttSample(helloSentAtNs)
                     val client = obj.optJSONObject("client")
                     val w = Welcome(
                         clientId = client?.optNullableString("id") ?: "",

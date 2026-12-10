@@ -1,5 +1,6 @@
 package me.leaver.rexpocket.core
 
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -8,6 +9,12 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
+import okhttp3.WebSocket
+import okhttp3.WebSocketListener
+import okhttp3.mockwebserver.MockResponse
+import okhttp3.mockwebserver.MockWebServer
+import okio.ByteString
+import okio.ByteString.Companion.toByteString
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -16,7 +23,9 @@ import org.junit.Test
 import java.net.InetSocketAddress
 import java.net.Socket
 import java.util.Base64
+import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicLong
 
 /** The terminal stream against a real Rex: a snapshot of the pane, then its output as it comes. */
 class TerminalStreamTest {
@@ -175,6 +184,67 @@ class TerminalStreamTest {
                     }
                 }
                 control.close()
+                scope.cancel()
+            }
+        }
+    }
+
+    @Test
+    fun longOfflineRequestsFreshHelloInsteadOfResume() = runBlocking {
+        val opcodes = CopyOnWriteArrayList<Int>()
+        val secondHandshake = CompletableDeferred<Unit>()
+        val clock = AtomicLong(1_000_000_000L)
+        fun welcomeFrame(): ByteString {
+            val out = ByteArray(32)
+            out[0] = 0x81.toByte()
+            for (i in 1..16) out[i] = i.toByte()
+            return out.toByteString()
+        }
+        fun listener(conn: Int) = object : WebSocketListener() {
+            override fun onMessage(webSocket: WebSocket, bytes: ByteString) {
+                opcodes += bytes[0].toInt() and 0xFF
+                webSocket.send(welcomeFrame())
+                if (conn == 1) {
+                    // Send a few stream bytes so received > 0, then drop.
+                    webSocket.send(ByteArray(8) { 0 }.toByteString())
+                    webSocket.close(1001, "gone")
+                } else {
+                    secondHandshake.complete(Unit)
+                }
+            }
+
+            override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
+                webSocket.close(code, reason)
+            }
+        }
+        MockWebServer().use { server ->
+            server.enqueue(MockResponse().withWebSocketUpgrade(listener(1)).setHeader("Sec-WebSocket-Protocol", TerminalStream.PROTOCOL))
+            server.enqueue(MockResponse().withWebSocketUpgrade(listener(2)).setHeader("Sec-WebSocket-Protocol", TerminalStream.PROTOCOL))
+            val tickets = AtomicInteger(0)
+            var dropped = false
+            val stream = TerminalStream(
+                Endpoint(server.hostName, server.port, plaintext = true),
+                { RexClient.defaultHttp() },
+                trace = { line ->
+                    if (line.startsWith("stream dropped")) dropped = true
+                },
+            ) {
+                tickets.incrementAndGet()
+                Base64.getUrlEncoder().encodeToString(ByteArray(16) { 5 })
+            }.apply {
+                clockNs = {
+                    if (dropped) clock.addAndGet(30_000_000_000L) else clock.get()
+                }
+            }
+            val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+            val job = scope.launch { runCatching { stream.feeds().collect { } } }
+            try {
+                withTimeout(10_000) { secondHandshake.await() }
+                assertEquals(listOf(0x01, 0x01), opcodes)
+                assertEquals(2, tickets.get())
+            } finally {
+                stream.close()
+                job.cancel()
                 scope.cancel()
             }
         }

@@ -34,11 +34,15 @@ import androidx.compose.ui.viewinterop.AndroidView
 import me.leaver.rexpocket.R
 import me.leaver.rexpocket.core.TerminalFeed
 import me.leaver.rexpocket.diagnostics.Diagnostics
+import me.leaver.rexpocket.terminal.EchoPredictor
 import me.leaver.rexpocket.terminal.TerminalSession
 import me.leaver.rexpocket.terminal.TerminalView
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import java.io.ByteArrayOutputStream
@@ -78,6 +82,12 @@ internal fun TerminalPane(
     onSwipe: ((forward: Boolean) -> Unit)? = null,
     /** Reported when the lowest visible row with content or the cell height changes. */
     onContentBounds: (contentBottomRow: Int, cellHeightPx: Float) -> Unit = { _, _ -> },
+    /** Current smoothed control-plane RTT in ms, used to gate adaptive local echo prediction. */
+    rttMs: () -> Long = { 0L },
+    /** Queries Rex's `com.superlogical.terminal.input_mode` echo flag for this pane. */
+    onProbeEcho: (((Boolean) -> Unit) -> Unit)? = null,
+    /** Incremented by external key senders (key bar, Compose Input) when Enter/Ctrl may change PTY echo. */
+    echoProbeTrigger: Int = 0,
     onError: (Exception) -> Unit = {},
 ) {
     val context = LocalContext.current
@@ -97,7 +107,51 @@ internal fun TerminalPane(
     val currentContentBounds = rememberUpdatedState(onContentBounds)
     val currentKeyboard = rememberUpdatedState(onKeyboard)
     val currentFont = rememberUpdatedState(onFont)
+    val currentRttMs = rememberUpdatedState(rttMs)
+    val currentProbeEcho = rememberUpdatedState(onProbeEcho)
     val input = remember { InputBatcher { bytes -> currentInput.value(bytes) } }
+    val echoProbeRequests = remember(blockId) { Channel<Long>(Channel.CONFLATED) }
+    // Non-UI timestamps: [0] = last typing input, [1] = last echo probe dispatch.
+    val probeTimestamps = remember(blockId) { LongArray(2) }
+    fun scheduleEchoProbe(delayMs: Long) {
+        echoProbeRequests.trySend(delayMs)
+    }
+    fun handleLocalInput(bytes: ByteArray, paneView: TerminalView) {
+        paneView.onLocalInput(bytes)
+        if (bytes.any { it == CR || it == LF || it == CTRL_C || it == CTRL_D }) {
+            scheduleEchoProbe(maxOf(currentRttMs.value() + ECHO_PROBE_RTT_MARGIN_MS, ECHO_PROBE_DEBOUNCE_MS))
+        } else {
+            probeTimestamps[0] = SystemClock.uptimeMillis()
+        }
+    }
+    val pane = remember(context) {
+        TerminalView(context).also { view ->
+            view.onFontSizeChanged = { currentFont.value(it / 12f) }
+            // A long press on a link offers it instead of selecting its text: agents print the pull
+            // requests and sign-in pages they want you to open.
+            view.onLink = { currentLink.value(it) }
+            // A horizontal swipe moves between the panes of a split, which is what the dots under
+            // the card promise. Vertical drags stay the pane's own: history, or the program's wheel.
+            view.onSwipe = { forward -> currentSwipe.value?.invoke(forward) }
+            view.onContentBoundsChanged = { bottomRow, cellHeightPx ->
+                currentContentBounds.value(bottomRow, cellHeightPx)
+            }
+            view.rttMsProvider = { currentRttMs.value() }
+        }
+    }
+    LaunchedEffect(blockId, echoProbeTrigger) {
+        if (blockId.isBlank() || echoProbeTrigger == 0) return@LaunchedEffect
+        scheduleEchoProbe(maxOf(currentRttMs.value() + ECHO_PROBE_RTT_MARGIN_MS, ECHO_PROBE_DEBOUNCE_MS))
+    }
+    LaunchedEffect(blockId) {
+        if (blockId.isBlank()) return@LaunchedEffect
+        echoProbeRequests.receiveAsFlow().collectLatest { delayMs ->
+            val probe = currentProbeEcho.value ?: return@collectLatest
+            if (delayMs > 0L) delay(delayMs)
+            probeTimestamps[1] = SystemClock.uptimeMillis()
+            probe { enabled -> pane.setRemoteEcho(enabled) }
+        }
+    }
 
     LaunchedEffect(blockId, attempt) {
         if (blockId.isBlank()) return@LaunchedEffect
@@ -118,17 +172,38 @@ internal fun TerminalPane(
                             Diagnostics.event(CONN_TAG, "pane $blockId: the snapshot did not restore")
                             return@collect
                         }
-                        bind(restored, input, currentTyped, currentResize, currentInput, clipboardManager, mainHandler, context)
+                        bind(
+                            restored,
+                            input,
+                            currentTyped,
+                            currentResize,
+                            currentInput,
+                            onLocalInput = { bytes -> handleLocalInput(bytes, pane) },
+                            clipboardManager,
+                            mainHandler,
+                            context,
+                        )
                         // The old emulator goes only after the new one is ready, so nothing flashes.
                         val previous = session
                         session = restored
                         onSession(restored)
+                        scheduleEchoProbe(0L)
                         withContext(Dispatchers.Default) { previous?.close() }
                     }
                     is TerminalFeed.Output -> {
                         // One reader, in order: a second coroutine would interleave the bytes.
                         withContext(Dispatchers.Default) { session?.feedOutput(feed.bytes) }
                         stream.add(feed.bytes.size)
+                        // Re-probe PTY echo after unsolicited remote output (e.g. ssh/sudo password prompt)
+                        // settles on high-RTT links where local echo prediction is active, throttled so
+                        // continuous logs/spinners never spam control RPCs.
+                        val nowMs = SystemClock.uptimeMillis()
+                        if (!pane.isAlternateScreen &&
+                            currentRttMs.value() >= EchoPredictor.ADAPTIVE_RTT_THRESHOLD_MS &&
+                            nowMs - probeTimestamps[0] >= OUTPUT_PROBE_QUIET_MS &&
+                            nowMs - probeTimestamps[1] >= OUTPUT_PROBE_MIN_INTERVAL_MS) {
+                            scheduleEchoProbe(ECHO_PROBE_DEBOUNCE_MS)
+                        }
                     }
                 }
             }
@@ -144,22 +219,12 @@ internal fun TerminalPane(
     // hold it itself. It sits under the terminal, so every gesture still lands on the pane.
     val keyboard = remember(context) {
         TerminalImeView(context) { pending ->
-            if (pending.isNotEmpty()) input.post(pending.toByteArray(Charsets.UTF_8))
-            input.flush()
-        }
-    }
-    val pane = remember(context) {
-        TerminalView(context).also { view ->
-            view.onFontSizeChanged = { currentFont.value(it / 12f) }
-            // A long press on a link offers it instead of selecting its text: agents print the pull
-            // requests and sign-in pages they want you to open.
-            view.onLink = { currentLink.value(it) }
-            // A horizontal swipe moves between the panes of a split, which is what the dots under
-            // the card promise. Vertical drags stay the pane's own: history, or the program's wheel.
-            view.onSwipe = { forward -> currentSwipe.value?.invoke(forward) }
-            view.onContentBoundsChanged = { bottomRow, cellHeightPx ->
-                currentContentBounds.value(bottomRow, cellHeightPx)
+            if (pending.isNotEmpty()) {
+                val bytes = pending.toByteArray(Charsets.UTF_8)
+                handleLocalInput(bytes, pane)
+                input.postImmediate(bytes)
             }
+            input.flush()
         }
     }
     // With a keyboard on the desk the pane holds the focus itself, so its keys reach the program
@@ -174,6 +239,7 @@ internal fun TerminalPane(
         keyboard.pane = pane
         keyboard.onModifiedCommit = { text -> currentTyped.value(text.toByteArray(Charsets.UTF_8), input::flush) }
         pane.onTap = { keyboard.showIme() }
+        pane.onEchoStalled = { scheduleEchoProbe(0L) }
     }
     // Published before the terminal view exists, so the key row can raise the keyboard at once.
     LaunchedEffect(keyboard) { currentKeyboard.value(keyboard) }
@@ -201,6 +267,7 @@ internal fun TerminalPane(
     androidx.compose.runtime.DisposableEffect(Unit) {
         onDispose {
             keyboard.pane = null
+            pane.onEchoStalled = null
             input.flush()
             onSession(null)
             onKeyboard(null)
@@ -221,6 +288,7 @@ private fun bind(
     typed: androidx.compose.runtime.State<(ByteArray, () -> Unit) -> Boolean>,
     resize: androidx.compose.runtime.State<(Int, Int, Int, Int) -> Unit>,
     rawInput: androidx.compose.runtime.State<(ByteArray) -> Unit>,
+    onLocalInput: (ByteArray) -> Unit,
     clipboardManager: ClipboardManager?,
     mainHandler: Handler,
     context: Context,
@@ -228,9 +296,16 @@ private fun bind(
     session.transport = object : TerminalSession.Transport {
         override fun sendInput(data: ByteArray) {
             if (typed.value(data, input::flush)) return
+            onLocalInput(data)
+            // Synchronous IME edits emit move + backspace + insert + move in one Looper turn;
+            // posting with 0ms delay coalesces them atomically without adding a 16ms typing lag.
+            input.postImmediate(data)
+        }
+
+        override fun sendGestureInput(data: ByteArray) {
             // A swipe over a full-screen TUI turns into one mouse-wheel report per row, and each
-            // report used to be its own round trip. Batching keeps the gesture attached to the finger.
-            input.post(data)
+            // report used to be its own round trip. Frame-batching keeps the gesture attached to the finger.
+            input.postGesture(data)
         }
 
         override fun sendReply(data: ByteArray) {
@@ -267,6 +342,14 @@ private fun bind(
 }
 
 private const val MAX_CLIPBOARD_BYTES = 512 * 1024
+private const val ECHO_PROBE_DEBOUNCE_MS = 200L
+private const val ECHO_PROBE_RTT_MARGIN_MS = 150L
+private const val OUTPUT_PROBE_QUIET_MS = 400L
+private const val OUTPUT_PROBE_MIN_INTERVAL_MS = 2_000L
+private const val CR: Byte = 13
+private const val LF: Byte = 10
+private const val CTRL_C: Byte = 3
+private const val CTRL_D: Byte = 4
 
 /** What a pane shows before Rex has sent its first snapshot: a line of state, and a way to ask again. */
 @Composable
@@ -333,32 +416,42 @@ private class StreamMeter(private val blockId: String) {
 }
 
 /**
- * Coalesces terminal input produced in quick succession (wheel reports from a swipe, fast
- * typing) into one write, so a gesture does not turn into dozens of serialized round trips.
+ * Coalesces terminal input:
+ * - [postImmediate] flushes at the end of the current Looper turn (0ms delay), keeping multi-step
+ *   synchronous IME edits atomic without imposing a 16ms per-keystroke latency tax.
+ * - [postGesture] batches continuous mouse-wheel reports over a single 16ms display frame.
  */
 private class InputBatcher(private val send: (ByteArray) -> Unit) {
     private val handler = Handler(Looper.getMainLooper())
     private val buffer = ByteArrayOutputStream()
     private val flushTask = Runnable { flush() }
+    private var scheduledMode = Mode.None
 
-    fun post(data: ByteArray) {
+    private enum class Mode { None, Delayed, Immediate }
+
+    fun postImmediate(data: ByteArray) {
         buffer.write(data, 0, data.size)
-        if (!pending) {
-            pending = true
-            handler.postDelayed(flushTask, WINDOW_MS)
-        }
+        if (scheduledMode == Mode.Immediate) return
+        if (scheduledMode == Mode.Delayed) handler.removeCallbacks(flushTask)
+        scheduledMode = Mode.Immediate
+        handler.post(flushTask)
+    }
+
+    fun postGesture(data: ByteArray) {
+        buffer.write(data, 0, data.size)
+        if (scheduledMode != Mode.None) return
+        scheduledMode = Mode.Delayed
+        handler.postDelayed(flushTask, WINDOW_MS)
     }
 
     fun flush() {
         handler.removeCallbacks(flushTask)
-        pending = false
+        scheduledMode = Mode.None
         if (buffer.size() == 0) return
         val bytes = buffer.toByteArray()
         buffer.reset()
         send(bytes)
     }
-
-    private var pending = false
 
     private companion object {
         /**

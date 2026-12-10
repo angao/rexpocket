@@ -1,5 +1,8 @@
 package me.leaver.rexpocket.core
 
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import okhttp3.Request
@@ -11,7 +14,11 @@ import org.junit.Assert.assertTrue
 import org.junit.Assume.assumeTrue
 import org.junit.Test
 import java.io.File
+import java.net.ServerSocket
+import java.net.Socket
+import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.TimeUnit
+import kotlin.concurrent.thread
 
 class SshTunnelTest {
     // RFC 8032, section 7.1, test 1: an empty message and the key pair from the vectors.
@@ -90,6 +97,48 @@ class SshTunnelTest {
 
         assertEquals(Trouble.SshAuth, SshAuthException("The password was refused").toProblem().trouble)
         assertEquals(Trouble.SshCommand, SshCommandException("rex was not found").toProblem().trouble)
+    }
+
+    @Test
+    fun resetSessionInterruptsStalledHandshakeWithoutBlockingCaller() = runBlocking {
+        ServerSocket(0).use { server ->
+            val accepted = CopyOnWriteArrayList<Socket>()
+            val acceptor = thread(isDaemon = true) {
+                runCatching {
+                    while (!server.isClosed) accepted += server.accept()
+                }
+            }
+            val tunnel = SshTunnel(
+                SshSettings(
+                    host = "127.0.0.1",
+                    port = server.localPort,
+                    user = "test",
+                    credentials = SshCredentials(password = "secret"),
+                ),
+            )
+            try {
+                val dial = async(Dispatchers.IO) {
+                    runCatching {
+                        tunnel.http().newCall(Request.Builder().url("http://127.0.0.1:7297/llms.txt").build()).execute().close()
+                    }.exceptionOrNull()
+                }
+                withTimeout(5_000) {
+                    while (accepted.isEmpty()) delay(20)
+                }
+                val resetStart = System.nanoTime()
+                tunnel.resetSession()
+                val resetElapsedMs = (System.nanoTime() - resetStart) / 1_000_000L
+                assertTrue("resetSession blocked caller for ${resetElapsedMs}ms", resetElapsedMs < 500L)
+
+                val error = withTimeout(5_000) { dial.await() }
+                assertTrue("expected stalled SSH handshake to fail promptly after reset, got $error", error != null)
+            } finally {
+                tunnel.close()
+                accepted.forEach { runCatching { it.close() } }
+                runCatching { server.close() }
+                acceptor.join(500)
+            }
+        }
     }
 
     /**

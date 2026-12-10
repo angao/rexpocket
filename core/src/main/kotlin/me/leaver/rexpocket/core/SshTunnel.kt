@@ -7,6 +7,7 @@ import com.jcraft.jsch.JSch
 import com.jcraft.jsch.JSchException
 import com.jcraft.jsch.Session
 import com.jcraft.jsch.UserInfo
+import kotlinx.coroutines.Dispatchers
 import okhttp3.OkHttpClient
 import java.io.ByteArrayOutputStream
 import java.io.Closeable
@@ -23,6 +24,9 @@ import java.security.MessageDigest
 import java.util.Base64
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
+import java.util.concurrent.atomic.AtomicReference
+import kotlin.coroutines.EmptyCoroutineContext
 
 /** How to sign in to the machine that runs Rex. Tailscale SSH can authenticate the peer without a password or key. */
 data class SshCredentials(
@@ -93,7 +97,10 @@ class SshTunnel(
 ) : Closeable {
     private val closed = AtomicBoolean(false)
     private val lock = Any()
-    private var session: Session? = null
+    private val session = AtomicReference<Session?>(null)
+    private val connectingSession = AtomicReference<Session?>(null)
+    private val connectingSocket = AtomicReference<Socket?>(null)
+    private val resetGeneration = AtomicLong(0)
     @Volatile private var hostKey: String? = null
     @Volatile private var lastFailure: SshException? = null
     @Volatile private var client: OkHttpClient? = null
@@ -120,31 +127,57 @@ class SshTunnel(
     /** The fingerprint this tunnel last saw, for a report or a trust prompt. */
     fun seenHostKey(): String? = hostKey
 
-    /**
-     * The last transport failure, when OkHttp reduced it to "exhausted all routes" and lost the
+    /** The last transport failure, when OkHttp reduced it to "exhausted all routes" and lost the
      * reason. A missing `rex`, a refused key or a changed host key still reaches the screen.
      */
     fun lastFailure(): SshException? = lastFailure
+
+    /**
+     * Drops the current or in-flight SSH session without blocking the caller (safe from the main
+     * thread) so the next channel opens a fresh TCP + SSH handshake instead of waiting out a
+     * timeout on a vanished network.
+     */
+    fun resetSession() {
+        val (established, inflightSession, inflightSocket) = detachSessions() ?: return
+        trace("ssh: resetting session to ${settings.user}@${settings.host}")
+        Dispatchers.IO.dispatch(EmptyCoroutineContext) {
+            closeDetached(established, inflightSession, inflightSocket)
+        }
+    }
+
+    private fun detachSessions(): Triple<Session?, Session?, Socket?>? {
+        resetGeneration.incrementAndGet()
+        val established = session.getAndSet(null)
+        val inflightSession = connectingSession.getAndSet(null)
+        val inflightSocket = connectingSocket.getAndSet(null)
+        if (established == null && inflightSession == null && inflightSocket == null) return null
+        return Triple(established, inflightSession, inflightSocket)
+    }
+
+    private fun closeDetached(established: Session?, inflightSession: Session?, inflightSocket: Socket?) {
+        runCatching { inflightSocket?.close() }
+        runCatching { inflightSession?.disconnect() }
+        runCatching { established?.disconnect() }
+    }
 
     /**
      * Opens one exec channel to `rex __internal dial-stdio`. The session is shared by every channel;
      * a session that died under the network is replaced once before the failure is reported.
      */
     private fun openChannel(timeoutMs: Int, stderr: OutputStream): ChannelExec {
+        val channelTimeout = minOf(timeoutMs, CHANNEL_OPEN_TIMEOUT_MS)
         var current = synchronized(lock) { connectLocked() }
         try {
-            return channel(current, timeoutMs, stderr)
+            return channel(current, channelTimeout, stderr)
         } catch (e: JSchException) {
             // A session can still say it is connected after the network under it went away; replacing
             // it once is cheap, and the next attempt is what tells a dead session from a refusal.
             trace("ssh: opening a channel on the session to ${settings.user}@${settings.host} failed: ${e.message}")
-            synchronized(lock) {
-                session?.disconnect()
-                session = null
-                current = connectLocked()
-            }
+            val stale = if (session.compareAndSet(current, null)) current else null
+            runCatching { stale?.disconnect() }
+            current = synchronized(lock) { connectLocked() }
             try {
-                return channel(current, timeoutMs, stderr)
+                return channel(current, channelTimeout, stderr)
             } catch (next: JSchException) {
                 throw classify(next).also { lastFailure = it }
             }
@@ -153,11 +186,11 @@ class SshTunnel(
 
     /** Connects when there is no live session. Callers hold [lock]. */
     private fun connectLocked(): Session {
-        session?.takeIf { it.isConnected }?.let { return it }
-        session?.disconnect()
-        session = null
+        session.get()?.takeIf { it.isConnected }?.let { return it }
+        session.getAndSet(null)?.let { runCatching { it.disconnect() } }
         if (closed.get()) throw SshException("The SSH connection is closed")
 
+        val generation = resetGeneration.get()
         hostKey = null
         lastFailure = null
         val jsch = JSch()
@@ -185,17 +218,23 @@ class SshTunnel(
             },
         )
         next.setHostKeyRepository(HostKeys())
-        next.setSocketFactory(TunnelSocketFactory())
+        next.setSocketFactory(TunnelSocketFactory(generation))
+        next.setServerAliveInterval(SERVER_ALIVE_INTERVAL_MS)
+        next.setServerAliveCountMax(SERVER_ALIVE_COUNT_MAX)
         if (!credentials.password.isNullOrEmpty()) {
             next.setPassword(credentials.password.toByteArray(Charsets.UTF_8))
             next.setUserInfo(Passwords(credentials.password, credentials.passphrase))
         }
         val startedAt = System.nanoTime()
+        connectingSession.set(next)
         try {
+            if (resetGeneration.get() != generation || closed.get()) {
+                throw SshException("The SSH session was reset")
+            }
             next.connect(CONNECT_TIMEOUT_MS)
         } catch (e: JSchException) {
             val seen = hostKey
-            next.disconnect()
+            runCatching { next.disconnect() }
             if (seen != null && seen != settings.hostKey) {
                 trace("ssh: ${settings.host}: host key ${if (settings.hostKey == null) "not confirmed" else "changed"}")
                 throw SshHostKeyException(seen, changed = !settings.hostKey.isNullOrBlank()).also { lastFailure = it }
@@ -204,9 +243,16 @@ class SshTunnel(
             trace("ssh: ${settings.user}@${settings.host}:${settings.port} failed after ${elapsed(startedAt)}ms: ${failure.message}")
             lastFailure = failure
             throw failure
+        } finally {
+            connectingSession.compareAndSet(next, null)
+            connectingSocket.set(null)
+        }
+        session.set(next)
+        if (resetGeneration.get() != generation || closed.get()) {
+            if (session.compareAndSet(next, null)) runCatching { next.disconnect() }
+            throw SshException("The SSH session was reset")
         }
         trace("ssh: ${settings.user}@${settings.host}:${settings.port} connected after ${elapsed(startedAt)}ms")
-        session = next
         return next
     }
 
@@ -238,9 +284,8 @@ class SshTunnel(
 
     override fun close() {
         if (!closed.compareAndSet(false, true)) return
-        synchronized(lock) {
-            session?.disconnect()
-            session = null
+        detachSessions()?.let { (established, inflightSession, inflightSocket) ->
+            closeDetached(established, inflightSession, inflightSocket)
         }
         client?.connectionPool?.evictAll()
     }
@@ -266,18 +311,32 @@ class SshTunnel(
     }
 
     /** The machine as seen by JSch: the phone's network, or the app's Tailscale node when asked. */
-    private inner class TunnelSocketFactory : com.jcraft.jsch.SocketFactory {
+    private inner class TunnelSocketFactory(private val generation: Long) : com.jcraft.jsch.SocketFactory {
         override fun createSocket(host: String, port: Int): Socket {
             val socket = if (settings.socksPort > 0) {
                 Socket(Proxy(Proxy.Type.SOCKS, InetSocketAddress("127.0.0.1", settings.socksPort)))
             } else {
                 Socket()
             }
+            connectingSocket.set(socket)
+            if (resetGeneration.get() != generation || closed.get()) {
+                connectingSocket.compareAndSet(socket, null)
+                runCatching { socket.close() }
+                throw SocketException("The SSH session was reset")
+            }
             // Through the tailnet the name is MagicDNS's to resolve, not the phone's.
             val address = if (settings.socksPort > 0) InetSocketAddress.createUnresolved(host, port)
             else InetSocketAddress(host, port)
-            socket.connect(address, CONNECT_TIMEOUT_MS)
-            return socket
+            try {
+                socket.connect(address, CONNECT_TIMEOUT_MS)
+                socket.tcpNoDelay = true
+                socket.keepAlive = true
+                return socket
+            } catch (e: IOException) {
+                connectingSocket.compareAndSet(socket, null)
+                runCatching { socket.close() }
+                throw e
+            }
         }
 
         override fun getInputStream(socket: Socket): InputStream = socket.getInputStream()
@@ -318,6 +377,9 @@ class SshTunnel(
     /** The command a phone runs over SSH to reach the server on that machine. */
     companion object {
         const val CONNECT_TIMEOUT_MS = 20_000
+        const val CHANNEL_OPEN_TIMEOUT_MS = 5_000
+        private const val SERVER_ALIVE_INTERVAL_MS = 15_000
+        private const val SERVER_ALIVE_COUNT_MAX = 3
 
         /**
          * `rex server install` puts the binary in `~/.local/bin`, which a non-interactive shell does

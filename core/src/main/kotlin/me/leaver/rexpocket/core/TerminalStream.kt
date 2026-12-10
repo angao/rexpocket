@@ -39,8 +39,10 @@ class TerminalStream(
     /** Stream bytes handed over so far: what a RESUME tells Rex it does not need again. */
     @Volatile private var received = 0L
     @Volatile private var resumeToken: ByteString? = null
+    @Volatile private var disconnectedAtNs = 0L
     @Volatile private var active: WebSocket? = null
     @Volatile private var stopped = false
+    internal var clockNs: () -> Long = System::nanoTime
 
     /** Wakes a wait between attempts, and cuts an attempt short; see [retryNow]. */
     private val wake = Channel<Unit>(Channel.CONFLATED)
@@ -71,7 +73,7 @@ class TerminalStream(
     fun feeds(): Flow<TerminalFeed> = flow {
         var attempt = 0
         while (!stopped) {
-            val openedAt = System.nanoTime()
+            val openedAt = clockNs()
             // Anything left from an earlier wake belongs to an attempt that has ended.
             wake.tryReceive()
             val socket = try {
@@ -96,6 +98,7 @@ class TerminalStream(
                 continue
             }
             attempt = 0
+            disconnectedAtNs = 0L
             trace("stream open after ${elapsed(openedAt)}ms (resumed at $received)")
             val decoder = StreamDecoder(socket.nonce)
             try {
@@ -118,11 +121,13 @@ class TerminalStream(
             } catch (e: DroppedStream) {
                 trace("stream dropped after ${elapsed(openedAt)}ms at $received bytes: ${e.message}")
                 if (e.fatal || stopped) throw e
+                if (disconnectedAtNs == 0L && received > 0L) disconnectedAtNs = clockNs()
                 if (++attempt > MAX_ATTEMPTS) throw e
                 pause(backoff(attempt))
             } catch (e: Exception) {
                 trace("stream failed after ${elapsed(openedAt)}ms at $received bytes: ${e.javaClass.simpleName}: ${e.message}")
                 if (stopped) return@flow
+                if (disconnectedAtNs == 0L && received > 0L) disconnectedAtNs = clockNs()
                 if (++attempt > MAX_ATTEMPTS) throw e
                 // A drop asked for by reconnectNow is retried at once: its wake is still pending.
                 pause(backoff(attempt))
@@ -169,7 +174,10 @@ class TerminalStream(
             ws.cancel()
             // Only a refusal that names the token or the stream means it is gone; anything else,
             // and Rex still holds the stream for a resume.
-            if (e is DroppedStream && e.restart) resumeToken = null
+            if (e is DroppedStream && e.restart) {
+                resumeToken = null
+                received = 0L
+            }
             throw e
         }
     }
@@ -223,7 +231,16 @@ class TerminalStream(
     /** HELLO with a fresh ticket, or RESUME where the last stream stopped. */
     private suspend fun handshake(): ByteArray {
         val token = resumeToken
-        if (token != null && received > 0) return resumeHandshake(token, received)
+        if (token != null && received > 0) {
+            val offlineSince = disconnectedAtNs
+            if (offlineSince == 0L || elapsed(offlineSince) < LONG_OFFLINE_SNAPSHOT_MS) {
+                return resumeHandshake(token, received)
+            }
+            trace("stream offline for ${elapsed(offlineSince)}ms; requesting fresh snapshot instead of resuming")
+            resumeToken = null
+            received = 0L
+            disconnectedAtNs = 0L
+        }
         return helloHandshake(Base64.getUrlDecoder().decode(ticket()))
     }
 
@@ -248,7 +265,7 @@ class TerminalStream(
         else -> "The terminal stream closed ($code)"
     }
 
-    private fun elapsed(since: Long): Long = (System.nanoTime() - since) / 1_000_000
+    private fun elapsed(since: Long): Long = (clockNs() - since) / 1_000_000
 
     private class Connected(val webSocket: WebSocket, val nonce: ULong, val frames: Channel<Frame>)
 
@@ -288,6 +305,8 @@ class TerminalStream(
         private const val REJECT_CLOSED = 0x03.toByte()
 
         private const val MAX_ATTEMPTS = 5
+        /** After a long gap, jumping straight to a fresh GHOSTSNP avoids draining stale scrollback. */
+        private const val LONG_OFFLINE_SNAPSHOT_MS = 25_000L
 
         private fun backoff(attempt: Int): Long = (300L * attempt).coerceAtMost(2_000L)
 

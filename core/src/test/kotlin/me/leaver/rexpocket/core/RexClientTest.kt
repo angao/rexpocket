@@ -13,6 +13,7 @@ import okhttp3.mockwebserver.MockWebServer
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.net.Proxy
 
@@ -70,6 +71,49 @@ class RexClientTest {
             } finally {
                 client.close()
                 connecting.cancelAndJoin()
+            }
+        }
+    }
+
+    @Test
+    fun smoothedRttMeasuresLightweightCallsAndIgnoresSlowActions() = runBlocking {
+        MockWebServer().use { server ->
+            server.enqueue(
+                MockResponse().withWebSocketUpgrade(object : WebSocketListener() {
+                    override fun onMessage(webSocket: WebSocket, text: String) {
+                        val msg = JSONObject(text)
+                        if (msg.optString("type") == "hello") {
+                            webSocket.send("""{"type":"welcome","client":{"id":"c1"}}""")
+                            return
+                        }
+                        val method = msg.optString("method")
+                        if (method == "client.action") Thread.sleep(250)
+                        val reply = JSONObject()
+                            .put("type", "response")
+                            .put("id", msg.getString("id"))
+                            .put("payload", JSONObject())
+                        webSocket.send(reply.toString())
+                    }
+
+                    override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
+                        webSocket.close(code, reason)
+                    }
+                }),
+            )
+            server.start()
+            val client = RexClient(connectTimeoutMs = 5_000)
+            try {
+                client.connect(Endpoint(server.hostName, server.port, plaintext = true))
+                val afterWelcome = client.smoothedRttMs
+                assertTrue("expected welcome RTT sample > 0, got $afterWelcome", afterWelcome > 0L)
+                // A slow interactive server action must not pollute the control-plane RTT estimate.
+                client.call("client.action", JSONObject())
+                assertEquals(afterWelcome, client.smoothedRttMs)
+                // Lightweight RPCs still refresh the smoothed RTT.
+                client.call("session.list", null)
+                assertTrue(client.smoothedRttMs in 1L..80L)
+            } finally {
+                client.close()
             }
         }
     }

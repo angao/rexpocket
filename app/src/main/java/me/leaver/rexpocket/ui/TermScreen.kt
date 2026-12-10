@@ -188,6 +188,10 @@ internal fun TermScreen(
     paneHint: Boolean = false,
     /** Opens the app settings sheet directly from the terminal overflow menu or command palette. */
     onOpenSettings: (() -> Unit)? = null,
+    /** Sends raw terminal bytes to the shown pane; buffers while a resumable control link reconnects. */
+    onInput: (ByteArray) -> Unit = { bytes -> onAct { writeBytes(bytes) } },
+    /** Current smoothed control-plane RTT in ms, used to gate adaptive local echo prediction. */
+    rttMs: () -> Long = { 0L },
 ) {
     val context = LocalContext.current
     val ime = LocalSoftwareKeyboardController.current
@@ -203,6 +207,7 @@ internal fun TermScreen(
     var termSession by remember { mutableStateOf<TerminalSession?>(null) }
     var composeOpen by remember { mutableStateOf(false) }
     var composeDraft by remember { mutableStateOf("") }
+    var echoProbeTrigger by remember { mutableIntStateOf(0) }
     // The pane's editor: what the keyboard key raises, and what Back and the session list drop.
     var keyboard by remember { mutableStateOf<TerminalImeView?>(null) }
     SideEffect { keyboard?.setKeyModifiers(mods.any) }
@@ -226,6 +231,7 @@ internal fun TermScreen(
     /** Sends a key with the modifiers the key row holds; the ones on for one key are then used up. */
     fun sendKeyPress(key: KeyPress, own: String = "") {
         val e = mods.event(key, own)
+        if (e.code == "enter" || e.mods.contains("ctrl")) echoProbeTrigger++
         onAct { sendKey(e.code, mods = e.mods, text = e.text, codepoint = e.codepoint, consumedMods = e.consumedMods) }
         mods = mods.consume()
     }
@@ -256,6 +262,7 @@ internal fun TermScreen(
         val payload = text.trimEnd('\r', '\n')
         if (payload.isBlank()) return
         composeDraft = ""
+        echoProbeTrigger++
         onAct {
             paste(payload)
             sendKey("enter", mods = "", text = "", codepoint = 0, consumedMods = "")
@@ -358,9 +365,7 @@ internal fun TermScreen(
                         fontScale = fontScale,
                         terminalTypeface = terminalTypeface,
                         onFont = onFont,
-                        onInput = { bytes ->
-                            if (view != null && shown != null) onAct { writeBytesTo(view.sessionId, shown, bytes) }
-                        },
+                        onInput = onInput,
                         onTyped = ::typed,
                         onLink = { link = it },
                         onResize = { cols, rows, cw, ch -> onAct { setSize(cols, rows, cw, ch) } },
@@ -380,6 +385,13 @@ internal fun TermScreen(
                             contentBottomRow = bottomRow
                             cellHeightPx = cellHeight
                         },
+                        rttMs = rttMs,
+                        onProbeEcho = { onResult ->
+                            if (view != null && shown != null) {
+                                onAct { terminalEchoEnabled(view.sessionId, shown)?.let(onResult) }
+                            }
+                        },
+                        echoProbeTrigger = echoProbeTrigger,
                         onError = { onAct { note(it.toProblem()) } },
                         modifier = Modifier.fillMaxSize()
                             // Moved, not resized: see imeShift. An offset keeps the pane's measured size

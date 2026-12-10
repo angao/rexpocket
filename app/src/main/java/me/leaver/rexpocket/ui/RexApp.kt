@@ -214,6 +214,7 @@ fun RexPocketApp(model: RexViewModel) {
                     watchPane = { model.watchPane(epoch, target, it) },
                     onRetry = { terminalHostId?.let(model::retryNow) },
                     onDismissNotice = { model.dismissNotice(epoch, it) },
+                    onInput = { model.writeTerminalInput(epoch, target, it) },
                     onAct = { model.act(epoch, target, it) },
                     upload = upload,
                     onAttach = { model.attachUpload(epoch, target, it) },
@@ -221,6 +222,7 @@ fun RexPocketApp(model: RexViewModel) {
                     onDismissUpload = { model.dismissUpload(epoch, target) },
                     onRetryUpload = { model.retryUpload(epoch, target) },
                     onOpenSettings = { settingsOpen = true },
+                    rttMs = { model.smoothedRttMs(terminalHostId) },
                 ) }
             }
             when (layoutFor(window, hasHosts = hosts.isNotEmpty(), terminalOpen = route == Route.Term)) {

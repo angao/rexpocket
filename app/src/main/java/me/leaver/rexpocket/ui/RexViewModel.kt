@@ -595,6 +595,7 @@ class RexViewModel(app: Application) : AndroidViewModel(app) {
                 cachedSessions = cached,
                 trace = trace,
                 dialLimiter = connections.dialLimiter,
+                onTransportReset = { ssh?.resetSession() },
             )
             c.session = s
             c.ready.complete(s)
@@ -895,7 +896,9 @@ class RexViewModel(app: Application) : AndroidViewModel(app) {
                 visible && st.phase == Phase.Live && shownPane(st) == pane
             }.distinctUntilChanged().collectLatest { ready ->
                 if (!ready || !isCurrentTarget(epoch, target) || selectedConnection !== c) return@collectLatest
-                val job = terminalCoordinator.startStream(release = { s.deactivateTerminal() }) stream@{
+                val job = terminalCoordinator.startStream(
+                    release = { s.deactivateTerminal(clearBuffered = !foreground || !isCurrentTerminal(epoch)) },
+                ) stream@{
                     if (!isCurrentTarget(epoch, target) || selectedConnection !== c || !foreground ||
                         s.state.value.phase != Phase.Live) return@stream
                     s.watchPane(blockId).collect { send(it) }
@@ -918,6 +921,8 @@ class RexViewModel(app: Application) : AndroidViewModel(app) {
             }
         }.flowOn(Dispatchers.Main.immediate)
     }
+
+    fun smoothedRttMs(hostId: String?): Long = connections[hostId]?.session?.smoothedRttMs ?: 0L
 
     fun retryNow(hostId: String) {
         val c = connections[hostId] ?: return
@@ -1065,6 +1070,17 @@ class RexViewModel(app: Application) : AndroidViewModel(app) {
     fun dismissUpload(epoch: Long, target: TerminalTarget?) = uploadController.dismiss(epoch, target)
 
     private fun clearUpload() = uploadController.clear()
+
+    fun writeTerminalInput(epoch: Long, target: TerminalTarget?, bytes: ByteArray) {
+        if (!isCurrentTarget(epoch, target) || !foreground || bytes.isEmpty()) return
+        val t = target ?: return
+        val s = session ?: return
+        if (s.state.value.phase == Phase.Live) {
+            act(epoch, target) { writeBytesTo(t.sessionId, t.blockId, bytes) }
+        } else {
+            s.tryBufferInput(t.sessionId, t.blockId, bytes)
+        }
+    }
 
     fun act(epoch: Long, target: TerminalTarget?, block: suspend PocketSession.() -> Unit) {
         if (!isCurrentTarget(epoch, target) || !foreground) return

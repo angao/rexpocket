@@ -110,6 +110,8 @@ class PocketSession(
     private val uploadClientFactory: () -> RexClient = { RexClient(httpFactory(), apiRevision = FileUpload.API_REVISION) },
     /** Optional shared cap on simultaneous control handshakes across monitored hosts. */
     private val dialLimiter: Semaphore? = null,
+    /** Optional hook to tear down a stale underlying transport (such as an SSH session) on roam. */
+    private val onTransportReset: () -> Unit = {},
     private val clientFactory: () -> RexClient = { RexClient(httpFactory()) },
 ) {
     private val _state = MutableStateFlow(PocketState(sessions = cachedSessions))
@@ -234,6 +236,14 @@ class PocketSession(
      * the order, and nothing else waits on it, so input never queues behind another call.
      */
     private val inputQueue = TerminalInputQueue()
+    // Reconnect input buffer, guarded by [resumeLock].
+    private var bufferedSessionId: String? = null
+    private var bufferedBlockId: String? = null
+    private val bufferedText = StringBuilder()
+    private var bufferedBytes = 0
+
+    /** EWMA smoothed control-plane RTT in milliseconds; 0 until the first reply arrives. */
+    val smoothedRttMs: Long get() = clientRef.get()?.smoothedRttMs ?: 0L
 
     /** Wakes the wait between connection attempts. */
     private val retry = Channel<Unit>(Channel.CONFLATED)
@@ -272,6 +282,7 @@ class PocketSession(
                     }
                     // A wrong key or an unconfirmed host key stays wrong until the person changes it.
                     if (e.isFatalConnectionProblem()) {
+                        clearBufferedInput()
                         _state.update { it.copy(phase = Phase.Failed) }
                         break
                     }
@@ -309,6 +320,7 @@ class PocketSession(
         if (_state.value.phase != Phase.Live) {
             // A dial in flight was made while the network may have been cut; start a fresh one.
             if (_state.value.phase == Phase.Connecting || _state.value.phase == Phase.Reconnecting) {
+                onTransportReset()
                 clientRef.get()?.close()
             }
             retry.trySend(Unit)
@@ -339,6 +351,7 @@ class PocketSession(
      * socket on a vanished network can take a minute of pings to notice. Rex resumes it.
      */
     fun reconnectNow() {
+        onTransportReset()
         clientRef.get()?.close()
         // The pane streams ran on the same network, so they are as dead as the control connection.
         streams.forEach { it.reconnectNow() }
@@ -360,6 +373,7 @@ class PocketSession(
      * trip and callers used to pay for it on the main thread.
      */
     suspend fun stop() {
+        clearBufferedInput()
         val job = runner
         releasedBlocks.clear()
         job?.cancel()
@@ -379,7 +393,8 @@ class PocketSession(
      * Called after the terminal collector stops, without closing the control socket.
      * Unlike Release, navigating away does not mark a pane as explicitly released.
      */
-    suspend fun deactivateTerminal() {
+    suspend fun deactivateTerminal(clearBuffered: Boolean = true) {
+        if (clearBuffered) clearBufferedInput()
         // New UI actions have already been fenced by the coordinator. Do not dispatch queued
         // input from the retired terminal. An RPC already sent cannot be recalled.
         val inputClient = clientRef.get()
@@ -781,12 +796,105 @@ class PocketSession(
      */
     fun writeBytes(data: ByteArray) {
         if (data.isEmpty()) return
-        enqueueWrite(String(data, Charsets.UTF_8))
+        val text = String(data, Charsets.UTF_8)
+        val target = currentBlockOrNull()
+        if (target != null && tryBufferDuringReconnect(target.first, target.second, text)) return
+        enqueueWrite(text)
     }
 
     /** A view may flush its last bytes after the phone has already selected another pane. */
     fun writeBytesTo(sessionId: String, blockId: String, data: ByteArray) {
-        if (data.isNotEmpty()) enqueueWrite(String(data, Charsets.UTF_8), sessionId to blockId)
+        if (data.isEmpty()) return
+        val text = String(data, Charsets.UTF_8)
+        if (tryBufferDuringReconnect(sessionId, blockId, text)) return
+        enqueueWrite(text, sessionId to blockId)
+    }
+
+    /**
+     * Attempts to hold [data] in the reconnect buffer while a resumable control connection is
+     * reconnecting. Returns true when accepted (or dropped because the buffer is already full).
+     */
+    fun tryBufferInput(sessionId: String, blockId: String, data: ByteArray): Boolean {
+        if (data.isEmpty()) return false
+        return tryBufferDuringReconnect(sessionId, blockId, String(data, Charsets.UTF_8))
+    }
+
+    /** Drops any input that was held while waiting for a resumable reconnect. */
+    private fun clearBufferedInput() {
+        synchronized(resumeLock) {
+            bufferedSessionId = null
+            bufferedBlockId = null
+            bufferedText.setLength(0)
+            bufferedBytes = 0
+        }
+    }
+
+    /**
+     * Queries Rex's `com.superlogical.terminal.input_mode` to learn whether the PTY currently
+     * echoes typed characters (false on password prompts such as sudo or ssh). Returns null when
+     * unavailable (for example on Windows or while disconnected).
+     */
+    suspend fun terminalEchoEnabled(sessionId: String, blockId: String): Boolean? {
+        val client = clientRef.get() ?: return null
+        if (!attached.value || _state.value.phase != Phase.Live) return null
+        val payload = JSONObject()
+            .put("session_id", sessionId)
+            .put("block_id", blockId)
+            .put("args", JSONObject())
+        val reply = try {
+            client.call(TERMINAL_INPUT_MODE, payload, timeoutMs = LIVENESS_MS)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            return null
+        }
+        return if (reply.has("echo")) reply.optBoolean("echo", true) else null
+    }
+
+    private fun currentBlockOrNull(): Pair<String, String>? {
+        val st = _state.value
+        val sid = st.activeSessionId ?: return null
+        val block = st.view?.focusedBlock()?.id ?: return null
+        return sid to block
+    }
+
+    private fun tryBufferDuringReconnect(sessionId: String, blockId: String, text: String): Boolean {
+        val phase = _state.value.phase
+        if (phase != Phase.Reconnecting && phase != Phase.Connecting) return false
+        val added = text.toByteArray(Charsets.UTF_8).size
+        return synchronized(resumeLock) {
+            val currentPhase = _state.value.phase
+            if (attached.value || (currentPhase != Phase.Reconnecting && currentPhase != Phase.Connecting) ||
+                reconnectToken.isNullOrBlank()) {
+                return@synchronized false
+            }
+            if (bufferedSessionId != sessionId || bufferedBlockId != blockId) {
+                bufferedSessionId = sessionId
+                bufferedBlockId = blockId
+                bufferedText.setLength(0)
+                bufferedBytes = 0
+            }
+            if (bufferedBytes + added > MAX_RECONNECT_BUFFER_BYTES) {
+                trace("reconnect input buffer full ($bufferedBytes+$added > $MAX_RECONNECT_BUFFER_BYTES); dropping input")
+                return@synchronized true
+            }
+            bufferedText.append(text)
+            bufferedBytes += added
+            true
+        }
+    }
+
+    /** Caller holds [resumeLock]. */
+    private fun takeBufferedInputLocked(): Triple<String, String, String>? {
+        val sid = bufferedSessionId
+        val bid = bufferedBlockId
+        if (sid == null || bid == null || bufferedBytes == 0) return null
+        val content = bufferedText.toString()
+        bufferedSessionId = null
+        bufferedBlockId = null
+        bufferedText.setLength(0)
+        bufferedBytes = 0
+        return Triple(sid, bid, content)
     }
 
     /** [writeBytes], with a way to wait until Rex has the bytes; for tests. */
@@ -973,6 +1081,20 @@ class PocketSession(
                 }
                 synchronized(resumeLock) {
                     if (abandonedClient === client) throw ConnectionDroppedException("Client retired during bootstrap", null)
+                    takeBufferedInputLocked()?.let { (sid, bid, text) ->
+                        val st = _state.value
+                        val stillFocused = st.activeSessionId == sid && st.view?.focusedBlock()?.id == bid
+                        if (welcome.resumed && stillFocused) {
+                            trace("replaying ${text.length} buffered chars to $bid after resume")
+                            inputQueue.enqueue(
+                                client,
+                                TERMINAL_WRITE,
+                                JSONObject().put("session_id", sid).put("block_id", bid).put("args", JSONObject().put("data", text)),
+                            )
+                        } else {
+                            trace("discarding buffered input (resumed=${welcome.resumed}, stillFocused=$stillFocused)")
+                        }
+                    }
                     attached.value = true
                     _state.update { it.copy(phase = Phase.Live, problem = null) }
                 }
@@ -2129,6 +2251,9 @@ private const val PANE_RETRY_MAX_MS = 5_000L
  * half-minute a dead socket takes to be noticed otherwise.
  */
 private const val LIVENESS_MS = 4_000L
+
+/** Maximum UTF-8 bytes of typed input held while waiting for a resumable control reconnect. */
+private const val MAX_RECONNECT_BUFFER_BYTES = 4_096
 
 /** How long a `client.action` may wait while a user answers a `rex.ui` prompt (default 300s + action limit). */
 private const val SERVER_ACTION_TIMEOUT_MS = 360_000L
