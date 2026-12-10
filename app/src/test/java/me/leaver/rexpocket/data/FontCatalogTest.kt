@@ -8,9 +8,14 @@ class FontCatalogTest {
         val fonts = FontCatalog.fonts
         assertEquals(fonts.size, fonts.map { it.id }.toSet().size)
         assertEquals(fonts.size, fonts.map { it.cacheKey }.toSet().size)
-        assertEquals(4, fonts.count { it.nerd })
+        assertEquals(5, fonts.count { it.nerd })
         assertNull(FontCatalog.find(SYSTEM_FONT))
         assertNull(FontCatalog.find("unknown"))
+        val roboto = FontCatalog.find("roboto-mono-nerd")
+        assertNotNull(roboto)
+        assertTrue(roboto!!.nerd)
+        assertEquals(4, roboto.assets.size)
+        assertEquals("roboto-mono-nerd-v3.4.0", roboto.cacheKey)
         for (font in fonts) {
             assertEquals(400, font.assets.first().weight)
             assertFalse(font.assets.first().italic)
