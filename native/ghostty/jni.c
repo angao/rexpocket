@@ -235,6 +235,11 @@ JNIEXPORT jint JNICALL FN(nativeSetColor)(JNIEnv *env, jclass cls, jlong handle,
   return rp_color(TERM(handle), which, rgb);
 }
 
+JNIEXPORT jint JNICALL FN(nativeSetCursorDefaults)(JNIEnv *env, jclass cls, jlong handle, jint style, jboolean blink) {
+  (void)env; (void)cls;
+  return rp_cursor_defaults(TERM(handle), style, blink ? 1 : 0);
+}
+
 JNIEXPORT void JNICALL FN(nativeScroll)(JNIEnv *env, jclass cls, jlong handle, jint lines) {
   (void)env; (void)cls;
   rp_scroll(TERM(handle), lines, 0);
@@ -248,7 +253,7 @@ JNIEXPORT void JNICALL FN(nativeScrollToBottom)(JNIEnv *env, jclass cls, jlong h
 // ---- Frame -------------------------------------------------------------------------------------
 // One int[]: HEADER words, then per cell CELL_WORDS + codepoints, then IMAGE_WORDS per image. Cells
 // come row by row, left to right, every cell of the viewport. The layout is read by TerminalFrame.kt.
-#define HEADER 15
+#define HEADER 16
 #define CELL_WORDS 5
 #define IMAGE_WORDS 15
 
@@ -308,7 +313,7 @@ static void on_image(void *userdata, const RpImage *image) {
 
 // Header: columns, rows, cursor x, cursor y (-1 when hidden), default fg, default bg, scrollback
 // total (rows), offset of the viewport (rows), rows visible, input flags, cell count (filled in
-// last), cursor style, image count, the cell's width and height in the terminal's pixels.
+// last), cursor style, image count, the cell's width and height in the terminal's pixels, cursor blink.
 JNIEXPORT jintArray JNICALL FN(nativeFrame)(JNIEnv *env, jclass cls, jlong handle) {
   (void)cls;
   RpFrame frame;
@@ -339,6 +344,7 @@ JNIEXPORT jintArray JNICALL FN(nativeFrame)(JNIEnv *env, jclass cls, jlong handl
   p.words[12] = (int32_t)images;
   p.words[13] = (int32_t)frame.cell_width_px;
   p.words[14] = (int32_t)frame.cell_height_px;
+  p.words[15] = frame.cursor_blinking ? 1 : 0;
   jintArray words = (*env)->NewIntArray(env, (jsize)p.len);
   if (words) (*env)->SetIntArrayRegion(env, words, 0, (jsize)p.len, p.words);
   free(p.words);

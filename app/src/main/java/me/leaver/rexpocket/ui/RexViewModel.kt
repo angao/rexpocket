@@ -39,6 +39,7 @@ import me.leaver.rexpocket.core.UpdateChannel
 import me.leaver.rexpocket.core.toProblem
 import me.leaver.rexpocket.core.RexClient
 import me.leaver.rexpocket.data.DesignMode
+import me.leaver.rexpocket.data.TerminalCursorSettings
 import me.leaver.rexpocket.data.TerminalThemePreset
 import me.leaver.rexpocket.data.HostStore
 import me.leaver.rexpocket.data.SavedHost
@@ -256,6 +257,13 @@ class RexViewModel(app: Application) : AndroidViewModel(app) {
     fun setTerminalThemePreset(preset: TerminalThemePreset) {
         store.setTerminalThemePreset(preset)
         terminalThemePreset.value = preset
+    }
+
+    val terminalCursor = MutableStateFlow(store.terminalCursor())
+
+    fun setTerminalCursor(settings: TerminalCursorSettings) {
+        store.setTerminalCursor(settings)
+        terminalCursor.value = settings
     }
 
     /** True when the key bar is kept on screen with a keyboard attached, which is not the default. */

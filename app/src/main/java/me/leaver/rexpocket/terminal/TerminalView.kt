@@ -50,6 +50,9 @@ internal class TerminalView(context: Context) : View(context) {
             }
             field = value
             removeCallbacks(predictionTick)
+            resetCursorBlink()
+            lastBlinkCursorX = -1
+            lastBlinkCursorY = -1
             echoPredictor.clear()
             // Image ids belong to one emulator; a new session's image 1 is another picture.
             dropBitmaps()
@@ -57,6 +60,7 @@ internal class TerminalView(context: Context) : View(context) {
                 it.onChanged = { postInvalidateOnAnimation() }
                 it.selection = { selection?.text().orEmpty() }
                 it.theme = theme
+                it.cursorConfig = cursorConfig
             }
             fitGrid()
             invalidate()
@@ -71,6 +75,15 @@ internal class TerminalView(context: Context) : View(context) {
             if (field == value) return
             field = value
             session?.theme = value
+            invalidate()
+        }
+
+    var cursorConfig: TerminalCursorConfig = TerminalCursorConfig()
+        set(value) {
+            if (field == value) return
+            field = value
+            session?.cursorConfig = value
+            resetCursorBlink()
             invalidate()
         }
 
@@ -116,10 +129,34 @@ internal class TerminalView(context: Context) : View(context) {
     }
 
     private val predictionTick = Runnable { invalidate() }
+    private var cursorBlinkOn = true
+    private var blinkScheduled = false
+    private var lastBlinkCursorX = -1
+    private var lastBlinkCursorY = -1
+    private val cursorBlinkTick = Runnable {
+        blinkScheduled = false
+        cursorBlinkOn = !cursorBlinkOn
+        invalidate()
+    }
+
+    private fun resetCursorBlink() {
+        removeCallbacks(cursorBlinkTick)
+        blinkScheduled = false
+        cursorBlinkOn = true
+    }
+
+    private fun wakeCursor() {
+        val active = blinkScheduled || !cursorBlinkOn
+        resetCursorBlink()
+        if (active) invalidate()
+    }
 
     fun onLocalInput(bytes: ByteArray) {
         if (echoPredictor.onInput(bytes, currentFrame(), SystemClock.uptimeMillis(), rttMsProvider())) {
+            resetCursorBlink()
             invalidate()
+        } else {
+            wakeCursor()
         }
     }
 
@@ -333,7 +370,10 @@ internal class TerminalView(context: Context) : View(context) {
     override fun onDraw(canvas: Canvas) {
         val frame = selection?.frame ?: currentFrame()
         canvas.drawColor(frame?.background ?: theme.background)
-        if (frame == null) return
+        if (frame == null) {
+            resetCursorBlink()
+            return
+        }
         val scale = frameScale(frame)
         reportContentBounds(frame, scale)
         val columns = if (scale < 1f) frame.columns else min(frame.columns, ceil(width / cellWidth).toInt())
@@ -355,6 +395,8 @@ internal class TerminalView(context: Context) : View(context) {
             drawCursor(canvas, frame)
             removeCallbacks(predictionTick)
             if (echoPredictor.hasPredictions) postDelayed(predictionTick, PREDICTION_TICK_MS)
+        } else {
+            resetCursorBlink()
         }
         drawHandles(canvas)
         if (scale < 1f) canvas.restore()
@@ -571,28 +613,46 @@ internal class TerminalView(context: Context) : View(context) {
             echoPredictor.cursorY in 0 until frame.rows
         val cx = if (usePredicted) echoPredictor.cursorX else frame.cursorX
         val cy = if (usePredicted) echoPredictor.cursorY else frame.cursorY
-        if (cx < 0 || cy < 0 || cx >= frame.columns || cy >= frame.rows) return
+        if (cx < 0 || cy < 0 || cx >= frame.columns || cy >= frame.rows) {
+            resetCursorBlink()
+            return
+        }
+        if (cx != lastBlinkCursorX || cy != lastBlinkCursorY) {
+            lastBlinkCursorX = cx
+            lastBlinkCursorY = cy
+            resetCursorBlink()
+        }
+        val shouldBlink = effectiveCursorBlinking(frame.cursorBlinking, cursorConfig) &&
+            composing.isEmpty() && isAttachedToWindow && windowVisibility == VISIBLE
+        if (!shouldBlink) {
+            resetCursorBlink()
+        } else if (!blinkScheduled) {
+            blinkScheduled = true
+            postDelayed(cursorBlinkTick, CURSOR_BLINK_MS)
+        }
         val i = frame.index(cx, cy)
         val span = max(1, frame.width(i))
         val left = x(cx)
         val top = cy * cellHeight
         val right = left + span * cellWidth
         val bottom = top + cellHeight
-        fill.color = theme.cursor
-        stroke.color = theme.cursor
-        stroke.strokeWidth = density.coerceAtLeast(1f)
-        when (frame.cursorStyle) {
-            TerminalFrame.CURSOR_BAR -> canvas.drawRect(left, top, left + 2 * density, bottom, fill)
-            TerminalFrame.CURSOR_UNDERLINE -> canvas.drawRect(left, bottom - 2 * density, right, bottom, fill)
-            TerminalFrame.CURSOR_HOLLOW -> {
-                stroke.style = Paint.Style.STROKE
-                canvas.drawRect(left + 0.5f, top + 0.5f, right - 0.5f, bottom - 0.5f, stroke)
-                stroke.style = Paint.Style.FILL
-            }
-            else -> {
-                canvas.drawRect(left, top, right, bottom, fill)
-                if (!frame.isBlank(i) && frame.flags[i] and TerminalFrame.FLAG_INVISIBLE == 0) {
-                    drawGlyph(canvas, frame, i, cx, cy, frame.background)
+        if (cursorBlinkOn) {
+            fill.color = theme.cursor
+            stroke.color = theme.cursor
+            stroke.strokeWidth = density.coerceAtLeast(1f)
+            when (effectiveCursorStyle(frame.cursorStyle, cursorConfig)) {
+                TerminalFrame.CURSOR_BAR -> canvas.drawRect(left, top, left + 2 * density, bottom, fill)
+                TerminalFrame.CURSOR_UNDERLINE -> canvas.drawRect(left, bottom - 2 * density, right, bottom, fill)
+                TerminalFrame.CURSOR_HOLLOW -> {
+                    stroke.style = Paint.Style.STROKE
+                    canvas.drawRect(left + 0.5f, top + 0.5f, right - 0.5f, bottom - 0.5f, stroke)
+                    stroke.style = Paint.Style.FILL
+                }
+                else -> {
+                    canvas.drawRect(left, top, right, bottom, fill)
+                    if (!frame.isBlank(i) && frame.flags[i] and TerminalFrame.FLAG_INVISIBLE == 0) {
+                        drawGlyph(canvas, frame, i, cx, cy, frame.background)
+                    }
                 }
             }
         }
@@ -832,6 +892,7 @@ internal class TerminalView(context: Context) : View(context) {
 
     override fun onDetachedFromWindow() {
         removeCallbacks(predictionTick)
+        resetCursorBlink()
         clearSelection()
         dropBitmaps()
         scroller.abortAnimation()
@@ -840,14 +901,22 @@ internal class TerminalView(context: Context) : View(context) {
 
     override fun onAttachedToWindow() {
         super.onAttachedToWindow()
+        resetCursorBlink()
         // A desk keyboard types here, and the pane is the only view that can take the keys for it.
         if (hardwareKeys) requestFocus()
+    }
+
+    override fun onWindowVisibilityChanged(visibility: Int) {
+        super.onWindowVisibilityChanged(visibility)
+        resetCursorBlink()
+        if (visibility == VISIBLE) invalidate()
     }
 
     // ---- Keys and text ---------------------------------------------------------------------
 
     /** Types text the keyboard committed. */
     fun sendText(text: CharSequence) {
+        wakeCursor()
         session?.sendText(text)
     }
 
@@ -873,12 +942,14 @@ internal class TerminalView(context: Context) : View(context) {
         val text = if (point >= ' '.code && point != DELETE && point and COMBINING_ACCENT == 0) String(Character.toChars(point)) else null
         val encoded = active.encodeKey(keyCode, event.repeatCount > 0, event.metaState, text)
         if (encoded != null) {
+            wakeCursor()
             active.send(encoded)
             handled.add(keyCode)
             return true
         }
         // A character no key of the table makes: typed as it is, unless a chord needs a key to name it.
         if (text != null && event.metaState and chord == 0) {
+            wakeCursor()
             active.sendText(text)
             handled.add(keyCode)
             return true
@@ -902,6 +973,7 @@ internal class TerminalView(context: Context) : View(context) {
         const val PREDICTION_ALPHA = 185
         const val PREDICTION_UNDERLINE_ALPHA = 110
         const val PREDICTION_TICK_MS = 120L
+        const val CURSOR_BLINK_MS = 530L
         const val SCROLLBAR_MS = 900L
         const val COMBINING_ACCENT = Int.MIN_VALUE
         const val DELETE = 0x7f
@@ -929,3 +1001,9 @@ internal fun frameScaleFor(
 }
 
 private const val MIN_FRAME_SCALE = 0.1f
+
+internal fun effectiveCursorStyle(frameStyle: Int, config: TerminalCursorConfig): Int =
+    if (config.forceStyle) config.style else frameStyle
+
+internal fun effectiveCursorBlinking(frameBlinking: Boolean, config: TerminalCursorConfig): Boolean =
+    if (config.forceStyle) config.blink else frameBlinking

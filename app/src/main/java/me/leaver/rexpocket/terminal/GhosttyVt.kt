@@ -36,6 +36,9 @@ internal object GhosttyVt {
     /** [which] is [COLOR_FOREGROUND] or [COLOR_BACKGROUND]; the alpha of [argb] is ignored. */
     @JvmStatic external fun nativeSetColor(handle: Long, which: Int, argb: Int): Int
 
+    /** Sets the default cursor shape ([TerminalFrame.CURSOR_BAR], etc.) and blink used when the program has not overridden them. */
+    @JvmStatic external fun nativeSetCursorDefaults(handle: Long, style: Int, blink: Boolean): Int
+
     /** Rows towards the newer output when positive. */
     @JvmStatic external fun nativeScroll(handle: Long, lines: Int)
     @JvmStatic external fun nativeScrollToBottom(handle: Long)

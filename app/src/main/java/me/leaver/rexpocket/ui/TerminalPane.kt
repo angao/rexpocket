@@ -33,8 +33,12 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.viewinterop.AndroidView
 import me.leaver.rexpocket.R
 import me.leaver.rexpocket.core.TerminalFeed
+import me.leaver.rexpocket.data.TerminalCursorSettings
+import me.leaver.rexpocket.data.TerminalCursorStyle
 import me.leaver.rexpocket.diagnostics.Diagnostics
 import me.leaver.rexpocket.terminal.EchoPredictor
+import me.leaver.rexpocket.terminal.TerminalCursorConfig
+import me.leaver.rexpocket.terminal.TerminalFrame
 import me.leaver.rexpocket.terminal.TerminalSession
 import me.leaver.rexpocket.terminal.TerminalView
 import kotlinx.coroutines.CancellationException
@@ -61,6 +65,7 @@ internal fun TerminalPane(
     feeds: (String) -> Flow<TerminalFeed>,
     fontScale: Float,
     terminalTypeface: android.graphics.Typeface,
+    cursorSettings: TerminalCursorSettings = TerminalCursorSettings(),
     onFont: (Float) -> Unit,
     onInput: (ByteArray) -> Unit,
     onResize: (columns: Int, rows: Int, cellWidthPx: Int, cellHeightPx: Int) -> Unit,
@@ -259,6 +264,7 @@ internal fun TerminalPane(
                 // A restored snapshot carries the desktop's default colours; the app's own are applied
                 // here, so a pane never flips from the app's paper to a white one after a reconnect.
                 view.theme = theme
+                view.cursorConfig = cursorSettings.toTerminalConfig()
                 view.typeface = terminalTypeface
                 view.fontSizeSp = 12f * fontScale
                 view.hardwareKeys = hardwareKeyboard
@@ -356,6 +362,16 @@ private const val CR: Byte = 13
 private const val LF: Byte = 10
 private const val CTRL_C: Byte = 3
 private const val CTRL_D: Byte = 4
+
+private fun TerminalCursorSettings.toTerminalConfig(): TerminalCursorConfig = TerminalCursorConfig(
+    style = when (style) {
+        TerminalCursorStyle.Block -> TerminalFrame.CURSOR_BLOCK
+        TerminalCursorStyle.Bar -> TerminalFrame.CURSOR_BAR
+        TerminalCursorStyle.Underline -> TerminalFrame.CURSOR_UNDERLINE
+    },
+    blink = blink,
+    forceStyle = forceStyle,
+)
 
 /** What a pane shows before Rex has sent its first snapshot: a line of state, and a way to ask again. */
 @Composable

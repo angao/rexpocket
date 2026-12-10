@@ -80,6 +80,7 @@ fun RexPocketApp(model: RexViewModel) {
     val alerts by model.alerts.collectAsState()
     val designMode by model.designMode.collectAsState()
     val terminalThemePreset by model.terminalThemePreset.collectAsState()
+    val terminalCursor by model.terminalCursor.collectAsState()
     val keyBarShift by model.keyBarShift.collectAsState()
     val keyBarAlt by model.keyBarAlt.collectAsState()
     val keyBar by model.keyBar.collectAsState()
@@ -208,6 +209,7 @@ fun RexPocketApp(model: RexViewModel) {
                     state = pocket,
                     fontScale = font,
                     terminalTypeface = terminalTypeface,
+                    cursorSettings = terminalCursor,
                     onFont = model::setFont,
                     onBack = { model.showHome(epoch) },
                     onOpenSession = { model.openSession(epoch, it) },
@@ -319,6 +321,10 @@ fun RexPocketApp(model: RexViewModel) {
                 onTerminalThemePreset = model::setTerminalThemePreset,
                 fontScale = font,
                 onFontScale = model::setFont,
+                terminalTypeface = terminalTypeface,
+                terminalFont = terminalFont,
+                cursorSettings = terminalCursor,
+                onCursorSettings = model::setTerminalCursor,
                 keyBarShift = keyBarShift,
                 keyBarAlt = keyBarAlt,
                 onKeyBarShift = model::setKeyBarShift,

@@ -277,7 +277,16 @@
     <string name="settings_themes">Themes</string>
     <string name="settings_keyboard">Keyboard</string>
     <string name="settings_developer">Developer</string>
+    <string name="settings_typography">Typography</string>
     <string name="settings_font_size">Font size</string>
+    <string name="settings_cursor">Cursor</string>
+    <string name="cursor_style">Style</string>
+    <string name="cursor_style_block">Block</string>
+    <string name="cursor_style_bar">Bar</string>
+    <string name="cursor_style_underline">Underline</string>
+    <string name="cursor_blink">Blink</string>
+    <string name="cursor_force_style">Force style</string>
+    <string name="cursor_force_style_hint">Ignore requests from remote programs to change the cursor style.</string>
     <string name="settings_search_hint">Search settings</string>
     <string name="theme_auto">Auto</string>
     <string name="theme_merino_light">Merino Light</string>

@@ -273,7 +273,16 @@
     <string name="settings_themes">配色主題</string>
     <string name="settings_keyboard">鍵盤</string>
     <string name="settings_developer">開發者與診斷</string>
+    <string name="settings_typography">排版</string>
     <string name="settings_font_size">字級</string>
+    <string name="settings_cursor">游標</string>
+    <string name="cursor_style">樣式</string>
+    <string name="cursor_style_block">方塊</string>
+    <string name="cursor_style_bar">直線</string>
+    <string name="cursor_style_underline">底線</string>
+    <string name="cursor_blink">閃爍</string>
+    <string name="cursor_force_style">強制樣式</string>
+    <string name="cursor_force_style_hint">忽略遠端程式修改游標樣式的請求。</string>
     <string name="settings_search_hint">搜尋設定</string>
     <string name="theme_auto">跟隨外觀</string>
     <string name="theme_merino_light">Merino 淺色</string>

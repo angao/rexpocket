@@ -1,5 +1,6 @@
 package me.leaver.rexpocket.ui
 
+import android.graphics.Typeface
 import androidx.annotation.DrawableRes
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
@@ -10,17 +11,25 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -31,20 +40,36 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.delay
 import me.leaver.rexpocket.BuildConfig
 import me.leaver.rexpocket.R
 import me.leaver.rexpocket.core.PocketState
 import me.leaver.rexpocket.core.TailscaleMode
 import me.leaver.rexpocket.core.UpdateChannel
 import me.leaver.rexpocket.data.DesignMode
+import me.leaver.rexpocket.data.FontCatalog
+import me.leaver.rexpocket.data.SYSTEM_FONT
 import me.leaver.rexpocket.data.SavedHost
 import me.leaver.rexpocket.data.TailscaleSettings
+import me.leaver.rexpocket.data.TerminalCursorSettings
+import me.leaver.rexpocket.data.TerminalCursorStyle
+import me.leaver.rexpocket.data.TerminalFontState
 import me.leaver.rexpocket.data.TerminalThemePreset
 import me.leaver.rexpocket.net.TailscaleStatus
 import me.leaver.rexpocket.update.UpdateState
@@ -83,6 +108,10 @@ internal fun SettingsSheet(
     onTerminalThemePreset: (TerminalThemePreset) -> Unit,
     fontScale: Float,
     onFontScale: (Float) -> Unit,
+    terminalTypeface: Typeface,
+    terminalFont: TerminalFontState,
+    cursorSettings: TerminalCursorSettings,
+    onCursorSettings: (TerminalCursorSettings) -> Unit,
     keyBarShift: Boolean,
     keyBarAlt: Boolean,
     onKeyBarShift: (Boolean) -> Unit,
@@ -213,6 +242,23 @@ internal fun SettingsSheet(
                 val fontLabel = stringResource(R.string.terminal_font_title)
                 if (fontLabel.lowercase().contains(query)) {
                     add { SheetItem(fontLabel, icon = R.drawable.ic_settings, onClick = onFontSettings) }
+                }
+                val cursorLabel = stringResource(R.string.settings_cursor)
+                val cursorTerms = listOf(
+                    cursorLabel,
+                    stringResource(R.string.cursor_style),
+                    stringResource(R.string.cursor_blink),
+                    stringResource(R.string.cursor_force_style),
+                )
+                if (cursorTerms.any { it.lowercase().contains(query) }) {
+                    add {
+                        CategoryNavRow(
+                            label = cursorLabel,
+                            icon = R.drawable.ic_sessions,
+                            detail = stringResource(cursorSettings.style.label),
+                            onClick = { page = SettingsPage.Terminal; search = "" },
+                        )
+                    }
                 }
                 val keyBarLabel = stringResource(R.string.keybar_title)
                 if (keyBarLabel.lowercase().contains(query)) {
@@ -390,34 +436,92 @@ internal fun SettingsSheet(
                 }
 
                 SettingsPage.Terminal -> {
-                    Group {
-                        SheetItem(
-                            label = stringResource(R.string.terminal_font_title),
-                            icon = R.drawable.ic_settings,
-                            onClick = onFontSettings,
-                        )
+                    val fontName = when (terminalFont.selected) {
+                        SYSTEM_FONT -> stringResource(R.string.terminal_font_system)
+                        else -> FontCatalog.find(terminalFont.selected)?.name
+                            ?: terminalFont.imported.firstOrNull { it.id == terminalFont.selected }?.name
+                            ?: stringResource(R.string.terminal_font_system)
                     }
-                    Group(stringResource(R.string.settings_font_size), icons = false) {
+                    Spacer(Modifier.height(Space.s))
+                    TerminalPreviewCard(
+                        typeface = terminalTypeface,
+                        fontScale = fontScale,
+                        cursorSettings = cursorSettings,
+                    )
+                    Group(stringResource(R.string.settings_typography), icons = false) {
+                        Row(
+                            Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 56.dp)
+                                .clickable(role = Role.Button) { close(onFontSettings) }
+                                .padding(horizontal = 16.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                stringResource(R.string.terminal_font_title),
+                                color = Colors.ink,
+                                fontSize = TextStyles.body,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            Spacer(Modifier.width(12.dp))
+                            Text(
+                                fontName,
+                                color = Colors.muted,
+                                fontSize = TextStyles.label,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                textAlign = TextAlign.End,
+                                modifier = Modifier.weight(1f),
+                            )
+                            Spacer(Modifier.width(6.dp))
+                            Glyph(R.drawable.ic_chevron_right, Colors.muted, size = 20.dp)
+                        }
                         Row(
                             Modifier
                                 .fillMaxWidth()
                                 .heightIn(min = 56.dp)
                                 .padding(horizontal = 16.dp),
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween,
                         ) {
                             Text(
-                                "${(fontScale * 100).roundToInt()}%",
+                                stringResource(R.string.settings_font_size),
                                 color = Colors.ink,
                                 fontSize = TextStyles.body,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f),
+                            )
+                            Text(
+                                "${(fontScale * 100).roundToInt()}%",
+                                color = Colors.muted,
+                                fontSize = TextStyles.label,
                                 fontWeight = FontWeight.Medium,
                             )
-                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Spacer(Modifier.width(10.dp))
+                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                 FontStepChip("A−") { onFontScale(fontScale - 0.1f) }
                                 FontStepChip("100%") { onFontScale(1.0f) }
                                 FontStepChip("A+") { onFontScale(fontScale + 0.1f) }
                             }
                         }
+                    }
+                    Group(stringResource(R.string.settings_cursor), icons = false) {
+                        CursorStyleRow(
+                            selected = cursorSettings.style,
+                            onSelect = { onCursorSettings(cursorSettings.copy(style = it)) },
+                        )
+                        CursorToggleRow(
+                            label = stringResource(R.string.cursor_blink),
+                            checked = cursorSettings.blink,
+                            onCheckedChange = { onCursorSettings(cursorSettings.copy(blink = it)) },
+                        )
+                        CursorToggleRow(
+                            label = stringResource(R.string.cursor_force_style),
+                            subtitle = stringResource(R.string.cursor_force_style_hint),
+                            checked = cursorSettings.forceStyle,
+                            onCheckedChange = { onCursorSettings(cursorSettings.copy(forceStyle = it)) },
+                        )
                     }
                 }
 
@@ -589,6 +693,97 @@ private fun CategoryNavRow(
 }
 
 @Composable
+private fun TerminalPreviewCard(
+    typeface: Typeface,
+    fontScale: Float,
+    cursorSettings: TerminalCursorSettings,
+) {
+    val family = remember(typeface) { FontFamily(typeface) }
+    val termColors = Colors.terminalPreset.colors(Colors.isDark)
+    val fontSize = (12f * fontScale).coerceIn(10f, 18f).sp
+    val lineHeight = (fontSize.value * 1.45f).sp
+    val density = LocalDensity.current
+    var blinkOn by remember { mutableStateOf(true) }
+    LaunchedEffect(cursorSettings.blink, cursorSettings.style) {
+        blinkOn = true
+        if (!cursorSettings.blink) return@LaunchedEffect
+        while (true) {
+            delay(530L)
+            blinkOn = !blinkOn
+        }
+    }
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(Radius.card))
+            .background(termColors.background)
+            .border(1.dp, Colors.line, RoundedCornerShape(Radius.card))
+            .padding(horizontal = Space.l, vertical = 14.dp),
+    ) {
+        Text(
+            buildAnnotatedString {
+                withStyle(SpanStyle(color = termColors.foreground.copy(alpha = 0.55f))) { append("~/rexpocket ") }
+                withStyle(SpanStyle(color = termColors.foreground)) { append("main ") }
+                withStyle(SpanStyle(color = Colors.ok)) { append("✓") }
+            },
+            fontFamily = family,
+            fontSize = fontSize,
+            lineHeight = lineHeight,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(
+                buildAnnotatedString {
+                    withStyle(SpanStyle(color = termColors.cursor, fontWeight = FontWeight.SemiBold)) { append("$ ") }
+                    withStyle(SpanStyle(color = termColors.foreground)) { append("git status") }
+                },
+                fontFamily = family,
+                fontSize = fontSize,
+                lineHeight = lineHeight,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            val cursorHeight = with(density) { lineHeight.toDp() }
+            val cursorWidth = with(density) { (fontSize * 0.62f).toDp() }
+            Box(Modifier.size(width = cursorWidth, height = cursorHeight)) {
+                if (!cursorSettings.blink || blinkOn) {
+                    when (cursorSettings.style) {
+                        TerminalCursorStyle.Block -> Box(Modifier.fillMaxSize().background(termColors.cursor))
+                        TerminalCursorStyle.Bar -> Box(
+                            Modifier
+                                .align(Alignment.CenterStart)
+                                .width(2.dp)
+                                .fillMaxHeight()
+                                .background(termColors.cursor),
+                        )
+                        TerminalCursorStyle.Underline -> Box(
+                            Modifier
+                                .align(Alignment.BottomStart)
+                                .fillMaxWidth()
+                                .height(2.dp)
+                                .background(termColors.cursor),
+                        )
+                    }
+                }
+            }
+        }
+        Text(
+            buildAnnotatedString {
+                withStyle(SpanStyle(color = termColors.foreground.copy(alpha = 0.55f))) { append("-> != === ") }
+                withStyle(SpanStyle(color = Colors.amber, fontWeight = FontWeight.Bold)) { append("bold ") }
+                withStyle(SpanStyle(color = termColors.cursor, fontStyle = FontStyle.Italic)) { append("italic") }
+            },
+            fontFamily = family,
+            fontSize = fontSize,
+            lineHeight = lineHeight,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+    }
+}
+
+@Composable
 private fun FontStepChip(label: String, onClick: () -> Unit) {
     Box(
         Modifier
@@ -601,6 +796,146 @@ private fun FontStepChip(label: String, onClick: () -> Unit) {
         Text(label, color = Colors.ink, fontSize = TextStyles.label, fontWeight = FontWeight.Medium)
     }
 }
+
+@Composable
+private fun CursorStyleRow(
+    selected: TerminalCursorStyle,
+    onSelect: (TerminalCursorStyle) -> Unit,
+) {
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .heightIn(min = 56.dp)
+            .padding(horizontal = 16.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(
+            stringResource(R.string.cursor_style),
+            color = Colors.ink,
+            fontSize = TextStyles.body,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f),
+        )
+        Spacer(Modifier.width(12.dp))
+        Row(
+            Modifier
+                .clip(CircleShape)
+                .background(Colors.key)
+                .padding(3.dp)
+                .selectableGroup(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(2.dp),
+        ) {
+            for (option in TerminalCursorStyle.entries) {
+                val active = option == selected
+                val description = stringResource(option.label)
+                val tint = if (active) Colors.onAccent else Colors.muted
+                Box(
+                    Modifier
+                        .size(width = 48.dp, height = 36.dp)
+                        .clip(CircleShape)
+                        .background(if (active) Colors.accent else Colors.clear)
+                        .selectable(
+                            selected = active,
+                            role = Role.RadioButton,
+                            onClick = { onSelect(option) },
+                        )
+                        .semantics { contentDescription = description },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    CursorShapeGlyph(option, tint)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun CursorShapeGlyph(style: TerminalCursorStyle, tint: Color) {
+    when (style) {
+        TerminalCursorStyle.Block -> Box(
+            Modifier
+                .size(width = 7.dp, height = 14.dp)
+                .clip(RoundedCornerShape(2.dp))
+                .background(tint),
+        )
+        TerminalCursorStyle.Bar -> Box(
+            Modifier
+                .size(width = 2.dp, height = 14.dp)
+                .clip(RoundedCornerShape(1.dp))
+                .background(tint),
+        )
+        TerminalCursorStyle.Underline -> Box(
+            Modifier.size(14.dp),
+            contentAlignment = Alignment.BottomCenter,
+        ) {
+            Box(
+                Modifier
+                    .padding(bottom = 1.dp)
+                    .size(width = 11.dp, height = 2.dp)
+                    .clip(RoundedCornerShape(1.dp))
+                    .background(tint),
+            )
+        }
+    }
+}
+
+@Composable
+private fun CursorToggleRow(
+    label: String,
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit,
+    subtitle: String? = null,
+) {
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .heightIn(min = if (subtitle != null) 64.dp else 56.dp)
+            .toggleable(value = checked, role = Role.Switch, onValueChange = onCheckedChange)
+            .padding(horizontal = 16.dp, vertical = if (subtitle != null) 10.dp else 0.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Column(Modifier.weight(1f)) {
+            Text(
+                label,
+                color = Colors.ink,
+                fontSize = TextStyles.body,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            if (subtitle != null) {
+                Spacer(Modifier.height(2.dp))
+                Text(
+                    subtitle,
+                    color = Colors.muted,
+                    fontSize = TextStyles.label,
+                    lineHeight = labelLeading,
+                )
+            }
+        }
+        Spacer(Modifier.width(12.dp))
+        Switch(
+            checked = checked,
+            onCheckedChange = null,
+            colors = SwitchDefaults.colors(
+                checkedThumbColor = Colors.onAccent,
+                checkedTrackColor = Colors.accent,
+                checkedBorderColor = Colors.clear,
+                uncheckedThumbColor = Colors.muted,
+                uncheckedTrackColor = Colors.key,
+                uncheckedBorderColor = Colors.line,
+            ),
+        )
+    }
+}
+
+private val TerminalCursorStyle.label: Int
+    get() = when (this) {
+        TerminalCursorStyle.Block -> R.string.cursor_style_block
+        TerminalCursorStyle.Bar -> R.string.cursor_style_bar
+        TerminalCursorStyle.Underline -> R.string.cursor_style_underline
+    }
 
 private val DesignMode.label: Int
     get() = when (this) {

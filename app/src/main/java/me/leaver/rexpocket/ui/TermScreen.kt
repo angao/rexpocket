@@ -109,6 +109,7 @@ import me.leaver.rexpocket.core.TerminalFeed
 import me.leaver.rexpocket.core.UploadPhase
 import me.leaver.rexpocket.core.WindowInfo
 import me.leaver.rexpocket.core.toProblem
+import me.leaver.rexpocket.data.TerminalCursorSettings
 
 // The terminal, built like the reference: a floating top bar that says what this is and who holds
 // it, the pane edge to edge on its own paper, and a floating dock under the thumb.
@@ -168,6 +169,7 @@ internal fun TermScreen(
     state: PocketState,
     fontScale: Float,
     terminalTypeface: android.graphics.Typeface,
+    cursorSettings: TerminalCursorSettings = TerminalCursorSettings(),
     onFont: (Float) -> Unit,
     onBack: () -> Unit,
     onOpenSession: (String) -> Unit,
@@ -379,6 +381,7 @@ internal fun TermScreen(
                         feeds = watchPane,
                         fontScale = fontScale,
                         terminalTypeface = terminalTypeface,
+                        cursorSettings = cursorSettings,
                         onFont = onFont,
                         onInput = onInput,
                         onTyped = ::typed,

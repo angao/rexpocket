@@ -7,3 +7,10 @@ internal data class TerminalTheme(
     val cursor: Int,
     val selection: Int,
 )
+
+/** Cursor defaults and override policy applied to a terminal session and its view. */
+internal data class TerminalCursorConfig(
+    val style: Int = TerminalFrame.CURSOR_BLOCK,
+    val blink: Boolean = false,
+    val forceStyle: Boolean = false,
+)

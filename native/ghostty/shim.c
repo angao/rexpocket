@@ -244,6 +244,24 @@ int rp_color(RpTerminal *t, int which, const uint8_t *rgb) {
   return ghostty_terminal_set(t->terminal, options[which], rgb ? &color : NULL);
 }
 
+int rp_cursor_defaults(RpTerminal *t, int style, int blink) {
+  GhosttyCursorStyle s;
+  switch (style) {
+    case GHOSTTY_CURSOR_STYLE_BAR:
+    case GHOSTTY_CURSOR_STYLE_BLOCK:
+    case GHOSTTY_CURSOR_STYLE_UNDERLINE:
+    case GHOSTTY_CURSOR_STYLE_BLOCK_HOLLOW:
+      s = (GhosttyCursorStyle)style;
+      break;
+    default:
+      return GHOSTTY_INVALID_VALUE;
+  }
+  bool b = blink != 0;
+  int r = ghostty_terminal_set(t->terminal, GHOSTTY_TERMINAL_OPT_DEFAULT_CURSOR_STYLE, &s);
+  if (r == 0) r = ghostty_terminal_set(t->terminal, GHOSTTY_TERMINAL_OPT_DEFAULT_CURSOR_BLINK, &b);
+  return r;
+}
+
 void rp_scroll(RpTerminal *t, int32_t lines, int bottom) {
   GhosttyTerminalScrollViewport behavior = {0};
   behavior.tag = bottom ? GHOSTTY_TERMINAL_SCROLL_VIEWPORT_BOTTOM : GHOSTTY_TERMINAL_SCROLL_VIEWPORT_DELTA;
@@ -367,6 +385,7 @@ int rp_frame(RpTerminal *t, RpFrame *frame, CellFn callback, ImageFn images, voi
   frame->cursor_x=cursor.viewport_x; frame->cursor_y=cursor.viewport_y;
   frame->cursor_visible=cursor.visible && cursor.viewport_has_value;
   frame->cursor_style=(uint8_t)cursor.visual_style;
+  frame->cursor_blinking=cursor.blinking ? 1 : 0;
   uint32_t width_px=0,height_px=0;
   r=ghostty_terminal_get(t->terminal,GHOSTTY_TERMINAL_DATA_WIDTH_PX,&width_px);if(r!=0)return r;
   r=ghostty_terminal_get(t->terminal,GHOSTTY_TERMINAL_DATA_HEIGHT_PX,&height_px);if(r!=0)return r;

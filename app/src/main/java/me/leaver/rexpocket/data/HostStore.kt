@@ -44,6 +44,18 @@ enum class TerminalThemePreset {
     TokyoNight,
 }
 
+enum class TerminalCursorStyle {
+    Block,
+    Bar,
+    Underline,
+}
+
+data class TerminalCursorSettings(
+    val style: TerminalCursorStyle = TerminalCursorStyle.Block,
+    val blink: Boolean = false,
+    val forceStyle: Boolean = false,
+)
+
 class HostStore(context: Context) {
     private val prefs = context.applicationContext.getSharedPreferences("rexpocket", Context.MODE_PRIVATE)
     private val secrets = SecretBox()
@@ -200,6 +212,24 @@ class HostStore(context: Context) {
         prefs.edit().putString(KEY_THEME_PRESET, preset.name).apply()
     }
 
+    fun terminalCursor(): TerminalCursorSettings {
+        val savedStyle = prefs.getString(KEY_CURSOR_STYLE, null)
+        val style = TerminalCursorStyle.entries.firstOrNull { it.name == savedStyle } ?: TerminalCursorStyle.Block
+        return TerminalCursorSettings(
+            style = style,
+            blink = prefs.getBoolean(KEY_CURSOR_BLINK, false),
+            forceStyle = prefs.getBoolean(KEY_CURSOR_FORCE_STYLE, false),
+        )
+    }
+
+    fun setTerminalCursor(settings: TerminalCursorSettings) {
+        prefs.edit()
+            .putString(KEY_CURSOR_STYLE, settings.style.name)
+            .putBoolean(KEY_CURSOR_BLINK, settings.blink)
+            .putBoolean(KEY_CURSOR_FORCE_STYLE, settings.forceStyle)
+            .apply()
+    }
+
     /**
      * Whether the key bar stays on screen with a keyboard attached. Off by default: the bar is the
      * screen keyboard's, and a desk keyboard already has every key on it.
@@ -264,6 +294,9 @@ class HostStore(context: Context) {
         private const val KEY_ALERTS = "background_alerts"
         private const val KEY_DESIGN_MODE = "design_mode"
         private const val KEY_THEME_PRESET = "terminal_theme_preset"
+        private const val KEY_CURSOR_STYLE = "terminal_cursor_style"
+        private const val KEY_CURSOR_BLINK = "terminal_cursor_blink"
+        private const val KEY_CURSOR_FORCE_STYLE = "terminal_cursor_force_style"
         private const val KEY_KEY_BAR = "key_bar_always"
         private const val KEY_KEY_BAR_SHIFT = "keybar_shift"
         private const val KEY_KEY_BAR_ALT = "keybar_alt"

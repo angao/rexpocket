@@ -66,6 +66,20 @@ internal class TerminalSession private constructor(
             onChanged?.invoke()
         }
 
+    var cursorConfig: TerminalCursorConfig? = null
+        set(value) {
+            if (field?.style == value?.style && field?.blink == value?.blink) {
+                field = value
+                return
+            }
+            field = value
+            if (value != null) withHandle { h ->
+                GhosttyVt.nativeSetCursorDefaults(h, value.style, value.blink)
+                version++
+            }
+            onChanged?.invoke()
+        }
+
     @Volatile
     var columns = 0
         private set

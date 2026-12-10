@@ -46,6 +46,7 @@ typedef struct {
   uint64_t scroll_total, scroll_offset, scroll_visible;
   uint8_t input_flags;
   uint8_t cursor_style;  // GhosttyRenderStateCursorVisualStyle
+  uint8_t cursor_blinking;
   uint32_t cell_width_px, cell_height_px;  // the cell size images are measured in; 0 before one is set
 } RpFrame;
 typedef struct RpTerminal RpTerminal;
@@ -74,6 +75,7 @@ int rp_write(RpTerminal *t, const uint8_t *bytes, size_t len, size_t *consumed,
              const RpWriteCallbacks *callbacks, void *userdata);
 int rp_resize(RpTerminal *t, uint16_t cols, uint16_t rows, uint32_t cw, uint32_t ch);
 int rp_color(RpTerminal *t, int which, const uint8_t *rgb);
+int rp_cursor_defaults(RpTerminal *t, int style, int blink);
 void rp_scroll(RpTerminal *t, int32_t lines, int bottom);
 int rp_wheel(RpTerminal *t, int down, int col, int row, uint32_t cw, uint32_t ch, uint8_t *out, size_t capacity, size_t *len);
 int rp_click(RpTerminal *t, int col, int row, uint32_t cw, uint32_t ch, uint8_t *out, size_t capacity, size_t *len);

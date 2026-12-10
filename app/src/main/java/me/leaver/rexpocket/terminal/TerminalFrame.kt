@@ -12,6 +12,7 @@ internal class TerminalFrame(
     val cursorX: Int,
     val cursorY: Int,
     val cursorStyle: Int,
+    val cursorBlinking: Boolean = false,
     val foreground: Int,
     val background: Int,
     /** The viewport's place in the scrollback, in rows. */
@@ -132,7 +133,7 @@ internal class TerminalFrame(
         const val CURSOR_UNDERLINE = 2
         const val CURSOR_HOLLOW = 3
 
-        private const val HEADER = 15
+        private const val HEADER = 16
         private const val CELL_WORDS = 5
         private const val IMAGE_WORDS = 15
 
@@ -203,6 +204,7 @@ internal class TerminalFrame(
                 cursorX = words[2],
                 cursorY = words[3],
                 cursorStyle = words[11],
+                cursorBlinking = words[15] != 0,
                 foreground = foreground,
                 background = background,
                 scrollTotal = words[6],

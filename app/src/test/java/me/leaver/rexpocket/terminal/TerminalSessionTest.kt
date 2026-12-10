@@ -206,6 +206,56 @@ class TerminalSessionTest {
     }
 
     @Test
+    fun cursorDefaultsApplyWhenUnsetAndRestoreOnDecscusrReset() {
+        val session = terminal(10, 3)
+        session.cursorConfig = TerminalCursorConfig(style = TerminalFrame.CURSOR_BAR, blink = true)
+        val initial = session.frameOf()
+        assertEquals(TerminalFrame.CURSOR_BAR, initial.cursorStyle)
+        assertTrue(initial.cursorBlinking)
+
+        // Program explicitly sets steady underline (DECSCUSR 4).
+        session.feedOutput("\u001b[4 q".toByteArray())
+        val overridden = session.frameOf()
+        assertEquals(TerminalFrame.CURSOR_UNDERLINE, overridden.cursorStyle)
+        assertFalse(overridden.cursorBlinking)
+
+        // Updating defaults does not clobber an explicit DECSCUSR style until the program resets it.
+        session.cursorConfig = TerminalCursorConfig(style = TerminalFrame.CURSOR_BLOCK, blink = true)
+        val stillOverridden = session.frameOf()
+        assertEquals(TerminalFrame.CURSOR_UNDERLINE, stillOverridden.cursorStyle)
+        assertFalse(stillOverridden.cursorBlinking)
+
+        // DECSCUSR reset (CSI 0 q) restores the configured defaults.
+        session.feedOutput("\u001b[0 q".toByteArray())
+        val restored = session.frameOf()
+        assertEquals(TerminalFrame.CURSOR_BLOCK, restored.cursorStyle)
+        assertTrue(restored.cursorBlinking)
+    }
+
+    @Test
+    fun forceCursorStyleOverridesRemoteStyleAndBlink() {
+        val soft = TerminalCursorConfig(style = TerminalFrame.CURSOR_BAR, blink = true, forceStyle = false)
+        assertEquals(TerminalFrame.CURSOR_UNDERLINE, effectiveCursorStyle(TerminalFrame.CURSOR_UNDERLINE, soft))
+        assertFalse(effectiveCursorBlinking(false, soft))
+
+        val forced = soft.copy(forceStyle = true)
+        assertEquals(TerminalFrame.CURSOR_BAR, effectiveCursorStyle(TerminalFrame.CURSOR_UNDERLINE, forced))
+        assertTrue(effectiveCursorBlinking(false, forced))
+    }
+
+    @Test
+    fun restoredRexSnapshotAppliesCursorDefaults() {
+        val stream = javaClass.getResourceAsStream("/rex-stream.bin")!!.readBytes()
+        val session = requireNotNull(TerminalSession.restore(stream.copyOfRange(0, SNAPSHOT_BYTES))) { "did not restore" }
+        sessions += session
+
+        session.cursorConfig = TerminalCursorConfig(style = TerminalFrame.CURSOR_UNDERLINE, blink = true)
+        val frame = session.frameOf()
+        assertEquals(TerminalFrame.CURSOR_UNDERLINE, frame.cursorStyle)
+        assertTrue(frame.cursorBlinking)
+    }
+
+    @Test
     fun resizingReflowsTheEmulator() {
         val session = terminal(10, 3, "abcdefghij")
         session.resize(5, 3, 8, 16)
