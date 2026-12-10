@@ -1,16 +1,31 @@
 // JNI for me.leaver.rexpocket.terminal.GhosttyVt: a libghostty-vt terminal per handle.
 //
-// The handle is an RpTerminal*. A terminal is not thread-safe: the Kotlin side serializes every
-// call on one handle. Errors are reported as non-zero libghostty result codes (or null/0 for
-// calls that return data); nothing here throws.
+// The handle is a JniTerminal* wrapping an RpTerminal* and its per-row frame cache. A terminal is
+// not thread-safe: the Kotlin side serializes every call on one handle. Errors are reported as
+// non-zero libghostty result codes (or null/0 for calls that return data); nothing here throws.
 #include <jni.h>
 #include <stdlib.h>
 #include <string.h>
 
 #include "shim.h"
 
+typedef struct {
+  int32_t *words;
+  size_t len, cap;
+  size_t cell_count;
+  int failed;
+} Packed;
+
+typedef struct {
+  RpTerminal *term;
+  Packed *row_cache;
+  uint16_t cached_rows;
+  int cache_valid;
+} JniTerminal;
+
 #define FN(name) Java_me_leaver_rexpocket_terminal_GhosttyVt_##name
-#define TERM(h) ((RpTerminal *)(intptr_t)(h))
+#define JNI_TERM(h) ((JniTerminal *)(intptr_t)(h))
+#define TERM(h) (JNI_TERM(h)->term)
 
 // ---- PNG -------------------------------------------------------------------------------------
 // libghostty-vt ships no PNG decoder, and rejects a PNG image without one. Programs such as pi send
@@ -92,11 +107,28 @@ static jbyteArray to_bytes(JNIEnv *env, const void *data, size_t len) {
   return out;
 }
 
+static jlong wrap_terminal(RpTerminal *t) {
+  if (!t) return 0;
+  JniTerminal *jt = calloc(1, sizeof(*jt));
+  if (!jt) { rp_free(t); return 0; }
+  jt->term = t;
+  return (jlong)(intptr_t)jt;
+}
+
+static void free_row_cache(JniTerminal *jt) {
+  if (!jt || !jt->row_cache) return;
+  for (uint16_t i = 0; i < jt->cached_rows; i++) free(jt->row_cache[i].words);
+  free(jt->row_cache);
+  jt->row_cache = NULL;
+  jt->cached_rows = 0;
+  jt->cache_valid = 0;
+}
+
 JNIEXPORT jlong JNICALL FN(nativeCreate)(JNIEnv *env, jclass cls, jint cols, jint rows) {
   (void)env; (void)cls;
   RpTerminal *t = NULL;
   if (cols <= 0 || rows <= 0 || cols > 0xffff || rows > 0xffff) return 0;
-  return rp_new((uint16_t)cols, (uint16_t)rows, &t) == 0 ? (jlong)(intptr_t)t : 0;
+  return rp_new((uint16_t)cols, (uint16_t)rows, &t) == 0 ? wrap_terminal(t) : 0;
 }
 
 JNIEXPORT jlong JNICALL FN(nativeRestore)(JNIEnv *env, jclass cls, jbyteArray snapshot) {
@@ -109,12 +141,16 @@ JNIEXPORT jlong JNICALL FN(nativeRestore)(JNIEnv *env, jclass cls, jbyteArray sn
   size_t offset = 0;
   int r = rp_decode((const uint8_t *)bytes, (size_t)len, &t, &offset);
   (*env)->ReleaseByteArrayElements(env, snapshot, bytes, JNI_ABORT);
-  return r == 0 ? (jlong)(intptr_t)t : 0;
+  return r == 0 ? wrap_terminal(t) : 0;
 }
 
 JNIEXPORT void JNICALL FN(nativeFree)(JNIEnv *env, jclass cls, jlong handle) {
   (void)env; (void)cls;
-  rp_free(TERM(handle));
+  JniTerminal *jt = JNI_TERM(handle);
+  if (!jt) return;
+  free_row_cache(jt);
+  rp_free(jt->term);
+  free(jt);
 }
 
 // The pane's own terminal answers what a program asks of it, so APC sequences are consumed and
@@ -251,52 +287,92 @@ JNIEXPORT void JNICALL FN(nativeScrollToBottom)(JNIEnv *env, jclass cls, jlong h
 }
 
 // ---- Frame -------------------------------------------------------------------------------------
-// One int[]: HEADER words, then per cell CELL_WORDS + codepoints, then IMAGE_WORDS per image. Cells
-// come row by row, left to right, every cell of the viewport. The layout is read by TerminalFrame.kt.
+// One int[]: HEADER words, then per emitted cell CELL_WORDS + codepoints, then IMAGE_WORDS per
+// image. Cells come row by row, left to right, omitting default blank cells (pre-filled on parse).
+// The layout is read by TerminalFrame.kt.
 #define HEADER 16
 #define CELL_WORDS 5
 #define IMAGE_WORDS 15
 
-typedef struct {
-  int32_t *words;
-  size_t len, cap;
-  int failed;
-} Packed;
-
-static int push(Packed *p, const int32_t *v, size_t n) {
+static int reserve(Packed *p, size_t n) {
   if (p->failed) return 0;
   if (p->len + n > p->cap) {
-    size_t cap = p->cap ? p->cap : 4096;
+    size_t cap = p->cap ? p->cap : 256;
     while (cap < p->len + n) cap *= 2;
     int32_t *next = realloc(p->words, cap * sizeof(*next));
     if (!next) { p->failed = 1; return 0; }
     p->words = next;
     p->cap = cap;
   }
+  return 1;
+}
+
+static int push(Packed *p, const int32_t *v, size_t n) {
+  if (!reserve(p, n)) return 0;
   memcpy(p->words + p->len, v, n * sizeof(*v));
   p->len += n;
   return 1;
 }
 
 typedef struct {
-  Packed cells, images;
+  JniTerminal *jt;
+  const RpFrame *frame;
+  Packed images;
+  Packed *active_row;
+  int failed;
 } FrameOut;
 
+#define RP_CELL_STYLE_MASK (RP_CELL_BOLD | RP_CELL_ITALIC | RP_CELL_FAINT | RP_CELL_INVERSE | \
+                            RP_CELL_INVISIBLE | RP_CELL_STRIKETHROUGH | RP_CELL_UNDERLINE | \
+                            RP_CELL_FG_DEFAULT | RP_CELL_BG_DEFAULT)
+#define RP_CELL_DEFAULT_STYLE (RP_CELL_FG_DEFAULT | RP_CELL_BG_DEFAULT)
+
 static int32_t argb(const uint8_t *c) { return (int32_t)(0xff000000u | (uint32_t)c[0] << 16 | (uint32_t)c[1] << 8 | c[2]); }
+
+static void on_row(void *userdata, uint16_t y) {
+  FrameOut *out = (FrameOut *)userdata;
+  JniTerminal *jt = out->jt;
+  if (out->failed) return;
+  uint16_t need = out->frame->rows > y ? out->frame->rows : (uint16_t)(y + 1);
+  if (need > jt->cached_rows) {
+    // Grow row cache once to the full viewport height on first visit or expansion.
+    Packed *next = realloc(jt->row_cache, (size_t)need * sizeof(*next));
+    if (!next) { out->failed = 1; return; }
+    memset(next + jt->cached_rows, 0, (size_t)(need - jt->cached_rows) * sizeof(*next));
+    jt->row_cache = next;
+    jt->cached_rows = need;
+  }
+  Packed *row = &jt->row_cache[y];
+  row->len = 0;
+  row->cell_count = 0;
+  row->failed = 0;
+  out->active_row = row;
+}
 
 static void on_cell(void *userdata, uint16_t x, uint16_t y, const uint32_t *graphemes, size_t count,
                     const uint8_t *fg, const uint8_t *bg, uint32_t flags, uint8_t width,
                     const uint8_t *uri, size_t uri_len) {
   (void)uri;
-  Packed *p = &((FrameOut *)userdata)->cells;
-  int32_t head[CELL_WORDS] = {
-      (int32_t)((uint32_t)x | (uint32_t)y << 16), (int32_t)flags, argb(fg), argb(bg),
-      (int32_t)((uint32_t)width | (uri_len ? 16u : 0u) | (uint32_t)count << 8)};
-  if (!push(p, head, CELL_WORDS)) return;
-  for (size_t i = 0; i < count; i++) {
-    int32_t cp = (int32_t)graphemes[i];
-    if (!push(p, &cp, 1)) return;
+  // TerminalFrame.parse pre-fills the viewport with default blank cells, so omit unchanged ones.
+  if (count == 0 && width == 1 && uri_len == 0 &&
+      (flags & RP_CELL_STYLE_MASK) == RP_CELL_DEFAULT_STYLE &&
+      (x != 0 || (flags & RP_CELL_WRAPPED) == 0)) {
+    return;
   }
+  FrameOut *out = (FrameOut *)userdata;
+  Packed *p = out->active_row;
+  if (!p || out->failed) return;
+  size_t total = CELL_WORDS + count;
+  if (!reserve(p, total)) { out->failed = 1; return; }
+  int32_t *dst = p->words + p->len;
+  dst[0] = (int32_t)((uint32_t)x | (uint32_t)y << 16);
+  dst[1] = (int32_t)flags;
+  dst[2] = argb(fg);
+  dst[3] = argb(bg);
+  dst[4] = (int32_t)((uint32_t)width | (uri_len ? 16u : 0u) | (uint32_t)count << 8);
+  for (size_t i = 0; i < count; i++) dst[CELL_WORDS + i] = (int32_t)graphemes[i];
+  p->len += total;
+  p->cell_count++;
 }
 
 // Image: id, generation (low, high), layer, z, column, row, offset x, offset y, width, height,
@@ -316,38 +392,73 @@ static void on_image(void *userdata, const RpImage *image) {
 // last), cursor style, image count, the cell's width and height in the terminal's pixels, cursor blink.
 JNIEXPORT jintArray JNICALL FN(nativeFrame)(JNIEnv *env, jclass cls, jlong handle) {
   (void)cls;
+  JniTerminal *jt = JNI_TERM(handle);
   RpFrame frame;
   memset(&frame, 0, sizeof(frame));
   FrameOut out = {0};
-  int32_t header[HEADER] = {0};
-  push(&out.cells, header, HEADER);
-  int r = rp_frame(TERM(handle), &frame, on_cell, on_image, &out);
-  if (r == 0 && out.images.len) push(&out.cells, out.images.words, out.images.len);
-  free(out.images.words);
-  if (r != 0 || out.cells.failed || out.images.failed) { free(out.cells.words); return NULL; }
-  Packed p = out.cells;
-  size_t cells = 0;
+  out.jt = jt;
+  out.frame = &frame;
+  int dirty = 2;
+  int r = rp_frame(jt->term, &frame, !jt->cache_valid, &dirty, on_row, on_cell, on_image, &out);
+  if (r != 0 || out.failed || out.images.failed) {
+    free(out.images.words);
+    jt->cache_valid = 0;
+    return NULL;
+  }
+  if (dirty == 2) {
+    // Trim any excess cached rows if the viewport shrank.
+    for (uint16_t i = frame.rows; i < jt->cached_rows; i++) free(jt->row_cache[i].words);
+    jt->cached_rows = frame.rows;
+  }
+  if (frame.rows > jt->cached_rows || (frame.rows > 0 && !jt->row_cache)) {
+    free_row_cache(jt);
+    free(out.images.words);
+    return NULL;
+  }
+  jt->cache_valid = 1;
+
+  size_t total_words = HEADER + out.images.len;
+  size_t total_cells = 0;
+  for (uint16_t y = 0; y < frame.rows; y++) {
+    total_words += jt->row_cache[y].len;
+    total_cells += jt->row_cache[y].cell_count;
+  }
   size_t images = out.images.len / IMAGE_WORDS;
-  for (size_t i = HEADER; i < p.len - images * IMAGE_WORDS; cells++) i += CELL_WORDS + ((uint32_t)p.words[i + 4] >> 8);
-  p.words[0] = frame.columns;
-  p.words[1] = frame.rows;
-  p.words[2] = frame.cursor_visible ? frame.cursor_x : -1;
-  p.words[3] = frame.cursor_visible ? frame.cursor_y : -1;
-  p.words[4] = argb(frame.foreground);
-  p.words[5] = argb(frame.background);
-  p.words[6] = (int32_t)frame.scroll_total;
-  p.words[7] = (int32_t)frame.scroll_offset;
-  p.words[8] = (int32_t)frame.scroll_visible;
-  p.words[9] = frame.input_flags;
-  p.words[10] = (int32_t)cells;
-  p.words[11] = frame.cursor_style;  // 0 bar, 1 block, 2 underline, 3 hollow block
-  p.words[12] = (int32_t)images;
-  p.words[13] = (int32_t)frame.cell_width_px;
-  p.words[14] = (int32_t)frame.cell_height_px;
-  p.words[15] = frame.cursor_blinking ? 1 : 0;
-  jintArray words = (*env)->NewIntArray(env, (jsize)p.len);
-  if (words) (*env)->SetIntArrayRegion(env, words, 0, (jsize)p.len, p.words);
-  free(p.words);
+  int32_t header[HEADER] = {
+      frame.columns,
+      frame.rows,
+      frame.cursor_visible ? frame.cursor_x : -1,
+      frame.cursor_visible ? frame.cursor_y : -1,
+      argb(frame.foreground),
+      argb(frame.background),
+      (int32_t)frame.scroll_total,
+      (int32_t)frame.scroll_offset,
+      (int32_t)frame.scroll_visible,
+      frame.input_flags,
+      (int32_t)total_cells,
+      frame.cursor_style,
+      (int32_t)images,
+      (int32_t)frame.cell_width_px,
+      (int32_t)frame.cell_height_px,
+      frame.cursor_blinking ? 1 : 0,
+  };
+  jintArray words = (*env)->NewIntArray(env, (jsize)total_words);
+  if (words) {
+    jsize offset = 0;
+    (*env)->SetIntArrayRegion(env, words, offset, HEADER, header);
+    offset += HEADER;
+    for (uint16_t y = 0; y < frame.rows; y++) {
+      Packed *row = &jt->row_cache[y];
+      if (row->len) {
+        (*env)->SetIntArrayRegion(env, words, offset, (jsize)row->len, row->words);
+        offset += (jsize)row->len;
+      }
+    }
+    if (out.images.len) {
+      (*env)->SetIntArrayRegion(env, words, offset, (jsize)out.images.len, out.images.words);
+    }
+  }
+  free(out.images.words);
   return words;
 }
 

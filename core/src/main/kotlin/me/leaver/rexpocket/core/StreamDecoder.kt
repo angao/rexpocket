@@ -13,7 +13,7 @@ internal object SnapshotFrame {
     private const val MAX_RECORD = 64 * 1024 * 1024
 
     /**
-     * Length of the snapshot at the start of [bytes], or null while more bytes are needed. Malformed
+     * Length of the snapshot at the start of [bytes], or 0 while more bytes are needed. Malformed
      * input returns -1: the caller then treats it as program output rather than losing it.
      */
     fun length(bytes: ByteArray, size: Int = bytes.size): Int {
@@ -21,14 +21,14 @@ internal object SnapshotFrame {
         if (size < MAGIC.size + VERSION_BYTES) return 0
         var at = MAGIC.size + VERSION_BYTES
         while (true) {
-            if (at + RECORD_HEADER > size) return 0
+            if (size - at < RECORD_HEADER) return 0
             val tag = readShort(bytes, at)
             val payload = readInt(bytes, at + 2)
             if (payload < 0 || payload > MAX_RECORD) return -1
-            val end = at + RECORD_HEADER + payload
+            val end = at.toLong() + RECORD_HEADER + payload
             if (end > size) return 0
-            if (tag == TAG_FINISH) return end
-            at = end
+            if (tag == TAG_FINISH) return end.toInt()
+            at = end.toInt()
         }
     }
 
@@ -79,6 +79,14 @@ internal class StreamDecoder(private val nonce: ULong) {
     /** Takes the next bytes of the stream and returns what is ready to be shown. */
     fun feed(bytes: ByteArray): List<TerminalFeed> {
         if (bytes.isEmpty()) return emptyList()
+        if (snapshotDone && size == 0) {
+            val hit = firstPotentialRex(bytes, 0, bytes.size)
+            if (hit < 0) return listOf(TerminalFeed.Output(bytes))
+            val out = ArrayList<TerminalFeed>(2)
+            val rest = stripRexMessages(bytes, 0, bytes.size, hit, out, canReuse = true)
+            if (rest.isNotEmpty()) consume(rest)
+            return out
+        }
         append(bytes)
         val out = ArrayList<TerminalFeed>(2)
         var at = 0
@@ -93,8 +101,26 @@ internal class StreamDecoder(private val nonce: ULong) {
                 }
             }
         }
-        consume(stripRexMessages(buffer, at, size, out))
+        val hit = firstPotentialRex(buffer, at, size)
+        if (hit < 0) {
+            if (size > at) out += TerminalFeed.Output(buffer.copyOfRange(at, size))
+            size = 0
+            return out
+        }
+        consume(stripRexMessages(buffer, at, size, hit, out, canReuse = false))
         return out
+    }
+
+    /** Returns the first index of `ESC _` or a trailing `ESC` in [from]..[end], or -1 if none exists. */
+    private fun firstPotentialRex(src: ByteArray, from: Int, end: Int): Int {
+        var i = from
+        val last = end - 1
+        while (i < last) {
+            if (src[i] == ESC && src[i + 1] == APC) return i
+            i++
+        }
+        if (last >= from && src[last] == ESC) return last
+        return -1
     }
 
     /** Appends without copying the old bytes every time: a snapshot can be megabytes. */
@@ -115,52 +141,82 @@ internal class StreamDecoder(private val nonce: ULong) {
         size = rest.size
     }
 
-    /** Appends output and in-band resize events from [from]..[end] to [feeds], returning held trailing bytes. */
-    private fun stripRexMessages(buffer: ByteArray, from: Int, end: Int, feeds: MutableList<TerminalFeed>): ByteArray {
-        val out = java.io.ByteArrayOutputStream(end - from)
-        fun flushOutput() {
-            if (out.size() > 0) {
-                feeds += TerminalFeed.Output(out.toByteArray())
-                out.reset()
-            }
-        }
-        var i = from
+    /**
+     * Appends output and in-band resize events from [from]..[end] to [feeds], returning held trailing bytes.
+     * Avoids intermediate buffering and copies when no Rex APC is stripped.
+     */
+    private fun stripRexMessages(
+        src: ByteArray,
+        from: Int,
+        end: Int,
+        firstHit: Int,
+        feeds: MutableList<TerminalFeed>,
+        canReuse: Boolean,
+    ): ByteArray {
+        var out: java.io.ByteArrayOutputStream? = null
+        var runStart = from
+        var i = firstHit
         while (i < end) {
-            // An escape sequence split by the end of this message: the next byte says whether it is
-            // one of Rex's, so it waits.
-            if (buffer[i] == ESC && i + 1 >= end) {
-                flushOutput()
-                return buffer.copyOfRange(i, end)
-            }
-            if (buffer[i] == ESC && buffer[i + 1] == APC) {
-                when (val match = matchRexMessage(buffer, i, end)) {
-                    is RexMatch.Mine -> {
-                        parseRexResize(buffer, match.payloadStart, match.payloadEnd)?.let { resize ->
-                            flushOutput()
-                            feeds += resize
-                        }
-                        i = match.end
-                    }
-                    RexMatch.Partial -> {
-                        if (end - i <= MAX_HELD) {
-                            flushOutput()
-                            return buffer.copyOfRange(i, end)
-                        }
-                        out.write(buffer[i].toInt())
-                        i++
-                    }
-                    RexMatch.NotMine -> {
-                        out.write(buffer[i].toInt())
-                        i++
-                    }
-                }
+            if (src[i] != ESC) {
+                i++
                 continue
             }
-            out.write(buffer[i].toInt())
-            i++
+            // An escape sequence split by the end of this message: the next byte says whether it is
+            // one of Rex's, so it waits.
+            if (i + 1 >= end) {
+                emitOutput(src, runStart, i, out, feeds, canReuse)
+                return src.copyOfRange(i, end)
+            }
+            if (src[i + 1] != APC) {
+                i++
+                continue
+            }
+            when (val match = matchRexMessage(src, i, end)) {
+                is RexMatch.Mine -> {
+                    val resize = parseRexResize(src, match.payloadStart, match.payloadEnd)
+                    if (resize != null) {
+                        emitOutput(src, runStart, i, out, feeds, canReuse)
+                        feeds += resize
+                    } else if (i > runStart) {
+                        val acc = out ?: java.io.ByteArrayOutputStream(end - from).also { out = it }
+                        acc.write(src, runStart, i - runStart)
+                    }
+                    i = match.end
+                    runStart = i
+                }
+                RexMatch.Partial -> {
+                    if (end - i <= MAX_HELD) {
+                        emitOutput(src, runStart, i, out, feeds, canReuse)
+                        return src.copyOfRange(i, end)
+                    }
+                    i++
+                }
+                RexMatch.NotMine -> {
+                    // src[i + 1] is APC ('_'), not ESC, so skipping both bytes cannot miss an ESC.
+                    i += 2
+                }
+            }
         }
-        flushOutput()
-        return ByteArray(0)
+        emitOutput(src, runStart, end, out, feeds, canReuse)
+        return EMPTY
+    }
+
+    private fun emitOutput(
+        src: ByteArray,
+        runStart: Int,
+        until: Int,
+        out: java.io.ByteArrayOutputStream?,
+        feeds: MutableList<TerminalFeed>,
+        canReuse: Boolean,
+    ) {
+        if (out != null && out.size() > 0) {
+            if (until > runStart) out.write(src, runStart, until - runStart)
+            feeds += TerminalFeed.Output(out.toByteArray())
+            out.reset()
+        } else if (until > runStart) {
+            val slice = if (canReuse && runStart == 0 && until == src.size) src else src.copyOfRange(runStart, until)
+            feeds += TerminalFeed.Output(slice)
+        }
     }
 
     /** Whether the APC at [start] is one of Rex's, complete ([RexMatch.Mine]) or still arriving. */
@@ -215,6 +271,7 @@ internal class StreamDecoder(private val nonce: ULong) {
     }
 
     private companion object {
+        val EMPTY = ByteArray(0)
         val PREFIX = "rex1;".toByteArray(Charsets.US_ASCII)
         const val ESC = 0x1b.toByte()
         const val APC = '_'.code.toByte()

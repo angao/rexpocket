@@ -143,20 +143,24 @@ internal class TerminalFrame(
             val columns = words[0]
             val rows = words[1]
             require(columns > 0 && rows > 0) { "frame is ${columns}x$rows" }
-            val count = columns * rows
+            val countLong = columns.toLong() * rows.toLong()
+            require(countLong <= Int.MAX_VALUE) { "frame ${columns}x$rows overflows grid" }
+            val count = countLong.toInt()
             val background = words[5]
             val foreground = words[4]
-            val flags = IntArray(count) { FLAG_FG_DEFAULT or FLAG_BG_DEFAULT }
-            val fg = IntArray(count) { foreground }
-            val bg = IntArray(count) { background }
-            val widths = ByteArray(count) { 1 }
+            val flags = IntArray(count).also { java.util.Arrays.fill(it, FLAG_FG_DEFAULT or FLAG_BG_DEFAULT) }
+            val fg = IntArray(count).also { java.util.Arrays.fill(it, foreground) }
+            val bg = IntArray(count).also { java.util.Arrays.fill(it, background) }
+            val widths = ByteArray(count).also { java.util.Arrays.fill(it, 1.toByte()) }
             val links = BooleanArray(count)
             val start = IntArray(count)
             val length = IntArray(count)
-            var text = IntArray(count)
+            val cellCount = words[10]
+            require(cellCount >= 0) { "negative cell count $cellCount" }
+            var text = IntArray(maxOf(cellCount, 16))
             var used = 0
             var at = HEADER
-            repeat(words[10]) {
+            repeat(cellCount) {
                 require(at + CELL_WORDS <= words.size) { "frame ends inside a cell" }
                 val x = words[at] and 0xffff
                 val y = words[at] ushr 16
@@ -170,11 +174,17 @@ internal class TerminalFrame(
                 bg[i] = words[at + 3]
                 widths[i] = (packed and 0xf).toByte()
                 links[i] = packed and 0x10 != 0
-                if (used + glyphs > text.size) text = text.copyOf(maxOf(text.size * 2, used + glyphs))
-                System.arraycopy(words, at + CELL_WORDS, text, used, glyphs)
-                start[i] = used
-                length[i] = glyphs
-                used += glyphs
+                if (glyphs > 0) {
+                    if (used + glyphs > text.size) text = text.copyOf(maxOf(text.size * 2, used + glyphs))
+                    if (glyphs == 1) {
+                        text[used] = words[at + CELL_WORDS]
+                    } else {
+                        System.arraycopy(words, at + CELL_WORDS, text, used, glyphs)
+                    }
+                    start[i] = used
+                    length[i] = glyphs
+                    used += glyphs
+                }
                 at += CELL_WORDS + glyphs
             }
             val imageCount = words[12]

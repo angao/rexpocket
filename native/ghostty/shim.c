@@ -12,6 +12,9 @@ typedef struct RpTerminal {
   GhosttyRenderStateImageIterator images;
   RpWriteCallbacks callbacks;
   void *userdata;
+  uint16_t last_cols, last_rows;
+  uint8_t last_fg[3], last_bg[3];
+  uint8_t has_frame;
 } RpTerminal;
 
 void rp_free(RpTerminal *t) {
@@ -365,16 +368,19 @@ int rp_image_pixels(RpTerminal *t, uint32_t image_id, uint32_t *width, uint32_t 
   return 0;
 }
 
-int rp_frame(RpTerminal *t, RpFrame *frame, CellFn callback, ImageFn images, void *userdata) {
+int rp_frame(RpTerminal *t, RpFrame *frame, int force_full, int *out_dirty,
+             RowBeginFn on_row, CellFn callback, ImageFn images, void *userdata) {
   int r = ghostty_render_state_update(t->render, t->terminal);
   if (r != 0) return r;
   GhosttyRenderStateColors colors = GHOSTTY_INIT_SIZED(GhosttyRenderStateColors);
   GhosttyRenderStateCursor cursor = GHOSTTY_INIT_SIZED(GhosttyRenderStateCursor);
+  GhosttyRenderStateDirty dirty = GHOSTTY_RENDER_STATE_DIRTY_FULL;
 #define GET(key,out) do { r=ghostty_render_state_get(t->render,key,out); if(r!=0)return r; } while(0)
   GET(GHOSTTY_RENDER_STATE_DATA_COLS,&frame->columns);
   GET(GHOSTTY_RENDER_STATE_DATA_ROWS,&frame->rows);
   GET(GHOSTTY_RENDER_STATE_DATA_COLORS,&colors);
   GET(GHOSTTY_RENDER_STATE_DATA_CURSOR,&cursor);
+  GET(GHOSTTY_RENDER_STATE_DATA_DIRTY,&dirty);
   GhosttyTerminalScrollbar scrollbar = {0};
   r=ghostty_terminal_get(t->terminal,GHOSTTY_TERMINAL_DATA_SCROLLBAR,&scrollbar);
   if(r!=0)return r;
@@ -393,89 +399,112 @@ int rp_frame(RpTerminal *t, RpFrame *frame, CellFn callback, ImageFn images, voi
   frame->cell_height_px=frame->rows?height_px/frame->rows:0;
   memcpy(frame->foreground,&colors.foreground,3);
   memcpy(frame->background,&colors.background,3);
-  GET(GHOSTTY_RENDER_STATE_DATA_ROW_ITERATOR,&t->rows);
-  uint16_t y=0;
+
+  if (force_full || !t->has_frame ||
+      t->last_cols != frame->columns || t->last_rows != frame->rows ||
+      memcmp(t->last_fg, frame->foreground, 3) != 0 ||
+      memcmp(t->last_bg, frame->background, 3) != 0) {
+    dirty = GHOSTTY_RENDER_STATE_DIRTY_FULL;
+  }
+  if (out_dirty) *out_dirty = (int)dirty;
+
   uint32_t *graphemes=NULL; size_t capacity=0;
   uint8_t *uri=NULL; size_t uri_capacity=0;
-  while (ghostty_render_state_row_iterator_next(t->rows)) {
-    r=ghostty_render_state_row_get(t->rows,GHOSTTY_RENDER_STATE_ROW_DATA_CELLS,&t->cells);
-    if(r!=0)break;
-    GhosttyRow raw_row=0; bool wrapped=false,continuation=false;
-    r=ghostty_render_state_row_get(t->rows,GHOSTTY_RENDER_STATE_ROW_DATA_RAW,&raw_row);if(r!=0)break;
-    r=ghostty_row_get(raw_row,GHOSTTY_ROW_DATA_WRAP,&wrapped);if(r!=0)break;
-    r=ghostty_row_get(raw_row,GHOSTTY_ROW_DATA_WRAP_CONTINUATION,&continuation);if(r!=0)break;
-    uint16_t x=0;
-    while (ghostty_render_state_row_cells_next(t->cells)) {
-      uint32_t count=0;
-      GhosttyStyle style={0};
-      GhosttyColorRgb fg=colors.foreground,bg=colors.background;
-      GhosttyCell raw=0; GhosttyCellWide wide=GHOSTTY_CELL_WIDE_NARROW;
+  if (dirty != GHOSTTY_RENDER_STATE_DIRTY_FALSE) {
+    GET(GHOSTTY_RENDER_STATE_DATA_ROW_ITERATOR,&t->rows);
+    uint16_t y=0;
+    int full = (dirty == GHOSTTY_RENDER_STATE_DIRTY_FULL);
+    while (full ? ghostty_render_state_row_iterator_next(t->rows)
+                : ghostty_render_state_row_iterator_next_dirty(t->rows, &y)) {
+      if (on_row) on_row(userdata, y);
+      r=ghostty_render_state_row_get(t->rows,GHOSTTY_RENDER_STATE_ROW_DATA_CELLS,&t->cells);
+      if(r!=0)break;
+      GhosttyRow raw_row=0; bool wrapped=false,continuation=false;
+      r=ghostty_render_state_row_get(t->rows,GHOSTTY_RENDER_STATE_ROW_DATA_RAW,&raw_row);if(r!=0)break;
+      r=ghostty_row_get(raw_row,GHOSTTY_ROW_DATA_WRAP,&wrapped);if(r!=0)break;
+      r=ghostty_row_get(raw_row,GHOSTTY_ROW_DATA_WRAP_CONTINUATION,&continuation);if(r!=0)break;
+      uint16_t x=0;
+      while (ghostty_render_state_row_cells_next(t->cells)) {
+        uint32_t count=0;
+        GhosttyStyle style={0};
+        GhosttyColorRgb fg=colors.foreground,bg=colors.background;
+        GhosttyCell raw=0; GhosttyCellWide wide=GHOSTTY_CELL_WIDE_NARROW;
 #define CELL(key,out) do { r=ghostty_render_state_row_cells_get(t->cells,key,out); if(r!=0)goto done; } while(0)
-      CELL(GHOSTTY_RENDER_STATE_ROW_CELLS_DATA_GRAPHEMES_LEN,&count);
-      CELL(GHOSTTY_RENDER_STATE_ROW_CELLS_DATA_STYLE,&style);
-      CELL(GHOSTTY_RENDER_STATE_ROW_CELLS_DATA_RAW,&raw);
-      r=ghostty_cell_get(raw,GHOSTTY_CELL_DATA_WIDE,&wide); if(r!=0)goto done;
-      // No explicit color is reported as INVALID_VALUE; retain resolved defaults.
-      int fg_default = ghostty_render_state_row_cells_get(t->cells,GHOSTTY_RENDER_STATE_ROW_CELLS_DATA_FG_COLOR,&fg) != 0;
-      int bg_default = ghostty_render_state_row_cells_get(t->cells,GHOSTTY_RENDER_STATE_ROW_CELLS_DATA_BG_COLOR,&bg) != 0;
-      if(count>4096) { r=GHOSTTY_LIMIT_EXCEEDED; goto done; }
-      if(count>capacity) {
-        uint32_t *next=realloc(graphemes,count*sizeof(*graphemes));
-        if(!next) { r=GHOSTTY_OUT_OF_MEMORY; goto done; }
-        graphemes=next; capacity=count;
-      }
-      if(count) {
-        GhosttyCodepointBuffer text={.ptr=graphemes,.cap=count};
-        CELL(GHOSTTY_RENDER_STATE_ROW_CELLS_DATA_GRAPHEMES_BUF,&text);
-      }
-      // Client-local row metadata occupies bits above the color-role fields.
-      uint32_t row_flags=(1u<<29)|((uint32_t)wrapped<<27)|((uint32_t)continuation<<28);
-      uint32_t flags=row_flags |
-          ((style.flags&GHOSTTY_STYLE_FLAG_BOLD)?RP_CELL_BOLD:0) |
-          ((style.flags&GHOSTTY_STYLE_FLAG_ITALIC)?RP_CELL_ITALIC:0) |
-          ((style.flags&GHOSTTY_STYLE_FLAG_FAINT)?RP_CELL_FAINT:0) |
-          ((style.flags&GHOSTTY_STYLE_FLAG_INVERSE)?RP_CELL_INVERSE:0) |
-          ((style.flags&GHOSTTY_STYLE_FLAG_INVISIBLE)?RP_CELL_INVISIBLE:0) |
-          ((style.flags&GHOSTTY_STYLE_FLAG_STRIKETHROUGH)?RP_CELL_STRIKETHROUGH:0) |
-          (GHOSTTY_STYLE_UNDERLINE(style)!=GHOSTTY_SGR_UNDERLINE_NONE?RP_CELL_UNDERLINE:0) |
-          ((uint32_t)fg_default<<7) | ((uint32_t)bg_default<<8);
-      if (style.fg_color.tag == GHOSTTY_STYLE_COLOR_PALETTE)
-        flags |= (1u<<9) | ((uint32_t)style.fg_color.value.palette<<11);
-      GhosttyCellContentTag content_tag=GHOSTTY_CELL_CONTENT_CODEPOINT;
-      ghostty_cell_get(raw,GHOSTTY_CELL_DATA_CONTENT_TAG,&content_tag);
-      if (content_tag == GHOSTTY_CELL_CONTENT_BG_COLOR_PALETTE) {
-        GhosttyColorPaletteIndex index=0;
-        ghostty_cell_get(raw,GHOSTTY_CELL_DATA_COLOR_PALETTE,&index);
-        flags |= (1u<<10) | ((uint32_t)index<<19);
-      } else if (style.bg_color.tag == GHOSTTY_STYLE_COLOR_PALETTE) {
-        flags |= (1u<<10) | ((uint32_t)style.bg_color.value.palette<<19);
-      }
-      uint8_t width=wide==GHOSTTY_CELL_WIDE_WIDE ? 2 :
-          (wide==GHOSTTY_CELL_WIDE_SPACER_TAIL || wide==GHOSTTY_CELL_WIDE_SPACER_HEAD ? 0 : 1);
-      size_t uri_len=0; bool has_link=false;
-      r=ghostty_cell_get(raw,GHOSTTY_CELL_DATA_HAS_HYPERLINK,&has_link);if(r!=0)goto done;
-      if(has_link && width>0) {
-        GhosttyGridRef ref={0};
-        GhosttyPoint point={.tag=GHOSTTY_POINT_TAG_VIEWPORT,.value.coordinate={.x=x,.y=y}};
-        r=ghostty_terminal_grid_ref(t->terminal,point,&ref);if(r!=0)goto done;
-        r=ghostty_grid_ref_hyperlink_uri(&ref,uri,uri_capacity,&uri_len);
-        if(r==GHOSTTY_OUT_OF_SPACE && uri_len<=65536) {
-          uint8_t *next=realloc(uri,uri_len);
-          if(!next) {r=GHOSTTY_OUT_OF_MEMORY;goto done;}
-          uri=next;uri_capacity=uri_len;
-          r=ghostty_grid_ref_hyperlink_uri(&ref,uri,uri_capacity,&uri_len);
+        CELL(GHOSTTY_RENDER_STATE_ROW_CELLS_DATA_GRAPHEMES_LEN,&count);
+        CELL(GHOSTTY_RENDER_STATE_ROW_CELLS_DATA_STYLE,&style);
+        CELL(GHOSTTY_RENDER_STATE_ROW_CELLS_DATA_RAW,&raw);
+        r=ghostty_cell_get(raw,GHOSTTY_CELL_DATA_WIDE,&wide); if(r!=0)goto done;
+        // No explicit color is reported as INVALID_VALUE; retain resolved defaults.
+        int fg_default = ghostty_render_state_row_cells_get(t->cells,GHOSTTY_RENDER_STATE_ROW_CELLS_DATA_FG_COLOR,&fg) != 0;
+        int bg_default = ghostty_render_state_row_cells_get(t->cells,GHOSTTY_RENDER_STATE_ROW_CELLS_DATA_BG_COLOR,&bg) != 0;
+        if(count>4096) { r=GHOSTTY_LIMIT_EXCEEDED; goto done; }
+        if(count>capacity) {
+          uint32_t *next=realloc(graphemes,count*sizeof(*graphemes));
+          if(!next) { r=GHOSTTY_OUT_OF_MEMORY; goto done; }
+          graphemes=next; capacity=count;
         }
-        if(uri_len>65536) {uri_len=0;r=0;}
-        if(r!=0)goto done;
+        if(count) {
+          GhosttyCodepointBuffer text={.ptr=graphemes,.cap=count};
+          CELL(GHOSTTY_RENDER_STATE_ROW_CELLS_DATA_GRAPHEMES_BUF,&text);
+        }
+        // Client-local row metadata occupies bits above the color-role fields.
+        uint32_t row_flags=(1u<<29)|((uint32_t)wrapped<<27)|((uint32_t)continuation<<28);
+        uint32_t flags=row_flags |
+            ((style.flags&GHOSTTY_STYLE_FLAG_BOLD)?RP_CELL_BOLD:0) |
+            ((style.flags&GHOSTTY_STYLE_FLAG_ITALIC)?RP_CELL_ITALIC:0) |
+            ((style.flags&GHOSTTY_STYLE_FLAG_FAINT)?RP_CELL_FAINT:0) |
+            ((style.flags&GHOSTTY_STYLE_FLAG_INVERSE)?RP_CELL_INVERSE:0) |
+            ((style.flags&GHOSTTY_STYLE_FLAG_INVISIBLE)?RP_CELL_INVISIBLE:0) |
+            ((style.flags&GHOSTTY_STYLE_FLAG_STRIKETHROUGH)?RP_CELL_STRIKETHROUGH:0) |
+            (GHOSTTY_STYLE_UNDERLINE(style)!=GHOSTTY_SGR_UNDERLINE_NONE?RP_CELL_UNDERLINE:0) |
+            ((uint32_t)fg_default<<7) | ((uint32_t)bg_default<<8);
+        if (style.fg_color.tag == GHOSTTY_STYLE_COLOR_PALETTE)
+          flags |= (1u<<9) | ((uint32_t)style.fg_color.value.palette<<11);
+        GhosttyCellContentTag content_tag=GHOSTTY_CELL_CONTENT_CODEPOINT;
+        ghostty_cell_get(raw,GHOSTTY_CELL_DATA_CONTENT_TAG,&content_tag);
+        if (content_tag == GHOSTTY_CELL_CONTENT_BG_COLOR_PALETTE) {
+          GhosttyColorPaletteIndex index=0;
+          ghostty_cell_get(raw,GHOSTTY_CELL_DATA_COLOR_PALETTE,&index);
+          flags |= (1u<<10) | ((uint32_t)index<<19);
+        } else if (style.bg_color.tag == GHOSTTY_STYLE_COLOR_PALETTE) {
+          flags |= (1u<<10) | ((uint32_t)style.bg_color.value.palette<<19);
+        }
+        uint8_t width=wide==GHOSTTY_CELL_WIDE_WIDE ? 2 :
+            (wide==GHOSTTY_CELL_WIDE_SPACER_TAIL || wide==GHOSTTY_CELL_WIDE_SPACER_HEAD ? 0 : 1);
+        size_t uri_len=0; bool has_link=false;
+        r=ghostty_cell_get(raw,GHOSTTY_CELL_DATA_HAS_HYPERLINK,&has_link);if(r!=0)goto done;
+        if(has_link && width>0) {
+          GhosttyGridRef ref={0};
+          GhosttyPoint point={.tag=GHOSTTY_POINT_TAG_VIEWPORT,.value.coordinate={.x=x,.y=y}};
+          r=ghostty_terminal_grid_ref(t->terminal,point,&ref);if(r!=0)goto done;
+          r=ghostty_grid_ref_hyperlink_uri(&ref,uri,uri_capacity,&uri_len);
+          if(r==GHOSTTY_OUT_OF_SPACE && uri_len<=65536) {
+            uint8_t *next=realloc(uri,uri_len);
+            if(!next) {r=GHOSTTY_OUT_OF_MEMORY;goto done;}
+            uri=next;uri_capacity=uri_len;
+            r=ghostty_grid_ref_hyperlink_uri(&ref,uri,uri_capacity,&uri_len);
+          }
+          if(uri_len>65536) {uri_len=0;r=0;}
+          if(r!=0)goto done;
+        }
+        callback(userdata,x++,y,graphemes,count,(const uint8_t *)&fg,(const uint8_t *)&bg,flags,width,uri,uri_len);
       }
-      callback(userdata,x++,y,graphemes,count,(const uint8_t *)&fg,(const uint8_t *)&bg,flags,width,uri,uri_len);
+      if (full) y++;
     }
-    y++;
   }
 done:
   free(graphemes);free(uri);
   if(r==0&&images)r=rp_images(t,images,userdata);
-  if(r==0)r=ghostty_render_state_clean(t->render);
+  if(r==0) {
+    r=ghostty_render_state_clean(t->render);
+    if(r==0) {
+      t->last_cols = frame->columns;
+      t->last_rows = frame->rows;
+      memcpy(t->last_fg, frame->foreground, 3);
+      memcpy(t->last_bg, frame->background, 3);
+      t->has_frame = 1;
+    }
+  }
   return r;
 }
 

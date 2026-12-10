@@ -26,6 +26,7 @@ typedef struct {
   ClipboardReadFn clipboard_read;
   PtyReplyFn pty_reply;
 } RpWriteCallbacks;
+typedef void (*RowBeginFn)(void *, uint16_t);
 typedef void (*CellFn)(void *, uint16_t, uint16_t, const uint32_t *, size_t,
                        const uint8_t *, const uint8_t *, uint32_t, uint8_t, const uint8_t *, size_t);
 // One Kitty graphics placement on screen, as the render state works it out. Positions are cells of
@@ -79,7 +80,8 @@ int rp_cursor_defaults(RpTerminal *t, int style, int blink);
 void rp_scroll(RpTerminal *t, int32_t lines, int bottom);
 int rp_wheel(RpTerminal *t, int down, int col, int row, uint32_t cw, uint32_t ch, uint8_t *out, size_t capacity, size_t *len);
 int rp_click(RpTerminal *t, int col, int row, uint32_t cw, uint32_t ch, uint8_t *out, size_t capacity, size_t *len);
-int rp_frame(RpTerminal *t, RpFrame *frame, CellFn callback, ImageFn images, void *userdata);
+int rp_frame(RpTerminal *t, RpFrame *frame, int force_full, int *out_dirty,
+             RowBeginFn on_row, CellFn callback, ImageFn images, void *userdata);
 
 // The decoded pixels of a stored Kitty image, borrowed until the terminal next changes.
 // GHOSTTY_NO_VALUE when there is no such image or its pixels have not all arrived.
