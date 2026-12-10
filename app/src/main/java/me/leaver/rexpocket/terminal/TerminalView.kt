@@ -21,6 +21,9 @@ import android.view.MotionEvent
 import android.view.ScaleGestureDetector
 import android.view.View
 import android.widget.OverScroller
+import me.leaver.rexpocket.R
+import me.leaver.rexpocket.data.DEFAULT_FONT_SIZE_SP
+import me.leaver.rexpocket.data.clampFontSizeSp
 import me.leaver.rexpocket.data.containsCjkFallback
 import me.leaver.rexpocket.data.isCjkFallbackCodePoint
 import kotlin.math.abs
@@ -48,6 +51,7 @@ internal class TerminalView(context: Context) : View(context) {
             clearSelection()
             field?.let {
                 it.onChanged = null
+                it.onScrollToBottom = null
                 it.selection = null
             }
             field = value
@@ -60,10 +64,15 @@ internal class TerminalView(context: Context) : View(context) {
             dropBitmaps()
             value?.let {
                 it.onChanged = { postInvalidateOnAnimation() }
-                it.selection = { selection?.text().orEmpty() }
+                it.onScrollToBottom = {
+                    scroller.forceFinished(true)
+                    scrollRemainder = 0f
+                }
+                it.selection = ::selectedText
                 it.theme = theme
                 it.cursorConfig = cursorConfig
             }
+            reportScrollState(false)
             fitGrid()
             invalidate()
             onSessionChanged?.invoke(previous)
@@ -104,10 +113,10 @@ internal class TerminalView(context: Context) : View(context) {
             invalidate()
         }
 
-    var fontSizeSp: Float = 12f
+    var fontSizeSp: Float = DEFAULT_FONT_SIZE_SP
         set(value) {
-            val next = value.coerceIn(MIN_FONT_SP, MAX_FONT_SP)
-            if (abs(field - next) < 0.01f) return
+            val next = clampFontSizeSp(value)
+            if (field == next) return
             field = next
             measureFont()
         }
@@ -126,6 +135,9 @@ internal class TerminalView(context: Context) : View(context) {
 
     /** Reported when the lowest visible row with content or the cell height changes. */
     var onContentBoundsChanged: ((contentBottomRow: Int, cellHeightPx: Float) -> Unit)? = null
+
+    /** Reported when the user scrolls up into history or returns to the bottom. */
+    var onScrollStateChanged: ((scrolledBack: Boolean) -> Unit)? = null
 
     /** Current smoothed control-plane RTT in ms, used to gate adaptive local echo prediction. */
     var rttMsProvider: () -> Long = { 0L }
@@ -209,6 +221,7 @@ internal class TerminalView(context: Context) : View(context) {
     private var lastReportedFrame: TerminalFrame? = null
     private var lastReportedBottomRow = Int.MIN_VALUE
     private var lastReportedCellHeight = -1f
+    private var lastReportedScrolledBack = false
 
     /** What the pane drew last, for the moment a session is being replaced and has nothing yet. */
     private var lastFrame: TerminalFrame? = null
@@ -218,6 +231,36 @@ internal class TerminalView(context: Context) : View(context) {
     /** Which end of the selection a finger holds: its anchor, or the end that moves. */
     private var grabbedAnchor = false
     private var selectionDrag = false
+    private var selectionTouchX = 0f
+    private var edgeScrollDelta = 0
+    private val edgeScrollTick = object : Runnable {
+        override fun run() {
+            val delta = edgeScrollDelta
+            val current = selection
+            val active = session
+            if (!selectionDrag || delta == 0 || current == null || active == null) {
+                stopEdgeScroll()
+                return
+            }
+            active.scroll(delta)
+            lastScrollAt = SystemClock.uptimeMillis()
+            val frame = currentFrame()
+            if (frame == null) {
+                stopEdgeScroll()
+                return
+            }
+            val edgeRow = if (delta < 0) 0 else frame.rows - 1
+            val (column, _) = cellAt(selectionTouchX, 0f)
+            current.move(frame, column, edgeRow, moveAnchor = grabbedAnchor)
+            selectionMode?.invalidateContentRect()
+            invalidate()
+            if ((delta < 0 && frame.scrollOffset <= 0) || (delta > 0 && frame.atBottom)) {
+                stopEdgeScroll()
+                return
+            }
+            postDelayed(this, EDGE_SCROLL_TICK_MS)
+        }
+    }
     private var lastScrollAt = 0L
     private val glyphs = CharArray(512)
 
@@ -285,9 +328,9 @@ internal class TerminalView(context: Context) : View(context) {
         context,
         object : ScaleGestureDetector.SimpleOnScaleGestureListener() {
             override fun onScale(detector: ScaleGestureDetector): Boolean {
-                val target = (fontSizeSp * detector.scaleFactor).coerceIn(MIN_FONT_SP, MAX_FONT_SP)
-                // A change too small to move a cell is kept for the next event, which a refusal does.
-                if (abs(target - fontSizeSp) < PINCH_STEP_SP) return false
+                val target = clampFontSizeSp(fontSizeSp * detector.scaleFactor)
+                // A change too small to cross a whole sp step is kept for the next event, which a refusal does.
+                if (target == fontSizeSp) return false
                 fontSizeSp = target
                 onFontSizeChanged?.invoke(target)
                 return true
@@ -375,6 +418,12 @@ internal class TerminalView(context: Context) : View(context) {
         callback(bottomRow, effectiveCellHeight)
     }
 
+    private fun reportScrollState(scrolledBack: Boolean) {
+        if (scrolledBack == lastReportedScrolledBack) return
+        lastReportedScrolledBack = scrolledBack
+        onScrollStateChanged?.invoke(scrolledBack)
+    }
+
     private fun currentFrame(): TerminalFrame? {
         val frame = session?.frame()
         if (frame != null) lastFrame = frame
@@ -392,14 +441,16 @@ internal class TerminalView(context: Context) : View(context) {
     // ---- Drawing ---------------------------------------------------------------------------
 
     override fun onDraw(canvas: Canvas) {
-        val frame = selection?.frame ?: currentFrame()
+        val frame = currentFrame()
         canvas.drawColor(frame?.background ?: theme.background)
         if (frame == null) {
             resetCursorBlink()
+            reportScrollState(false)
             return
         }
         val scale = frameScale(frame)
         reportContentBounds(frame, scale)
+        reportScrollState(!frame.atBottom && !frame.alternateScreen)
         val columns = if (scale < 1f) frame.columns else min(frame.columns, ceil(width / cellWidth).toInt())
         val rows = if (scale < 1f) frame.rows else min(frame.rows, ceil(height / cellHeight).toInt())
         val images = if (frame.images.isEmpty()) emptyList() else frame.images.sortedWith(compareBy({ it.layer }, { it.z }))
@@ -422,7 +473,7 @@ internal class TerminalView(context: Context) : View(context) {
         } else {
             resetCursorBlink()
         }
-        drawHandles(canvas)
+        drawHandles(canvas, frame)
         if (scale < 1f) canvas.restore()
         drawScrollbar(canvas, frame)
     }
@@ -497,13 +548,15 @@ internal class TerminalView(context: Context) : View(context) {
         bitmaps.clear()
     }
 
-    private fun selected(column: Int, row: Int): Boolean {
-        val s = selection ?: return false
+    private fun selected(frame: TerminalFrame, column: Int, row: Int): Boolean =
+        selection?.contains(frame, column, row) == true
+
+    private fun selectedText(): String {
+        val s = selection ?: return ""
         val from = s.first
         val to = s.last
-        val afterStart = row > from.row || (row == from.row && column >= from.column)
-        val beforeEnd = row < to.row || (row == to.row && column < s.endColumn(to))
-        return afterStart && beforeEnd
+        return session?.formatSelection(from.column, from.screenRow, to.column, to.screenRow)
+            ?: currentFrame()?.let(s::text).orEmpty()
     }
 
     private fun x(column: Int): Float = column * cellWidth
@@ -523,7 +576,7 @@ internal class TerminalView(context: Context) : View(context) {
         for (column in 0 until columns) {
             val i = frame.index(column, row)
             val next: Int? = when {
-                selected(column, row) -> theme.selection
+                selected(frame, column, row) -> theme.selection
                 frame.flags[i] and TerminalFrame.FLAG_INVERSE != 0 -> frame.fg[i]
                 frame.flags[i] and TerminalFrame.FLAG_BG_DEFAULT != 0 -> null
                 else -> frame.bg[i]
@@ -561,7 +614,7 @@ internal class TerminalView(context: Context) : View(context) {
 
     /** The colour a cell's text is drawn in, with what it is drawn on already settled. */
     private fun textColor(frame: TerminalFrame, i: Int, column: Int, row: Int): Int = when {
-        selected(column, row) -> theme.foreground
+        selected(frame, column, row) -> theme.foreground
         frame.flags[i] and TerminalFrame.FLAG_INVERSE != 0 -> frame.bg[i]
         else -> frame.fg[i]
     }
@@ -706,12 +759,18 @@ internal class TerminalView(context: Context) : View(context) {
         canvas.drawLine(left, top + baseline + 2f, left + width, top + baseline + 2f, stroke)
     }
 
-    private fun drawHandles(canvas: Canvas) {
+    private fun drawHandles(canvas: Canvas, frame: TerminalFrame) {
         val s = selection ?: return
         fill.color = theme.cursor
         val radius = 5 * density
-        canvas.drawCircle(x(s.first.column), (s.first.row + 1) * cellHeight, radius, fill)
-        canvas.drawCircle(x(s.endColumn(s.last)), (s.last.row + 1) * cellHeight, radius, fill)
+        val startRow = s.first.screenRow - frame.scrollOffset
+        if (startRow in 0 until frame.rows) {
+            canvas.drawCircle(x(s.first.column), (startRow + 1) * cellHeight, radius, fill)
+        }
+        val endRow = s.last.screenRow - frame.scrollOffset
+        if (endRow in 0 until frame.rows) {
+            canvas.drawCircle(x(s.endColumn(s.last, frame)), (endRow + 1) * cellHeight, radius, fill)
+        }
     }
 
     private fun drawScrollbar(canvas: Canvas, frame: TerminalFrame) {
@@ -829,7 +888,7 @@ internal class TerminalView(context: Context) : View(context) {
             onLink?.invoke(url)
             return
         }
-        selection = TerminalSelection(frame, column, row).also { it.word() }
+        selection = TerminalSelection(frame, column, row).also { it.word(frame) }
         // The finger that held the press carries on, and it moves the end of the word it selected.
         selectionDrag = true
         grabbedAnchor = false
@@ -838,14 +897,42 @@ internal class TerminalView(context: Context) : View(context) {
         invalidate()
     }
 
+    private fun stopEdgeScroll() {
+        removeCallbacks(edgeScrollTick)
+        edgeScrollDelta = 0
+    }
+
+    private fun updateEdgeScroll(y: Float) {
+        val frame = currentFrame()
+        val zone = EDGE_SCROLL_DP * density
+        val next = when {
+            frame == null || frame.alternateScreen || !selectionDrag -> 0
+            y < zone && frame.scrollOffset > 0 -> -1
+            y > height - zone && !frame.atBottom -> 1
+            else -> 0
+        }
+        if (next == edgeScrollDelta) return
+        stopEdgeScroll()
+        edgeScrollDelta = next
+        if (next != 0) postDelayed(edgeScrollTick, EDGE_SCROLL_TICK_MS)
+    }
+
     private fun selectionEvent(event: MotionEvent): Boolean {
         val current = selection ?: return true
+        val frame = currentFrame() ?: return true
         when (event.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
                 selectionDrag = true
-                val scale = frameScale(current.frame)
-                val toStart = hypot(event.x - x(current.first.column) * scale, event.y - (current.first.row + 1) * cellHeight * scale)
-                val toEnd = hypot(event.x - x(current.endColumn(current.last)) * scale, event.y - (current.last.row + 1) * cellHeight * scale)
+                selectionTouchX = event.x
+                val scale = frameScale(frame)
+                val startRow = current.first.screenRow - frame.scrollOffset
+                val endRow = current.last.screenRow - frame.scrollOffset
+                val toStart = if (startRow in 0 until frame.rows) {
+                    hypot(event.x - x(current.first.column) * scale, event.y - (startRow + 1) * cellHeight * scale)
+                } else Float.POSITIVE_INFINITY
+                val toEnd = if (endRow in 0 until frame.rows) {
+                    hypot(event.x - x(current.endColumn(current.last, frame)) * scale, event.y - (endRow + 1) * cellHeight * scale)
+                } else Float.POSITIVE_INFINITY
                 if (min(toStart, toEnd) <= HANDLE_REACH_DP * density) {
                     // The start handle is the anchor unless the selection was dragged backwards.
                     grabbedAnchor = (toStart < toEnd) == (current.anchor <= current.extent)
@@ -854,14 +941,32 @@ internal class TerminalView(context: Context) : View(context) {
                 }
             }
             MotionEvent.ACTION_MOVE -> if (selectionDrag && event.pointerCount == 1) {
+                selectionTouchX = event.x
                 val (column, row) = cellAt(event.x, event.y)
-                current.move(column, row, moveAnchor = grabbedAnchor)
+                current.move(frame, column, row, moveAnchor = grabbedAnchor)
+                updateEdgeScroll(event.y)
                 selectionMode?.invalidateContentRect()
                 invalidate()
             }
-            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> selectionDrag = false
+            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                selectionDrag = false
+                stopEdgeScroll()
+            }
         }
         return true
+    }
+
+    private fun selectBlock() {
+        val current = selection ?: return
+        val frame = currentFrame() ?: return
+        val output = session?.selectOutputAt(current.first.column, current.first.screenRow)
+        if (output != null) {
+            current.setRange(output[0], output[1], output[2], output[3])
+        } else {
+            current.paragraph(frame)
+        }
+        invalidate()
+        selectionMode?.invalidateContentRect()
     }
 
     private fun startSelectionMode() {
@@ -869,7 +974,8 @@ internal class TerminalView(context: Context) : View(context) {
             object : ActionMode.Callback2() {
                 override fun onCreateActionMode(mode: ActionMode, menu: Menu): Boolean {
                     menu.add(0, android.R.id.copy, 0, android.R.string.copy).setShowAsAction(MenuItem.SHOW_AS_ACTION_ALWAYS)
-                    menu.add(0, android.R.id.selectAll, 1, android.R.string.selectAll).setShowAsAction(MenuItem.SHOW_AS_ACTION_IF_ROOM)
+                    menu.add(0, MENU_SELECT_BLOCK, 1, R.string.selection_block).setShowAsAction(MenuItem.SHOW_AS_ACTION_ALWAYS)
+                    menu.add(0, android.R.id.selectAll, 2, android.R.string.selectAll).setShowAsAction(MenuItem.SHOW_AS_ACTION_IF_ROOM)
                     return true
                 }
 
@@ -877,14 +983,18 @@ internal class TerminalView(context: Context) : View(context) {
 
                 override fun onActionItemClicked(mode: ActionMode, item: MenuItem): Boolean = when (item.itemId) {
                     android.R.id.copy -> {
-                        val text = selection?.text().orEmpty()
+                        val text = selectedText()
                         context.getSystemService(ClipboardManager::class.java)
                             ?.setPrimaryClip(ClipData.newPlainText("Terminal selection", text))
                         mode.finish()
                         true
                     }
+                    MENU_SELECT_BLOCK -> {
+                        selectBlock()
+                        true
+                    }
                     android.R.id.selectAll -> {
-                        selection?.all()
+                        currentFrame()?.let { selection?.all(it) }
                         invalidate()
                         mode.invalidateContentRect()
                         true
@@ -894,6 +1004,8 @@ internal class TerminalView(context: Context) : View(context) {
 
                 override fun onDestroyActionMode(mode: ActionMode) {
                     if (selectionMode === mode) {
+                        stopEdgeScroll()
+                        selectionDrag = false
                         selectionMode = null
                         selection = null
                         invalidate()
@@ -902,12 +1014,17 @@ internal class TerminalView(context: Context) : View(context) {
 
                 override fun onGetContentRect(mode: ActionMode, view: View, outRect: Rect) {
                     val s = selection ?: return super.onGetContentRect(mode, view, outRect)
-                    val scale = frameScale(s.frame)
+                    val frame = currentFrame() ?: return super.onGetContentRect(mode, view, outRect)
+                    val scale = frameScale(frame)
+                    val startRow = (s.first.screenRow - frame.scrollOffset).coerceIn(0, frame.rows - 1)
+                    val endRow = (s.last.screenRow - frame.scrollOffset).coerceIn(startRow, frame.rows - 1)
+                    val leftCol = if (s.first.screenRow >= frame.scrollOffset) s.first.column else 0
+                    val rightCol = if (s.last.screenRow < frame.scrollOffset + frame.rows) s.endColumn(s.last, frame) else frame.columns
                     outRect.set(
-                        (x(s.first.column) * scale).toInt(),
-                        (s.first.row * cellHeight * scale).toInt(),
-                        min(width, (x(s.endColumn(s.last)) * scale).toInt()),
-                        min(height, ((s.last.row + 1) * cellHeight * scale).toInt()),
+                        (x(leftCol) * scale).toInt(),
+                        (startRow * cellHeight * scale).toInt(),
+                        min(width, (x(rightCol) * scale).toInt()),
+                        min(height, ((endRow + 1) * cellHeight * scale).toInt()),
                     )
                 }
             },
@@ -916,6 +1033,7 @@ internal class TerminalView(context: Context) : View(context) {
     }
 
     private fun clearSelection() {
+        stopEdgeScroll()
         selectionDrag = false
         val mode = selectionMode
         selectionMode = null
@@ -994,12 +1112,12 @@ internal class TerminalView(context: Context) : View(context) {
     override fun onKeyUp(keyCode: Int, event: KeyEvent): Boolean = handled.remove(keyCode)
 
     private companion object {
-        const val MIN_FONT_SP = 6f
-        const val MAX_FONT_SP = 40f
-        const val PINCH_STEP_SP = 0.25f
+        const val MENU_SELECT_BLOCK = 1
         const val SWIPE_DP = 72f
         const val HORIZONTAL_RATIO = 1.5f
         const val HANDLE_REACH_DP = 28f
+        const val EDGE_SCROLL_DP = 44f
+        const val EDGE_SCROLL_TICK_MS = 55L
         const val FLING_RANGE = 1_000_000
         const val MAX_STEPS_PER_MOVE = 12
         const val WHEEL_LINES = 3

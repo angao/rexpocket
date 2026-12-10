@@ -548,3 +548,26 @@ JNIEXPORT jbyteArray JNICALL FN(nativeHyperlinkAt)(JNIEnv *env, jclass cls, jlon
   free(big);
   return out;
 }
+
+JNIEXPORT jbyteArray JNICALL FN(nativeFormatSelection)(JNIEnv *env, jclass cls, jlong handle,
+                                                       jint start_col, jint start_row, jint end_col, jint end_row) {
+  (void)cls;
+  if (start_row < 0 || end_row < 0) return NULL;
+  uint8_t *ptr = NULL;
+  size_t len = 0;
+  int r = rp_format_selection(TERM(handle), start_col, (uint32_t)start_row, end_col, (uint32_t)end_row, &ptr, &len);
+  jbyteArray out = (r == 0) ? to_bytes(env, ptr, len) : NULL;
+  if (ptr) rp_free_formatted(ptr, len);
+  return out;
+}
+
+JNIEXPORT jintArray JNICALL FN(nativeSelectOutput)(JNIEnv *env, jclass cls, jlong handle, jint col, jint row) {
+  (void)cls;
+  if (row < 0) return NULL;
+  uint32_t bounds[4] = {0};
+  if (rp_select_output(TERM(handle), col, (uint32_t)row, bounds) != 0) return NULL;
+  jint out_vals[4] = {(jint)bounds[0], (jint)bounds[1], (jint)bounds[2], (jint)bounds[3]};
+  jintArray out = (*env)->NewIntArray(env, 4);
+  if (out) (*env)->SetIntArrayRegion(env, out, 0, 4, out_vals);
+  return out;
+}

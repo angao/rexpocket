@@ -51,6 +51,21 @@ class FontCatalogTest {
         assertFalse(containsCjkFallback("git status ✓"))
     }
 
+    @Test fun fontSizeClampsToWholeSpStepsAndFormatsCleanly() {
+        assertEquals(DEFAULT_FONT_SIZE_SP, clampFontSizeSp(13f), 0.001f)
+        assertEquals(MIN_FONT_SIZE_SP, clampFontSizeSp(4f), 0.001f)
+        assertEquals(MAX_FONT_SIZE_SP, clampFontSizeSp(40f), 0.001f)
+        assertEquals(13f, clampFontSizeSp(13.4f), 0.001f)
+        assertEquals(14f, clampFontSizeSp(13.6f), 0.001f)
+        assertEquals("13 sp", formatFontSizeSp(13f))
+        assertEquals("14 sp", formatFontSizeSp(13.6f))
+    }
+
+    @Test fun quickCommandDefaultLabelSkipsLeadingBlankLines() {
+        assertEquals("git status", QuickCommand.defaultLabel("git status"))
+        assertEquals("git status", QuickCommand.defaultLabel("\n  \n  git status  \ngit diff"))
+    }
+
     @Test fun bundledFontsAndLicensesExistAndMatchChecksums() {
         val assetsRoot = File("src/main/assets")
         val cjkFont = File(assetsRoot, BUNDLED_CJK_FONT_ASSET)

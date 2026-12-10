@@ -33,6 +33,19 @@ data class TailscaleSettings(
     val hostname: String = "",
 )
 
+/** User-defined shortcut snippet sent to the active terminal pane. */
+data class QuickCommand(
+    val id: String,
+    val label: String,
+    val command: String,
+    val submit: Boolean = true,
+) {
+    companion object {
+        fun defaultLabel(command: String): String =
+            command.lineSequence().map(String::trim).firstOrNull { it.isNotEmpty() }.orEmpty()
+    }
+}
+
 enum class DesignMode { System, Light, Dark }
 
 enum class TerminalThemePreset {
@@ -259,7 +272,15 @@ class HostStore(context: Context) {
         prefs.edit().putBoolean(KEY_SIDEBAR_COLLAPSED, collapsed).apply()
     }
 
-    fun fontScale(): Float = prefs.getFloat(KEY_FONT, 1f)
+    fun fontSizeSp(): Float = when {
+        prefs.contains(KEY_FONT_SIZE_SP) -> clampFontSizeSp(prefs.getFloat(KEY_FONT_SIZE_SP, DEFAULT_FONT_SIZE_SP))
+        prefs.contains(KEY_FONT) -> clampFontSizeSp(prefs.getFloat(KEY_FONT, 1f) * LEGACY_BASE_FONT_SP)
+        else -> DEFAULT_FONT_SIZE_SP
+    }
+
+    fun setFontSizeSp(sp: Float) {
+        prefs.edit().putFloat(KEY_FONT_SIZE_SP, clampFontSizeSp(sp)).apply()
+    }
 
     fun terminalFont(): String = prefs.getString("terminal_font", null)
         ?: if (prefs.getBoolean("downloaded_font", false)) "jetbrains-mono" else SYSTEM_FONT
@@ -268,8 +289,34 @@ class HostStore(context: Context) {
         prefs.edit().putString("terminal_font", id).apply()
     }
 
-    fun setFontScale(scale: Float) {
-        prefs.edit().putFloat(KEY_FONT, scale.coerceIn(0.7f, 1.8f)).apply()
+    fun quickCommands(): List<QuickCommand> {
+        val raw = prefs.getString(KEY_QUICK_COMMANDS, null) ?: return emptyList()
+        return runCatching {
+            val arr = JSONArray(raw)
+            buildList(arr.length()) {
+                for (i in 0 until arr.length()) {
+                    val o = arr.optJSONObject(i) ?: continue
+                    val id = o.optString("id").takeIf { it.isNotBlank() } ?: continue
+                    val command = o.optString("command").takeIf { it.isNotBlank() } ?: continue
+                    val label = o.optString("label").trim().ifEmpty { QuickCommand.defaultLabel(command) }
+                    add(QuickCommand(id = id, label = label, command = command, submit = o.optBoolean("submit", true)))
+                }
+            }
+        }.getOrDefault(emptyList())
+    }
+
+    fun setQuickCommands(commands: List<QuickCommand>) {
+        val arr = JSONArray()
+        commands.forEach { cmd ->
+            arr.put(
+                JSONObject()
+                    .put("id", cmd.id)
+                    .put("label", cmd.label)
+                    .put("command", cmd.command)
+                    .put("submit", cmd.submit),
+            )
+        }
+        prefs.edit().putString(KEY_QUICK_COMMANDS, arr.toString()).apply()
     }
 
     private fun write(hosts: List<SavedHost>) {
@@ -298,6 +345,8 @@ class HostStore(context: Context) {
         private const val KEY_LAST_HOST = "last_host"
         private const val KEY_TERMINAL_OPEN = "terminal_open"
         private const val KEY_FONT = "font_scale"
+        private const val KEY_FONT_SIZE_SP = "terminal_font_size_sp"
+        private const val KEY_QUICK_COMMANDS = "quick_commands"
         private const val KEY_ALERTS = "background_alerts"
         private const val KEY_DESIGN_MODE = "design_mode"
         private const val KEY_THEME_PRESET = "terminal_theme_preset"

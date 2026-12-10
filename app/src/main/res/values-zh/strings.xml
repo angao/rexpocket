@@ -319,4 +319,18 @@
     <string name="prompt_confirm_count">确认（%1$d）</string>
     <string name="prompt_empty">没有可选项</string>
     <string name="link_open_in_leaf">在 Leaf 中打开</string>
+    <string name="font_size_default">默认</string>
+    <string name="selection_block">整段</string>
+    <string name="quick_commands_title">快捷指令</string>
+    <string name="quick_commands_manage">管理快捷指令…</string>
+    <string name="quick_command_add">添加快捷指令</string>
+    <string name="quick_command_edit">编辑快捷指令</string>
+    <string name="quick_command_label">名称（可选）</string>
+    <string name="quick_command_label_placeholder">例如：查看状态</string>
+    <string name="quick_command_body">指令内容</string>
+    <string name="quick_command_body_placeholder">例如：git status</string>
+    <string name="quick_command_submit">发送后自动回车</string>
+    <string name="quick_command_submit_hint">关闭后仅插入文本，不立即执行</string>
+    <string name="quick_command_delete">删除快捷指令 %1$s</string>
+    <string name="quick_commands_empty">保存常用的提示词或命令，可在命令面板或输入栏一键发送。</string>
 </resources>

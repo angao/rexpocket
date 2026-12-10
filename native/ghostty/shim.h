@@ -90,6 +90,12 @@ int rp_image_pixels(RpTerminal *t, uint32_t image_id, uint32_t *width, uint32_t 
 
 // The link under a viewport cell; *len is 0 when there is none, or the size needed on OUT_OF_SPACE.
 int rp_hyperlink(RpTerminal *t, int col, int row, uint8_t *out, size_t capacity, size_t *len);
+// Formats plain text across screen coordinates (scrollback + active), unwrapped and trimmed.
+int rp_format_selection(RpTerminal *t, int start_col, uint32_t start_row, int end_col, uint32_t end_row,
+                        uint8_t **out_ptr, size_t *out_len);
+void rp_free_formatted(uint8_t *ptr, size_t len);
+// Derives an OSC 133 semantic command output range [start_col, start_row, end_col, end_row] in screen coordinates.
+int rp_select_output(RpTerminal *t, int col, uint32_t row, uint32_t out_bounds[4]);
 // Encodes an Android key event the way the terminal's current modes ask for.
 int rp_key(RpTerminal *t, int android_keycode, int repeat, int android_meta,
            const char *utf8, size_t utf8_len, uint8_t *out, size_t capacity, size_t *len);

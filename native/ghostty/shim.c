@@ -591,3 +591,59 @@ int rp_key(RpTerminal *t, int android_keycode, int repeat, int android_meta,
   ghostty_key_encoder_free(encoder);
   return r;
 }
+
+int rp_format_selection(RpTerminal *t, int start_col, uint32_t start_row, int end_col, uint32_t end_row,
+                        uint8_t **out_ptr, size_t *out_len) {
+  *out_ptr = NULL;
+  *out_len = 0;
+  if (start_col < 0 || end_col < 0) return GHOSTTY_INVALID_VALUE;
+  GhosttyPoint p_start = {.tag = GHOSTTY_POINT_TAG_SCREEN, .value.coordinate = {.x = (uint16_t)start_col, .y = start_row}};
+  GhosttyPoint p_end = {.tag = GHOSTTY_POINT_TAG_SCREEN, .value.coordinate = {.x = (uint16_t)end_col, .y = end_row}};
+  GhosttySelection sel = {0}, ordered = {0};
+  int r = ghostty_terminal_grid_ref(t->terminal, p_start, &sel.start);
+  if (r != 0) return r;
+  r = ghostty_terminal_grid_ref(t->terminal, p_end, &sel.end);
+  if (r != 0) return r;
+  r = ghostty_terminal_selection_ordered(t->terminal, &sel, GHOSTTY_SELECTION_ORDER_FORWARD, &ordered);
+  if (r != 0) return r;
+  GhosttyFormatter fmt = NULL;
+  r = ghostty_formatter_terminal_new(NULL, &fmt, t->terminal);
+  if (r != 0) return r;
+  GhosttyFormatterFormat emit = GHOSTTY_FORMATTER_FORMAT_PLAIN;
+  bool unwrap = true;
+  bool trim = true;
+  r = ghostty_formatter_set(fmt, GHOSTTY_FORMATTER_OPT_EMIT, &emit);
+  if (r == 0) r = ghostty_formatter_set(fmt, GHOSTTY_FORMATTER_OPT_UNWRAP, &unwrap);
+  if (r == 0) r = ghostty_formatter_set(fmt, GHOSTTY_FORMATTER_OPT_TRIM, &trim);
+  if (r == 0) r = ghostty_formatter_set(fmt, GHOSTTY_FORMATTER_OPT_SELECTION, &ordered);
+  if (r == 0) r = ghostty_formatter_format_alloc(fmt, NULL, out_ptr, out_len);
+  ghostty_formatter_free(fmt);
+  return r;
+}
+
+void rp_free_formatted(uint8_t *ptr, size_t len) {
+  ghostty_free(NULL, ptr, len);
+}
+
+int rp_select_output(RpTerminal *t, int col, uint32_t row, uint32_t out_bounds[4]) {
+  if (col < 0) return GHOSTTY_INVALID_VALUE;
+  GhosttyPoint pt = {.tag = GHOSTTY_POINT_TAG_SCREEN, .value.coordinate = {.x = (uint16_t)col, .y = row}};
+  GhosttyGridRef ref = {0};
+  int r = ghostty_terminal_grid_ref(t->terminal, pt, &ref);
+  if (r != 0) return r;
+  GhosttySelection sel = {0}, ordered = {0};
+  r = ghostty_terminal_select_output(t->terminal, &ref, &sel);
+  if (r != 0) return r;
+  r = ghostty_terminal_selection_ordered(t->terminal, &sel, GHOSTTY_SELECTION_ORDER_FORWARD, &ordered);
+  if (r != 0) return r;
+  GhosttyPointCoordinate start = {0}, end = {0};
+  r = ghostty_terminal_point_from_grid_ref(t->terminal, &ordered.start, GHOSTTY_POINT_TAG_SCREEN, &start);
+  if (r != 0) return r;
+  r = ghostty_terminal_point_from_grid_ref(t->terminal, &ordered.end, GHOSTTY_POINT_TAG_SCREEN, &end);
+  if (r != 0) return r;
+  out_bounds[0] = start.x;
+  out_bounds[1] = start.y;
+  out_bounds[2] = end.x;
+  out_bounds[3] = end.y;
+  return 0;
+}

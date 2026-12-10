@@ -42,7 +42,9 @@ import me.leaver.rexpocket.data.DesignMode
 import me.leaver.rexpocket.data.TerminalCursorSettings
 import me.leaver.rexpocket.data.TerminalThemePreset
 import me.leaver.rexpocket.data.HostStore
+import me.leaver.rexpocket.data.QuickCommand
 import me.leaver.rexpocket.data.SavedHost
+import me.leaver.rexpocket.data.clampFontSizeSp
 import me.leaver.rexpocket.data.TailscaleSettings
 import me.leaver.rexpocket.diagnostics.Diagnostics
 import me.leaver.rexpocket.net.NetworkWatcher
@@ -219,7 +221,8 @@ class RexViewModel(app: Application) : AndroidViewModel(app) {
     private fun syncTerminalUi() {
         _terminalUi.value = TerminalUi(route.value, _selectedHostId.value, _terminalEpoch.value, _pocket.value)
     }
-    val fontScale = MutableStateFlow(store.fontScale())
+    val fontSizeSp = MutableStateFlow(store.fontSizeSp())
+    val quickCommands = MutableStateFlow(store.quickCommands())
     private val fontController = TerminalFontController(app, store, viewModelScope)
     val terminalTypeface = fontController.terminalTypeface
     val terminalCjkTypeface = fontController.cjkFallbackTypeface
@@ -1029,7 +1032,7 @@ class RexViewModel(app: Application) : AndroidViewModel(app) {
         alerts = alerts.value,
         foreground = foreground,
         lastReturn = lastReturn,
-        fontScale = fontScale.value,
+        fontSizeSp = fontSizeSp.value,
         upload = upload.value,
     )
 
@@ -1064,10 +1067,24 @@ class RexViewModel(app: Application) : AndroidViewModel(app) {
         syncTerminalUi()
     }
 
-    fun setFont(scale: Float) {
-        val next = scale.coerceIn(0.7f, 1.8f)
-        fontScale.value = next
-        store.setFontScale(next)
+    fun setFontSizeSp(sp: Float) {
+        val next = clampFontSizeSp(sp)
+        fontSizeSp.value = next
+        store.setFontSizeSp(next)
+    }
+
+    fun saveQuickCommand(command: QuickCommand) {
+        val list = quickCommands.value.toMutableList()
+        val index = list.indexOfFirst { it.id == command.id }
+        if (index >= 0) list[index] = command else list.add(command)
+        quickCommands.value = list
+        store.setQuickCommands(list)
+    }
+
+    fun deleteQuickCommand(id: String) {
+        val next = quickCommands.value.filterNot { it.id == id }
+        quickCommands.value = next
+        store.setQuickCommands(next)
     }
 
     /**

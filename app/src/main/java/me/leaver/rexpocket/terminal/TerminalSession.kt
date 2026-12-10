@@ -51,6 +51,10 @@ internal class TerminalSession private constructor(
     @Volatile
     var onChanged: (() -> Unit)? = null
 
+    /** Called when the viewport explicitly jumps to the bottom, so the view can stop an active fling. */
+    @Volatile
+    var onScrollToBottom: (() -> Unit)? = null
+
     /** Called on the main thread for what the view has selected, when something asks for it as text. */
     @Volatile
     var selection: (() -> String)? = null
@@ -214,6 +218,7 @@ internal class TerminalSession private constructor(
 
     fun scrollToBottom() {
         withHandle { GhosttyVt.nativeScrollToBottom(it).also { version++ } }
+        onScrollToBottom?.invoke()
         onChanged?.invoke()
     }
 
@@ -260,6 +265,15 @@ internal class TerminalSession private constructor(
     fun hyperlinkAt(column: Int, row: Int): String? =
         withHandle { GhosttyVt.nativeHyperlinkAt(it, column, row) }?.toString(Charsets.UTF_8)
 
+    /** Formats plain text across screen coordinates (scrollback + active), unwrapped and trimmed. */
+    fun formatSelection(startColumn: Int, startRow: Int, endColumn: Int, endRow: Int): String? =
+        withHandle { GhosttyVt.nativeFormatSelection(it, startColumn, startRow, endColumn, endRow) }
+            ?.toString(Charsets.UTF_8)
+
+    /** OSC 133 semantic command output bounds `[startCol, startRow, endCol, endRow]` for a screen coordinate. */
+    fun selectOutputAt(column: Int, screenRow: Int): IntArray? =
+        withHandle { GhosttyVt.nativeSelectOutput(it, column, screenRow) }
+
     /** The text the view has selected, empty if nothing is. */
     fun selectionText(): String = selection?.invoke().orEmpty()
 
@@ -269,6 +283,7 @@ internal class TerminalSession private constructor(
         transport = null
         clipboard = null
         onChanged = null
+        onScrollToBottom = null
         selection = null
         synchronized(lock) {
             if (handle != 0L) GhosttyVt.nativeFree(handle)

@@ -65,11 +65,13 @@ fun RexPocketApp(model: RexViewModel) {
     val terminalEpoch = terminal.epoch
     val hosts by model.hosts.collectAsState()
     val hostStates by model.hostStates.collectAsState()
-    val font by model.fontScale.collectAsState()
+    val fontSizeSp by model.fontSizeSp.collectAsState()
+    val quickCommands by model.quickCommands.collectAsState()
     val terminalTypeface by model.terminalTypeface.collectAsState()
     val terminalCjkTypeface by model.terminalCjkTypeface.collectAsState()
     val terminalFont by model.terminalFont.collectAsState()
     var fontSettingsOpen by rememberSaveable { mutableStateOf(false) }
+    var quickCommandsOpen by rememberSaveable { mutableStateOf(false) }
     val fontPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) model.importTerminalFont(uri)
     }
@@ -210,11 +212,13 @@ fun RexPocketApp(model: RexViewModel) {
                     keyBarShift = keyBarShift,
                     keyBarAlt = keyBarAlt,
                     state = pocket,
-                    fontScale = font,
+                    fontSizeSp = fontSizeSp,
                     terminalTypeface = terminalTypeface,
                     cjkFallbackTypeface = terminalCjkTypeface,
                     cursorSettings = terminalCursor,
-                    onFont = model::setFont,
+                    quickCommands = quickCommands,
+                    onManageQuickCommands = { quickCommandsOpen = true },
+                    onFont = model::setFontSizeSp,
                     onBack = { model.showHome(epoch) },
                     onOpenSession = { model.openSession(epoch, it) },
                     watchPane = { model.watchPane(epoch, target, it) },
@@ -273,13 +277,26 @@ fun RexPocketApp(model: RexViewModel) {
         }
         if (fontSettingsOpen) {
             FontSettingsDialog(
-                terminalFont, terminalTypeface, terminalCjkTypeface, model::selectTerminalFont,
+                state = terminalFont,
+                typeface = terminalTypeface,
+                cjkFallbackTypeface = terminalCjkTypeface,
+                fontSizeSp = fontSizeSp,
+                onFontSizeSp = model::setFontSizeSp,
+                onSelect = model::selectTerminalFont,
                 onImport = { fontPicker.launch(arrayOf("*/*")) },
                 onRemove = model::removeTerminalFont,
             ) {
                 fontSettingsOpen = false
                 model.clearTerminalFontError()
             }
+        }
+        if (quickCommandsOpen) {
+            QuickCommandsSheet(
+                commands = quickCommands,
+                onSave = model::saveQuickCommand,
+                onDelete = model::deleteQuickCommand,
+                onDismiss = { quickCommandsOpen = false },
+            )
         }
         if (creatingHost || editingHost != null) {
             HostDialog(
@@ -326,8 +343,8 @@ fun RexPocketApp(model: RexViewModel) {
                 onDesignMode = model::setDesignMode,
                 terminalThemePreset = terminalThemePreset,
                 onTerminalThemePreset = model::setTerminalThemePreset,
-                fontScale = font,
-                onFontScale = model::setFont,
+                fontSizeSp = fontSizeSp,
+                onFontSizeSp = model::setFontSizeSp,
                 terminalTypeface = terminalTypeface,
                 terminalFont = terminalFont,
                 cursorSettings = terminalCursor,
@@ -338,6 +355,11 @@ fun RexPocketApp(model: RexViewModel) {
                 onKeyBarAlt = model::setKeyBarAlt,
                 keyBar = keyBar,
                 onKeyBar = model::setKeyBar,
+                quickCommandCount = quickCommands.size,
+                onQuickCommands = {
+                    settingsOpen = false
+                    quickCommandsOpen = true
+                },
                 onFontSettings = { fontSettingsOpen = true },
                 recording = recording,
                 onDiagnostics = {

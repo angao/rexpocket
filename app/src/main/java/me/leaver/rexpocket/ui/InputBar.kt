@@ -86,6 +86,7 @@ import me.leaver.rexpocket.core.KeyModifiers
 import me.leaver.rexpocket.core.KeyPress
 import me.leaver.rexpocket.core.Latch
 import me.leaver.rexpocket.core.Mod
+import me.leaver.rexpocket.data.QuickCommand
 import kotlin.math.abs
 
 // The bar under the terminal: the keys a phone keyboard does not have, in floating groups.
@@ -244,6 +245,8 @@ internal fun ComposeInputBar(
     attachReady: Boolean,
     onAttach: () -> Unit,
     onSend: () -> Unit,
+    quickCommands: List<QuickCommand> = emptyList(),
+    onQuickCommand: (QuickCommand) -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val focus = remember { FocusRequester() }
@@ -259,6 +262,33 @@ internal fun ComposeInputBar(
             .floating(RoundedCornerShape(Radius.card))
             .padding(start = 14.dp, end = 10.dp, top = 12.dp, bottom = 8.dp),
     ) {
+        if (quickCommands.isNotEmpty()) {
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState())
+                    .padding(bottom = 8.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                for (cmd in quickCommands) {
+                    Box(
+                        Modifier
+                            .clip(RoundedCornerShape(Radius.chip))
+                            .background(Colors.key)
+                            .clickable(role = Role.Button) { onQuickCommand(cmd) }
+                            .padding(horizontal = 10.dp, vertical = 5.dp),
+                    ) {
+                        Text(
+                            cmd.label,
+                            color = Colors.ink,
+                            fontSize = TextStyles.label,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
+            }
+        }
         Box(
             Modifier
                 .fillMaxWidth()

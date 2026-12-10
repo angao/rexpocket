@@ -74,8 +74,8 @@ class TerminalSessionTest {
 
         // A finger on the tail of a wide character selects the character.
         val selection = TerminalSelection(frame, 1, 0)
-        selection.word()
-        assertEquals("你好a", selection.text())
+        selection.word(frame)
+        assertEquals("你好a", selection.text(frame))
     }
 
     @Test
@@ -106,8 +106,8 @@ class TerminalSessionTest {
         assertTrue(frame.wrapped(0))
         assertFalse(frame.wrapped(1))
         val selection = TerminalSelection(frame, 0, 0)
-        selection.all()
-        assertEquals("abcdefgh", selection.text())
+        selection.all(frame)
+        assertEquals("abcdefgh", selection.text(frame))
     }
 
     @Test
@@ -115,9 +115,9 @@ class TerminalSessionTest {
         // Four lines into three rows: the first has scrolled off, and the viewport is what is left.
         val frame = terminal(8, 3, "ab\r\ncd  \r\n\r\nef").frameOf()
         val selection = TerminalSelection(frame, 0, 0)
-        selection.all()
+        selection.all(frame)
 
-        assertEquals("cd\n\nef", selection.text())
+        assertEquals("cd\n\nef", selection.text(frame))
     }
 
     @Test
@@ -617,6 +617,69 @@ class TerminalSessionTest {
         assertEquals(0.5f, frameScaleFor(viewWidth = 800, viewHeight = 600, columns = 100, rows = 60, cellWidth = 10f, cellHeight = 20f), 0.001f)
         // Extreme grid clamps to minimum scale rather than collapsing to zero.
         assertEquals(0.1f, frameScaleFor(viewWidth = 100, viewHeight = 100, columns = 400, rows = 200, cellWidth = 20f, cellHeight = 40f), 0.001f)
+    }
+
+    @Test
+    fun selectionFormatsTextAcrossScrollback() {
+        val session = terminal(20, 4, (1..10).joinToString("\r\n") { "line-$it" })
+        val bottom = session.frameOf()
+        assertTrue(bottom.scrollOffset > 0)
+        // Start selection at the end of "line-10" on the last visible row, then scroll up to the top of scrollback.
+        val selection = TerminalSelection(bottom, 6, 3)
+        session.scroll(-100)
+        val top = session.frameOf()
+        assertEquals(0, top.scrollOffset)
+        assertFalse(top.atBottom)
+        selection.move(top, 0, 0, moveAnchor = false)
+        assertTrue(selection.contains(top, 0, 0))
+        assertTrue(selection.contains(top, 0, 1))
+        assertFalse(selection.contains(bottom, 7, 3))
+
+        val formatted = session.formatSelection(
+            selection.first.column,
+            selection.first.screenRow,
+            selection.last.column,
+            selection.last.screenRow,
+        )
+        assertEquals((1..10).joinToString("\n") { "line-$it" }, formatted)
+    }
+
+    @Test
+    fun selectionFallbackTextReturnsEmptyWhenOffScreen() {
+        val session = terminal(20, 4, (1..10).joinToString("\r\n") { "line-$it" })
+        val bottom = session.frameOf()
+        val bottomSelection = TerminalSelection(bottom, 0, 3).also { it.word(bottom) }
+        session.scroll(-100)
+        val top = session.frameOf()
+        assertEquals("", bottomSelection.text(top))
+
+        val topSelection = TerminalSelection(top, 0, 0).also { it.word(top) }
+        assertEquals("", topSelection.text(bottom))
+    }
+
+    @Test
+    fun selectionParagraphExpandsToContiguousNonBlankLines() {
+        val frame = terminal(20, 6, "header\r\n\r\npara-1\r\npara-2\r\n\r\nfooter").frameOf()
+        val selection = TerminalSelection(frame, 2, 2)
+        selection.paragraph(frame)
+        assertEquals("para-1\npara-2", selection.text(frame))
+    }
+
+    @Test
+    fun selectOutputAtUsesOsc133SemanticCommandOutputAcrossScrollback() {
+        val osc = "\u001b]133;A\u0007$ cmd\u001b]133;C\u0007out-1\r\nout-2\r\nout-3\r\nout-4\r\nout-5\u001b]133;D;0\u0007\r\n\u001b]133;A\u0007$ "
+        val session = terminal(20, 4, osc)
+        val frame = session.frameOf()
+        // Row 2 on the 4-row viewport holds "out-5" (part of the OSC 133 command output).
+        val bounds = session.selectOutputAt(0, frame.scrollOffset + 2)
+        assertNotNull(bounds)
+        val output = session.formatSelection(bounds!![0], bounds[1], bounds[2], bounds[3])
+        assertEquals("out-1\nout-2\nout-3\nout-4\nout-5", output)
+
+        // Calling selectOutputAt again on the returned start (which lies in scrollback above the viewport) is idempotent.
+        assertTrue(bounds[1] < frame.scrollOffset)
+        val repeated = session.selectOutputAt(bounds[0], bounds[1])
+        assertArrayEquals(bounds, repeated)
     }
 
     private companion object {

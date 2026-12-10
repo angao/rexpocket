@@ -7,6 +7,7 @@ import me.leaver.rexpocket.core.TailnetPath
 import me.leaver.rexpocket.core.TailscaleMode
 import me.leaver.rexpocket.data.SavedHost
 import me.leaver.rexpocket.data.TailscaleSettings
+import me.leaver.rexpocket.data.formatFontSizeSp
 import me.leaver.rexpocket.net.TailscaleStatus
 
 internal class DiagnosticInputs(val facts: List<ReportedFact>, val secrets: List<String>)
@@ -29,7 +30,7 @@ internal fun buildDiagnosticInputs(
     alerts: Boolean,
     foreground: Boolean,
     lastReturn: String,
-    fontScale: Float,
+    fontSizeSp: Float,
     upload: UploadStatus?,
 ): DiagnosticInputs {
     val facts = buildList {
@@ -95,7 +96,7 @@ internal fun buildDiagnosticInputs(
         add(ReportedFact("alerts", if (alerts) "on" else "off"))
         add(ReportedFact("foreground", if (foreground) "yes" else "no"))
         if (lastReturn.isNotEmpty()) add(ReportedFact("last return", lastReturn))
-        add(ReportedFact("font", "${(fontScale * 100).toInt()}%"))
+        add(ReportedFact("font", formatFontSizeSp(fontSizeSp)))
         upload?.let { file ->
             add(ReportedFact("upload", "${file.phase} ${file.sent}/${file.total}${file.error?.let { " · $it" }.orEmpty()}"))
         }

@@ -43,6 +43,8 @@ internal fun FontSettingsDialog(
     state: TerminalFontState,
     typeface: Typeface,
     cjkFallbackTypeface: Typeface? = null,
+    fontSizeSp: Float,
+    onFontSizeSp: (Float) -> Unit,
     onSelect: (String) -> Unit,
     onImport: () -> Unit,
     onRemove: (String) -> Unit,
@@ -51,7 +53,10 @@ internal fun FontSettingsDialog(
     val enabled = !state.busy
     ActionSheet(onDismiss = onDismiss, title = stringResource(R.string.terminal_font_title)) {
         Spacer(Modifier.height(Space.s))
-        FontPreviewCard(typeface, cjkFallbackTypeface)
+        FontPreviewCard(typeface, cjkFallbackTypeface, fontSizeSp)
+        Group(icons = false) {
+            FontSizeControl(fontSizeSp = fontSizeSp, onFontSizeSp = onFontSizeSp)
+        }
 
         val error = when (state.error) {
             TerminalFontError.TooLarge -> R.string.terminal_font_import_size
@@ -153,10 +158,12 @@ internal fun FontSettingsDialog(
 }
 
 @Composable
-private fun FontPreviewCard(typeface: Typeface, cjkFallbackTypeface: Typeface?) {
+private fun FontPreviewCard(typeface: Typeface, cjkFallbackTypeface: Typeface?, fontSizeSp: Float) {
     val family = remember(typeface) { FontFamily(typeface) }
     val cjkFamily = remember(cjkFallbackTypeface) { cjkFallbackTypeface?.let(::FontFamily) }
     val preview = stringResource(R.string.terminal_font_preview_text)
+    val previewSize = fontSizeSp.sp
+    val previewLineHeight = (previewSize.value * 1.45f).sp
     Column(
         Modifier
             .fillMaxWidth()
@@ -171,8 +178,8 @@ private fun FontPreviewCard(typeface: Typeface, cjkFallbackTypeface: Typeface?) 
                 withStyle(SpanStyle(color = Colors.ink)) { append("Aa 0O 1l {} [] => != ->") }
             },
             fontFamily = family,
-            fontSize = TextStyles.subhead,
-            lineHeight = 22.sp,
+            fontSize = previewSize,
+            lineHeight = previewLineHeight,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
         )
@@ -188,8 +195,8 @@ private fun FontPreviewCard(typeface: Typeface, cjkFallbackTypeface: Typeface?) 
             },
             color = Colors.muted,
             fontFamily = family,
-            fontSize = TextStyles.subhead,
-            lineHeight = 22.sp,
+            fontSize = previewSize,
+            lineHeight = previewLineHeight,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
         )

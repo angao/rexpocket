@@ -1,12 +1,15 @@
 package me.leaver.rexpocket.terminal
 
-/** A selection over one frozen frame. Coordinates are cells, never UTF-16 offsets. */
-internal class TerminalSelection(val frame: TerminalFrame, column: Int, row: Int) {
-    data class Point(val column: Int, val row: Int) : Comparable<Point> {
-        override fun compareTo(other: Point): Int = compareValuesBy(this, other, Point::row, Point::column)
+/**
+ * A selection in absolute screen coordinates (scrollback + active area), so dragging past the
+ * viewport edge can scroll and span multiple screens.
+ */
+internal class TerminalSelection(frame: TerminalFrame, column: Int, viewportRow: Int) {
+    data class Point(val column: Int, val screenRow: Int) : Comparable<Point> {
+        override fun compareTo(other: Point): Int = compareValuesBy(this, other, Point::screenRow, Point::column)
     }
 
-    var anchor = point(column, row)
+    var anchor = point(frame, column, viewportRow)
         private set
     var extent = anchor
         private set
@@ -14,57 +17,109 @@ internal class TerminalSelection(val frame: TerminalFrame, column: Int, row: Int
     val first: Point get() = minOf(anchor, extent)
     val last: Point get() = maxOf(anchor, extent)
 
-    /** A cell inside the frame, moved to the head of a wide character if it landed on its tail. */
-    private fun point(column: Int, row: Int): Point {
-        val r = row.coerceIn(0, frame.rows - 1)
+    /** A cell inside [frame], moved to the head of a wide character if it landed on its tail. */
+    private fun point(frame: TerminalFrame, column: Int, viewportRow: Int): Point {
+        val r = viewportRow.coerceIn(0, frame.rows - 1)
         var c = column.coerceIn(0, frame.columns - 1)
         if (c > 0 && frame.width(frame.index(c, r)) == 0) c--
-        return Point(c, r)
+        return Point(c, frame.scrollOffset + r)
     }
 
-    /** Whether a cell holds nothing. The tail of a wide character holds no text of its own, but is not empty. */
-    private fun blank(column: Int, row: Int): Boolean {
-        val i = frame.index(column, row)
+    private fun blank(frame: TerminalFrame, column: Int, viewportRow: Int): Boolean {
+        val i = frame.index(column, viewportRow)
         return frame.width(i) != 0 && frame.isBlank(i)
     }
 
+    private fun rowIsBlank(frame: TerminalFrame, viewportRow: Int): Boolean {
+        for (c in 0 until frame.columns) {
+            if (!blank(frame, c, viewportRow)) return false
+        }
+        return true
+    }
+
     /** Selects the run of non-blank cells around the anchor; a blank cell selects itself only. */
-    fun word() {
-        val origin = anchor
-        if (blank(origin.column, origin.row)) return
-        var left = origin.column
-        var right = origin.column
-        while (left > 0 && !blank(left - 1, origin.row)) left--
-        while (right < frame.columns - 1 && !blank(right + 1, origin.row)) right++
-        anchor = point(left, origin.row)
-        extent = point(right, origin.row)
+    fun word(frame: TerminalFrame) {
+        val r = anchor.screenRow - frame.scrollOffset
+        if (r !in 0 until frame.rows || blank(frame, anchor.column, r)) return
+        var left = anchor.column
+        var right = anchor.column
+        while (left > 0 && !blank(frame, left - 1, r)) left--
+        while (right < frame.columns - 1 && !blank(frame, right + 1, r)) right++
+        anchor = point(frame, left, r)
+        extent = point(frame, right, r)
     }
 
-    fun move(column: Int, row: Int, moveAnchor: Boolean = false) {
-        if (moveAnchor) anchor = point(column, row) else extent = point(column, row)
+    /** Expands to the contiguous non-blank paragraph around the current selection in [frame]. */
+    fun paragraph(frame: TerminalFrame) {
+        val baseRow = (first.screenRow - frame.scrollOffset).coerceIn(0, frame.rows - 1)
+        if (rowIsBlank(frame, baseRow)) {
+            anchor = point(frame, 0, baseRow)
+            extent = point(frame, frame.columns - 1, baseRow)
+            return
+        }
+        var top = baseRow
+        var bottom = (last.screenRow - frame.scrollOffset).coerceIn(baseRow, frame.rows - 1)
+        while (top > 0 && !rowIsBlank(frame, top - 1)) top--
+        while (bottom < frame.rows - 1 && !rowIsBlank(frame, bottom + 1)) bottom++
+        anchor = point(frame, 0, top)
+        extent = point(frame, frame.columns - 1, bottom)
     }
 
-    fun all() {
-        anchor = Point(0, 0)
-        extent = point(frame.columns - 1, frame.rows - 1)
+    /** Replaces the range with absolute screen coordinates (e.g. from OSC 133 command output). */
+    fun setRange(startColumn: Int, startRow: Int, endColumn: Int, endRow: Int) {
+        anchor = Point(startColumn, startRow)
+        extent = Point(endColumn, endRow)
     }
 
-    /** The column just after the cell [point] names, which is where a selection that ends on it ends. */
-    fun endColumn(point: Point): Int = point.column + maxOf(1, frame.width(frame.index(point.column, point.row)))
+    fun move(frame: TerminalFrame, column: Int, viewportRow: Int, moveAnchor: Boolean = false) {
+        val next = point(frame, column, viewportRow)
+        if (moveAnchor) anchor = next else extent = next
+    }
 
-    /** The selected text: rows the terminal wrapped run together, the others end in a line break. */
-    fun text(): String {
-        val out = StringBuilder()
+    fun all(frame: TerminalFrame) {
+        anchor = Point(0, frame.scrollOffset)
+        extent = point(frame, frame.columns - 1, frame.rows - 1)
+    }
+
+    /** The column just after [point] in [frame], accounting for wide characters when visible. */
+    fun endColumn(point: Point, frame: TerminalFrame): Int {
+        val r = point.screenRow - frame.scrollOffset
+        val span = if (r in 0 until frame.rows && point.column in 0 until frame.columns) {
+            maxOf(1, frame.width(frame.index(point.column, r)))
+        } else {
+            1
+        }
+        return point.column + span
+    }
+
+    fun contains(frame: TerminalFrame, column: Int, viewportRow: Int): Boolean {
+        val screenRow = frame.scrollOffset + viewportRow
         val from = first
         val to = last
-        for (row in from.row..to.row) {
-            val start = if (row == from.row) from.column else 0
-            val end = if (row == to.row) endColumn(to) - 1 else frame.columns - 1
-            val joinsNext = row < to.row && frame.wrapped(row)
+        val afterStart = screenRow > from.screenRow || (screenRow == from.screenRow && column >= from.column)
+        val beforeEnd = screenRow < to.screenRow || (screenRow == to.screenRow && column < endColumn(to, frame))
+        return afterStart && beforeEnd
+    }
+
+    /** Viewport-local text extraction fallback when native scrollback formatting is unavailable. */
+    fun text(frame: TerminalFrame): String {
+        val from = first
+        val to = last
+        val rawStart = from.screenRow - frame.scrollOffset
+        val rawEnd = to.screenRow - frame.scrollOffset
+        if (rawEnd < 0 || rawStart >= frame.rows) return ""
+        val startRow = rawStart.coerceAtLeast(0)
+        val endRow = rawEnd.coerceAtMost(frame.rows - 1)
+        val out = StringBuilder()
+        for (row in startRow..endRow) {
+            val screenRow = frame.scrollOffset + row
+            val start = if (screenRow == from.screenRow) from.column else 0
+            val end = if (screenRow == to.screenRow) endColumn(to, frame) - 1 else frame.columns - 1
+            val joinsNext = row < endRow && frame.wrapped(row)
             var line = frame.rowText(row, start, end)
             if (end >= frame.columns - 1 && !joinsNext) line = line.trimEnd()
             out.append(line)
-            if (row < to.row && !joinsNext) out.append('\n')
+            if (row < endRow && !joinsNext) out.append('\n')
         }
         return out.toString().trimEnd('\n')
     }

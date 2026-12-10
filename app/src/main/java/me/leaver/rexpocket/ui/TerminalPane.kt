@@ -63,7 +63,7 @@ import java.io.ByteArrayOutputStream
 internal fun TerminalPane(
     blockId: String,
     feeds: (String) -> Flow<TerminalFeed>,
-    fontScale: Float,
+    fontSizeSp: Float,
     terminalTypeface: android.graphics.Typeface,
     cjkFallbackTypeface: android.graphics.Typeface? = null,
     cursorSettings: TerminalCursorSettings = TerminalCursorSettings(),
@@ -88,6 +88,8 @@ internal fun TerminalPane(
     onSwipe: ((forward: Boolean) -> Unit)? = null,
     /** Reported when the lowest visible row with content or the cell height changes. */
     onContentBounds: (contentBottomRow: Int, cellHeightPx: Float) -> Unit = { _, _ -> },
+    /** Reported when the viewport scrolls into scrollback history or returns to the bottom. */
+    onScrolledBack: (Boolean) -> Unit = {},
     /** Current smoothed control-plane RTT in ms, used to gate adaptive local echo prediction. */
     rttMs: () -> Long = { 0L },
     /** Queries Rex's `com.superlogical.terminal.input_mode` echo flag for this pane. */
@@ -111,6 +113,7 @@ internal fun TerminalPane(
     val currentResize = rememberUpdatedState(onResize)
     val currentSwipe = rememberUpdatedState(onSwipe)
     val currentContentBounds = rememberUpdatedState(onContentBounds)
+    val currentScrolledBack = rememberUpdatedState(onScrolledBack)
     val currentKeyboard = rememberUpdatedState(onKeyboard)
     val currentFont = rememberUpdatedState(onFont)
     val currentRttMs = rememberUpdatedState(rttMs)
@@ -132,7 +135,7 @@ internal fun TerminalPane(
     }
     val pane = remember(context) {
         TerminalView(context).also { view ->
-            view.onFontSizeChanged = { currentFont.value(it / 12f) }
+            view.onFontSizeChanged = { currentFont.value(it) }
             // A long press on a link offers it instead of selecting its text: agents print the pull
             // requests and sign-in pages they want you to open.
             view.onLink = { currentLink.value(it) }
@@ -142,6 +145,7 @@ internal fun TerminalPane(
             view.onContentBoundsChanged = { bottomRow, cellHeightPx ->
                 currentContentBounds.value(bottomRow, cellHeightPx)
             }
+            view.onScrollStateChanged = { currentScrolledBack.value(it) }
             view.rttMsProvider = { currentRttMs.value() }
         }
     }
@@ -268,7 +272,7 @@ internal fun TerminalPane(
                 view.cursorConfig = cursorSettings.toTerminalConfig()
                 view.typeface = terminalTypeface
                 view.cjkFallbackTypeface = cjkFallbackTypeface
-                view.fontSizeSp = 12f * fontScale
+                view.fontSizeSp = fontSizeSp
                 view.hardwareKeys = hardwareKeyboard
                 view.session = session
             },

@@ -84,6 +84,7 @@ import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
+import me.leaver.rexpocket.data.QuickCommand
 import me.leaver.rexpocket.terminal.TerminalLink
 import me.leaver.rexpocket.terminal.TerminalLinks
 import me.leaver.rexpocket.terminal.TerminalSession
@@ -167,10 +168,12 @@ internal sealed interface Sheet {
 @Composable
 internal fun TermScreen(
     state: PocketState,
-    fontScale: Float,
+    fontSizeSp: Float,
     terminalTypeface: android.graphics.Typeface,
     cjkFallbackTypeface: android.graphics.Typeface? = null,
     cursorSettings: TerminalCursorSettings = TerminalCursorSettings(),
+    quickCommands: List<QuickCommand> = emptyList(),
+    onManageQuickCommands: (() -> Unit)? = null,
     onFont: (Float) -> Unit,
     onBack: () -> Unit,
     onOpenSession: (String) -> Unit,
@@ -223,6 +226,7 @@ internal fun TermScreen(
     val view = state.view
     val tab = view?.activeWindow()
     val focused = view?.focusedBlock()
+    var scrolledBack by remember(view?.sessionId, focused?.id) { mutableStateOf(false) }
     val status = focused?.let { state.blockStatus[it.id] }
     val panes = tab?.blocks.orEmpty()
 
@@ -275,6 +279,19 @@ internal fun TermScreen(
         onAct {
             paste(payload)
             sendKey("enter", mods = "", text = "", codepoint = 0, consumedMods = "")
+        }
+    }
+
+    fun runQuickCommand(cmd: QuickCommand, fromCompose: Boolean = false) {
+        if (fromCompose && !cmd.submit) {
+            composeDraft += cmd.command
+            return
+        }
+        if (!fromCompose) keyboard?.finishInput()
+        echoProbeTrigger++
+        onAct {
+            paste(cmd.command)
+            if (cmd.submit) sendKey("enter", mods = "", text = "", codepoint = 0, consumedMods = "")
         }
     }
 
@@ -383,7 +400,7 @@ internal fun TermScreen(
                     TerminalPane(
                         blockId = shown.orEmpty(),
                         feeds = watchPane,
-                        fontScale = fontScale,
+                        fontSizeSp = fontSizeSp,
                         terminalTypeface = terminalTypeface,
                         cjkFallbackTypeface = cjkFallbackTypeface,
                         cursorSettings = cursorSettings,
@@ -408,6 +425,7 @@ internal fun TermScreen(
                             contentBottomRow = bottomRow
                             cellHeightPx = cellHeight
                         },
+                        onScrolledBack = { scrolledBack = it },
                         rttMs = rttMs,
                         onProbeEcho = { onResult ->
                             if (view != null && shown != null) {
@@ -482,6 +500,22 @@ internal fun TermScreen(
                 )
             }
         }
+        androidx.compose.animation.AnimatedVisibility(
+            visible = scrolledBack && termSession != null,
+            enter = fadeIn(tween(120)),
+            exit = fadeOut(tween(100)),
+            modifier = Modifier
+                .align(Alignment.BottomEnd)
+                .windowInsetsPadding(navigationBars.union(imeInsets).only(WindowInsetsSides.Bottom))
+                .padding(end = 16.dp, bottom = with(density) { liveDockPx.toDp() } + 10.dp),
+        ) {
+            RoundButton(
+                icon = R.drawable.ic_arrow_down,
+                spoken = stringResource(R.string.command_scroll_bottom),
+                onClick = { termSession?.scrollToBottom() },
+                modifier = Modifier.floating(),
+            )
+        }
         Box(
             Modifier.align(Alignment.BottomCenter)
                 .windowInsetsPadding(navigationBars.union(imeInsets).only(WindowInsetsSides.Bottom)),
@@ -496,6 +530,8 @@ internal fun TermScreen(
                             attachReady = upload?.running != true,
                             onAttach = { filePicker.launch("*/*") },
                             onSend = { sendComposed(composeDraft) },
+                            quickCommands = quickCommands,
+                            onQuickCommand = { runQuickCommand(it, fromCompose = true) },
                         )
                     }
                 } else if (panes.size > 1) {
@@ -637,6 +673,13 @@ internal fun TermScreen(
                     }
                 }
             }
+            if (onManageQuickCommands != null) {
+                Group {
+                    SheetItem(stringResource(R.string.quick_commands_title), icon = R.drawable.ic_bolt) {
+                        onManageQuickCommands()
+                    }
+                }
+            }
             // The bar's keys are the only way to these while it is there; a hardware keyboard takes
             // the bar away for good, and then this card is that way.
             if (!dock) {
@@ -650,6 +693,7 @@ internal fun TermScreen(
             }
         }
         Sheet.CommandPalette -> {
+            val quickGroup = stringResource(R.string.quick_commands_title)
             val navGroup = stringResource(R.string.command_group_navigation)
             val tabsGroup = stringResource(R.string.command_group_tabs)
             val panesGroup = stringResource(R.string.command_group_panes)
@@ -657,6 +701,29 @@ internal fun TermScreen(
             val sessionGroup = stringResource(R.string.level_session)
             val tabTitles = view?.windows?.associate { it.id to tabTitle(view, it, state).text }.orEmpty()
             val commands = buildList {
+                quickCommands.forEach { cmd ->
+                    add(
+                        PaletteCommand(
+                            group = quickGroup,
+                            label = cmd.label,
+                            subtitle = cmd.command.replace('\n', ' ').takeIf { it != cmd.label },
+                            icon = R.drawable.ic_bolt,
+                            keywords = "snippet quick ${cmd.label} ${cmd.command}",
+                            onRun = { runQuickCommand(cmd) },
+                        ),
+                    )
+                }
+                if (onManageQuickCommands != null) {
+                    add(
+                        PaletteCommand(
+                            group = quickGroup,
+                            label = stringResource(R.string.quick_commands_manage),
+                            icon = R.drawable.ic_edit,
+                            keywords = "snippet quick commands manage edit add",
+                            onRun = onManageQuickCommands,
+                        ),
+                    )
+                }
                 if (onToggleSidebar != null) {
                     add(
                         PaletteCommand(

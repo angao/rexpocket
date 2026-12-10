@@ -25,6 +25,8 @@ import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
@@ -62,8 +64,11 @@ import me.leaver.rexpocket.R
 import me.leaver.rexpocket.core.PocketState
 import me.leaver.rexpocket.core.TailscaleMode
 import me.leaver.rexpocket.core.UpdateChannel
+import me.leaver.rexpocket.data.DEFAULT_FONT_SIZE_SP
 import me.leaver.rexpocket.data.DesignMode
 import me.leaver.rexpocket.data.FontCatalog
+import me.leaver.rexpocket.data.MAX_FONT_SIZE_SP
+import me.leaver.rexpocket.data.MIN_FONT_SIZE_SP
 import me.leaver.rexpocket.data.SYSTEM_FONT
 import me.leaver.rexpocket.data.SavedHost
 import me.leaver.rexpocket.data.TailscaleSettings
@@ -71,9 +76,9 @@ import me.leaver.rexpocket.data.TerminalCursorSettings
 import me.leaver.rexpocket.data.TerminalCursorStyle
 import me.leaver.rexpocket.data.TerminalFontState
 import me.leaver.rexpocket.data.TerminalThemePreset
+import me.leaver.rexpocket.data.formatFontSizeSp
 import me.leaver.rexpocket.net.TailscaleStatus
 import me.leaver.rexpocket.update.UpdateState
-import kotlin.math.roundToInt
 
 /** Where the credit for the interface goes; the README carries the long version. */
 private const val SOURCE_URL = "https://github.com/leizhiyuan/rexpocket"
@@ -106,8 +111,8 @@ internal fun SettingsSheet(
     onDesignMode: (DesignMode) -> Unit,
     terminalThemePreset: TerminalThemePreset,
     onTerminalThemePreset: (TerminalThemePreset) -> Unit,
-    fontScale: Float,
-    onFontScale: (Float) -> Unit,
+    fontSizeSp: Float,
+    onFontSizeSp: (Float) -> Unit,
     terminalTypeface: Typeface,
     terminalFont: TerminalFontState,
     cursorSettings: TerminalCursorSettings,
@@ -119,6 +124,8 @@ internal fun SettingsSheet(
     /** True when the key bar is kept on screen with a keyboard attached, which is not the default. */
     keyBar: Boolean,
     onKeyBar: (Boolean) -> Unit,
+    quickCommandCount: Int,
+    onQuickCommands: () -> Unit,
     onFontSettings: () -> Unit,
     recording: Boolean,
     onDiagnostics: () -> Unit,
@@ -269,6 +276,17 @@ internal fun SettingsSheet(
                             detail = stringResource(if (keyBar) R.string.keybar_always else R.string.keybar_auto),
                             keepOpen = true,
                             onClick = { onKeyBar(!keyBar) },
+                        )
+                    }
+                }
+                val quickLabel = stringResource(R.string.quick_commands_title)
+                if (quickLabel.lowercase().contains(query)) {
+                    add {
+                        SheetItem(
+                            quickLabel,
+                            icon = R.drawable.ic_bolt,
+                            detail = if (quickCommandCount > 0) "$quickCommandCount" else null,
+                            onClick = onQuickCommands,
                         )
                     }
                 }
@@ -445,7 +463,7 @@ internal fun SettingsSheet(
                     Spacer(Modifier.height(Space.s))
                     TerminalPreviewCard(
                         typeface = terminalTypeface,
-                        fontScale = fontScale,
+                        fontSizeSp = fontSizeSp,
                         cursorSettings = cursorSettings,
                     )
                     Group(stringResource(R.string.settings_typography), icons = false) {
@@ -477,34 +495,7 @@ internal fun SettingsSheet(
                             Spacer(Modifier.width(6.dp))
                             Glyph(R.drawable.ic_chevron_right, Colors.muted, size = 20.dp)
                         }
-                        Row(
-                            Modifier
-                                .fillMaxWidth()
-                                .heightIn(min = 56.dp)
-                                .padding(horizontal = 16.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Text(
-                                stringResource(R.string.settings_font_size),
-                                color = Colors.ink,
-                                fontSize = TextStyles.body,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.weight(1f),
-                            )
-                            Text(
-                                "${(fontScale * 100).roundToInt()}%",
-                                color = Colors.muted,
-                                fontSize = TextStyles.label,
-                                fontWeight = FontWeight.Medium,
-                            )
-                            Spacer(Modifier.width(10.dp))
-                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                FontStepChip("A−") { onFontScale(fontScale - 0.1f) }
-                                FontStepChip("100%") { onFontScale(1.0f) }
-                                FontStepChip("A+") { onFontScale(fontScale + 0.1f) }
-                            }
-                        }
+                        FontSizeControl(fontSizeSp = fontSizeSp, onFontSizeSp = onFontSizeSp)
                     }
                     Group(stringResource(R.string.settings_cursor), icons = false) {
                         CursorStyleRow(
@@ -547,6 +538,12 @@ internal fun SettingsSheet(
                             detail = stringResource(if (keyBarAlt) R.string.keybar_visible else R.string.keybar_hidden),
                             keepOpen = true,
                             onClick = { onKeyBarAlt(!keyBarAlt) },
+                        )
+                        SheetItem(
+                            label = stringResource(R.string.quick_commands_title),
+                            icon = R.drawable.ic_bolt,
+                            detail = if (quickCommandCount > 0) "$quickCommandCount" else null,
+                            onClick = onQuickCommands,
                         )
                     }
                 }
@@ -695,12 +692,12 @@ private fun CategoryNavRow(
 @Composable
 private fun TerminalPreviewCard(
     typeface: Typeface,
-    fontScale: Float,
+    fontSizeSp: Float,
     cursorSettings: TerminalCursorSettings,
 ) {
     val family = remember(typeface) { FontFamily(typeface) }
     val termColors = Colors.terminalPreset.colors(Colors.isDark)
-    val fontSize = (12f * fontScale).coerceIn(10f, 18f).sp
+    val fontSize = fontSizeSp.sp
     val lineHeight = (fontSize.value * 1.45f).sp
     val density = LocalDensity.current
     var blinkOn by remember { mutableStateOf(true) }
@@ -779,6 +776,53 @@ private fun TerminalPreviewCard(
             lineHeight = lineHeight,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
+        )
+    }
+}
+
+@Composable
+internal fun FontSizeControl(
+    fontSizeSp: Float,
+    onFontSizeSp: (Float) -> Unit,
+) {
+    Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp)) {
+        Row(
+            Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                stringResource(R.string.settings_font_size),
+                color = Colors.ink,
+                fontSize = TextStyles.body,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
+            )
+            Text(
+                formatFontSizeSp(fontSizeSp),
+                color = Colors.muted,
+                fontSize = TextStyles.label,
+                fontWeight = FontWeight.Medium,
+            )
+            Spacer(Modifier.width(10.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                FontStepChip("A−") { onFontSizeSp(fontSizeSp - 1f) }
+                FontStepChip(stringResource(R.string.font_size_default)) { onFontSizeSp(DEFAULT_FONT_SIZE_SP) }
+                FontStepChip("A+") { onFontSizeSp(fontSizeSp + 1f) }
+            }
+        }
+        Slider(
+            value = fontSizeSp,
+            onValueChange = onFontSizeSp,
+            valueRange = MIN_FONT_SIZE_SP..MAX_FONT_SIZE_SP,
+            steps = (MAX_FONT_SIZE_SP - MIN_FONT_SIZE_SP).toInt() - 1,
+            colors = SliderDefaults.colors(
+                thumbColor = Colors.accent,
+                activeTrackColor = Colors.accent,
+                inactiveTrackColor = Colors.line,
+                activeTickColor = Colors.clear,
+                inactiveTickColor = Colors.clear,
+            ),
         )
     }
 }

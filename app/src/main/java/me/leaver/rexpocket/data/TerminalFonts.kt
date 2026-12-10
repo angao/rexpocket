@@ -7,8 +7,19 @@ import android.graphics.fonts.FontFamily
 import android.graphics.fonts.FontStyle
 import android.os.Build
 import java.io.File
+import kotlin.math.roundToInt
 
 internal const val BUNDLED_CJK_FONT_ASSET = "fonts/LXGWWenKaiMonoLite-Regular.ttf"
+
+internal const val DEFAULT_FONT_SIZE_SP = 13f
+internal const val MIN_FONT_SIZE_SP = 8f
+internal const val MAX_FONT_SIZE_SP = 24f
+internal const val LEGACY_BASE_FONT_SP = 12f
+
+internal fun clampFontSizeSp(sp: Float): Float =
+    sp.coerceIn(MIN_FONT_SIZE_SP, MAX_FONT_SIZE_SP).roundToInt().toFloat()
+
+internal fun formatFontSizeSp(sp: Float): String = "${clampFontSizeSp(sp).toInt()} sp"
 
 internal fun loadBundledCjkTypeface(assets: AssetManager): Typeface =
     Typeface.createFromAsset(assets, BUNDLED_CJK_FONT_ASSET)

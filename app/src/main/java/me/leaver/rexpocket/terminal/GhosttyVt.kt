@@ -88,6 +88,12 @@ internal object GhosttyVt {
     /** The OSC 8 link on a viewport cell, UTF-8, or null. */
     @JvmStatic external fun nativeHyperlinkAt(handle: Long, column: Int, row: Int): ByteArray?
 
+    /** Plain UTF-8 text formatted across screen coordinates (scrollback + active), unwrapped and trimmed. */
+    @JvmStatic external fun nativeFormatSelection(handle: Long, startColumn: Int, startRow: Int, endColumn: Int, endRow: Int): ByteArray?
+
+    /** OSC 133 command output bounds `[startCol, startRow, endCol, endRow]` for a screen coordinate, or null. */
+    @JvmStatic external fun nativeSelectOutput(handle: Long, column: Int, screenRow: Int): IntArray?
+
     const val COLOR_FOREGROUND = 0
     const val COLOR_BACKGROUND = 1
 }
