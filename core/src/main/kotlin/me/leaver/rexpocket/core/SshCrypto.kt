@@ -1,5 +1,7 @@
 package me.leaver.rexpocket.core
 
+import com.jcraft.jsch.JSch
+import com.jcraft.jsch.KeyPair
 import com.jcraft.jsch.KeyPairGenEdDSA
 import com.jcraft.jsch.SignatureEdDSA
 import net.i2p.crypto.eddsa.EdDSAEngine
@@ -115,5 +117,128 @@ class Ed25519KeyPairGen : KeyPairGenEdDSA {
         val key = EdDSAPrivateKey(EdDSAPrivateKeySpec(seed, params))
         privateKey = key.seed
         publicKey = key.abyte
+    }
+}
+
+/** A freshly generated OpenSSH key pair ready to store and authorise on a server. */
+data class GeneratedSshKey(
+    val privateKey: String,
+    val publicKey: String,
+    val fingerprint: String,
+    val algorithm: String,
+)
+
+/** Public metadata derived from an OpenSSH or PEM private key without persisting duplicates. */
+data class SshKeySummary(
+    /** OpenSSH authorized_keys line, or null for an encrypted legacy PEM/PKCS#8 key not yet unlocked. */
+    val publicKey: String?,
+    /** `SHA256:...` fingerprint, or null when [publicKey] cannot be read before decryption. */
+    val fingerprint: String?,
+    val algorithm: String,
+    val encrypted: Boolean,
+    val passphraseValid: Boolean,
+)
+
+/**
+ * Generates Ed25519 keys on-device and inspects existing OpenSSH/PEM private keys using JSch's
+ * configured Android-compatible Ed25519 implementation.
+ */
+object SshKeyPair {
+    fun generateEd25519(comment: String = "rexpocket", passphrase: String = ""): GeneratedSshKey {
+        configureJsch()
+        val jsch = JSch()
+        val pair = KeyPair.genKeyPair(jsch, KeyPair.ED25519)
+        val passBytes = passphrase.takeIf { it.isNotEmpty() }?.toByteArray(Charsets.UTF_8)
+        try {
+            val privateOut = ByteArrayOutputStream()
+            pair.writeOpenSSHv1PrivateKey(privateOut, passBytes)
+            val publicOut = ByteArrayOutputStream()
+            val sanitizedComment = comment.replace('\r', ' ').replace('\n', ' ').trim().ifBlank { "rexpocket" }
+            pair.writePublicKey(publicOut, sanitizedComment)
+            val blob = pair.publicKeyBlob ?: throw IllegalStateException("Generated key has no public key blob")
+            return GeneratedSshKey(
+                privateKey = privateOut.toString(Charsets.UTF_8.name()),
+                publicKey = publicOut.toString(Charsets.UTF_8.name()).trim(),
+                fingerprint = SshFingerprint.of(blob),
+                algorithm = algorithmName(pair),
+            )
+        } finally {
+            passBytes?.fill(0)
+            pair.dispose()
+        }
+    }
+
+    /**
+     * Parses [privateKey] and derives its OpenSSH public key line and SHA-256 fingerprint.
+     *
+     * OpenSSH v1 keys store the public key unencrypted in their header, so leaving
+     * [verifyPassphrase] false avoids running the expensive bcrypt KDF during UI rendering (in
+     * which case [SshKeySummary.passphraseValid] stays false for encrypted keys until verified).
+     * Legacy encrypted PEM/PKCS#8 keys hide their public key until decrypted: when recognised but
+     * still locked, this returns a summary with `encrypted = true`, `passphraseValid = false`, and
+     * null [SshKeySummary.publicKey]/[SshKeySummary.fingerprint]. Returns null only when the input
+     * is not a recognisable private key.
+     */
+    fun inspect(
+        privateKey: String,
+        passphrase: String = "",
+        comment: String = "",
+        verifyPassphrase: Boolean = false,
+    ): SshKeySummary? {
+        if (privateKey.isBlank()) return null
+        configureJsch()
+        val jsch = JSch()
+        val keyBytes = privateKey.toByteArray(Charsets.UTF_8)
+        val passBytes = passphrase.takeIf { it.isNotEmpty() }?.toByteArray(Charsets.UTF_8)
+        var pair: KeyPair? = null
+        return try {
+            pair = KeyPair.load(jsch, keyBytes, null)
+            val encrypted = pair.isEncrypted
+            val needsDecrypt = encrypted && (verifyPassphrase || pair.publicKeyBlob == null)
+            val passphraseValid = when {
+                !encrypted -> true
+                !needsDecrypt -> false
+                passBytes != null -> pair.decrypt(passBytes)
+                else -> false
+            }
+            val blob = pair.publicKeyBlob
+            if (blob == null) {
+                if (!encrypted) return null
+                return SshKeySummary(
+                    publicKey = null,
+                    fingerprint = null,
+                    algorithm = algorithmName(pair),
+                    encrypted = true,
+                    passphraseValid = false,
+                )
+            }
+            val publicOut = ByteArrayOutputStream()
+            val effectiveComment = comment.ifBlank { pair.publicKeyComment.orEmpty() }
+                .replace('\r', ' ')
+                .replace('\n', ' ')
+                .trim()
+            pair.writePublicKey(publicOut, effectiveComment)
+            SshKeySummary(
+                publicKey = publicOut.toString(Charsets.UTF_8.name()).trim(),
+                fingerprint = SshFingerprint.of(blob),
+                algorithm = algorithmName(pair),
+                encrypted = encrypted,
+                passphraseValid = passphraseValid,
+            )
+        } catch (_: Exception) {
+            null
+        } finally {
+            keyBytes.fill(0)
+            passBytes?.fill(0)
+            pair?.dispose()
+        }
+    }
+
+    private fun algorithmName(pair: KeyPair): String = when (pair.keyType) {
+        KeyPair.ED25519 -> "Ed25519"
+        KeyPair.ECDSA -> "ECDSA"
+        KeyPair.RSA -> "RSA"
+        KeyPair.DSA -> "DSA"
+        else -> pair.keyTypeString?.takeIf { it.isNotBlank() } ?: "SSH"
     }
 }

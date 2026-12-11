@@ -98,6 +98,8 @@ private enum class SettingsPage {
 internal fun SettingsSheet(
     hosts: List<SavedHost>,
     hostStates: Map<String, PocketState>,
+    sshKeyCount: Int,
+    onSshKeys: () -> Unit,
     onAddHost: () -> Unit,
     onEditHost: (SavedHost) -> Unit,
     tailscale: TailscaleSettings,
@@ -312,6 +314,17 @@ internal fun SettingsSheet(
                         )
                     }
                 }
+                val sshKeysLabel = stringResource(R.string.ssh_keys_title)
+                if (sshKeysLabel.lowercase().contains(query)) {
+                    add {
+                        CategoryNavRow(
+                            label = sshKeysLabel,
+                            icon = R.drawable.ic_key,
+                            count = sshKeyCount,
+                            onClick = { close(onSshKeys) },
+                        )
+                    }
+                }
             }
             if (matches.isEmpty()) {
                 Text(
@@ -337,6 +350,12 @@ internal fun SettingsSheet(
                             icon = R.drawable.ic_host,
                             count = hosts.size,
                             onClick = { page = SettingsPage.RemoteHosts },
+                        )
+                        CategoryNavRow(
+                            label = stringResource(R.string.ssh_keys_title),
+                            icon = R.drawable.ic_key,
+                            count = sshKeyCount,
+                            onClick = { close(onSshKeys) },
                         )
                     }
                     Group {

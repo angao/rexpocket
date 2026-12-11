@@ -216,6 +216,165 @@ class SshTunnelTest {
         }
     }
 
+    @Test
+    fun ed25519KeyPairGenerationAndInspectionRoundTrip() {
+        val generated = SshKeyPair.generateEd25519(comment = "pixel-phone")
+        assertTrue(generated.privateKey.startsWith("-----BEGIN OPENSSH PRIVATE KEY-----"))
+        assertTrue(generated.privateKey.trimEnd().endsWith("-----END OPENSSH PRIVATE KEY-----"))
+        assertTrue(generated.publicKey.startsWith("ssh-ed25519 "))
+        assertTrue(generated.publicKey.endsWith(" pixel-phone"))
+        assertTrue(generated.fingerprint.startsWith("SHA256:"))
+        assertEquals("Ed25519", generated.algorithm)
+
+        val summary = SshKeyPair.inspect(generated.privateKey, comment = "pixel-phone")
+        assertTrue(summary != null)
+        assertEquals(generated.publicKey, summary!!.publicKey)
+        assertEquals(generated.fingerprint, summary.fingerprint)
+        assertEquals("Ed25519", summary.algorithm)
+        assertFalse(summary.encrypted)
+        assertTrue(summary.passphraseValid)
+
+        // JSch must accept the generated OpenSSH v1 private key directly as an identity.
+        val jsch = com.jcraft.jsch.JSch()
+        jsch.addIdentity("generated", generated.privateKey.toByteArray(Charsets.UTF_8), null, null)
+
+        // Regenerating must produce a distinct key pair.
+        val regenerated = SshKeyPair.generateEd25519(comment = "pixel-phone")
+        assertTrue(generated.privateKey != regenerated.privateKey)
+        assertTrue(generated.publicKey != regenerated.publicKey)
+        assertTrue(generated.fingerprint != regenerated.fingerprint)
+    }
+
+    @Test
+    fun ed25519KeyPairWithPassphraseValidatesSecret() {
+        val generated = SshKeyPair.generateEd25519(comment = "work", passphrase = "correct horse")
+        assertTrue(generated.privateKey.startsWith("-----BEGIN OPENSSH PRIVATE KEY-----"))
+
+        val withRightPass = SshKeyPair.inspect(
+            generated.privateKey,
+            passphrase = "correct horse",
+            comment = "work",
+            verifyPassphrase = true,
+        )
+        assertTrue(withRightPass != null)
+        assertEquals(generated.publicKey, withRightPass!!.publicKey)
+        assertEquals(generated.fingerprint, withRightPass.fingerprint)
+        assertTrue(withRightPass.encrypted)
+        assertTrue(withRightPass.passphraseValid)
+
+        val withWrongPass = SshKeyPair.inspect(
+            generated.privateKey,
+            passphrase = "wrong",
+            comment = "work",
+            verifyPassphrase = true,
+        )
+        assertTrue(withWrongPass != null)
+        assertTrue(withWrongPass!!.encrypted)
+        assertFalse(withWrongPass.passphraseValid)
+
+        val withEmptyPass = SshKeyPair.inspect(
+            generated.privateKey,
+            passphrase = "",
+            comment = "work",
+            verifyPassphrase = true,
+        )
+        assertTrue(withEmptyPass != null)
+        assertTrue(withEmptyPass!!.encrypted)
+        assertFalse(withEmptyPass.passphraseValid)
+
+        // Fast header-only inspection still derives the public key and fingerprint without decrypting,
+        // and never claims an unverified passphrase is valid.
+        val fastPreview = SshKeyPair.inspect(
+            generated.privateKey,
+            passphrase = "wrong",
+            comment = "work",
+            verifyPassphrase = false,
+        )
+        assertTrue(fastPreview != null)
+        assertEquals(generated.publicKey, fastPreview!!.publicKey)
+        assertEquals(generated.fingerprint, fastPreview.fingerprint)
+        assertTrue(fastPreview.encrypted)
+        assertFalse(fastPreview.passphraseValid)
+
+        // JSch accepts the passphrase-protected key when given its passphrase.
+        val jsch = com.jcraft.jsch.JSch()
+        jsch.addIdentity(
+            "protected",
+            generated.privateKey.toByteArray(Charsets.UTF_8),
+            null,
+            "correct horse".toByteArray(Charsets.UTF_8),
+        )
+
+        // Garbage text is rejected cleanly.
+        assertEquals(null, SshKeyPair.inspect("not a key"))
+    }
+
+    @Test
+    fun encryptedLegacyPemKeyDistinguishesLockedFromInvalid() {
+        configureJsch()
+        val jsch = com.jcraft.jsch.JSch()
+        val pair = com.jcraft.jsch.KeyPair.genKeyPair(jsch, com.jcraft.jsch.KeyPair.RSA, 2048)
+        val pemOut = java.io.ByteArrayOutputStream()
+        try {
+            pair.writePrivateKey(pemOut, "pem-secret".toByteArray(Charsets.UTF_8))
+        } finally {
+            pair.dispose()
+        }
+        val encryptedPem = pemOut.toString(Charsets.UTF_8.name())
+
+        val locked = SshKeyPair.inspect(encryptedPem, passphrase = "", verifyPassphrase = true)
+        assertTrue(locked != null)
+        assertEquals("RSA", locked!!.algorithm)
+        assertTrue(locked.encrypted)
+        assertFalse(locked.passphraseValid)
+        assertEquals(null, locked.publicKey)
+        assertEquals(null, locked.fingerprint)
+
+        val wrongPass = SshKeyPair.inspect(encryptedPem, passphrase = "wrong", verifyPassphrase = true)
+        assertTrue(wrongPass != null)
+        assertTrue(wrongPass!!.encrypted)
+        assertFalse(wrongPass.passphraseValid)
+        assertEquals(null, wrongPass.publicKey)
+
+        val unlocked = SshKeyPair.inspect(
+            encryptedPem,
+            passphrase = "pem-secret",
+            comment = "legacy",
+            verifyPassphrase = true,
+        )
+        assertTrue(unlocked != null)
+        assertEquals("RSA", unlocked!!.algorithm)
+        assertTrue(unlocked.encrypted)
+        assertTrue(unlocked.passphraseValid)
+        assertTrue(unlocked.publicKey!!.startsWith("ssh-rsa "))
+        assertTrue(unlocked.publicKey.endsWith(" legacy"))
+        assertTrue(unlocked.fingerprint!!.startsWith("SHA256:"))
+    }
+
+    @Test
+    fun inspectSanitizesNewlinesInEmbeddedAndExplicitComments() {
+        configureJsch()
+        val jsch = com.jcraft.jsch.JSch()
+        val pair = com.jcraft.jsch.KeyPair.genKeyPair(jsch, com.jcraft.jsch.KeyPair.ED25519)
+        val out = java.io.ByteArrayOutputStream()
+        try {
+            pair.setPublicKeyComment("line1\r\nline2")
+            pair.writeOpenSSHv1PrivateKey(out, null)
+        } finally {
+            pair.dispose()
+        }
+        val keyText = out.toString(Charsets.UTF_8.name())
+
+        val fromEmbedded = SshKeyPair.inspect(keyText)!!
+        assertFalse(fromEmbedded.publicKey!!.contains('\n'))
+        assertFalse(fromEmbedded.publicKey.contains('\r'))
+
+        val fromExplicit = SshKeyPair.inspect(keyText, comment = "a\r\nb")!!
+        assertFalse(fromExplicit.publicKey!!.contains('\n'))
+        assertFalse(fromExplicit.publicKey.contains('\r'))
+        assertTrue(fromExplicit.publicKey.endsWith(" a  b"))
+    }
+
     private fun sshString(bytes: ByteArray): ByteArray =
         byteArrayOf(
             (bytes.size ushr 24).toByte(),

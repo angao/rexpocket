@@ -67,11 +67,13 @@ fun RexPocketApp(model: RexViewModel) {
     val hostStates by model.hostStates.collectAsState()
     val fontSizeSp by model.fontSizeSp.collectAsState()
     val quickCommands by model.quickCommands.collectAsState()
+    val sshKeys by model.sshKeys.collectAsState()
     val terminalTypeface by model.terminalTypeface.collectAsState()
     val terminalCjkTypeface by model.terminalCjkTypeface.collectAsState()
     val terminalFont by model.terminalFont.collectAsState()
     var fontSettingsOpen by rememberSaveable { mutableStateOf(false) }
     var quickCommandsOpen by rememberSaveable { mutableStateOf(false) }
+    var sshKeysOpen by rememberSaveable { mutableStateOf(false) }
     val fontPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) model.importTerminalFont(uri)
     }
@@ -137,6 +139,7 @@ fun RexPocketApp(model: RexViewModel) {
         model.setForeground(true)
         onStopOrDispose { model.setForeground(false) }
     }
+    ClearExpiredClipboardOnFocus()
     // A node that still needs a login can only say so through the link it prints, so take the
     // user straight to it instead of leaving a URL to copy.
     val authUrl = tailscaleStatus.authUrl
@@ -303,6 +306,9 @@ fun RexPocketApp(model: RexViewModel) {
                 initial = editingHost,
                 tailscale = tailscale,
                 existingHosts = hosts,
+                sshKeys = sshKeys,
+                onSaveSshKey = model::saveSshKey,
+                onManageSshKeys = { sshKeysOpen = true },
                 onDismiss = { creatingHost = false; editingHost = null },
                 onDelete = editingHost?.let { host -> { model.deleteHost(host.id); creatingHost = false; editingHost = null } },
                 onSave = {
@@ -317,10 +323,24 @@ fun RexPocketApp(model: RexViewModel) {
                 },
             )
         }
+        if (sshKeysOpen) {
+            SshKeysSheet(
+                keys = sshKeys,
+                hosts = hosts,
+                onSave = model::saveSshKey,
+                onDelete = model::deleteSshKey,
+                onDismiss = { sshKeysOpen = false },
+            )
+        }
         if (settingsOpen) {
             SettingsSheet(
                 hosts = hosts,
                 hostStates = hostStates,
+                sshKeyCount = sshKeys.size,
+                onSshKeys = {
+                    settingsOpen = false
+                    sshKeysOpen = true
+                },
                 onAddHost = {
                     settingsOpen = false
                     creatingHost = true

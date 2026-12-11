@@ -1,9 +1,18 @@
 package me.leaver.rexpocket.ui
 
 import android.content.ClipData
+import android.content.ClipDescription
 import android.content.ClipboardManager
 import android.content.Context
+import android.os.Build
+import android.os.Handler
+import android.os.Looper
+import android.os.PersistableBundle
+import android.os.SystemClock
+import java.security.MessageDigest
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.input.TextFieldValue
 import android.widget.Toast
@@ -199,9 +208,95 @@ internal fun openLink(context: Context, url: String, copied: Int = R.string.tail
     }
 }
 
+internal const val SENSITIVE_CLIPBOARD_CLEAR_MS = 45_000L
+
+private val sensitiveClipboardHandler by lazy { Handler(Looper.getMainLooper()) }
+private var pendingSensitiveClear: Runnable? = null
+private var pendingSensitiveDigest: ByteArray? = null
+private var sensitiveClipExpiresAt: Long = 0L
+
 internal fun clipboardSet(context: Context, text: String) {
+    cancelPendingSensitiveClear()
+    writeClipboard(context, text, sensitive = false)
+}
+
+private fun writeClipboard(context: Context, text: String, sensitive: Boolean) {
     val clip = context.getSystemService(ClipboardManager::class.java) ?: return
-    clip.setPrimaryClip(ClipData.newPlainText("rex", text))
+    val data = ClipData.newPlainText("rex", text)
+    if (sensitive && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+        data.description.extras = PersistableBundle().apply {
+            putBoolean(ClipDescription.EXTRA_IS_SENSITIVE, true)
+        }
+    }
+    clip.setPrimaryClip(data)
+}
+
+/**
+ * Copies sensitive material (such as an SSH private key) with Android's sensitive-clip flag and
+ * clears the clipboard after [clearAfterMs] if the same value is still on it. Only a SHA-256
+ * digest is retained in memory so the plaintext secret is not pinned globally. On Android 10+ the
+ * OS blocks clipboard reads without window focus, so [clearExpiredSensitiveClipboard] finishes the
+ * cleanup as soon as the window regains input focus.
+ */
+internal fun clipboardSetSensitiveWithAutoClear(
+    context: Context,
+    text: String,
+    clearAfterMs: Long = SENSITIVE_CLIPBOARD_CLEAR_MS,
+) {
+    val appContext = context.applicationContext
+    writeClipboard(appContext, text, sensitive = true)
+    cancelPendingSensitiveClear()
+    pendingSensitiveDigest = sha256(text)
+    sensitiveClipExpiresAt = SystemClock.elapsedRealtime() + clearAfterMs
+    val clear = Runnable {
+        pendingSensitiveClear = null
+        clearExpiredSensitiveClipboard(appContext)
+    }
+    pendingSensitiveClear = clear
+    sensitiveClipboardHandler.postDelayed(clear, clearAfterMs)
+}
+
+internal fun clearExpiredSensitiveClipboard(context: Context) {
+    val expected = pendingSensitiveDigest ?: return
+    if (SystemClock.elapsedRealtime() < sensitiveClipExpiresAt) return
+    val appContext = context.applicationContext
+    val clip = appContext.getSystemService(ClipboardManager::class.java) ?: return
+    // On Android 10+, primaryClip returns null while unfocused; keep the pending digest so the
+    // next window-focus transition clears it once clipboard access is allowed again.
+    val primary = clip.primaryClip ?: return
+    val current = primary.takeIf { it.itemCount > 0 }?.getItemAt(0)?.coerceToText(appContext)?.toString()
+    val matches = current != null && MessageDigest.isEqual(sha256(current), expected)
+    cancelPendingSensitiveClear()
+    if (!matches) return
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+        clip.clearPrimaryClip()
+    } else {
+        clip.setPrimaryClip(ClipData.newPlainText("", ""))
+    }
+}
+
+private fun cancelPendingSensitiveClear() {
+    pendingSensitiveClear?.let(sensitiveClipboardHandler::removeCallbacks)
+    pendingSensitiveClear = null
+    pendingSensitiveDigest?.fill(0)
+    pendingSensitiveDigest = null
+    sensitiveClipExpiresAt = 0L
+}
+
+private fun sha256(text: String): ByteArray =
+    MessageDigest.getInstance("SHA-256").digest(text.toByteArray(Charsets.UTF_8))
+
+/**
+ * Triggers deferred cleanup of an expired sensitive clipboard entry whenever the enclosing
+ * Compose window (Activity, Dialog or ModalBottomSheet) regains input focus.
+ */
+@Composable
+internal fun ClearExpiredClipboardOnFocus() {
+    val context = LocalContext.current
+    val focused = LocalWindowInfo.current.isWindowFocused
+    LaunchedEffect(focused) {
+        if (focused) clearExpiredSensitiveClipboard(context)
+    }
 }
 
 /** Offers [text] to another app through the platform's share sheet. */

@@ -2,12 +2,20 @@ package me.leaver.rexpocket.ui
 
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Text
@@ -15,20 +23,23 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 import me.leaver.rexpocket.R
 import me.leaver.rexpocket.core.HostAddress
 import me.leaver.rexpocket.core.HostAddressParser
@@ -37,6 +48,7 @@ import me.leaver.rexpocket.core.TailscaleMode
 import me.leaver.rexpocket.core.tailnetRoute
 import me.leaver.rexpocket.data.HostStore
 import me.leaver.rexpocket.data.SavedHost
+import me.leaver.rexpocket.data.SavedSshKey
 import me.leaver.rexpocket.data.TailscaleSettings
 
 /**
@@ -51,6 +63,9 @@ internal fun HostDialog(
     initial: SavedHost?,
     tailscale: TailscaleSettings,
     existingHosts: List<SavedHost> = emptyList(),
+    sshKeys: List<SavedSshKey> = emptyList(),
+    onSaveSshKey: (SavedSshKey) -> Unit = {},
+    onManageSshKeys: (() -> Unit)? = null,
     onDismiss: () -> Unit,
     onDelete: (() -> Unit)?,
     onSave: (SavedHost) -> Unit,
@@ -60,14 +75,21 @@ internal fun HostDialog(
     val scope = rememberCoroutineScope()
     var label by remember { mutableStateOf(initial?.label ?: "") }
     var confirmDelete by remember { mutableStateOf(false) }
+    var generateKeyOpen by remember { mutableStateOf(false) }
     var address by remember {
         mutableStateOf(initial?.let(::formatHostAddress) ?: "")
     }
     var sshUser by remember { mutableStateOf(initial?.sshUser.orEmpty()) }
     var password by remember { mutableStateOf(initial?.sshPassword.orEmpty()) }
+    var selectedKeyId by remember { mutableStateOf(initial?.sshKeyId.orEmpty()) }
     var privateKey by remember { mutableStateOf(initial?.sshPrivateKey.orEmpty()) }
     var passphrase by remember { mutableStateOf(initial?.sshPassphrase.orEmpty()) }
-    var useKey by remember { mutableStateOf(!initial?.sshPrivateKey.isNullOrEmpty()) }
+    var customInlineKey by remember {
+        mutableStateOf(initial?.sshKeyId.isNullOrEmpty() && !initial?.sshPrivateKey.isNullOrEmpty())
+    }
+    var useKey by remember {
+        mutableStateOf(!initial?.sshKeyId.isNullOrEmpty() || !initial?.sshPrivateKey.isNullOrEmpty())
+    }
     val parsed = remember(address) { HostAddressParser.parse(address) }
     val ssh = parsed?.viaSsh == true
     val duplicateHost = remember(parsed, existingHosts, initial) {
@@ -97,7 +119,9 @@ internal fun HostDialog(
     val sameSshHost = initial != null && initial.viaSsh && parsed != null &&
         sameHostLiteral(initial.host, parsed.host) && initial.port == parsed.port && initial.sshUser == user
     val pinned = if (sameSshHost) initial.sshHostKey else ""
-    val identityReady = !ssh || (user.isNotBlank() && (!useKey || privateKey.isNotBlank()))
+    val selectedKey = sshKeys.firstOrNull { it.id == selectedKeyId }
+    val hasKeyCredential = if (customInlineKey) privateKey.isNotBlank() else selectedKey != null
+    val identityReady = !ssh || (user.isNotBlank() && (!useKey || hasKeyCredential))
     val canSave = parsed != null && identityReady
 
     fun savedHost(viaTailscale: Boolean): SavedHost? {
@@ -109,8 +133,9 @@ internal fun HostDialog(
             viaTailscale = viaTailscale,
             sshUser = user,
             sshPassword = if (!useKey) password else "",
-            sshPrivateKey = if (useKey) privateKey else "",
-            sshPassphrase = if (useKey) passphrase else "",
+            sshKeyId = if (useKey && !customInlineKey) selectedKeyId else "",
+            sshPrivateKey = if (useKey && customInlineKey) privateKey else "",
+            sshPassphrase = if (useKey && customInlineKey) passphrase else "",
             sshHostKey = pinned,
         )
     }
@@ -118,15 +143,12 @@ internal fun HostDialog(
     val pickKey = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri == null) return@rememberLauncherForActivityResult
         scope.launch {
-            val key = withContext(Dispatchers.IO) {
-                runCatching {
-                    context.contentResolver.openInputStream(uri)?.use { it.readBytes().toString(Charsets.UTF_8) }
-                }.getOrNull()
-            }
+            val key = readSshKeyFile(context, uri)
             if (key.isNullOrBlank()) {
                 toast(context, context.getString(R.string.ssh_key_unreadable))
             } else {
                 privateKey = key
+                customInlineKey = true
                 useKey = true
             }
         }
@@ -142,6 +164,7 @@ internal fun HostDialog(
             )
         },
         text = {
+            ClearExpiredClipboardOnFocus()
             Column(
                 Modifier.heightIn(max = 460.dp).verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
@@ -209,16 +232,124 @@ internal fun HostDialog(
                         }
                     }
                     if (useKey) {
-                        Field(stringResource(R.string.ssh_private_key), privateKey, password = true, singleLine = false, minLines = 3) { privateKey = it }
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            TextButton(onClick = { pickKey.launch(arrayOf("*/*")) }) {
-                                Text(stringResource(R.string.ssh_key_file), color = Colors.accent)
+                        if (!customInlineKey) {
+                            val keySummaries = rememberSshKeySummaries(sshKeys)
+                            if (sshKeys.isNotEmpty()) {
+                                val protectedLabel = stringResource(R.string.ssh_key_protected)
+                                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    for (key in sshKeys) {
+                                        key(key.id) {
+                                            val active = key.id == selectedKeyId
+                                            val keySummary = keySummaries[key.id]
+                                            Row(
+                                                Modifier
+                                                    .fillMaxWidth()
+                                                    .clip(RoundedCornerShape(Radius.chip))
+                                                    .background(if (active) Colors.key else Colors.bg)
+                                                    .border(
+                                                        1.dp,
+                                                        if (active) Colors.accent else Colors.line,
+                                                        RoundedCornerShape(Radius.chip),
+                                                    )
+                                                    .clickable(role = Role.RadioButton) {
+                                                        selectedKeyId = key.id
+                                                    }
+                                                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                            ) {
+                                                Column(Modifier.weight(1f)) {
+                                                    Text(
+                                                        key.label,
+                                                        color = Colors.ink,
+                                                        fontSize = TextStyles.subhead,
+                                                        fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
+                                                        maxLines = 1,
+                                                        overflow = TextOverflow.Ellipsis,
+                                                    )
+                                                    val meta = sshKeyMetaLabel(
+                                                        summary = keySummary,
+                                                        protectedLabel = if (key.passphrase.isNotEmpty()) protectedLabel else null,
+                                                    )
+                                                    if (meta.isNotBlank()) {
+                                                        Spacer(Modifier.height(2.dp))
+                                                        Text(
+                                                            meta,
+                                                            color = Colors.muted,
+                                                            fontSize = TextStyles.label,
+                                                            fontFamily = FontFamily.Monospace,
+                                                            maxLines = 1,
+                                                            overflow = TextOverflow.Ellipsis,
+                                                        )
+                                                    }
+                                                }
+                                                if (active) {
+                                                    Spacer(Modifier.width(8.dp))
+                                                    Glyph(R.drawable.ic_check, Colors.accent, size = 18.dp)
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
                             }
-                            if (privateKey.isNotBlank()) {
-                                Text(stringResource(R.string.ssh_key_loaded), color = Colors.ok, fontSize = TextStyles.label)
+                            if (selectedKeyId.isNotBlank() && selectedKey == null) {
+                                Text(stringResource(R.string.ssh_key_missing), color = Colors.amber, fontSize = TextStyles.label)
+                            }
+                            if (selectedKey != null) {
+                                val selectedSummary = keySummaries[selectedKey.id]
+                                SshKeyMaterialCards(
+                                    publicKey = selectedSummary?.publicKey,
+                                    privateKey = selectedKey.privateKey,
+                                    algorithm = selectedSummary?.algorithm,
+                                    fingerprint = selectedSummary?.fingerprint,
+                                )
+                            }
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            ) {
+                                TextButton(onClick = { generateKeyOpen = true }) {
+                                    Text(stringResource(R.string.ssh_key_generate), color = Colors.accent)
+                                }
+                                if (onManageSshKeys != null) {
+                                    TextButton(onClick = onManageSshKeys) {
+                                        Text(stringResource(R.string.ssh_key_manage), color = Colors.muted)
+                                    }
+                                }
+                            }
+                            TextButton(onClick = { customInlineKey = true }) {
+                                Text(stringResource(R.string.ssh_key_custom_inline), color = Colors.muted)
+                            }
+                        } else {
+                            if (sshKeys.isNotEmpty() || selectedKeyId.isNotBlank()) {
+                                TextButton(onClick = { customInlineKey = false }) {
+                                    Text(stringResource(R.string.ssh_keys_title), color = Colors.accent)
+                                }
+                            } else {
+                                TextButton(onClick = { generateKeyOpen = true }) {
+                                    Text(stringResource(R.string.ssh_key_generate), color = Colors.accent)
+                                }
+                            }
+                            Field(stringResource(R.string.ssh_private_key), privateKey, password = true, singleLine = false, minLines = 3) { privateKey = it }
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                TextButton(onClick = { pickKey.launch(arrayOf("*/*")) }) {
+                                    Text(stringResource(R.string.ssh_key_file), color = Colors.accent)
+                                }
+                                if (privateKey.isNotBlank()) {
+                                    Text(stringResource(R.string.ssh_key_loaded), color = Colors.ok, fontSize = TextStyles.label)
+                                }
+                            }
+                            Field(stringResource(R.string.ssh_passphrase), passphrase, password = true) { passphrase = it }
+                            val inlineSummary = rememberSshKeySummary(privateKey, passphrase, debounceMs = 250L)
+                            if (!inlineSummary?.publicKey.isNullOrBlank()) {
+                                SshKeyMaterialCards(
+                                    publicKey = inlineSummary.publicKey,
+                                    privateKey = privateKey,
+                                    algorithm = inlineSummary.algorithm,
+                                    fingerprint = inlineSummary.fingerprint,
+                                    showPrivateKey = false,
+                                )
                             }
                         }
-                        Field(stringResource(R.string.ssh_passphrase), passphrase, password = true) { passphrase = it }
                     } else {
                         Field(stringResource(R.string.ssh_password), password, password = true) { password = it }
                     }
@@ -266,6 +397,19 @@ internal fun HostDialog(
             }
         },
     )
+    if (generateKeyOpen) {
+        GenerateSshKeyDialog(
+            initialName = label.trim().ifBlank { parsed?.host.orEmpty() },
+            onDismiss = { generateKeyOpen = false },
+            onGenerated = { generated ->
+                onSaveSshKey(generated)
+                selectedKeyId = generated.id
+                customInlineKey = false
+                useKey = true
+                generateKeyOpen = false
+            },
+        )
+    }
     if (confirmDelete && onDelete != null && initial != null) {
         AlertDialog(
             onDismissRequest = { confirmDelete = false },
@@ -304,6 +448,7 @@ internal fun asSavedHost(
     viaTailscale: Boolean,
     sshUser: String = "",
     sshPassword: String = "",
+    sshKeyId: String = "",
     sshPrivateKey: String = "",
     sshPassphrase: String = "",
     sshHostKey: String = "",
@@ -316,6 +461,7 @@ internal fun asSavedHost(
     viaTailscale = viaTailscale,
     sshUser = if (parsed.viaSsh) sshUser.trim() else "",
     sshPassword = if (parsed.viaSsh) sshPassword else "",
+    sshKeyId = if (parsed.viaSsh) sshKeyId else "",
     sshPrivateKey = if (parsed.viaSsh) sshPrivateKey else "",
     sshPassphrase = if (parsed.viaSsh) sshPassphrase else "",
     sshHostKey = if (parsed.viaSsh) sshHostKey else "",

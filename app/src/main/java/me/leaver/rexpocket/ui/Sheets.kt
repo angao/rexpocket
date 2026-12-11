@@ -140,6 +140,7 @@ internal fun ActionSheet(onDismiss: () -> Unit, title: String? = null, content: 
     ) {
         // A modal sheet owns a window with its own status and navigation bar icons.
         SystemBarAppearance(Colors.isDark)
+        ClearExpiredClipboardOnFocus()
         Column(
             Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp)
                 .padding(bottom = 12.dp),

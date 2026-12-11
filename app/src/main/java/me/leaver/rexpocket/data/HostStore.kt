@@ -18,6 +18,8 @@ data class SavedHost(
     /** The SSH account when Rex is reached over SSH, empty when Rex listens on a port. */
     val sshUser: String = "",
     val sshPassword: String = "",
+    /** References a [SavedSshKey] by id when this host uses a key from the key library. */
+    val sshKeyId: String = "",
     val sshPrivateKey: String = "",
     val sshPassphrase: String = "",
     /** The `SHA256:...` the person confirmed, empty until the first connection asks. */
@@ -25,6 +27,14 @@ data class SavedHost(
 ) {
     val viaSsh: Boolean get() = sshUser.isNotBlank()
 }
+
+/** A reusable SSH private key stored encrypted in [HostStore], shared across any number of hosts. */
+data class SavedSshKey(
+    val id: String,
+    val label: String,
+    val privateKey: String,
+    val passphrase: String = "",
+)
 
 /** Settings for reaching tailnet hosts: built-in tsnet node (and its name) or the phone's Tailscale app. */
 data class TailscaleSettings(
@@ -89,6 +99,7 @@ class HostStore(context: Context) {
                         viaTailscale = o.optBoolean("viaTailscale", false),
                         sshUser = o.optString("sshUser", ""),
                         sshPassword = secrets.open(o.optString("sshPassword", "")),
+                        sshKeyId = o.optString("sshKeyId", ""),
                         sshPrivateKey = secrets.open(o.optString("sshPrivateKey", "")),
                         sshPassphrase = secrets.open(o.optString("sshPassphrase", "")),
                         sshHostKey = o.optString("sshHostKey", ""),
@@ -319,6 +330,56 @@ class HostStore(context: Context) {
         prefs.edit().putString(KEY_QUICK_COMMANDS, arr.toString()).apply()
     }
 
+    fun sshKeys(): List<SavedSshKey> {
+        val raw = prefs.getString(KEY_SSH_KEYS, null) ?: return emptyList()
+        return runCatching {
+            val arr = JSONArray(raw)
+            buildList(arr.length()) {
+                for (i in 0 until arr.length()) {
+                    val o = arr.optJSONObject(i) ?: continue
+                    val id = o.optString("id").takeIf { it.isNotBlank() } ?: continue
+                    val privateKey = secrets.open(o.optString("privateKey", ""))
+                    if (privateKey.isBlank()) continue
+                    add(
+                        SavedSshKey(
+                            id = id,
+                            label = o.optString("label", "").trim().ifBlank { "SSH" },
+                            privateKey = privateKey,
+                            passphrase = secrets.open(o.optString("passphrase", "")),
+                        ),
+                    )
+                }
+            }
+        }.getOrDefault(emptyList())
+    }
+
+    fun setSshKeys(keys: List<SavedSshKey>) {
+        writeSshKeys(keys)
+    }
+
+    /** Deletes [id] and clears references on hosts that used it so no host points at a missing key. */
+    fun deleteSshKey(id: String) {
+        writeSshKeys(sshKeys().filterNot { it.id == id })
+        val hosts = list()
+        if (hosts.any { it.sshKeyId == id }) {
+            write(hosts.map { if (it.sshKeyId == id) it.copy(sshKeyId = "") else it })
+        }
+    }
+
+    private fun writeSshKeys(keys: List<SavedSshKey>) {
+        val arr = JSONArray()
+        keys.forEach { k ->
+            arr.put(
+                JSONObject()
+                    .put("id", k.id)
+                    .put("label", k.label)
+                    .put("privateKey", secrets.seal(k.privateKey))
+                    .put("passphrase", secrets.seal(k.passphrase)),
+            )
+        }
+        prefs.edit().putString(KEY_SSH_KEYS, arr.toString()).apply()
+    }
+
     private fun write(hosts: List<SavedHost>) {
         val arr = JSONArray()
         hosts.forEach { h ->
@@ -332,6 +393,7 @@ class HostStore(context: Context) {
                     .put("viaTailscale", h.viaTailscale)
                     .put("sshUser", h.sshUser)
                     .put("sshPassword", secrets.seal(h.sshPassword))
+                    .put("sshKeyId", h.sshKeyId)
                     .put("sshPrivateKey", secrets.seal(h.sshPrivateKey))
                     .put("sshPassphrase", secrets.seal(h.sshPassphrase))
                     .put("sshHostKey", h.sshHostKey),
@@ -342,6 +404,7 @@ class HostStore(context: Context) {
 
     companion object {
         private const val KEY_HOSTS = "hosts"
+        private const val KEY_SSH_KEYS = "ssh_keys"
         private const val KEY_LAST_HOST = "last_host"
         private const val KEY_TERMINAL_OPEN = "terminal_open"
         private const val KEY_FONT = "font_scale"

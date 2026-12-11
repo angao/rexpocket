@@ -43,6 +43,7 @@ import me.leaver.rexpocket.data.TerminalCursorSettings
 import me.leaver.rexpocket.data.TerminalThemePreset
 import me.leaver.rexpocket.data.HostStore
 import me.leaver.rexpocket.data.QuickCommand
+import me.leaver.rexpocket.data.SavedSshKey
 import me.leaver.rexpocket.data.SavedHost
 import me.leaver.rexpocket.data.clampFontSizeSp
 import me.leaver.rexpocket.data.TailscaleSettings
@@ -223,6 +224,7 @@ class RexViewModel(app: Application) : AndroidViewModel(app) {
     }
     val fontSizeSp = MutableStateFlow(store.fontSizeSp())
     val quickCommands = MutableStateFlow(store.quickCommands())
+    val sshKeys = MutableStateFlow(store.sshKeys())
     private val fontController = TerminalFontController(app, store, viewModelScope)
     val terminalTypeface = fontController.terminalTypeface
     val terminalCjkTypeface = fontController.cjkFallbackTypeface
@@ -582,11 +584,7 @@ class RexViewModel(app: Application) : AndroidViewModel(app) {
                         host = target.host,
                         port = target.port,
                         user = target.sshUser,
-                        credentials = SshCredentials(
-                            password = target.sshPassword.takeIf { it.isNotEmpty() },
-                            privateKey = target.sshPrivateKey.takeIf { it.isNotEmpty() },
-                            passphrase = target.sshPassphrase.takeIf { it.isNotEmpty() },
-                        ),
+                        credentials = resolveSshCredentials(target, sshKeys.value),
                         hostKey = target.sshHostKey.takeIf { it.isNotEmpty() },
                         socksPort = socksPort,
                     ),
@@ -1087,6 +1085,37 @@ class RexViewModel(app: Application) : AndroidViewModel(app) {
         store.setQuickCommands(next)
     }
 
+    fun saveSshKey(key: SavedSshKey) {
+        val current = sshKeys.value
+        val index = current.indexOfFirst { it.id == key.id }
+        val previous = current.getOrNull(index)
+        val next = current.toMutableList().apply {
+            if (index >= 0) this[index] = key else add(key)
+        }
+        store.setSshKeys(next)
+        sshKeys.value = next
+        val credentialChanged = previous != null &&
+            (previous.privateKey != key.privateKey || previous.passphrase != key.passphrase)
+        if (credentialChanged) {
+            hosts.value.filter { it.sshKeyId == key.id }.forEach { host ->
+                if (store.monitoringEnabled(host.id)) restartConnection(host)
+                else stopConnection(host.id)
+            }
+            updateWatchNotification()
+        }
+    }
+
+    fun deleteSshKey(id: String) {
+        val affected = hosts.value.filter { it.sshKeyId == id }
+        affected.forEach { stopConnection(it.id) }
+        store.deleteSshKey(id)
+        sshKeys.value = sshKeys.value.filterNot { it.id == id }
+        if (affected.isNotEmpty()) {
+            hosts.value = hosts.value.map { if (it.sshKeyId == id) it.copy(sshKeyId = "") else it }
+            updateWatchNotification()
+        }
+    }
+
     /**
      * Sends a file or image the picker returned to the pane shown when it was picked. The copy in
      * the cache is what is sent, so the picker's stream closing later cannot shorten the upload;
@@ -1161,6 +1190,25 @@ class RexViewModel(app: Application) : AndroidViewModel(app) {
 }
 
 private fun SavedHost.endpoint(): Endpoint = Endpoint(host, port, plaintext, sshUser = sshUser.takeIf { it.isNotBlank() })
+
+internal fun resolveSshCredentials(host: SavedHost, sshKeys: List<SavedSshKey>): SshCredentials {
+    val resolvedKey = host.sshKeyId.takeIf { it.isNotBlank() }?.let { id ->
+        sshKeys.firstOrNull { it.id == id }
+    }
+    val effectivePrivateKey = when {
+        host.sshKeyId.isNotBlank() -> resolvedKey?.privateKey
+        else -> host.sshPrivateKey.takeIf { it.isNotEmpty() }
+    }
+    val effectivePassphrase = when {
+        host.sshKeyId.isNotBlank() -> resolvedKey?.passphrase?.takeIf { it.isNotEmpty() }
+        else -> host.sshPassphrase.takeIf { it.isNotEmpty() }
+    }
+    return SshCredentials(
+        password = host.sshPassword.takeIf { it.isNotEmpty() },
+        privateKey = effectivePrivateKey,
+        passphrase = effectivePassphrase,
+    )
+}
 
 /**
  * Runs a session's teardown after whatever started it is gone. The disown it waits for is one
