@@ -62,6 +62,71 @@ class TerminalSessionTest {
         assertNotEquals(0xFF111111.toInt(), frame.fg[frame.index(1, 0)])
     }
 
+    @Test
+    fun themePaletteOverridesAnsiColorsAndResetsToBuiltInDefaults() {
+        // Cell 0: ANSI red (1), Cell 1: bright magenta (13), Cell 2: 24-bit truecolor.
+        val session = terminal(10, 1, "\u001b[31mr\u001b[95mp\u001b[38;2;12;34;56mt")
+        val baseline = session.frameOf()
+        val defaultRed = baseline.fg[baseline.index(0, 0)]
+        val defaultBrightMagenta = baseline.fg[baseline.index(1, 0)]
+        val trueColor = 0xFF0C2238.toInt()
+        assertEquals(trueColor, baseline.fg[baseline.index(2, 0)])
+
+        val draculaPalette = listOf(
+            0xFF21222C.toInt(), 0xFFFF5555.toInt(), 0xFF50FA7B.toInt(), 0xFFFFCB6B.toInt(),
+            0xFF82AAFF.toInt(), 0xFFC792EA.toInt(), 0xFF8BE9FD.toInt(), 0xFFF8F8F2.toInt(),
+            0xFF545454.toInt(), 0xFFFF6E6E.toInt(), 0xFF69FF94.toInt(), 0xFFFFCB6B.toInt(),
+            0xFFD6ACFF.toInt(), 0xFFFF92DF.toInt(), 0xFFA4FFFF.toInt(), 0xFFF8F8F2.toInt(),
+        )
+        session.theme = TerminalTheme(
+            foreground = 0xFFF8F8F2.toInt(),
+            background = 0xFF212121.toInt(),
+            cursor = 0xFFECEFF4.toInt(),
+            selection = 0xFFF8F8F2.toInt(),
+            cursorText = 0xFF282828.toInt(),
+            selectionForeground = 0xFF545454.toInt(),
+            palette = draculaPalette,
+        )
+        val themed = session.frameOf()
+        assertEquals(0xFFFF5555.toInt(), themed.fg[themed.index(0, 0)])
+        assertEquals(0xFFFF92DF.toInt(), themed.fg[themed.index(1, 0)])
+        assertEquals(trueColor, themed.fg[themed.index(2, 0)])
+
+        // Switching to a theme without a custom palette restores libghostty's built-in palette.
+        session.theme = TerminalTheme(0xFFF2F2F7.toInt(), 0xFF0A0A0B.toInt(), 0xFF0A84FF.toInt(), 0xFF2C2C2E.toInt())
+        val reset = session.frameOf()
+        assertEquals(defaultRed, reset.fg[reset.index(0, 0)])
+        assertEquals(defaultBrightMagenta, reset.fg[reset.index(1, 0)])
+        assertEquals(trueColor, reset.fg[reset.index(2, 0)])
+    }
+
+    @Test
+    fun paletteOnlyChangeRedrawsCellsAndPreservesOsc4Overrides() {
+        val fg = 0xFFF8F8F2.toInt()
+        val bg = 0xFF212121.toInt()
+        val session = terminal(10, 1, "\u001b[31mr\u001b[32mg")
+        session.theme = TerminalTheme(fg, bg, 0xFFECEFF4.toInt(), 0xFFF8F8F2.toInt())
+        val initial = session.frameOf()
+        assertNotEquals(0xFF50FA7B.toInt(), initial.fg[initial.index(1, 0)])
+
+        // Program overrides ANSI red (1) via OSC 4.
+        session.feedOutput("\u001b]4;1;rgb:11/22/33\u0007".toByteArray())
+        assertEquals(0xFF112233.toInt(), session.frameOf().fg[0])
+
+        // Change ONLY palette (identical fg/bg): dirty.palette must redraw cells while preserving OSC 4.
+        val palette = listOf(
+            0xFF21222C.toInt(), 0xFFFF5555.toInt(), 0xFF50FA7B.toInt(), 0xFFFFCB6B.toInt(),
+        )
+        session.theme = TerminalTheme(fg, bg, 0xFFECEFF4.toInt(), 0xFFF8F8F2.toInt(), palette = palette)
+        val afterPalette = session.frameOf()
+        assertEquals(0xFF112233.toInt(), afterPalette.fg[afterPalette.index(0, 0)])
+        assertEquals(0xFF50FA7B.toInt(), afterPalette.fg[afterPalette.index(1, 0)])
+
+        // Resetting OSC 4 on index 1 falls back to the theme's custom palette red.
+        session.feedOutput("\u001b]104;1\u0007".toByteArray())
+        assertEquals(0xFFFF5555.toInt(), session.frameOf().fg[0])
+    }
+
     private fun assertNotEquals(unexpected: Int, actual: Int) = assertFalse("$actual", unexpected == actual)
 
     @Test

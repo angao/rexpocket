@@ -294,14 +294,17 @@ object TextStyles {
 val labelLeading: TextUnit = 18.sp
 
 /**
- * The terminal's own paper and ink, for the appearance in use: white paper in the day, the page at
- * night. Every palette entry stays the program's; only the defaults a program never sets bend.
+ * The terminal's own paper, ink, and optional ANSI palette overrides. An empty [palette] keeps
+ * libghostty's built-in palette so only presets that define custom ANSI colours override them.
  */
 internal data class TerminalThemeColors(
     val background: Color,
     val foreground: Color,
     val cursor: Color,
     val selection: Color,
+    val cursorText: Color? = null,
+    val selectionForeground: Color? = null,
+    val palette: List<Color> = emptyList(),
 )
 
 /**
@@ -325,44 +328,198 @@ internal fun TerminalThemePreset.colors(dark: Boolean): TerminalThemeColors = wh
         foreground = if (dark) Dark.ink else Light.ink,
         cursor = if (dark) Dark.accent else Light.accent,
         selection = if (dark) Dark.line else Light.line,
+        cursorText = Color(0xFFFFFFFF),
+        selectionForeground = if (dark) Dark.ink else Light.ink,
+        palette = if (dark) DARK_SYSTEM_PALETTE else LIGHT_SYSTEM_PALETTE,
     )
     TerminalThemePreset.MerinoLight -> TerminalThemeColors(
         background = Color(0xFFFAF9F6),
         foreground = Color(0xFF1C1C1E),
         cursor = Color(0xFF0A62E8),
         selection = Color(0xFFDCE7FB),
+        cursorText = Color(0xFFFFFFFF),
+        selectionForeground = Color(0xFF1C1C1E),
+        palette = MERINO_LIGHT_PALETTE,
     )
     TerminalThemePreset.SlateDark -> TerminalThemeColors(
         background = Color(0xFF0D1117),
         foreground = Color(0xFFE6EDF3),
         cursor = Color(0xFF58A6FF),
         selection = Color(0xFF264F78),
+        cursorText = Color(0xFF0D1117),
+        selectionForeground = Color(0xFFE6EDF3),
+        palette = SLATE_DARK_PALETTE,
     )
     TerminalThemePreset.PureBlack -> TerminalThemeColors(
         background = Color(0xFF000000),
         foreground = Color(0xFFF2F2F7),
         cursor = Color(0xFF0A84FF),
         selection = Color(0xFF2C2C2E),
+        cursorText = Color(0xFFFFFFFF),
+        selectionForeground = Color(0xFFF2F2F7),
+        palette = DARK_SYSTEM_PALETTE,
     )
     TerminalThemePreset.SolarizedLight -> TerminalThemeColors(
         background = Color(0xFFFDF6E3),
         foreground = Color(0xFF073642),
         cursor = Color(0xFF268BD2),
         selection = Color(0xFFEEE8D5),
+        cursorText = Color(0xFFFDF6E3),
+        selectionForeground = Color(0xFF073642),
+        palette = SOLARIZED_LIGHT_PALETTE,
     )
     TerminalThemePreset.TokyoNight -> TerminalThemeColors(
         background = Color(0xFF1A1B26),
         foreground = Color(0xFFC0CAF5),
         cursor = Color(0xFF7AA2F7),
         selection = Color(0xFF33467C),
+        cursorText = Color(0xFF15161E),
+        selectionForeground = Color(0xFFC0CAF5),
+        palette = TOKYO_NIGHT_PALETTE,
     )
     TerminalThemePreset.Dracula -> TerminalThemeColors(
-        background = Color(0xFF282A36),
+        background = Color(0xFF212121),
         foreground = Color(0xFFF8F8F2),
-        cursor = Color(0xFFBD93F9),
-        selection = Color(0xFF44475A),
+        cursor = Color(0xFFECEFF4),
+        selection = Color(0xFFF8F8F2),
+        cursorText = Color(0xFF282828),
+        selectionForeground = Color(0xFF545454),
+        palette = DRACULA_PLUS_PALETTE,
     )
 }
+
+private val LIGHT_SYSTEM_PALETTE = listOf(
+    Color(0xFF1C1C1E),
+    Color(0xFFC7162B),
+    Color(0xFF137A3D),
+    Color(0xFF9A6300),
+    Color(0xFF0A62E8),
+    Color(0xFF8944AB),
+    Color(0xFF0071A4),
+    Color(0xFF8E8E93),
+    Color(0xFF63636A),
+    Color(0xFFE0243C),
+    Color(0xFF1E8E4A),
+    Color(0xFFB57600),
+    Color(0xFF2478F5),
+    Color(0xFFAF52DE),
+    Color(0xFF0088B8),
+    Color(0xFFD1D1D6),
+)
+
+private val DARK_SYSTEM_PALETTE = listOf(
+    Color(0xFF1C1C1E),
+    Color(0xFFFF453A),
+    Color(0xFF30D158),
+    Color(0xFFFFD60A),
+    Color(0xFF0A84FF),
+    Color(0xFFBF5AF2),
+    Color(0xFF64D2FF),
+    Color(0xFFE5E5EA),
+    Color(0xFF636366),
+    Color(0xFFFF6961),
+    Color(0xFF4CD964),
+    Color(0xFFFFE042),
+    Color(0xFF5AC8FA),
+    Color(0xFFDA8FFF),
+    Color(0xFF70D7FF),
+    Color(0xFFF2F2F7),
+)
+
+private val MERINO_LIGHT_PALETTE = listOf(
+    Color(0xFF1C1C1E),
+    Color(0xFFC4342D),
+    Color(0xFF2A7B46),
+    Color(0xFF9E6700),
+    Color(0xFF0A62E8),
+    Color(0xFF8F3F9E),
+    Color(0xFF1A7585),
+    Color(0xFF8E8A7F),
+    Color(0xFF6E6C66),
+    Color(0xFFDE473E),
+    Color(0xFF359656),
+    Color(0xFFBA7B00),
+    Color(0xFF2B7BF0),
+    Color(0xFFA953B8),
+    Color(0xFF238E9E),
+    Color(0xFFD4D0C5),
+)
+
+private val SLATE_DARK_PALETTE = listOf(
+    Color(0xFF484F58),
+    Color(0xFFFF7B72),
+    Color(0xFF3FB950),
+    Color(0xFFD29922),
+    Color(0xFF58A6FF),
+    Color(0xFFBC8CFF),
+    Color(0xFF39C5CF),
+    Color(0xFFB1BAC4),
+    Color(0xFF6E7681),
+    Color(0xFFFFA198),
+    Color(0xFF56D364),
+    Color(0xFFE3B341),
+    Color(0xFF79C0FF),
+    Color(0xFFD2A8FF),
+    Color(0xFF56D4DD),
+    Color(0xFFF0F6FC),
+)
+
+private val SOLARIZED_LIGHT_PALETTE = listOf(
+    Color(0xFF073642),
+    Color(0xFFDC322F),
+    Color(0xFF859900),
+    Color(0xFFB58900),
+    Color(0xFF268BD2),
+    Color(0xFFD33682),
+    Color(0xFF2AA198),
+    Color(0xFF93A1A1),
+    Color(0xFF002B36),
+    Color(0xFFCB4B16),
+    Color(0xFF586E75),
+    Color(0xFF657B83),
+    Color(0xFF839496),
+    Color(0xFF6C71C4),
+    Color(0xFF93A1A1),
+    Color(0xFFEEE8D5),
+)
+
+private val TOKYO_NIGHT_PALETTE = listOf(
+    Color(0xFF15161E),
+    Color(0xFFF7768E),
+    Color(0xFF9ECE6A),
+    Color(0xFFE0AF68),
+    Color(0xFF7AA2F7),
+    Color(0xFFBB9AF7),
+    Color(0xFF7DCFFF),
+    Color(0xFFA9B1D6),
+    Color(0xFF414868),
+    Color(0xFFF7768E),
+    Color(0xFF9ECE6A),
+    Color(0xFFE0AF68),
+    Color(0xFF7AA2F7),
+    Color(0xFFBB9AF7),
+    Color(0xFF7DCFFF),
+    Color(0xFFC0CAF5),
+)
+
+private val DRACULA_PLUS_PALETTE = listOf(
+    Color(0xFF21222C),
+    Color(0xFFFF5555),
+    Color(0xFF50FA7B),
+    Color(0xFFFFCB6B),
+    Color(0xFF82AAFF),
+    Color(0xFFC792EA),
+    Color(0xFF8BE9FD),
+    Color(0xFFF8F8F2),
+    Color(0xFF545454),
+    Color(0xFFFF6E6E),
+    Color(0xFF69FF94),
+    Color(0xFFFFCB6B),
+    Color(0xFFD6ACFF),
+    Color(0xFFFF92DF),
+    Color(0xFFA4FFFF),
+    Color(0xFFF8F8F2),
+)
 
 internal fun terminalTheme(): TerminalTheme {
     val c = Colors.terminalPreset.colors(Colors.isDark)
@@ -371,5 +528,8 @@ internal fun terminalTheme(): TerminalTheme {
         background = c.background.toArgb(),
         cursor = c.cursor.toArgb(),
         selection = c.selection.toArgb(),
+        cursorText = c.cursorText?.toArgb(),
+        selectionForeground = c.selectionForeground?.toArgb(),
+        palette = c.palette.map { it.toArgb() },
     )
 }

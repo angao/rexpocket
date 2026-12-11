@@ -738,9 +738,9 @@ private fun TerminalPreviewCard(
     ) {
         Text(
             buildAnnotatedString {
-                withStyle(SpanStyle(color = termColors.foreground.copy(alpha = 0.55f))) { append("~/rexpocket ") }
-                withStyle(SpanStyle(color = termColors.foreground)) { append("main ") }
-                withStyle(SpanStyle(color = Colors.ok)) { append("✓") }
+                withStyle(SpanStyle(color = termColors.palette.getOrNull(6) ?: termColors.foreground.copy(alpha = 0.55f))) { append("~/rexpocket ") }
+                withStyle(SpanStyle(color = termColors.palette.getOrNull(5) ?: termColors.foreground)) { append("main ") }
+                withStyle(SpanStyle(color = termColors.palette.getOrNull(2) ?: Colors.ok)) { append("✓") }
             },
             fontFamily = family,
             fontSize = fontSize,
@@ -751,7 +751,7 @@ private fun TerminalPreviewCard(
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text(
                 buildAnnotatedString {
-                    withStyle(SpanStyle(color = termColors.cursor, fontWeight = FontWeight.SemiBold)) { append("$ ") }
+                    withStyle(SpanStyle(color = termColors.palette.getOrNull(13) ?: termColors.cursor, fontWeight = FontWeight.SemiBold)) { append("$ ") }
                     withStyle(SpanStyle(color = termColors.foreground)) { append("git status") }
                 },
                 fontFamily = family,
@@ -786,9 +786,9 @@ private fun TerminalPreviewCard(
         }
         Text(
             buildAnnotatedString {
-                withStyle(SpanStyle(color = termColors.foreground.copy(alpha = 0.55f))) { append("-> != === ") }
-                withStyle(SpanStyle(color = Colors.amber, fontWeight = FontWeight.Bold)) { append("bold ") }
-                withStyle(SpanStyle(color = termColors.cursor, fontStyle = FontStyle.Italic)) { append("italic") }
+                withStyle(SpanStyle(color = termColors.palette.getOrNull(4) ?: termColors.foreground.copy(alpha = 0.55f))) { append("-> != === ") }
+                withStyle(SpanStyle(color = termColors.palette.getOrNull(3) ?: Colors.amber, fontWeight = FontWeight.Bold)) { append("bold ") }
+                withStyle(SpanStyle(color = termColors.palette.getOrNull(1) ?: termColors.cursor, fontStyle = FontStyle.Italic)) { append("italic") }
             },
             fontFamily = family,
             fontSize = fontSize,

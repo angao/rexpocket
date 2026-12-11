@@ -1,11 +1,14 @@
 package me.leaver.rexpocket.terminal
 
-/** The colours the app gives a terminal; ARGB. Every palette entry stays the program's own. */
+/** The colours the app gives a terminal; ARGB. An empty [palette] keeps libghostty's built-in palette. */
 internal data class TerminalTheme(
     val foreground: Int,
     val background: Int,
     val cursor: Int,
     val selection: Int,
+    val cursorText: Int? = null,
+    val selectionForeground: Int? = null,
+    val palette: List<Int> = emptyList(),
 )
 
 /** Cursor defaults and override policy applied to a terminal session and its view. */

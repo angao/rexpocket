@@ -210,6 +210,46 @@ class TerminalViewTest {
     }
 
     @Test
+    fun customCursorTextAndSelectionForegroundAreDrawn() {
+        val draculaLike = TerminalTheme(
+            foreground = 0xFFF8F8F2.toInt(),
+            background = 0xFF212121.toInt(),
+            cursor = 0xFFECEFF4.toInt(),
+            selection = 0xFFF8F8F2.toInt(),
+            cursorText = 0xFF282828.toInt(),
+            selectionForeground = 0xFF545454.toInt(),
+        )
+        onMain { view.theme = draculaLike }
+        // Place the block cursor directly over 'M' at column 0.
+        feed("MMMM\r")
+        val withCursor = render()
+        var cursorBgPixels = 0
+        var cursorTextPixels = 0
+        for (y in 0 until CELL_PROBE_H * 4) for (x in 0 until CELL_PROBE_W * 4) {
+            when (withCursor.getPixel(x, y)) {
+                draculaLike.cursor -> cursorBgPixels++
+                draculaLike.cursorText -> cursorTextPixels++
+            }
+        }
+        assertTrue("cursor fill pixels: $cursorBgPixels", cursorBgPixels > 10)
+        assertTrue("cursor text pixels: $cursorTextPixels", cursorTextPixels > 0)
+
+        longPress(x = 3f, y = 10f)
+        assertEquals("MMMM", session.selectionText())
+        val withSelection = render()
+        var selectionBgPixels = 0
+        var selectionFgPixels = 0
+        for (y in 0 until CELL_PROBE_H * 4) for (x in 0 until WIDTH / 2) {
+            when (withSelection.getPixel(x, y)) {
+                draculaLike.selection -> selectionBgPixels++
+                draculaLike.selectionForeground -> selectionFgPixels++
+            }
+        }
+        assertTrue("selection bg pixels: $selectionBgPixels", selectionBgPixels > 50)
+        assertTrue("selection fg pixels: $selectionFgPixels", selectionFgPixels > 0)
+    }
+
+    @Test
     fun theKeyboardsKeysReachTheProgramWhoseModesTheyFollow() {
         onMain { assertTrue(view.onKeyDown(android.view.KeyEvent.KEYCODE_DPAD_UP, key(android.view.KeyEvent.KEYCODE_DPAD_UP))) }
         feed("\u001b[?1h")

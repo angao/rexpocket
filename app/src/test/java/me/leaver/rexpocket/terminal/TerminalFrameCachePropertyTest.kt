@@ -52,7 +52,12 @@ class TerminalFrameCachePropertyTest {
                     1 -> {
                         val fg = 0xFF000000.toInt() or rng.nextInt(0x1000000)
                         val bg = 0xFF000000.toInt() or rng.nextInt(0x1000000)
-                        val theme = TerminalTheme(bg, fg, 0xFF3366FF.toInt(), fg)
+                        val palette = if (rng.nextBoolean()) {
+                            List(16) { 0xFF000000.toInt() or rng.nextInt(0x1000000) }
+                        } else {
+                            emptyList()
+                        }
+                        val theme = TerminalTheme(bg, fg, 0xFF3366FF.toInt(), fg, palette = palette)
                         incremental.theme = theme
                         history += Step.Theme(theme)
                     }

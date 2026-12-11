@@ -252,6 +252,19 @@ int rp_color(RpTerminal *t, int which, const uint8_t *rgb) {
   return ghostty_terminal_set(t->terminal, options[which], rgb ? &color : NULL);
 }
 
+int rp_palette(RpTerminal *t, const uint8_t *rgb, size_t count) {
+  if (!rgb || count == 0) {
+    return ghostty_terminal_set(t->terminal, GHOSTTY_TERMINAL_OPT_COLOR_PALETTE, NULL);
+  }
+  if (count > 256) count = 256;
+  GhosttyColorRgb palette[256];
+  ghostty_color_palette_default(palette);
+  for (size_t i = 0; i < count; i++) {
+    palette[i] = (GhosttyColorRgb){rgb[i * 3], rgb[i * 3 + 1], rgb[i * 3 + 2]};
+  }
+  return ghostty_terminal_set(t->terminal, GHOSTTY_TERMINAL_OPT_COLOR_PALETTE, palette);
+}
+
 int rp_cursor_defaults(RpTerminal *t, int style, int blink) {
   GhosttyCursorStyle s;
   switch (style) {

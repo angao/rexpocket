@@ -36,6 +36,9 @@ internal object GhosttyVt {
     /** [which] is [COLOR_FOREGROUND] or [COLOR_BACKGROUND]; the alpha of [argb] is ignored. */
     @JvmStatic external fun nativeSetColor(handle: Long, which: Int, argb: Int): Int
 
+    /** Sets default palette entries `0 until argb.size` (ARGB, alpha ignored); null or empty resets to built-in defaults. */
+    @JvmStatic external fun nativeSetPalette(handle: Long, argb: IntArray?): Int
+
     /** Sets the default cursor shape ([TerminalFrame.CURSOR_BAR], etc.) and blink used when the program has not overridden them. */
     @JvmStatic external fun nativeSetCursorDefaults(handle: Long, style: Int, blink: Boolean): Int
 

@@ -65,6 +65,7 @@ internal class TerminalSession private constructor(
             if (value != null) withHandle { h ->
                 GhosttyVt.nativeSetColor(h, GhosttyVt.COLOR_FOREGROUND, value.foreground)
                 GhosttyVt.nativeSetColor(h, GhosttyVt.COLOR_BACKGROUND, value.background)
+                GhosttyVt.nativeSetPalette(h, if (value.palette.isEmpty()) null else value.palette.toIntArray())
                 version++
             }
             onChanged?.invoke()

@@ -756,7 +756,7 @@ internal class TerminalView(context: Context) : View(context) {
 
     /** The colour a cell's text is drawn in, with what it is drawn on already settled. */
     private fun textColor(frame: TerminalFrame, i: Int, column: Int, row: Int): Int = when {
-        selected(frame, column, row) -> theme.foreground
+        selected(frame, column, row) -> theme.selectionForeground ?: theme.foreground
         frame.flags[i] and TerminalFrame.FLAG_INVERSE != 0 -> frame.bg[i]
         else -> frame.fg[i]
     }
@@ -903,7 +903,7 @@ internal class TerminalView(context: Context) : View(context) {
                 else -> {
                     canvas.drawRect(left, top, right, bottom, fill)
                     if (!frame.isBlank(i) && frame.flags[i] and TerminalFrame.FLAG_INVISIBLE == 0) {
-                        drawGlyph(canvas, frame, i, cx, cy, frame.background)
+                        drawGlyph(canvas, frame, i, cx, cy, theme.cursorText ?: frame.background)
                     }
                 }
             }

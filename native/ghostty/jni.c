@@ -271,6 +271,26 @@ JNIEXPORT jint JNICALL FN(nativeSetColor)(JNIEnv *env, jclass cls, jlong handle,
   return rp_color(TERM(handle), which, rgb);
 }
 
+// Sets default palette entries 0..n-1 (ARGB, alpha ignored); null or empty resets to built-in defaults.
+JNIEXPORT jint JNICALL FN(nativeSetPalette)(JNIEnv *env, jclass cls, jlong handle, jintArray argb) {
+  (void)cls;
+  if (!argb) return rp_palette(TERM(handle), NULL, 0);
+  jsize len = (*env)->GetArrayLength(env, argb);
+  if (len <= 0) return rp_palette(TERM(handle), NULL, 0);
+  size_t count = (size_t)len > 256 ? 256 : (size_t)len;
+  uint8_t rgb[256 * 3];
+  jint *elems = (*env)->GetIntArrayElements(env, argb, NULL);
+  if (!elems) return GHOSTTY_OUT_OF_MEMORY;
+  for (size_t i = 0; i < count; i++) {
+    uint32_t c = (uint32_t)elems[i];
+    rgb[i * 3] = (uint8_t)(c >> 16);
+    rgb[i * 3 + 1] = (uint8_t)(c >> 8);
+    rgb[i * 3 + 2] = (uint8_t)c;
+  }
+  (*env)->ReleaseIntArrayElements(env, argb, elems, JNI_ABORT);
+  return rp_palette(TERM(handle), rgb, count);
+}
+
 JNIEXPORT jint JNICALL FN(nativeSetCursorDefaults)(JNIEnv *env, jclass cls, jlong handle, jint style, jboolean blink) {
   (void)env; (void)cls;
   return rp_cursor_defaults(TERM(handle), style, blink ? 1 : 0);
