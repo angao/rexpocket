@@ -682,6 +682,24 @@ class TerminalSessionTest {
         assertArrayEquals(bounds, repeated)
     }
 
+    @Test
+    fun immediateResizeDispatchesSynchronouslyAndDeduplicates() {
+        val session = terminal(80, 24)
+        val resizes = mutableListOf<List<Int>>()
+        session.transport = object : TerminalSession.Transport {
+            override fun sendInput(data: ByteArray) = Unit
+            override fun sendResize(columns: Int, rows: Int, cellWidthPx: Int, cellHeightPx: Int) {
+                resizes += listOf(columns, rows, cellWidthPx, cellHeightPx)
+            }
+        }
+
+        session.resize(80, 16, 10, 20, immediate = true)
+        session.resize(80, 16, 10, 20, immediate = true)
+        session.resize(80, 24, 10, 20, immediate = true)
+
+        assertEquals(listOf(listOf(80, 16, 10, 20), listOf(80, 24, 10, 20)), resizes)
+    }
+
     private companion object {
         const val SNAPSHOT_BYTES = 1260
     }

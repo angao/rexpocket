@@ -223,4 +223,271 @@ class KeyboardTest {
         assertEquals(62.dp, restingDockDp(splitPanes = true, dock = true, keyBarWithKeyboard = false, live = true))
         assertEquals(116.dp, restingDockDp(splitPanes = true, dock = true, keyBarWithKeyboard = true, live = true))
     }
+
+    @Test
+    fun `imeDockDp matches active dock height when soft keyboard is raised`() {
+        assertEquals(64.dp, imeDockDp(splitPanes = false, dock = true, live = true))
+        assertEquals(64.dp, imeDockDp(splitPanes = false, dock = false, live = true))
+        assertEquals(0.dp, imeDockDp(splitPanes = false, dock = false, live = false))
+        assertEquals(116.dp, imeDockDp(splitPanes = true, dock = true, live = true))
+        assertEquals(62.dp, imeDockDp(splitPanes = true, dock = false, live = true))
+    }
+
+    @Test
+    fun `altScreenImeOcclusionPx resizes owned altscreen only when enough rows remain`() {
+        // Portrait phone: 2200px pane (44 rows @ 50px), IME 900px over 100px nav -> 800px occluded,
+        // leaving 28 rows (>= MIN_ALTSCREEN_IME_ROWS).
+        assertEquals(
+            800,
+            altScreenImeOcclusionPx(
+                alternateScreen = true,
+                owning = true,
+                imeTargetPx = 900,
+                targetDockPx = 192,
+                restingNavPx = 100,
+                restingDockPx = 192,
+                paneHeightPx = 2200,
+                cellHeightPx = 50f,
+            ),
+        )
+        // Primary screen never resizes for IME.
+        assertEquals(
+            0,
+            altScreenImeOcclusionPx(
+                alternateScreen = false,
+                owning = true,
+                imeTargetPx = 900,
+                targetDockPx = 192,
+                restingNavPx = 100,
+                restingDockPx = 192,
+                paneHeightPx = 2200,
+                cellHeightPx = 50f,
+            ),
+        )
+        // Remote-owned (desktop) pane never resizes for phone IME.
+        assertEquals(
+            0,
+            altScreenImeOcclusionPx(
+                alternateScreen = true,
+                owning = false,
+                imeTargetPx = 900,
+                targetDockPx = 192,
+                restingNavPx = 100,
+                restingDockPx = 192,
+                paneHeightPx = 2200,
+                cellHeightPx = 50f,
+            ),
+        )
+        // Landscape phone: 600px pane with 400px occlusion leaves 200px / 40px = 5 rows (< 10) -> no resize.
+        assertEquals(
+            0,
+            altScreenImeOcclusionPx(
+                alternateScreen = true,
+                owning = true,
+                imeTargetPx = 450,
+                targetDockPx = 192,
+                restingNavPx = 50,
+                restingDockPx = 192,
+                paneHeightPx = 600,
+                cellHeightPx = 40f,
+            ),
+        )
+        // Closed or floating keyboard (imeTargetPx = 0) -> no occlusion.
+        assertEquals(
+            0,
+            altScreenImeOcclusionPx(
+                alternateScreen = true,
+                owning = true,
+                imeTargetPx = 0,
+                targetDockPx = 192,
+                restingNavPx = 100,
+                restingDockPx = 192,
+                paneHeightPx = 2200,
+                cellHeightPx = 50f,
+            ),
+        )
+    }
+
+    @Test
+    fun `dockImeLiftPx and imeTravelProgress track keyboard travel cleanly above nav bar`() {
+        assertEquals(0, dockImeLiftPx(imePx = 0, navBarPx = 100))
+        assertEquals(0, dockImeLiftPx(imePx = 80, navBarPx = 100))
+        assertEquals(800, dockImeLiftPx(imePx = 900, navBarPx = 100))
+
+        // Opening 0 -> 900 over 100px nav bar.
+        assertEquals(0f, imeTravelProgress(imePx = 0, imeSourcePx = 0, imeTargetPx = 900, navBarPx = 100), 0.001f)
+        assertEquals(0f, imeTravelProgress(imePx = 100, imeSourcePx = 0, imeTargetPx = 900, navBarPx = 100), 0.001f)
+        assertEquals(0.5f, imeTravelProgress(imePx = 500, imeSourcePx = 0, imeTargetPx = 900, navBarPx = 100), 0.001f)
+        assertEquals(1f, imeTravelProgress(imePx = 900, imeSourcePx = 0, imeTargetPx = 900, navBarPx = 100), 0.001f)
+
+        // Closing 900 -> 0 over 100px nav bar stays symmetrical.
+        assertEquals(1f, imeTravelProgress(imePx = 900, imeSourcePx = 900, imeTargetPx = 0, navBarPx = 100), 0.001f)
+        assertEquals(0.5f, imeTravelProgress(imePx = 500, imeSourcePx = 900, imeTargetPx = 0, navBarPx = 100), 0.001f)
+        assertEquals(0f, imeTravelProgress(imePx = 100, imeSourcePx = 900, imeTargetPx = 0, navBarPx = 100), 0.001f)
+
+        // Height change while open (900 -> 1100) stays near 1f so KeyBar never flickers.
+        assertEquals(0.8f, imeTravelProgress(imePx = 900, imeSourcePx = 900, imeTargetPx = 1100, navBarPx = 100), 0.001f)
+        assertEquals(1f, keyBarFadeAlpha(0.8f), 0.001f)
+
+        // Floating keyboard reports visible with zero bottom inset -> full progress so KeyBar shows.
+        assertEquals(
+            1f,
+            imeTravelProgress(imePx = 0, imeSourcePx = 0, imeTargetPx = 0, navBarPx = 100, imeVisible = true),
+            0.001f,
+        )
+        // Docked keyboard on frame 0 still starts at 0f even once imeVisible flips true.
+        assertEquals(
+            0f,
+            imeTravelProgress(imePx = 0, imeSourcePx = 0, imeTargetPx = 900, navBarPx = 100, imeVisible = true),
+            0.001f,
+        )
+    }
+
+    @Test
+    fun `dock fade curves crossfade cleanly near the bottom of keyboard travel`() {
+        assertEquals(1f, restingControlsAlpha(0f), 0.001f)
+        assertEquals(0f, keyBarFadeAlpha(0f), 0.001f)
+        assertEquals(0f, restingControlsAlpha(0.4f), 0.001f)
+        assertEquals(1f, keyBarFadeAlpha(0.75f), 0.001f)
+        assertEquals(0f, restingControlsAlpha(1f), 0.001f)
+        assertEquals(1f, keyBarFadeAlpha(1f), 0.001f)
+    }
+
+    @Test
+    fun `animatedOverlayShift keeps resized altscreen and compose-mode altscreen anchored at zero`() {
+        // Opening / settled owned altscreen with sufficient rows stays anchored.
+        assertEquals(
+            0f,
+            animatedOverlayShift(
+                imePx = 900,
+                imeSourcePx = 0,
+                imeTargetPx = 900,
+                navBarPx = 100,
+                restingNavPx = 100,
+                restingDockPx = 192,
+                imeDockPx = 192,
+                liveDockPx = 192,
+                paneHeightPx = 2200,
+                contentBottomRow = 43,
+                cellHeightPx = 50f,
+                alternateScreen = true,
+                owning = true,
+                composeOpen = false,
+            ),
+            0.01f,
+        )
+        // Closing IME in an owned altscreen stays anchored at 0f even after the full-height redraw
+        // arrives mid-animation (imeTargetPx already 0 while imePx is still 700).
+        assertEquals(
+            0f,
+            animatedOverlayShift(
+                imePx = 700,
+                imeSourcePx = 900,
+                imeTargetPx = 0,
+                navBarPx = 100,
+                restingNavPx = 100,
+                restingDockPx = 192,
+                imeDockPx = 192,
+                liveDockPx = 192,
+                paneHeightPx = 2200,
+                contentBottomRow = 43,
+                cellHeightPx = 50f,
+                alternateScreen = true,
+                owning = true,
+                composeOpen = false,
+            ),
+            0.01f,
+        )
+        // Remote-owned altscreen (not resized) still shifts smoothly while IME animates.
+        assertEquals(
+            600f,
+            animatedOverlayShift(
+                imePx = 700,
+                imeSourcePx = 900,
+                imeTargetPx = 0,
+                navBarPx = 100,
+                restingNavPx = 100,
+                restingDockPx = 192,
+                imeDockPx = 192,
+                liveDockPx = 192,
+                paneHeightPx = 2200,
+                contentBottomRow = 43,
+                cellHeightPx = 50f,
+                alternateScreen = true,
+                owning = false,
+                composeOpen = false,
+            ),
+            0.01f,
+        )
+        // Altscreen with ComposeInputBar open (even if remote-owned) stays anchored.
+        assertEquals(
+            0f,
+            animatedOverlayShift(
+                imePx = 900,
+                imeSourcePx = 900,
+                imeTargetPx = 900,
+                navBarPx = 100,
+                restingNavPx = 100,
+                restingDockPx = 192,
+                imeDockPx = 192,
+                liveDockPx = 450,
+                paneHeightPx = 2200,
+                contentBottomRow = 43,
+                cellHeightPx = 50f,
+                alternateScreen = true,
+                owning = false,
+                composeOpen = true,
+            ),
+            0.01f,
+        )
+    }
+
+    @Test
+    fun `animatedOverlayShift interpolates mid-screen primary content smoothly without velocity kink`() {
+        // 44 rows @ 50px = 2200px pane; content ends at row 30 (1550px).
+        // Final shift for 900px IME over 100px nav = (1550 - (2200 - 800)) = 150px.
+        // At halfway through IME travel (imePx = 500, t = 0.5), shift is smoothly 75px instead of 0px.
+        assertEquals(
+            75f,
+            animatedOverlayShift(
+                imePx = 500,
+                imeSourcePx = 0,
+                imeTargetPx = 900,
+                navBarPx = 100,
+                restingNavPx = 100,
+                restingDockPx = 192,
+                imeDockPx = 192,
+                liveDockPx = 192,
+                paneHeightPx = 2200,
+                contentBottomRow = 30,
+                cellHeightPx = 50f,
+                alternateScreen = false,
+                owning = true,
+                composeOpen = false,
+            ),
+            0.01f,
+        )
+        // Switching keyboard height while open (900 -> 1100, final shift 150 -> 350) interpolates
+        // smoothly from 150px to 350px without jumping.
+        assertEquals(
+            250f,
+            animatedOverlayShift(
+                imePx = 1000,
+                imeSourcePx = 900,
+                imeTargetPx = 1100,
+                navBarPx = 100,
+                restingNavPx = 100,
+                restingDockPx = 192,
+                imeDockPx = 192,
+                liveDockPx = 192,
+                paneHeightPx = 2200,
+                contentBottomRow = 30,
+                cellHeightPx = 50f,
+                alternateScreen = false,
+                owning = true,
+                composeOpen = false,
+            ),
+            0.01f,
+        )
+    }
 }

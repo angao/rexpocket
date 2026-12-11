@@ -90,6 +90,12 @@ internal fun TerminalPane(
     onContentBounds: (contentBottomRow: Int, cellHeightPx: Float) -> Unit = { _, _ -> },
     /** Reported when the viewport scrolls into scrollback history or returns to the bottom. */
     onScrolledBack: (Boolean) -> Unit = {},
+    /** Reported when the terminal enters or leaves the alternate screen buffer. */
+    onAlternateScreen: (Boolean) -> Unit = {},
+    /** Target bottom occlusion (in px) excluded when sizing an owned alternate-screen PTY grid. */
+    bottomOccludedPx: Int = 0,
+    /** Visual vertical translation applied by an ancestor graphicsLayer, used to anchor floating selection UI. */
+    visualTranslationY: () -> Float = { 0f },
     /** Current smoothed control-plane RTT in ms, used to gate adaptive local echo prediction. */
     rttMs: () -> Long = { 0L },
     /** Queries Rex's `com.superlogical.terminal.input_mode` echo flag for this pane. */
@@ -114,6 +120,8 @@ internal fun TerminalPane(
     val currentSwipe = rememberUpdatedState(onSwipe)
     val currentContentBounds = rememberUpdatedState(onContentBounds)
     val currentScrolledBack = rememberUpdatedState(onScrolledBack)
+    val currentAlternateScreen = rememberUpdatedState(onAlternateScreen)
+    val currentVisualTranslationY = rememberUpdatedState(visualTranslationY)
     val currentKeyboard = rememberUpdatedState(onKeyboard)
     val currentFont = rememberUpdatedState(onFont)
     val currentRttMs = rememberUpdatedState(rttMs)
@@ -146,6 +154,8 @@ internal fun TerminalPane(
                 currentContentBounds.value(bottomRow, cellHeightPx)
             }
             view.onScrollStateChanged = { currentScrolledBack.value(it) }
+            view.onAlternateScreenChanged = { currentAlternateScreen.value(it) }
+            view.visualTranslationYProvider = { currentVisualTranslationY.value() }
             view.rttMsProvider = { currentRttMs.value() }
         }
     }
@@ -274,6 +284,7 @@ internal fun TerminalPane(
                 view.cjkFallbackTypeface = cjkFallbackTypeface
                 view.fontSizeSp = fontSizeSp
                 view.hardwareKeys = hardwareKeyboard
+                view.bottomOccludedPx = bottomOccludedPx
                 view.session = session
             },
         )

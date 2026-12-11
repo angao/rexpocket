@@ -11,11 +11,9 @@ import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandHorizontally
-import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkHorizontally
-import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
@@ -38,6 +36,8 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.ime
+import androidx.compose.foundation.layout.imeAnimationSource
+import androidx.compose.foundation.layout.imeAnimationTarget
 import androidx.compose.foundation.layout.isImeVisible
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.navigationBarsIgnoringVisibility
@@ -46,7 +46,6 @@ import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
-import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
@@ -59,6 +58,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableFloatStateOf
@@ -71,10 +71,13 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
@@ -84,6 +87,7 @@ import androidx.compose.ui.semantics.text
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.IntSize
@@ -312,12 +316,13 @@ internal fun TermScreen(
         }
     }
 
-    val imeUp = imeShown()
+    val hostView = LocalView.current
 
     // Typing goes straight to the terminal, or through the optional Compose Input box when toggled.
     fun toggleKeyboard() {
         if (composeOpen) {
-            if (imeUp) {
+            val showing = ViewCompat.getRootWindowInsets(hostView)?.isVisible(WindowInsetsCompat.Type.ime()) == true
+            if (showing) {
                 ime?.hide()
             } else {
                 ime?.show()
@@ -354,15 +359,16 @@ internal fun TermScreen(
     // One paper for the whole screen, the terminal's: the top bar and the dock float on it, as they
     // do in the reference, instead of sitting on bands of a second grey.
     //
-    // The keyboard takes no room from the terminal. The pane keeps its resting grid (determined
-    // solely by the static resting dock height and navigationBarsIgnoringVisibility, which stays
-    // stable even when a tablet taskbar hides while the IME is up) and slides up only as far as
-    // needed to keep its lowest row of content above the floating bottom overlay.
+    // Primary-screen panes keep their resting grid and glide up on the GPU only as far as needed
+    // to clear the bottom overlay. Owned alternate-screen TUIs instead send one target-height PTY
+    // resize at IME animation start (keeping the view bounds fixed to avoid fit-scaling flashes),
+    // so headers and conversation stay pinned while the TUI refits above the keyboard.
     val hardwareKeys = rememberHardwareKeyboard()
     val dock = keyBarShown(hardwareKeys, keyBarWithKeyboard)
-    val showKeyBar = dock && (imeUp || composeOpen || keyBarWithKeyboard)
     val density = LocalDensity.current
     val imeInsets = WindowInsets.ime
+    val imeSourceInsets = WindowInsets.imeAnimationSource
+    val imeTargetInsets = WindowInsets.imeAnimationTarget
     val navigationBars = WindowInsets.navigationBars
     val restingNavPx = WindowInsets.navigationBarsIgnoringVisibility.getBottom(density)
     val restingDockPx = with(density) {
@@ -373,12 +379,48 @@ internal fun TermScreen(
             live = state.phase == Phase.Live,
         ).roundToPx()
     }
+    val imeDockPx = with(density) {
+        imeDockDp(
+            splitPanes = panes.size > 1,
+            dock = dock,
+            live = state.phase == Phase.Live,
+        ).roundToPx()
+    }
     var liveDockPx by remember { mutableIntStateOf(0) }
 
     var panePx by remember { mutableIntStateOf(0) }
+    val sessionId = view?.sessionId
     val shown = focused?.id
-    var contentBottomRow by remember(shown) { mutableStateOf<Int?>(null) }
-    var cellHeightPx by remember(shown) { mutableFloatStateOf(0f) }
+    var contentBottomRow by remember(sessionId, shown) { mutableStateOf<Int?>(null) }
+    var cellHeightPx by remember(sessionId, shown) { mutableFloatStateOf(0f) }
+    var alternateScreen by remember(sessionId, shown) { mutableStateOf(false) }
+    // Non-state holder written in graphicsLayer draw phase and read lazily by floating selection UI.
+    val paneTranslationY = remember(sessionId, shown) { FloatArray(1) }
+
+    val altScreenOcclusionPx by remember(
+        sessionId,
+        shown,
+        restingNavPx,
+        restingDockPx,
+        imeDockPx,
+        density,
+        imeTargetInsets,
+        state.owning,
+    ) {
+        derivedStateOf {
+            if (!alternateScreen || !state.owning) return@derivedStateOf 0
+            altScreenImeOcclusionPx(
+                alternateScreen = true,
+                owning = true,
+                imeTargetPx = imeTargetInsets.getBottom(density),
+                targetDockPx = imeDockPx,
+                restingNavPx = restingNavPx,
+                restingDockPx = restingDockPx,
+                paneHeightPx = panePx,
+                cellHeightPx = cellHeightPx,
+            )
+        }
+    }
 
     Box(
         Modifier.fillMaxSize()
@@ -432,6 +474,9 @@ internal fun TermScreen(
                             cellHeightPx = cellHeight
                         },
                         onScrolledBack = { scrolledBack = it },
+                        onAlternateScreen = { alternateScreen = it },
+                        bottomOccludedPx = altScreenOcclusionPx,
+                        visualTranslationY = { paneTranslationY[0] },
                         rttMs = rttMs,
                         onProbeEcho = { onResult ->
                             if (view != null && shown != null) {
@@ -441,21 +486,27 @@ internal fun TermScreen(
                         echoProbeTrigger = echoProbeTrigger,
                         onError = { onAct { note(it.toProblem()) } },
                         modifier = Modifier.fillMaxSize()
-                            // Moved, not resized: see overlayShift. An offset keeps the pane's measured size
-                            // - and so the grid the program was given - exactly as it was, and reading the
-                            // IME inset and bounds here avoids recomposing the screen on every output line.
-                            .offset {
-                                val slide = overlayShift(
+                            // GPU-translated rather than laid out per frame: keeps AndroidView out
+                            // of per-frame relayout and avoids recomposing TermScreen during IME motion.
+                            .graphicsLayer {
+                                val offsetY = -animatedOverlayShift(
                                     imePx = imeInsets.getBottom(this),
+                                    imeSourcePx = imeSourceInsets.getBottom(this),
+                                    imeTargetPx = imeTargetInsets.getBottom(this),
                                     navBarPx = navigationBars.getBottom(this),
-                                    dockPx = liveDockPx,
                                     restingNavPx = restingNavPx,
                                     restingDockPx = restingDockPx,
+                                    imeDockPx = imeDockPx,
+                                    liveDockPx = liveDockPx,
                                     paneHeightPx = panePx,
                                     contentBottomRow = contentBottomRow,
                                     cellHeightPx = cellHeightPx,
+                                    alternateScreen = alternateScreen,
+                                    owning = state.owning,
+                                    composeOpen = composeOpen,
                                 )
-                                IntOffset(0, -slide.roundToInt())
+                                paneTranslationY[0] = offsetY
+                                translationY = offsetY
                             }
                             .padding(horizontal = 3.dp, vertical = 2.dp)
                             .onSizeChanged { panePx = it.height },
@@ -477,9 +528,9 @@ internal fun TermScreen(
         }
         // The bottom of the screen, on its own: the pane's size is measured above against the
         // resting dock, so the keyboard and transient bars can lift or expand this stack without
-        // the terminal ever changing shape.
+        // re-measuring the terminal or the dock on every IME frame.
         val composeTarget = if (view != null && tab != null) tabTitle(view, tab, state).text else stringResource(R.string.app_name)
-        val keyBarContent: @Composable () -> Unit = {
+        val keyBarContent: @Composable (Boolean) -> Unit = { keyBarImeUp ->
             // The dock is one hand's reach wide, whatever the window is: a tablet or a desk
             // window keeps the keys together in the middle instead of spreading them across
             // the bottom edge.
@@ -487,7 +538,7 @@ internal fun TermScreen(
                 KeyBar(
                     mods = mods,
                     busy = status?.state == "working" || status?.state == "blocked",
-                    imeUp = imeUp,
+                    imeUp = keyBarImeUp,
                     composeOpen = composeOpen,
                     onCommandPalette = { sheet = Sheet.CommandPalette },
                     onComposeToggle = { toggleCompose() },
@@ -512,8 +563,17 @@ internal fun TermScreen(
             exit = fadeOut(tween(100)),
             modifier = Modifier
                 .align(Alignment.BottomEnd)
-                .windowInsetsPadding(navigationBars.union(imeInsets).only(WindowInsetsSides.Bottom))
-                .padding(end = 16.dp, bottom = with(density) { liveDockPx.toDp() } + 10.dp),
+                .windowInsetsPadding(navigationBars.only(WindowInsetsSides.Bottom))
+                .offset {
+                    IntOffset(
+                        0,
+                        -dockImeLiftPx(
+                            imePx = imeInsets.getBottom(this),
+                            navBarPx = navigationBars.getBottom(this),
+                        ) - liveDockPx,
+                    )
+                }
+                .padding(end = 16.dp, bottom = 10.dp),
         ) {
             RoundButton(
                 icon = R.drawable.ic_arrow_down,
@@ -524,105 +584,43 @@ internal fun TermScreen(
         }
         Box(
             Modifier.align(Alignment.BottomCenter)
-                .windowInsetsPadding(navigationBars.union(imeInsets).only(WindowInsetsSides.Bottom)),
+                .windowInsetsPadding(navigationBars.only(WindowInsetsSides.Bottom))
+                .offset {
+                    IntOffset(
+                        0,
+                        -dockImeLiftPx(
+                            imePx = imeInsets.getBottom(this),
+                            navBarPx = navigationBars.getBottom(this),
+                        ),
+                    )
+                },
         ) {
-            Column(Modifier.onSizeChanged { liveDockPx = it.height }) {
-                if (composeOpen) {
-                    ReachableWidth {
-                        ComposeInputBar(
-                            targetName = composeTarget,
-                            text = composeDraft,
-                            onTextChange = { composeDraft = it },
-                            attachReady = upload?.running != true,
-                            onAttach = { filePicker.launch("*/*") },
-                            onSend = { sendComposed(composeDraft) },
-                            quickCommands = quickCommands,
-                            onQuickCommand = { runQuickCommand(it, fromCompose = true) },
-                        )
-                    }
-                } else if (panes.size > 1) {
-                    Box(
-                        Modifier.fillMaxWidth().padding(horizontal = 16.dp).padding(top = 8.dp, bottom = if (showKeyBar) 0.dp else 10.dp),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        PaneBar(
-                            tab = tab,
-                            focused = focused,
-                            status = state.blockStatus,
-                            programs = state.programs,
-                            canSplit = state.phase == Phase.Live,
-                            showKeyboardButton = dock && !showKeyBar,
-                            onSelect = { block -> onAct { focusBlock(block.id) } },
-                            onActions = { block -> sheet = Sheet.PaneActions(block.id) },
-                            onSplit = { onAct { split(vertical = false) } },
-                            onKeyboard = { toggleKeyboard() },
-                        )
-                    }
-                }
-                upload?.let {
-                    ReachableWidth {
-                        UploadPill(
-                            status = it,
-                            onCancel = onCancelUpload,
-                            onDismiss = onDismissUpload,
-                            onRetry = onRetryUpload,
-                        )
-                    }
-                }
-                if (!composeOpen && panes.size <= 1) {
-                    // Single-pane floating controls and KeyBar share one 64 dp slot so toggling the
-                    // keyboard never collapses to 0 dp or stacks both to 128 dp.
-                    Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.BottomCenter) {
-                        androidx.compose.animation.AnimatedVisibility(
-                            visible = !showKeyBar,
-                            enter = fadeIn(tween(120)),
-                            exit = fadeOut(tween(100)),
-                        ) {
-                            Row(
-                                Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                if (state.phase == Phase.Live) {
-                                    RoundButton(
-                                        R.drawable.ic_add,
-                                        stringResource(R.string.menu_split_right),
-                                        { onAct { split(vertical = false) } },
-                                        modifier = Modifier.floating(),
-                                        size = 44.dp,
-                                        iconSize = 20.dp,
-                                    )
-                                }
-                                if (dock) {
-                                    RoundButton(
-                                        R.drawable.ic_keyboard,
-                                        stringResource(R.string.key_keyboard),
-                                        { toggleKeyboard() },
-                                        modifier = Modifier.floating(),
-                                        size = 44.dp,
-                                        iconSize = 20.dp,
-                                    )
-                                }
-                            }
-                        }
-                        androidx.compose.animation.AnimatedVisibility(
-                            visible = showKeyBar,
-                            enter = fadeIn(tween(140)),
-                            exit = fadeOut(tween(120)),
-                        ) {
-                            keyBarContent()
-                        }
-                    }
-                } else {
-                    AnimatedVisibility(
-                        visible = showKeyBar,
-                        enter = fadeIn(tween(140)) + expandVertically(tween(160)),
-                        exit = fadeOut(tween(120)) + shrinkVertically(tween(140)),
-                    ) {
-                        keyBarContent()
-                    }
-                }
-            }
+            TerminalBottomDock(
+                composeOpen = composeOpen,
+                composeTarget = composeTarget,
+                composeDraft = composeDraft,
+                onComposeDraftChange = { composeDraft = it },
+                onComposeSend = { sendComposed(composeDraft) },
+                quickCommands = quickCommands,
+                onQuickCommand = { runQuickCommand(it, fromCompose = true) },
+                tab = tab,
+                focused = focused,
+                panesCount = panes.size,
+                state = state,
+                dock = dock,
+                keyBarWithKeyboard = keyBarWithKeyboard,
+                upload = upload,
+                onAttach = { filePicker.launch("*/*") },
+                onCancelUpload = onCancelUpload,
+                onDismissUpload = onDismissUpload,
+                onRetryUpload = onRetryUpload,
+                onSelectPane = { block -> onAct { focusBlock(block.id) } },
+                onPaneActions = { block -> sheet = Sheet.PaneActions(block.id) },
+                onSplit = { onAct { split(vertical = false) } },
+                onKeyboard = { toggleKeyboard() },
+                onDockHeightChanged = { liveDockPx = it },
+                keyBarContent = keyBarContent,
+            )
         }
     }
 
@@ -1431,14 +1429,198 @@ private fun uploadText(status: UploadStatus): String = when (status.phase) {
 }
 
 /**
- * The foot of the terminal, as the reference lays it out: the pane bar when the tab is split, then
- * one floating pill - keyboard, Enter, the special keys, the attach key - and the circle that makes
- * a tab. All of it is 56 dp, the same height as the home's floating controls, on the page margin.
+ * Floating bottom dock isolated from [TermScreen] composition so IME inset progress only drives
+ * local GPU crossfades and split-pane keybar reveal without recomposing the terminal pane.
  */
-/** Whether the phone keyboard is up, which decides which way the keyboard key points. */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun imeShown(): Boolean = WindowInsets.isImeVisible
+private fun TerminalBottomDock(
+    composeOpen: Boolean,
+    composeTarget: String,
+    composeDraft: String,
+    onComposeDraftChange: (String) -> Unit,
+    onComposeSend: () -> Unit,
+    quickCommands: List<QuickCommand>,
+    onQuickCommand: (QuickCommand) -> Unit,
+    tab: WindowInfo?,
+    focused: BlockInfo?,
+    panesCount: Int,
+    state: PocketState,
+    dock: Boolean,
+    keyBarWithKeyboard: Boolean,
+    upload: UploadStatus?,
+    onAttach: () -> Unit,
+    onCancelUpload: () -> Unit,
+    onDismissUpload: () -> Unit,
+    onRetryUpload: () -> Unit,
+    onSelectPane: (BlockInfo) -> Unit,
+    onPaneActions: (BlockInfo) -> Unit,
+    onSplit: () -> Unit,
+    onKeyboard: () -> Unit,
+    onDockHeightChanged: (Int) -> Unit,
+    keyBarContent: @Composable (Boolean) -> Unit,
+) {
+    val density = LocalDensity.current
+    val imeInsets = WindowInsets.ime
+    val imeSourceInsets = WindowInsets.imeAnimationSource
+    val imeTargetInsets = WindowInsets.imeAnimationTarget
+    val navigationBars = WindowInsets.navigationBars
+    val imeVisible = WindowInsets.isImeVisible
+
+    fun currentImeProgress(d: Density): Float = imeTravelProgress(
+        imePx = imeInsets.getBottom(d),
+        imeSourcePx = imeSourceInsets.getBottom(d),
+        imeTargetPx = imeTargetInsets.getBottom(d),
+        navBarPx = navigationBars.getBottom(d),
+        imeVisible = imeVisible,
+    )
+
+    val keyBarPinned = dock && (composeOpen || keyBarWithKeyboard)
+    val imeUpForIcon by remember(density, imeInsets, imeSourceInsets, imeTargetInsets, navigationBars, imeVisible) {
+        derivedStateOf {
+            imeTargetInsets.getBottom(density) > navigationBars.getBottom(density) || currentImeProgress(density) > 0.5f
+        }
+    }
+    val mountResting by remember(density, imeInsets, imeSourceInsets, imeTargetInsets, navigationBars, imeVisible) {
+        derivedStateOf { currentImeProgress(density) < 0.45f }
+    }
+    val mountKeyBar by remember(density, imeInsets, imeSourceInsets, imeTargetInsets, navigationBars, imeVisible) {
+        derivedStateOf { currentImeProgress(density) > 0.01f }
+    }
+
+    Column(Modifier.onSizeChanged { onDockHeightChanged(it.height) }) {
+        if (composeOpen) {
+            ReachableWidth {
+                ComposeInputBar(
+                    targetName = composeTarget,
+                    text = composeDraft,
+                    onTextChange = onComposeDraftChange,
+                    attachReady = upload?.running != true,
+                    onAttach = onAttach,
+                    onSend = onComposeSend,
+                    quickCommands = quickCommands,
+                    onQuickCommand = onQuickCommand,
+                )
+            }
+        } else if (panesCount > 1) {
+            val paneBarModifier = if (keyBarPinned) {
+                Modifier.fillMaxWidth().padding(horizontal = 16.dp).padding(top = 8.dp)
+            } else if (!dock) {
+                Modifier.fillMaxWidth().padding(horizontal = 16.dp).padding(top = 8.dp, bottom = 10.dp)
+            } else {
+                Modifier.fillMaxWidth().padding(horizontal = 16.dp).padding(top = 8.dp).layout { measurable, constraints ->
+                    val placeable = measurable.measure(constraints)
+                    val bottomPad = (10.dp.roundToPx() * (1f - currentImeProgress(this))).roundToInt()
+                    layout(placeable.width, placeable.height + bottomPad) {
+                        placeable.placeRelative(0, 0)
+                    }
+                }
+            }
+            Box(paneBarModifier, contentAlignment = Alignment.Center) {
+                PaneBar(
+                    tab = tab,
+                    focused = focused,
+                    status = state.blockStatus,
+                    programs = state.programs,
+                    canSplit = state.phase == Phase.Live,
+                    showKeyboardButton = dock && !keyBarPinned && !imeUpForIcon,
+                    onSelect = onSelectPane,
+                    onActions = onPaneActions,
+                    onSplit = onSplit,
+                    onKeyboard = onKeyboard,
+                )
+            }
+        }
+        upload?.let {
+            ReachableWidth {
+                UploadPill(
+                    status = it,
+                    onCancel = onCancelUpload,
+                    onDismiss = onDismissUpload,
+                    onRetry = onRetryUpload,
+                )
+            }
+        }
+        if (!composeOpen && panesCount <= 1) {
+            // Single-pane resting controls and KeyBar share one 64 dp slot so toggling the keyboard
+            // never collapses to 0 dp or stacks both to 128 dp.
+            val restingButtons: @Composable () -> Unit = {
+                Row(
+                    Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    if (state.phase == Phase.Live) {
+                        RoundButton(
+                            R.drawable.ic_add,
+                            stringResource(R.string.menu_split_right),
+                            onSplit,
+                            modifier = Modifier.floating(),
+                            size = 44.dp,
+                            iconSize = 20.dp,
+                        )
+                    }
+                    if (dock) {
+                        RoundButton(
+                            R.drawable.ic_keyboard,
+                            stringResource(R.string.key_keyboard),
+                            onKeyboard,
+                            modifier = Modifier.floating(),
+                            size = 44.dp,
+                            iconSize = 20.dp,
+                        )
+                    }
+                }
+            }
+            when {
+                keyBarPinned -> keyBarContent(imeUpForIcon)
+                !dock -> if (state.phase == Phase.Live) restingButtons()
+                else -> Box(Modifier.fillMaxWidth().height(64.dp), contentAlignment = Alignment.BottomCenter) {
+                    if (mountResting) {
+                        Box(
+                            Modifier.graphicsLayer {
+                                val a = restingControlsAlpha(currentImeProgress(this))
+                                alpha = a
+                                val s = 0.92f + 0.08f * a
+                                scaleX = s
+                                scaleY = s
+                            },
+                        ) { restingButtons() }
+                    }
+                    if (mountKeyBar) {
+                        Box(
+                            Modifier.graphicsLayer {
+                                val a = keyBarFadeAlpha(currentImeProgress(this))
+                                alpha = a
+                                val s = 0.96f + 0.04f * a
+                                scaleX = s
+                                scaleY = s
+                            },
+                        ) { keyBarContent(imeUpForIcon) }
+                    }
+                }
+            }
+        } else if (keyBarPinned) {
+            keyBarContent(imeUpForIcon)
+        } else if (dock && mountKeyBar) {
+            Box(
+                Modifier.clipToBounds()
+                    .layout { measurable, constraints ->
+                        val placeable = measurable.measure(constraints)
+                        val h = (placeable.height * currentImeProgress(this)).roundToInt()
+                        layout(placeable.width, h) {
+                            placeable.placeRelative(0, 0)
+                        }
+                    }
+                    .graphicsLayer {
+                        alpha = keyBarFadeAlpha(currentImeProgress(this))
+                    },
+            ) {
+                keyBarContent(imeUpForIcon)
+            }
+        }
+    }
+}
 
 /**
  * A tab's name, as the desktop's sidebar writes it. A tab someone named keeps its name; one left at

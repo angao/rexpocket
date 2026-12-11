@@ -73,6 +73,7 @@ internal class TerminalView(context: Context) : View(context) {
                 it.cursorConfig = cursorConfig
             }
             reportScrollState(false)
+            lastReportedAlternateScreen = null
             fitGrid()
             invalidate()
             onSessionChanged?.invoke(previous)
@@ -139,8 +140,27 @@ internal class TerminalView(context: Context) : View(context) {
     /** Reported when the user scrolls up into history or returns to the bottom. */
     var onScrollStateChanged: ((scrolledBack: Boolean) -> Unit)? = null
 
+    /** Reported when the terminal enters or leaves the alternate screen buffer. */
+    var onAlternateScreenChanged: ((alternateScreen: Boolean) -> Unit)? = null
+
+    /**
+     * Target bottom occlusion (in pixels) subtracted from the view height when computing the PTY
+     * grid rows, allowing an owned alternate-screen TUI to resize above the soft keyboard without
+     * shrinking the view bounds (which would trigger fit-scaling while the remote resize is in flight).
+     */
+    var bottomOccludedPx: Int = 0
+        set(value) {
+            val clamped = value.coerceAtLeast(0)
+            if (field == clamped) return
+            field = clamped
+            fitGrid(immediate = true)
+        }
+
     /** Current smoothed control-plane RTT in ms, used to gate adaptive local echo prediction. */
     var rttMsProvider: () -> Long = { 0L }
+
+    /** Visual vertical translation applied by an ancestor graphicsLayer, used to position floating ActionMode. */
+    var visualTranslationYProvider: () -> Float = { 0f }
 
     /** Called when local echo prediction times out without server confirmation so the caller can re-probe PTY echo. */
     var onEchoStalled: (() -> Unit)? = null
@@ -222,6 +242,7 @@ internal class TerminalView(context: Context) : View(context) {
     private var lastReportedBottomRow = Int.MIN_VALUE
     private var lastReportedCellHeight = -1f
     private var lastReportedScrolledBack = false
+    private var lastReportedAlternateScreen: Boolean? = null
 
     /** What the pane drew last, for the moment a session is being replaced and has nothing yet. */
     private var lastFrame: TerminalFrame? = null
@@ -395,12 +416,13 @@ internal class TerminalView(context: Context) : View(context) {
         invalidate()
     }
 
-    private fun fitGrid() {
+    private fun fitGrid(immediate: Boolean = false) {
         val active = session ?: return
         if (width <= 0 || height <= 0) return
         val columns = max(1, floor(width / cellWidth).toInt())
-        val rows = max(1, floor(height / cellHeight).toInt())
-        active.resize(columns, rows, cellWidth.roundToInt(), cellHeight.roundToInt())
+        val visibleHeight = (height - bottomOccludedPx).coerceAtLeast(cellHeight.roundToInt())
+        val rows = max(1, floor(visibleHeight / cellHeight).toInt())
+        active.resize(columns, rows, cellWidth.roundToInt(), cellHeight.roundToInt(), immediate = immediate)
     }
 
     private fun frameScale(frame: TerminalFrame): Float =
@@ -422,6 +444,12 @@ internal class TerminalView(context: Context) : View(context) {
         if (scrolledBack == lastReportedScrolledBack) return
         lastReportedScrolledBack = scrolledBack
         onScrollStateChanged?.invoke(scrolledBack)
+    }
+
+    private fun reportAlternateScreen(alternateScreen: Boolean) {
+        if (alternateScreen == lastReportedAlternateScreen) return
+        lastReportedAlternateScreen = alternateScreen
+        onAlternateScreenChanged?.invoke(alternateScreen)
     }
 
     private fun currentFrame(): TerminalFrame? {
@@ -446,11 +474,13 @@ internal class TerminalView(context: Context) : View(context) {
         if (frame == null) {
             resetCursorBlink()
             reportScrollState(false)
+            reportAlternateScreen(false)
             return
         }
         val scale = frameScale(frame)
         reportContentBounds(frame, scale)
         reportScrollState(!frame.atBottom && !frame.alternateScreen)
+        reportAlternateScreen(frame.alternateScreen)
         val columns = if (scale < 1f) frame.columns else min(frame.columns, ceil(width / cellWidth).toInt())
         val rows = if (scale < 1f) frame.rows else min(frame.rows, ceil(height / cellHeight).toInt())
         val images = if (frame.images.isEmpty()) emptyList() else frame.images.sortedWith(compareBy({ it.layer }, { it.z }))
@@ -1020,11 +1050,14 @@ internal class TerminalView(context: Context) : View(context) {
                     val endRow = (s.last.screenRow - frame.scrollOffset).coerceIn(startRow, frame.rows - 1)
                     val leftCol = if (s.first.screenRow >= frame.scrollOffset) s.first.column else 0
                     val rightCol = if (s.last.screenRow < frame.scrollOffset + frame.rows) s.endColumn(s.last, frame) else frame.columns
+                    val shiftY = visualTranslationYProvider().roundToInt()
+                    val top = ((startRow * cellHeight * scale).toInt() + shiftY).coerceIn(0, height)
+                    val bottom = (((endRow + 1) * cellHeight * scale).toInt() + shiftY).coerceIn(top, height)
                     outRect.set(
                         (x(leftCol) * scale).toInt(),
-                        (startRow * cellHeight * scale).toInt(),
+                        top,
                         min(width, (x(rightCol) * scale).toInt()),
-                        min(height, ((endRow + 1) * cellHeight * scale).toInt()),
+                        bottom,
                     )
                 }
             },

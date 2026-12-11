@@ -161,10 +161,11 @@ internal class TerminalSession private constructor(
 
     /**
      * Reports the view's desired grid. Standalone/local sessions resize the emulator immediately;
-     * Rex-streamed sessions ([remoteSized]) only debounce-send the desired size to Rex and wait for
-     * the server's ordered in-band [applyRemoteResize] barrier.
+     * Rex-streamed sessions ([remoteSized]) send the desired size to Rex and wait for the server's
+     * ordered in-band [applyRemoteResize] barrier. Set [immediate] when the target grid is already
+     * final (e.g. IME target height for an alt-screen TUI) to avoid waiting for the debounce window.
      */
-    fun resize(columns: Int, rows: Int, cellWidthPx: Int, cellHeightPx: Int) {
+    fun resize(columns: Int, rows: Int, cellWidthPx: Int, cellHeightPx: Int, immediate: Boolean = false) {
         if (columns <= 0 || rows <= 0) return
         val cw = cellWidthPx.coerceAtLeast(1)
         val ch = cellHeightPx.coerceAtLeast(1)
@@ -184,6 +185,11 @@ internal class TerminalSession private constructor(
             onChanged?.invoke()
         }
         pendingResize?.let(main::removeCallbacks)
+        pendingResize = null
+        if (immediate) {
+            transport?.sendResize(columns, rows, cw, ch)
+            return
+        }
         val send = Runnable {
             pendingResize = null
             transport?.sendResize(columns, rows, cw, ch)

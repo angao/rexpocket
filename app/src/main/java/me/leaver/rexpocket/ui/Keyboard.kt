@@ -5,6 +5,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import kotlin.math.floor
 
 // The two keyboards a terminal has to live with: the screen's, which comes and goes over the pane,
 // and a real one on the desk, which needs the screen's bar out of the way.
@@ -97,8 +98,190 @@ internal fun restingDockDp(
     dock: Boolean,
     keyBarWithKeyboard: Boolean,
     live: Boolean,
+): Dp = dockChromeDp(
+    splitPanes = splitPanes,
+    keyBarVisible = dock && keyBarWithKeyboard,
+    hasSinglePaneControls = dock || live,
+)
+
+/**
+ * Target height of the terminal's bottom chrome when the soft keyboard is raised (excluding
+ * transient compose input / upload pills).
+ */
+internal fun imeDockDp(
+    splitPanes: Boolean,
+    dock: Boolean,
+    live: Boolean,
+): Dp = dockChromeDp(
+    splitPanes = splitPanes,
+    keyBarVisible = dock,
+    hasSinglePaneControls = dock || live,
+)
+
+private fun dockChromeDp(
+    splitPanes: Boolean,
+    keyBarVisible: Boolean,
+    hasSinglePaneControls: Boolean,
 ): Dp = when {
-    splitPanes -> if (dock && keyBarWithKeyboard) 116.dp else 62.dp
-    dock || live -> 64.dp
+    splitPanes -> if (keyBarVisible) 116.dp else 62.dp
+    hasSinglePaneControls -> 64.dp
     else -> 0.dp
+}
+
+/**
+ * Minimum visible row count required before resizing an owned alternate-screen TUI for the soft
+ * keyboard. Below this (e.g. phone landscape or very large font) the TUI would be crushed, so we
+ * keep the resting grid instead.
+ */
+internal const val MIN_ALTSCREEN_IME_ROWS = 10
+
+/**
+ * Target bottom occlusion (in px) to subtract from the pane's resting height when resizing an
+ * owned alternate-screen TUI to fit above the soft keyboard. Returns 0 when the pane should keep
+ * its resting grid (primary screen, remote-owned pane, closed/floating IME, or too few rows left).
+ */
+internal fun altScreenImeOcclusionPx(
+    alternateScreen: Boolean,
+    owning: Boolean,
+    imeTargetPx: Int,
+    targetDockPx: Int,
+    restingNavPx: Int,
+    restingDockPx: Int,
+    paneHeightPx: Int,
+    cellHeightPx: Float,
+): Int {
+    if (!alternateScreen || !owning || imeTargetPx <= 0 || paneHeightPx <= 0 || cellHeightPx <= 0f) return 0
+    val coveredPx = ((imeTargetPx + targetDockPx) - (restingNavPx + restingDockPx)).coerceIn(0, paneHeightPx)
+    if (coveredPx <= 0) return 0
+    val remainingRows = floor((paneHeightPx - coveredPx) / cellHeightPx).toInt()
+    return if (remainingRows >= MIN_ALTSCREEN_IME_ROWS) coveredPx else 0
+}
+
+/** Upward lift (in px) applied to the floating bottom dock above [navBarPx] to sit flush on the IME. */
+internal fun dockImeLiftPx(imePx: Int, navBarPx: Int): Int = (imePx - navBarPx).coerceAtLeast(0)
+
+/**
+ * Normalized `[0f, 1f]` progress of the soft keyboard's travel above [navBarPx]. Stays 0 while the
+ * keyboard is still below the resting dock edge and rises smoothly to 1 at its full height,
+ * following the system IME animation curve in both directions (including interactive dismissal).
+ * For floating keyboards ([imeVisible] with zero bottom inset), returns `1f` so the KeyBar shows.
+ */
+internal fun imeTravelProgress(
+    imePx: Int,
+    imeSourcePx: Int,
+    imeTargetPx: Int,
+    navBarPx: Int,
+    imeVisible: Boolean = false,
+): Float {
+    val peak = maxOf(imePx, imeSourcePx, imeTargetPx)
+    val totalTravel = peak - navBarPx
+    if (totalTravel <= 0) return if (imeVisible) 1f else 0f
+    return ((imePx - navBarPx).toFloat() / totalTravel.toFloat()).coerceIn(0f, 1f)
+}
+
+/** Opacity for the single-pane resting controls (`+` / keyboard) synced to [imeProgress]. */
+internal fun restingControlsAlpha(imeProgress: Float): Float =
+    (1f - imeProgress / 0.4f).coerceIn(0f, 1f)
+
+/** Opacity for the KeyBar synced to [imeProgress]. */
+internal fun keyBarFadeAlpha(imeProgress: Float): Float =
+    ((imeProgress - 0.2f) / 0.55f).coerceIn(0f, 1f)
+
+/**
+ * Smooth vertical shift for the terminal pane during IME animations and bottom overlay changes.
+ *
+ * - Alternate-screen TUIs that are resized for the IME (including while closing back to resting
+ *   height) or have `ComposeInputBar` open stay anchored at `0f` so their top header and
+ *   conversation are never pushed off-screen.
+ * - During an IME animation (`imeSourcePx != imeTargetPx`), interpolates directly between the
+ *   start and target shifts over the keyboard's travel above [restingNavPx], avoiding both the
+ *   mid-flight velocity kink of piecewise clipping and 1-frame `onSizeChanged` dock feedback jitter.
+ */
+internal fun animatedOverlayShift(
+    imePx: Int,
+    imeSourcePx: Int,
+    imeTargetPx: Int,
+    navBarPx: Int,
+    restingNavPx: Int,
+    restingDockPx: Int,
+    imeDockPx: Int,
+    liveDockPx: Int,
+    paneHeightPx: Int,
+    contentBottomRow: Int?,
+    cellHeightPx: Float,
+    alternateScreen: Boolean,
+    owning: Boolean,
+    composeOpen: Boolean,
+): Float {
+    if (alternateScreen) {
+        if (composeOpen) return 0f
+        if (imePx <= navBarPx && imeTargetPx <= navBarPx && imeSourcePx <= navBarPx) return 0f
+        val resizedForTarget = altScreenImeOcclusionPx(
+            alternateScreen = true,
+            owning = owning,
+            imeTargetPx = imeTargetPx,
+            targetDockPx = imeDockPx,
+            restingNavPx = restingNavPx,
+            restingDockPx = restingDockPx,
+            paneHeightPx = paneHeightPx,
+            cellHeightPx = cellHeightPx,
+        ) > 0
+        // Keep owned alt-screen TUIs anchored throughout IME dismissal even after the remote
+        // full-height redraw arrives mid-animation.
+        val closingFromResized = imeTargetPx <= restingNavPx && altScreenImeOcclusionPx(
+            alternateScreen = true,
+            owning = owning,
+            imeTargetPx = imeSourcePx,
+            targetDockPx = imeDockPx,
+            restingNavPx = restingNavPx,
+            restingDockPx = restingDockPx,
+            paneHeightPx = paneHeightPx,
+            cellHeightPx = cellHeightPx,
+        ) > 0
+        if (resizedForTarget || closingFromResized) return 0f
+    }
+    if (imeSourcePx != imeTargetPx) {
+        val startIme = maxOf(imeSourcePx, restingNavPx)
+        val endIme = maxOf(imeTargetPx, restingNavPx)
+        if (startIme != endIme) {
+            val t = ((imePx - startIme).toFloat() / (endIme - startIme).toFloat()).coerceIn(0f, 1f)
+            val startBaseDock = if (imeSourcePx > restingNavPx) imeDockPx else restingDockPx
+            val endBaseDock = if (imeTargetPx > restingNavPx) imeDockPx else restingDockPx
+            val startDock = if (composeOpen) maxOf(liveDockPx, startBaseDock) else startBaseDock
+            val endDock = if (composeOpen) maxOf(liveDockPx, endBaseDock) else endBaseDock
+            val startShift = overlayShift(
+                imePx = imeSourcePx,
+                navBarPx = restingNavPx,
+                dockPx = startDock,
+                restingNavPx = restingNavPx,
+                restingDockPx = restingDockPx,
+                paneHeightPx = paneHeightPx,
+                contentBottomRow = contentBottomRow,
+                cellHeightPx = cellHeightPx,
+            )
+            val endShift = overlayShift(
+                imePx = imeTargetPx,
+                navBarPx = restingNavPx,
+                dockPx = endDock,
+                restingNavPx = restingNavPx,
+                restingDockPx = restingDockPx,
+                paneHeightPx = paneHeightPx,
+                contentBottomRow = contentBottomRow,
+                cellHeightPx = cellHeightPx,
+            )
+            return startShift + (endShift - startShift) * t
+        }
+    }
+    val fallbackDock = if (imePx > navBarPx) imeDockPx else restingDockPx
+    val effectiveDock = if (liveDockPx > 0) liveDockPx else fallbackDock
+    return overlayShift(
+        imePx = imePx,
+        navBarPx = navBarPx,
+        dockPx = effectiveDock,
+        restingNavPx = restingNavPx,
+        restingDockPx = restingDockPx,
+        paneHeightPx = paneHeightPx,
+        contentBottomRow = contentBottomRow,
+        cellHeightPx = cellHeightPx,
+    )
 }
