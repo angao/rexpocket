@@ -562,30 +562,13 @@ internal fun SshKeyMaterialCards(
 
     Column(verticalArrangement = Arrangement.spacedBy(Space.s)) {
         if (!publicKey.isNullOrBlank()) {
-            Box {
-                Column(
-                    Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(Radius.card))
-                        .background(Colors.surface)
-                        .border(1.dp, Colors.line, RoundedCornerShape(Radius.card))
-                        .clickable(role = Role.Button) { publicMenuOpen = true }
-                        .padding(horizontal = 14.dp, vertical = 12.dp),
-                ) {
-                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                        Text(
-                            stringResource(R.string.ssh_key_public),
-                            color = Colors.ink,
-                            fontSize = TextStyles.subhead,
-                            fontWeight = FontWeight.Medium,
-                            modifier = Modifier.weight(1f),
-                        )
-                        Text(
-                            stringResource(R.string.ssh_key_tap_to_copy),
-                            color = Colors.accent,
-                            fontSize = TextStyles.label,
-                        )
-                    }
+            KeyMaterialCard(
+                title = stringResource(R.string.ssh_key_public),
+                actionColor = Colors.accent,
+                expanded = publicMenuOpen,
+                onOpen = { publicMenuOpen = true },
+                onDismiss = { publicMenuOpen = false },
+                body = {
                     if (!fingerprint.isNullOrBlank()) {
                         Spacer(Modifier.height(2.dp))
                         Text(
@@ -607,12 +590,8 @@ internal fun SshKeyMaterialCards(
                         overflow = TextOverflow.Ellipsis,
                         lineHeight = labelLeading,
                     )
-                }
-                DropdownMenu(
-                    expanded = publicMenuOpen,
-                    onDismissRequest = { publicMenuOpen = false },
-                    containerColor = Colors.surface,
-                ) {
+                },
+                menu = {
                     DropdownMenuItem(
                         text = { Text(stringResource(R.string.ssh_key_copy_public), color = Colors.ink) },
                         leadingIcon = { Glyph(R.drawable.ic_copy, Colors.accent, size = 18.dp) },
@@ -631,35 +610,18 @@ internal fun SshKeyMaterialCards(
                             toast(context, context.getString(R.string.ssh_key_install_cmd_copied))
                         },
                     )
-                }
-            }
+                },
+            )
         }
 
         if (showPrivateKey && privateKey.isNotBlank()) {
-            Box {
-                Column(
-                    Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(Radius.card))
-                        .background(Colors.surface)
-                        .border(1.dp, Colors.line, RoundedCornerShape(Radius.card))
-                        .clickable(role = Role.Button) { privateMenuOpen = true }
-                        .padding(horizontal = 14.dp, vertical = 12.dp),
-                ) {
-                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                        Text(
-                            stringResource(R.string.ssh_key_private),
-                            color = Colors.ink,
-                            fontSize = TextStyles.subhead,
-                            fontWeight = FontWeight.Medium,
-                            modifier = Modifier.weight(1f),
-                        )
-                        Text(
-                            stringResource(R.string.ssh_key_tap_to_copy),
-                            color = Colors.muted,
-                            fontSize = TextStyles.label,
-                        )
-                    }
+            KeyMaterialCard(
+                title = stringResource(R.string.ssh_key_private),
+                actionColor = Colors.muted,
+                expanded = privateMenuOpen,
+                onOpen = { privateMenuOpen = true },
+                onDismiss = { privateMenuOpen = false },
+                body = {
                     Spacer(Modifier.height(4.dp))
                     Text(
                         stringResource(R.string.ssh_key_private_masked),
@@ -674,12 +636,8 @@ internal fun SshKeyMaterialCards(
                         fontFamily = FontFamily.Monospace,
                         maxLines = 1,
                     )
-                }
-                DropdownMenu(
-                    expanded = privateMenuOpen,
-                    onDismissRequest = { privateMenuOpen = false },
-                    containerColor = Colors.surface,
-                ) {
+                },
+                menu = {
                     DropdownMenuItem(
                         text = { Text(stringResource(R.string.ssh_key_copy_private), color = Colors.ink) },
                         leadingIcon = { Glyph(R.drawable.ic_copy, Colors.amber, size = 18.dp) },
@@ -688,8 +646,8 @@ internal fun SshKeyMaterialCards(
                             confirmCopyPrivate = true
                         },
                     )
-                }
-            }
+                },
+            )
         }
     }
 
@@ -922,3 +880,49 @@ internal fun authorizedKeysInstallCommand(publicKey: String): String {
 
 internal fun shortFingerprint(fingerprint: String): String =
     if (fingerprint.length <= 20) fingerprint else fingerprint.take(19) + "…"
+
+@Composable
+private fun KeyMaterialCard(
+    title: String,
+    actionColor: androidx.compose.ui.graphics.Color,
+    expanded: Boolean,
+    onOpen: () -> Unit,
+    onDismiss: () -> Unit,
+    body: @Composable () -> Unit,
+    menu: @Composable () -> Unit,
+) {
+    Box {
+        Column(
+            Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(Radius.card))
+                .background(Colors.surface)
+                .border(1.dp, Colors.line, RoundedCornerShape(Radius.card))
+                .clickable(role = Role.Button, onClick = onOpen)
+                .padding(horizontal = 14.dp, vertical = 12.dp),
+        ) {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    title,
+                    color = Colors.ink,
+                    fontSize = TextStyles.subhead,
+                    fontWeight = FontWeight.Medium,
+                    modifier = Modifier.weight(1f),
+                )
+                Text(
+                    stringResource(R.string.ssh_key_tap_to_copy),
+                    color = actionColor,
+                    fontSize = TextStyles.label,
+                )
+            }
+            body()
+        }
+        DropdownMenu(
+            expanded = expanded,
+            onDismissRequest = onDismiss,
+            containerColor = Colors.surface,
+        ) {
+            menu()
+        }
+    }
+}

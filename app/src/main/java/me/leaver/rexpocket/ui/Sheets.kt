@@ -21,9 +21,6 @@ import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -38,7 +35,6 @@ import androidx.compose.ui.unit.dp
 import me.leaver.rexpocket.core.PocketState
 import me.leaver.rexpocket.terminal.TerminalLink
 import me.leaver.rexpocket.R
-import kotlinx.coroutines.launch
 
 // Bottom sheets: the session switcher and the grouped action menus.
 
@@ -112,23 +108,16 @@ internal fun LinkSheet(
  */
 internal class SheetScope(val close: (() -> Unit) -> Unit)
 
-/**
- * A bottom sheet in the app's colours: rows grouped on cards over the dark background, the same
- * look as the host and session lists.
- */
+/** Shared Material 3 modal bottom sheet chrome used by action menus, command palette, and prompts. */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-internal fun ActionSheet(onDismiss: () -> Unit, title: String? = null, content: @Composable SheetScope.() -> Unit) {
+internal fun RexModalSheet(
+    onDismissRequest: () -> Unit,
+    content: @Composable () -> Unit,
+) {
     val state = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-    val scope = rememberCoroutineScope()
-    val rows = SheetScope { action ->
-        scope.launch { state.hide() }.invokeOnCompletion {
-            onDismiss()
-            action()
-        }
-    }
     ModalBottomSheet(
-        onDismissRequest = onDismiss,
+        onDismissRequest = onDismissRequest,
         sheetState = state,
         shape = RoundedCornerShape(topStart = Radius.sheet, topEnd = Radius.sheet),
         containerColor = Colors.bg,
@@ -141,6 +130,21 @@ internal fun ActionSheet(onDismiss: () -> Unit, title: String? = null, content: 
         // A modal sheet owns a window with its own status and navigation bar icons.
         SystemBarAppearance(Colors.isDark)
         ClearExpiredClipboardOnFocus()
+        content()
+    }
+}
+
+/**
+ * A bottom sheet in the app's colours: rows grouped on cards over the dark background, the same
+ * look as the host and session lists.
+ */
+@Composable
+internal fun ActionSheet(onDismiss: () -> Unit, title: String? = null, content: @Composable SheetScope.() -> Unit) {
+    val rows = SheetScope { action ->
+        onDismiss()
+        action()
+    }
+    RexModalSheet(onDismissRequest = onDismiss) {
         Column(
             Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp)
                 .padding(bottom = 12.dp),
