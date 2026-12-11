@@ -17,8 +17,9 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         // singleTask covers normal launches; the process gate also guards exceptional intent
-        // flags/task recreation. Do not even instantiate a second RexViewModel.
-        if (!activityOwners.claim(this)) {
+        // flags/task recreation. Allow a fresh launch to take over from a finishing instance
+        // whose onDestroy() has not run yet, so relaunches and alert taps are never dropped.
+        if (!activityOwners.claim(this) { it.isFinishing || it.isDestroyed }) {
             if (savedInstanceState == null) activityOwners.current?.acceptAlert(intent)
             finish()
             return

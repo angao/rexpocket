@@ -31,4 +31,14 @@ class ActivityOwnerGateTest {
         gate.release(old)
         assertSame(next, gate.current)
     }
+
+    @Test
+    fun replacementCanTakeOverFinishingOwnerBeforeOnDestroy() {
+        val gate = ActivityOwnerGate<String>()
+        assertTrue(gate.claim("finishing"))
+        assertTrue(gate.claim("relaunch") { it == "finishing" })
+        assertSame("relaunch", gate.current)
+        gate.release("finishing")
+        assertSame("relaunch", gate.current)
+    }
 }

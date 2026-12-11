@@ -98,7 +98,8 @@ class TailscaleBox(private val context: Context) {
     private val connectivity = context.getSystemService(ConnectivityManager::class.java)
 
     /** Reads the node's state off the Go callback, one read at a time, coalescing a burst. */
-    private val reader = Executors.newSingleThreadExecutor { Thread(it, "tailnet-state") }
+    private val reader = Executors.newSingleThreadExecutor { Thread(it, "tailnet-state").apply { isDaemon = true } }
+    private val networkResetter = Executors.newSingleThreadExecutor { Thread(it, "tailnet-net").apply { isDaemon = true } }
     private val readPending = AtomicBoolean(false)
 
     /**
@@ -277,7 +278,11 @@ class TailscaleBox(private val context: Context) {
             readPending.set(false)
             val current = node ?: return@execute
             val json = runCatching { current.state() }.getOrElse {
-                _status.value = _status.value.copy(text = it.message.orEmpty())
+                synchronized(this@TailscaleBox) {
+                    if (node === current) {
+                        _status.value = _status.value.copy(text = it.message.orEmpty())
+                    }
+                }
                 return@execute
             }
             if (node !== current) return@execute
@@ -290,16 +295,19 @@ class TailscaleBox(private val context: Context) {
                 peer.optString("dnsName").lowercase().takeIf { it.isNotEmpty() }?.let { found[it] = first }
                 peer.optString("hostName").lowercase().takeIf { it.isNotEmpty() }?.let { found[it] = first }
             }
-            peers = found
             val next = TailscaleStatus(
                 backendState = o.optString("backendState"),
                 authUrl = o.optString("authUrl"),
                 networkName = o.optString("tailnet"),
             )
-            if (next.copy(authUrl = "") != _status.value.copy(authUrl = "")) {
-                Diagnostics.event(LOG_TAG, "node state ${next.backendState} peers=${list.length()}".trim())
+            synchronized(this@TailscaleBox) {
+                if (node !== current) return@execute
+                peers = found
+                if (next.copy(authUrl = "") != _status.value.copy(authUrl = "")) {
+                    Diagnostics.event(LOG_TAG, "node state ${next.backendState} peers=${list.length()}".trim())
+                }
+                _status.value = next
             }
-            _status.value = next
         }
     }
 
@@ -313,12 +321,16 @@ class TailscaleBox(private val context: Context) {
             private var last: Network? = null
 
             override fun onAvailable(network: Network) {
-                if (last != null && last != network) resetNetwork("default network changed")
+                if (last != null && last != network) {
+                    networkResetter.execute { resetNetwork("default network changed") }
+                }
                 last = network
             }
 
             override fun onLinkPropertiesChanged(network: Network, linkProperties: LinkProperties) {
-                if (network == last) resetNetwork("link properties changed")
+                if (network == last) {
+                    networkResetter.execute { resetNetwork("link properties changed") }
+                }
             }
         }
         runCatching { manager.registerDefaultNetworkCallback(cb) }.onSuccess { networkCallback = cb }

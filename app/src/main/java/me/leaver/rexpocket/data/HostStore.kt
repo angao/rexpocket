@@ -83,40 +83,76 @@ data class TerminalCursorSettings(
 class HostStore(context: Context) {
     private val prefs = context.applicationContext.getSharedPreferences("rexpocket", Context.MODE_PRIVATE)
     private val secrets = SecretBox()
+    private val cacheLock = Any()
+    private var cachedHosts: List<SavedHost>? = null
+    private val unopenedHostFields = HashMap<String, MutableSet<String>>()
+    private val unopenedSshKeyIds = HashSet<String>()
+    private val cachedSessionsByHost = HashMap<String, List<ListedSession>>()
 
-    fun list(): List<SavedHost> {
-        val raw = prefs.getString(KEY_HOSTS, "[]") ?: "[]"
-        val arr = JSONArray(raw)
-        return buildList {
+    private fun readJsonObjects(prefKey: String): LinkedHashMap<String, JSONObject> {
+        val raw = prefs.getString(prefKey, null) ?: return LinkedHashMap()
+        val arr = runCatching { JSONArray(raw) }.getOrNull() ?: return LinkedHashMap()
+        return LinkedHashMap<String, JSONObject>(arr.length()).apply {
             for (i in 0 until arr.length()) {
                 val o = arr.optJSONObject(i) ?: continue
+                val id = o.optString("id").takeIf { it.isNotBlank() } ?: continue
+                put(id, o)
+            }
+        }
+    }
+
+    fun list(): List<SavedHost> = synchronized(cacheLock) {
+        cachedHosts?.let { return it }
+        val raw = prefs.getString(KEY_HOSTS, "[]") ?: "[]"
+        val arr = runCatching { JSONArray(raw) }.getOrNull() ?: return emptyList()
+        unopenedHostFields.clear()
+        val decoded = buildList {
+            for (i in 0 until arr.length()) {
+                val o = arr.optJSONObject(i) ?: continue
+                val id = o.optString("id")
+                val host = o.optString("host")
+                if (id.isBlank() || host.isBlank()) continue
+                fun openField(field: String): String {
+                    val cipher = o.optString(field, "")
+                    val plain = secrets.open(cipher)
+                    if (cipher.isNotEmpty() && plain == null) {
+                        unopenedHostFields.getOrPut(id) { HashSet() }.add(field)
+                    }
+                    return plain.orEmpty()
+                }
                 add(
                     SavedHost(
-                        id = o.optString("id"),
+                        id = id,
                         label = o.optString("label"),
-                        host = o.optString("host"),
+                        host = host,
                         port = o.optInt("port", 7297),
                         plaintext = o.optBoolean("plaintext", true),
                         viaTailscale = o.optBoolean("viaTailscale", false),
                         sshUser = o.optString("sshUser", ""),
-                        sshPassword = secrets.open(o.optString("sshPassword", "")),
+                        sshPassword = openField("sshPassword"),
                         sshKeyId = o.optString("sshKeyId", ""),
-                        sshPrivateKey = secrets.open(o.optString("sshPrivateKey", "")),
-                        sshPassphrase = secrets.open(o.optString("sshPassphrase", "")),
+                        sshPrivateKey = openField("sshPrivateKey"),
+                        sshPassphrase = openField("sshPassphrase"),
                         sshHostKey = o.optString("sshHostKey", ""),
                     ),
                 )
             }
-        }.filter { it.id.isNotBlank() && it.host.isNotBlank() }
+        }
+        if (unopenedHostFields.isEmpty()) cachedHosts = decoded
+        decoded
     }
 
-    fun upsert(host: SavedHost) {
+    fun upsert(host: SavedHost) = synchronized(cacheLock) {
         val next = list().filter { it.id != host.id } + host
-        write(next)
+        writeLocked(next)
     }
 
     fun delete(id: String) {
-        write(list().filter { it.id != id })
+        synchronized(cacheLock) {
+            writeLocked(list().filter { it.id != id })
+            unopenedHostFields.remove(id)
+            cachedSessionsByHost.remove(id)
+        }
         prefs.edit().remove(lastKey(id)).remove(panesKey(id)).remove(sessionsKey(id)).apply()
         setMonitoringEnabled(id, true)
     }
@@ -125,22 +161,33 @@ class HostStore(context: Context) {
      * The session list this host had last time, so the picker can draw it while the connection is
      * still opening instead of showing an empty screen for a second.
      */
-    fun cachedSessions(hostId: String): List<ListedSession> {
-        val raw = prefs.getString(sessionsKey(hostId), null) ?: return emptyList()
-        val arr = runCatching { JSONArray(raw) }.getOrNull() ?: return emptyList()
-        return buildList {
-            for (i in 0 until arr.length()) {
-                val o = arr.optJSONObject(i) ?: continue
-                val id = o.optString("id").takeIf { it.isNotBlank() } ?: continue
-                add(ListedSession(id, o.optString("label")))
+    fun cachedSessions(hostId: String): List<ListedSession> = synchronized(cacheLock) {
+        cachedSessionsByHost[hostId]?.let { return it }
+        val raw = prefs.getString(sessionsKey(hostId), null)
+        val arr = raw?.let { runCatching { JSONArray(it) }.getOrNull() }
+        val parsed = if (arr == null) {
+            emptyList()
+        } else {
+            buildList(arr.length()) {
+                for (i in 0 until arr.length()) {
+                    val o = arr.optJSONObject(i) ?: continue
+                    val id = o.optString("id").takeIf { it.isNotBlank() } ?: continue
+                    add(ListedSession(id, o.optString("label")))
+                }
             }
         }
+        cachedSessionsByHost[hostId] = parsed
+        parsed
     }
 
     fun setCachedSessions(hostId: String, sessions: List<ListedSession>) {
-        val arr = JSONArray()
-        sessions.forEach { arr.put(JSONObject().put("id", it.id).put("label", it.label)) }
-        prefs.edit().putString(sessionsKey(hostId), arr.toString()).apply()
+        val snapshot = sessions.toList()
+        synchronized(cacheLock) {
+            cachedSessionsByHost[hostId] = snapshot
+            val arr = JSONArray()
+            snapshot.forEach { arr.put(JSONObject().put("id", it.id).put("label", it.label)) }
+            prefs.edit().putString(sessionsKey(hostId), arr.toString()).apply()
+        }
     }
 
     fun lastSession(hostId: String): String? = prefs.getString(lastKey(hostId), null)
@@ -343,59 +390,98 @@ class HostStore(context: Context) {
         prefs.edit().putString(KEY_QUICK_COMMANDS, arr.toString()).apply()
     }
 
-    fun sshKeys(): List<SavedSshKey> {
-        val raw = prefs.getString(KEY_SSH_KEYS, null) ?: return emptyList()
-        return runCatching {
-            val arr = JSONArray(raw)
-            buildList(arr.length()) {
-                for (i in 0 until arr.length()) {
-                    val o = arr.optJSONObject(i) ?: continue
-                    val id = o.optString("id").takeIf { it.isNotBlank() } ?: continue
-                    val privateKey = secrets.open(o.optString("privateKey", ""))
-                    if (privateKey.isBlank()) continue
-                    add(
-                        SavedSshKey(
-                            id = id,
-                            label = o.optString("label", "").trim().ifBlank { "SSH" },
-                            privateKey = privateKey,
-                            passphrase = secrets.open(o.optString("passphrase", "")),
-                        ),
-                    )
+    fun sshKeys(): List<SavedSshKey> = synchronized(cacheLock) {
+        val existing = readJsonObjects(KEY_SSH_KEYS)
+        unopenedSshKeyIds.clear()
+        buildList(existing.size) {
+            for ((id, o) in existing) {
+                val rawKey = o.optString("privateKey", "")
+                val privateKey = secrets.open(rawKey)
+                if (rawKey.isNotEmpty() && privateKey == null) {
+                    unopenedSshKeyIds += id
+                    continue
                 }
+                if (privateKey.isNullOrBlank()) continue
+                add(
+                    SavedSshKey(
+                        id = id,
+                        label = o.optString("label", "").trim().ifBlank { "SSH" },
+                        privateKey = privateKey,
+                        passphrase = secrets.open(o.optString("passphrase", "")).orEmpty(),
+                    ),
+                )
             }
-        }.getOrDefault(emptyList())
-    }
-
-    fun setSshKeys(keys: List<SavedSshKey>) {
-        writeSshKeys(keys)
-    }
-
-    /** Deletes [id] and clears references on hosts that used it so no host points at a missing key. */
-    fun deleteSshKey(id: String) {
-        writeSshKeys(sshKeys().filterNot { it.id == id })
-        val hosts = list()
-        if (hosts.any { it.sshKeyId == id }) {
-            write(hosts.map { if (it.sshKeyId == id) it.copy(sshKeyId = "") else it })
         }
     }
 
-    private fun writeSshKeys(keys: List<SavedSshKey>) {
+    fun setSshKeys(keys: List<SavedSshKey>) = synchronized(cacheLock) {
+        writeSshKeysLocked(keys, deletedId = null)
+    }
+
+    /** Deletes [id] and clears references on hosts that used it so no host points at a missing key. */
+    fun deleteSshKey(id: String) = synchronized(cacheLock) {
+        writeSshKeysLocked(sshKeys().filterNot { it.id == id }, deletedId = id)
+        val hosts = list()
+        if (hosts.any { it.sshKeyId == id }) {
+            writeLocked(hosts.map { if (it.sshKeyId == id) it.copy(sshKeyId = "") else it })
+        }
+    }
+
+    private fun writeSshKeysLocked(keys: List<SavedSshKey>, deletedId: String?) {
+        val existingById = readJsonObjects(KEY_SSH_KEYS)
+        val writtenIds = HashSet<String>(keys.size)
         val arr = JSONArray()
         keys.forEach { k ->
+            writtenIds += k.id
+            val old = existingById[k.id]
+            val sealedKey = secrets.seal(k.privateKey) ?: old?.optString("privateKey", "").orEmpty()
+            val sealedPass = secrets.seal(k.passphrase) ?: old?.optString("passphrase", "").orEmpty()
+            unopenedSshKeyIds.remove(k.id)
             arr.put(
                 JSONObject()
                     .put("id", k.id)
                     .put("label", k.label)
-                    .put("privateKey", secrets.seal(k.privateKey))
-                    .put("passphrase", secrets.seal(k.passphrase)),
+                    .put("privateKey", sealedKey)
+                    .put("passphrase", sealedPass),
             )
+        }
+        if (deletedId != null) unopenedSshKeyIds.remove(deletedId)
+        // Preserve any previously stored key that could not be decrypted at load time (even if the
+        // keystore later recovered), unless it was explicitly deleted.
+        for ((id, old) in existingById) {
+            if (id in writtenIds || id == deletedId) continue
+            val rawKey = old.optString("privateKey", "")
+            if (id in unopenedSshKeyIds || (rawKey.isNotEmpty() && secrets.open(rawKey) == null)) {
+                unopenedSshKeyIds += id
+                arr.put(old)
+            }
         }
         prefs.edit().putString(KEY_SSH_KEYS, arr.toString()).apply()
     }
 
-    private fun write(hosts: List<SavedHost>) {
+    private fun writeLocked(hosts: List<SavedHost>) {
+        val existingRaw = readJsonObjects(KEY_HOSTS)
         val arr = JSONArray()
+        val nextUnopened = HashMap<String, MutableSet<String>>()
         hosts.forEach { h ->
+            val old = existingRaw[h.id]
+            val priorUnopened = unopenedHostFields[h.id]
+            fun sealField(plain: String, key: String): String {
+                val oldSealed = old?.optString(key, "").orEmpty()
+                if (plain.isEmpty()) {
+                    // Preserve ciphertext if it could not be opened when loaded (including across
+                    // TOFU host-key saves, label edits, or keystore recovery).
+                    if (oldSealed.isNotEmpty() && (priorUnopened?.contains(key) == true || secrets.open(oldSealed) == null)) {
+                        nextUnopened.getOrPut(h.id) { HashSet() }.add(key)
+                        return oldSealed
+                    }
+                    return ""
+                }
+                return secrets.seal(plain) ?: run {
+                    nextUnopened.getOrPut(h.id) { HashSet() }.add(key)
+                    oldSealed
+                }
+            }
             arr.put(
                 JSONObject()
                     .put("id", h.id)
@@ -405,13 +491,16 @@ class HostStore(context: Context) {
                     .put("plaintext", h.plaintext)
                     .put("viaTailscale", h.viaTailscale)
                     .put("sshUser", h.sshUser)
-                    .put("sshPassword", secrets.seal(h.sshPassword))
+                    .put("sshPassword", sealField(h.sshPassword, "sshPassword"))
                     .put("sshKeyId", h.sshKeyId)
-                    .put("sshPrivateKey", secrets.seal(h.sshPrivateKey))
-                    .put("sshPassphrase", secrets.seal(h.sshPassphrase))
+                    .put("sshPrivateKey", sealField(h.sshPrivateKey, "sshPrivateKey"))
+                    .put("sshPassphrase", sealField(h.sshPassphrase, "sshPassphrase"))
                     .put("sshHostKey", h.sshHostKey),
             )
         }
+        unopenedHostFields.clear()
+        unopenedHostFields.putAll(nextUnopened)
+        cachedHosts = if (unopenedHostFields.isEmpty()) hosts.toList() else null
         prefs.edit().putString(KEY_HOSTS, arr.toString()).apply()
     }
 

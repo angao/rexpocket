@@ -18,11 +18,19 @@ import javax.crypto.spec.GCMParameterSpec
  * ciphertext nothing on the new phone can open, which the app treats as "no credentials yet".
  */
 class SecretBox {
-    private val key: SecretKey? by lazy { loadKey() }
+    @Volatile private var cachedKey: SecretKey? = null
 
-    fun seal(plain: String): String {
+    private fun currentKey(): SecretKey? {
+        cachedKey?.let { return it }
+        return synchronized(this) {
+            cachedKey ?: loadKey()?.also { cachedKey = it }
+        }
+    }
+
+    /** Encrypts [plain], returning `""` when empty and `null` when the keystore cannot seal it. */
+    fun seal(plain: String): String? {
         if (plain.isEmpty()) return ""
-        val secret = key ?: return ""
+        val secret = currentKey() ?: return null
         return runCatching {
             val cipher = Cipher.getInstance(TRANSFORMATION)
             cipher.init(Cipher.ENCRYPT_MODE, secret)
@@ -31,24 +39,28 @@ class SecretBox {
             PREFIX + Base64.getEncoder().encodeToString(iv + bytes)
         }.getOrElse {
             Log.e(TAG, "Could not encrypt an SSH credential", it)
-            ""
+            null
         }
     }
 
-    fun open(sealed: String): String {
+    /**
+     * Decrypts [sealed], returning `""` when [sealed] is empty and `null` when non-empty
+     * ciphertext could not be opened (e.g. transient keystore failure or restored backup).
+     */
+    fun open(sealed: String): String? {
         if (sealed.isEmpty()) return ""
-        if (!sealed.startsWith(PREFIX)) return ""
-        val secret = key ?: return ""
+        if (!sealed.startsWith(PREFIX)) return null
+        val secret = currentKey() ?: return null
         return runCatching {
             val raw = Base64.getDecoder().decode(sealed.removePrefix(PREFIX))
-            if (raw.size <= IV_BYTES) return ""
+            if (raw.size <= IV_BYTES) return null
             val cipher = Cipher.getInstance(TRANSFORMATION)
             cipher.init(Cipher.DECRYPT_MODE, secret, GCMParameterSpec(TAG_BITS, raw, 0, IV_BYTES))
             String(cipher.doFinal(raw, IV_BYTES, raw.size - IV_BYTES), Charsets.UTF_8)
         }.getOrElse {
             // A file restored from another phone, or a key the system reset: ask for the credential again.
             Log.w(TAG, "Could not decrypt a saved SSH credential", it)
-            ""
+            null
         }
     }
 
