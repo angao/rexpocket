@@ -127,4 +127,21 @@ class AppUpdateTest {
         )
         assertEquals("v0.0.17", releases.newestFor(AppVersion.parse("0.0.14")!!, Stable)?.tag)
     }
+
+    @Test
+    fun `equal versions share hashCode and reject negative or overflowing components`() {
+        val v1 = AppVersion.parse("1.0")!!
+        val v2 = AppVersion.parse("1.0.0")!!
+        assertEquals(v1, v2)
+        assertEquals(v1.hashCode(), v2.hashCode())
+
+        val p1 = AppVersion.parse("1.0.0-alpha01")!!
+        val p2 = AppVersion.parse("1.0.0-alpha1")!!
+        assertEquals(p1, p2)
+        assertEquals(p1.hashCode(), p2.hashCode())
+
+        val huge = AppVersion.parse("1.0.0-alpha99999999999999999999")!!
+        assertTrue(huge > p2)
+        assertNull(AppVersion.parse("1.-2.0"))
+    }
 }

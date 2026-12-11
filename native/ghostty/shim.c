@@ -15,10 +15,16 @@ typedef struct RpTerminal {
   uint16_t last_cols, last_rows;
   uint8_t last_fg[3], last_bg[3];
   uint8_t has_frame;
+  uint32_t *graphemes;
+  size_t graphemes_cap;
+  uint8_t *uri;
+  size_t uri_cap;
 } RpTerminal;
 
 void rp_free(RpTerminal *t) {
   if (!t) return;
+  free(t->graphemes);
+  free(t->uri);
   ghostty_render_state_image_iterator_free(t->images);
   ghostty_render_state_row_cells_free(t->cells);
   ghostty_render_state_row_iterator_free(t->rows);
@@ -235,9 +241,8 @@ int rp_resize(RpTerminal *t, uint16_t cols, uint16_t rows, uint32_t cw, uint32_t
 }
 int rp_color(RpTerminal *t, int which, const uint8_t *rgb) {
   const GhosttyTerminalOption options[] = {GHOSTTY_TERMINAL_OPT_COLOR_FOREGROUND,
-      GHOSTTY_TERMINAL_OPT_COLOR_BACKGROUND, GHOSTTY_TERMINAL_OPT_COLOR_CURSOR,
-      GHOSTTY_TERMINAL_OPT_COLOR_PALETTE};
-  if (which < 0 || which > 3) return GHOSTTY_INVALID_VALUE;
+      GHOSTTY_TERMINAL_OPT_COLOR_BACKGROUND, GHOSTTY_TERMINAL_OPT_COLOR_CURSOR};
+  if (which < 0 || which > 2) return GHOSTTY_INVALID_VALUE;
   GhosttyColorRgb color;
   // RenderState only updates fg/bg together when both defaults are set.
   // These are Ghostty RenderState.empty's built-in fallback colors.
@@ -408,8 +413,6 @@ int rp_frame(RpTerminal *t, RpFrame *frame, int force_full, int *out_dirty,
   }
   if (out_dirty) *out_dirty = (int)dirty;
 
-  uint32_t *graphemes=NULL; size_t capacity=0;
-  uint8_t *uri=NULL; size_t uri_capacity=0;
   if (dirty != GHOSTTY_RENDER_STATE_DIRTY_FALSE) {
     GET(GHOSTTY_RENDER_STATE_DATA_ROW_ITERATOR,&t->rows);
     uint16_t y=0;
@@ -438,13 +441,13 @@ int rp_frame(RpTerminal *t, RpFrame *frame, int force_full, int *out_dirty,
         int fg_default = ghostty_render_state_row_cells_get(t->cells,GHOSTTY_RENDER_STATE_ROW_CELLS_DATA_FG_COLOR,&fg) != 0;
         int bg_default = ghostty_render_state_row_cells_get(t->cells,GHOSTTY_RENDER_STATE_ROW_CELLS_DATA_BG_COLOR,&bg) != 0;
         if(count>4096) { r=GHOSTTY_LIMIT_EXCEEDED; goto done; }
-        if(count>capacity) {
-          uint32_t *next=realloc(graphemes,count*sizeof(*graphemes));
+        if(count>t->graphemes_cap) {
+          uint32_t *next=realloc(t->graphemes,count*sizeof(*t->graphemes));
           if(!next) { r=GHOSTTY_OUT_OF_MEMORY; goto done; }
-          graphemes=next; capacity=count;
+          t->graphemes=next; t->graphemes_cap=count;
         }
         if(count) {
-          GhosttyCodepointBuffer text={.ptr=graphemes,.cap=count};
+          GhosttyCodepointBuffer text={.ptr=t->graphemes,.cap=count};
           CELL(GHOSTTY_RENDER_STATE_ROW_CELLS_DATA_GRAPHEMES_BUF,&text);
         }
         // Client-local row metadata occupies bits above the color-role fields.
@@ -477,23 +480,22 @@ int rp_frame(RpTerminal *t, RpFrame *frame, int force_full, int *out_dirty,
           GhosttyGridRef ref={0};
           GhosttyPoint point={.tag=GHOSTTY_POINT_TAG_VIEWPORT,.value.coordinate={.x=x,.y=y}};
           r=ghostty_terminal_grid_ref(t->terminal,point,&ref);if(r!=0)goto done;
-          r=ghostty_grid_ref_hyperlink_uri(&ref,uri,uri_capacity,&uri_len);
+          r=ghostty_grid_ref_hyperlink_uri(&ref,t->uri,t->uri_cap,&uri_len);
           if(r==GHOSTTY_OUT_OF_SPACE && uri_len<=65536) {
-            uint8_t *next=realloc(uri,uri_len);
+            uint8_t *next=realloc(t->uri,uri_len);
             if(!next) {r=GHOSTTY_OUT_OF_MEMORY;goto done;}
-            uri=next;uri_capacity=uri_len;
-            r=ghostty_grid_ref_hyperlink_uri(&ref,uri,uri_capacity,&uri_len);
+            t->uri=next;t->uri_cap=uri_len;
+            r=ghostty_grid_ref_hyperlink_uri(&ref,t->uri,t->uri_cap,&uri_len);
           }
           if(uri_len>65536) {uri_len=0;r=0;}
           if(r!=0)goto done;
         }
-        callback(userdata,x++,y,graphemes,count,(const uint8_t *)&fg,(const uint8_t *)&bg,flags,width,uri,uri_len);
+        callback(userdata,x++,y,t->graphemes,count,(const uint8_t *)&fg,(const uint8_t *)&bg,flags,width,t->uri,uri_len);
       }
       if (full) y++;
     }
   }
 done:
-  free(graphemes);free(uri);
   if(r==0&&images)r=rp_images(t,images,userdata);
   if(r==0) {
     r=ghostty_render_state_clean(t->render);
@@ -510,7 +512,7 @@ done:
 
 int rp_hyperlink(RpTerminal *t, int col, int row, uint8_t *out, size_t capacity, size_t *len) {
   *len = 0;
-  if (col < 0 || row < 0) return GHOSTTY_INVALID_VALUE;
+  if (col < 0 || col > 0xffff || row < 0) return GHOSTTY_INVALID_VALUE;
   GhosttyGridRef ref = {0};
   GhosttyPoint point = {.tag = GHOSTTY_POINT_TAG_VIEWPORT};
   point.value.coordinate.x = (uint16_t)col;
@@ -596,7 +598,7 @@ int rp_format_selection(RpTerminal *t, int start_col, uint32_t start_row, int en
                         uint8_t **out_ptr, size_t *out_len) {
   *out_ptr = NULL;
   *out_len = 0;
-  if (start_col < 0 || end_col < 0) return GHOSTTY_INVALID_VALUE;
+  if (start_col < 0 || start_col > 0xffff || end_col < 0 || end_col > 0xffff) return GHOSTTY_INVALID_VALUE;
   GhosttyPoint p_start = {.tag = GHOSTTY_POINT_TAG_SCREEN, .value.coordinate = {.x = (uint16_t)start_col, .y = start_row}};
   GhosttyPoint p_end = {.tag = GHOSTTY_POINT_TAG_SCREEN, .value.coordinate = {.x = (uint16_t)end_col, .y = end_row}};
   GhosttySelection sel = {0}, ordered = {0};
@@ -626,7 +628,7 @@ void rp_free_formatted(uint8_t *ptr, size_t len) {
 }
 
 int rp_select_output(RpTerminal *t, int col, uint32_t row, uint32_t out_bounds[4]) {
-  if (col < 0) return GHOSTTY_INVALID_VALUE;
+  if (col < 0 || col > 0xffff) return GHOSTTY_INVALID_VALUE;
   GhosttyPoint pt = {.tag = GHOSTTY_POINT_TAG_SCREEN, .value.coordinate = {.x = (uint16_t)col, .y = row}};
   GhosttyGridRef ref = {0};
   int r = ghostty_terminal_grid_ref(t->terminal, pt, &ref);

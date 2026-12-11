@@ -159,16 +159,17 @@ class FileUpload(
             }
         } catch (e: CancellationException) {
             return if (phase == UploadPhase.Finishing) {
-                UploadProgress(UploadPhase.Uncertain, size, size, UNCERTAIN)
+                progress(UploadPhase.Uncertain, size, UNCERTAIN)
             } else {
-                UploadProgress(UploadPhase.Canceled)
+                phase = UploadPhase.Canceled
+                report(onProgress, UploadProgress(UploadPhase.Canceled))
             }
         } catch (e: Exception) {
             trace("upload $phase failed: ${e.javaClass.simpleName}: ${e.message}")
             return if (phase == UploadPhase.Finishing) {
-                UploadProgress(UploadPhase.Uncertain, size, size, UNCERTAIN)
+                progress(UploadPhase.Uncertain, size, UNCERTAIN)
             } else {
-                UploadProgress(UploadPhase.Failed, 0, size, e.message ?: "Upload failed")
+                progress(UploadPhase.Failed, 0, e.message ?: "Upload failed")
             }
         } finally {
             // A normal close before the half-close is Rex's cancellation; no path is inserted.

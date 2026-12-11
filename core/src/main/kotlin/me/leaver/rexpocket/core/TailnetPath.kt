@@ -27,7 +27,7 @@ fun tailnetRoute(hostOnTailnet: Boolean, mode: TailscaleMode, builtInJoined: Boo
  * address - or null while the node does not know it. A literal address is its own.
  */
 fun peerFor(host: String, peers: Map<String, String>): String? =
-    host.trim().trimEnd('.').lowercase().takeIf { it.isNotEmpty() }?.let { name ->
+    host.trim().trim('[', ']').trimEnd('.').lowercase().takeIf { it.isNotEmpty() }?.let { name ->
         peers[name] ?: peers[name.substringBefore('.')] ?: name.takeIf { it.first().isDigit() || ':' in it }
     }
 

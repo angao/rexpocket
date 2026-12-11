@@ -76,7 +76,7 @@ class Ed25519Signature : SignatureEdDSA {
                     ((raw[lengthAt + 2].toInt() and 0xff) shl 8) or
                     (raw[lengthAt + 3].toInt() and 0xff)
                 val start = lengthAt + 4
-                if (length < 0 || start + length > raw.size) return false
+                if (length < 0 || length > raw.size - start) return false
                 raw = raw.copyOfRange(start, start + length)
             }
         }

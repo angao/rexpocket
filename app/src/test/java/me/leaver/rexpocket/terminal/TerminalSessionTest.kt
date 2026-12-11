@@ -284,6 +284,16 @@ class TerminalSessionTest {
     }
 
     @Test
+    fun keyTextEncodesSupplementaryPairsAndReplacesUnpairedSurrogates() {
+        val plain = terminal(10, 3)
+        // Standard 4-byte RFC-3629 UTF-8 for U+1F680 (not JNI's 6-byte Modified UTF-8 surrogates).
+        assertArrayEquals("\uD83D\uDE80".toByteArray(Charsets.UTF_8), plain.encodeKey(KeyEvent.KEYCODE_A, false, 0, "\uD83D\uDE80"))
+        // Unpaired UTF-16 surrogates become U+FFFD rather than invalid CESU-8 surrogate bytes.
+        assertArrayEquals("\uFFFD".toByteArray(Charsets.UTF_8), plain.encodeKey(KeyEvent.KEYCODE_A, false, 0, "\uD83D"))
+        assertArrayEquals("\uFFFDa".toByteArray(Charsets.UTF_8), plain.encodeKey(KeyEvent.KEYCODE_A, false, 0, "\uDC00a"))
+    }
+
+    @Test
     fun theMouseIsReportedOnlyToAProgramThatAskedForIt() {
         assertEquals(0, terminal(20, 5).encodeWheel(true, 3, 2, 8, 16).size)
 

@@ -236,4 +236,22 @@ class DiagnosticsSectionsTest {
         assertFalse(text.contains("the last few hours"))
         assertTrue(text.contains("the recording:\n  x\n"))
     }
+
+    @Test fun appendSessionHonorsExistingFileLimitAndMasksSecretsCaseInsensitively() {
+        val file = temp.newFile("capture.log")
+        val first = DiagnosticsSession(file, limitBytes = 40)
+        assertTrue(first.line("01234567890123456789"))
+        first.end("done")
+        val resumed = DiagnosticsSession(file, limitBytes = 40, append = true)
+        assertFalse(resumed.line("01234567890123456789"))
+
+        val text = DiagnosticReport(
+            "RexPocket",
+            emptyList(),
+            listOf(ReportSection("log", listOf("connected to my-secret-box"))),
+            listOf("My-Secret-Box"),
+        ).text()
+        assertFalse(text.contains("my-secret-box"))
+        assertTrue(text.contains("<hidden>"))
+    }
 }

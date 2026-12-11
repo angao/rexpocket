@@ -1968,10 +1968,24 @@ class PocketSession(
         if (!shown) return
         when (decision) {
             OwnershipDecision.Owned -> {
-                trace("pane ${change.blockId}: owned")
-                markOwned()
-                // Rex applies this phone's size again now that the pane is its own.
-                sizeSync.invalidate()
+                ownership.withLock {
+                    if (paneOwners.ownerOf(change.blockId) != me) return@withLock
+                    val client = clientRef.get()?.takeIf { it.welcome?.clientId == me } ?: return@withLock
+                    try {
+                        adoptOwned(client, sid, change.blockId)
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        trace("pane ${change.blockId}: adopt failed: ${e.message}")
+                        return@withLock
+                    }
+                    if (paneOwners.ownerOf(change.blockId) != me) return@withLock
+                    releasedBlocks.remove(change.blockId)
+                    trace("pane ${change.blockId}: owned")
+                    markOwned()
+                    // Rex applies this phone's size again now that the pane is its own.
+                    sizeSync.invalidate()
+                }
             }
             OwnershipDecision.Yield -> {
                 trace("pane ${change.blockId}: ${change.owner} has it (${change.reason}); handing it back")
@@ -1981,11 +1995,19 @@ class PocketSession(
             OwnershipDecision.Claim -> claimPane(sid, change.blockId)
             OwnershipDecision.Idle -> {
                 // Nobody owns the pane this phone was holding: it lost the claim without a
-                // release, so it must stop showing the pane as its own.
+                // release, so it must stop showing the pane as its own. Re-check under the
+                // ownership lock so a stale owner=null event cannot wipe out an in-flight claim
+                // that just succeeded.
                 if (change.owner == null && _state.value.owning) {
-                    ownership.withLock { clearTrackedClaim() }
-                    trace("pane ${change.blockId}: no owner (${change.reason}); not this phone's")
-                    markReleased()
+                    ownership.withLock {
+                        val ownsThisPane = ownedBlock == null ||
+                            (ownedBlock == change.blockId && ownedSession == sid)
+                        if (paneOwners.ownerOf(change.blockId) != me && _state.value.owning && ownsThisPane) {
+                            clearTrackedClaim()
+                            trace("pane ${change.blockId}: no owner (${change.reason}); not this phone's")
+                            markReleased()
+                        }
+                    }
                 }
             }
         }

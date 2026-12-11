@@ -251,6 +251,117 @@ class TerminalStreamTest {
         }
     }
 
+    @Test
+    fun resumePreservesBufferedSnapshotAndApcAcrossReconnect() = runBlocking {
+        val token = ByteArray(16) { (it + 3).toByte() }
+        val nonce = 42uL
+        val snapshot = ByteArray(20).apply {
+            "GHOSTSNP".toByteArray().copyInto(this, 0)
+            // 10-byte header + 10-byte TAG_FINISH (6) zero-payload record -> 20 bytes total
+            this[10] = 6
+        }
+        val resizeApc = "\u001b_rex1;$nonce;{\"type\":\"resize\",\"cols\":90,\"rows\":30}\u001b\\".toByteArray()
+        val firstChunk = snapshot.copyOfRange(0, 12)
+        val secondChunk = snapshot.copyOfRange(12, snapshot.size) + resizeApc.copyOfRange(0, 15)
+        val thirdChunk = resizeApc.copyOfRange(15, resizeApc.size) + "ok".toByteArray()
+        val full = firstChunk + secondChunk + thirdChunk
+
+        fun welcomePacket(): ByteString {
+            val out = ByteArray(32)
+            out[0] = 0x81.toByte()
+            token.copyInto(out, 1)
+            out[24] = nonce.toByte()
+            return out.toByteString()
+        }
+
+        fun listener(conn: Int) = object : WebSocketListener() {
+            override fun onMessage(webSocket: WebSocket, bytes: ByteString) {
+                webSocket.send(welcomePacket())
+                when (conn) {
+                    1 -> {
+                        webSocket.send(firstChunk.toByteString())
+                        webSocket.close(1011, "drop mid-snapshot")
+                    }
+                    2 -> {
+                        webSocket.send(secondChunk.toByteString())
+                        webSocket.close(1011, "drop mid-apc")
+                    }
+                    else -> {
+                        webSocket.send(thirdChunk.toByteString())
+                    }
+                }
+            }
+
+            override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
+                webSocket.close(code, reason)
+            }
+        }
+
+        MockWebServer().use { server ->
+            server.enqueue(MockResponse().withWebSocketUpgrade(listener(1)).setHeader("Sec-WebSocket-Protocol", TerminalStream.PROTOCOL))
+            server.enqueue(MockResponse().withWebSocketUpgrade(listener(2)).setHeader("Sec-WebSocket-Protocol", TerminalStream.PROTOCOL))
+            server.enqueue(MockResponse().withWebSocketUpgrade(listener(3)).setHeader("Sec-WebSocket-Protocol", TerminalStream.PROTOCOL))
+            val stream = TerminalStream(
+                Endpoint(server.hostName, server.port, plaintext = true),
+                { RexClient.defaultHttp() },
+            ) {
+                Base64.getUrlEncoder().encodeToString(ByteArray(16) { 9 })
+            }
+            val collected = mutableListOf<TerminalFeed>()
+            try {
+                withTimeout(10_000) {
+                    stream.feeds().collect { feed ->
+                        collected += feed
+                        if (feed is TerminalFeed.Output && feed.bytes.decodeToString() == "ok") {
+                            stream.close()
+                        }
+                    }
+                }
+            } finally {
+                stream.close()
+            }
+            assertEquals(3, collected.size)
+            assertTrue(collected[0] is TerminalFeed.Snapshot)
+            assertEquals(snapshot.size, (collected[0] as TerminalFeed.Snapshot).bytes.size)
+            assertEquals(TerminalFeed.Resize(90, 30), collected[1])
+            assertEquals("ok", (collected[2] as TerminalFeed.Output).bytes.decodeToString())
+            assertEquals(full.size, snapshot.size + resizeApc.size + 2)
+        }
+    }
+
+    @Test
+    fun emptyCloseAfterWelcomeEventuallyHitsMaxAttempts() = runBlocking {
+        val welcome = ByteArray(32).apply { this[0] = 0x81.toByte() }.toByteString()
+        fun listener() = object : WebSocketListener() {
+            override fun onMessage(webSocket: WebSocket, bytes: ByteString) {
+                webSocket.send(welcome)
+                webSocket.close(1011, "empty drop")
+            }
+        }
+        MockWebServer().use { server ->
+            repeat(8) {
+                server.enqueue(MockResponse().withWebSocketUpgrade(listener()).setHeader("Sec-WebSocket-Protocol", TerminalStream.PROTOCOL))
+            }
+            val stream = TerminalStream(
+                Endpoint(server.hostName, server.port, plaintext = true),
+                { RexClient.defaultHttp() },
+            ) {
+                Base64.getUrlEncoder().encodeToString(ByteArray(16) { 1 })
+            }
+            var failed = false
+            try {
+                withTimeout(15_000) {
+                    stream.feeds().collect { }
+                }
+            } catch (_: Exception) {
+                failed = true
+            } finally {
+                stream.close()
+            }
+            assertTrue("expected stream to stop after MAX_ATTEMPTS", failed)
+        }
+    }
+
     private fun portOpen(host: String, port: Int): Boolean = try {
         Socket().use { it.connect(InetSocketAddress(host, port), 800); true }
     } catch (_: Exception) {

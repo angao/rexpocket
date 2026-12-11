@@ -72,6 +72,7 @@ class TerminalStream(
      */
     fun feeds(): Flow<TerminalFeed> = flow {
         var attempt = 0
+        var decoder: StreamDecoder? = null
         while (!stopped) {
             val openedAt = clockNs()
             // Anything left from an earlier wake belongs to an attempt that has ended.
@@ -97,10 +98,14 @@ class TerminalStream(
                 pause(backoff(attempt))
                 continue
             }
-            attempt = 0
             disconnectedAtNs = 0L
             trace("stream open after ${elapsed(openedAt)}ms (resumed at $received)")
-            val decoder = StreamDecoder(socket.nonce)
+            val existing = decoder
+            val activeDecoder = if (received == 0L || existing == null) {
+                StreamDecoder(socket.nonce).also { decoder = it }
+            } else {
+                existing.apply { updateNonce(socket.nonce) }
+            }
             try {
                 for (frame in socket.frames) {
                     when (frame) {
@@ -109,7 +114,7 @@ class TerminalStream(
                             // before it must not count against how often this one may start over.
                             attempt = 0
                             received += frame.bytes.size
-                            for (feed in decoder.feed(frame.bytes)) emit(feed)
+                            for (feed in activeDecoder.feed(frame.bytes)) emit(feed)
                         }
                         is Frame.Closed -> throw frame.cause ?: DroppedStream("The terminal stream ended")
                     }
@@ -120,7 +125,8 @@ class TerminalStream(
                 throw e
             } catch (e: DroppedStream) {
                 trace("stream dropped after ${elapsed(openedAt)}ms at $received bytes: ${e.message}")
-                if (e.fatal || stopped) throw e
+                if (stopped) return@flow
+                if (e.fatal) throw e
                 if (disconnectedAtNs == 0L && received > 0L) disconnectedAtNs = clockNs()
                 if (++attempt > MAX_ATTEMPTS) throw e
                 pause(backoff(attempt))

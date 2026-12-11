@@ -322,8 +322,10 @@ class SshTunnel(
                 throw SocketException("The SSH session was reset")
             }
             // Through the tailnet the name is MagicDNS's to resolve, not the phone's.
-            val address = if (settings.socksPort > 0) InetSocketAddress.createUnresolved(host, port)
-            else InetSocketAddress(host, port)
+            // Strip brackets from IPv6 literals so SOCKS5 / InetSocketAddress do not double-bracket.
+            val dialHost = host.trim('[', ']')
+            val address = if (settings.socksPort > 0) InetSocketAddress.createUnresolved(dialHost, port)
+            else InetSocketAddress(dialHost, port)
             try {
                 socket.connect(address, CONNECT_TIMEOUT_MS)
                 socket.tcpNoDelay = true
@@ -395,7 +397,7 @@ class SshTunnel(
 
     /** A socket whose bytes are one exec channel, enough of [Socket] for OkHttp. */
     private inner class ChannelSocket(private val tunnel: SshTunnel) : Socket() {
-        private var channel: ChannelExec? = null
+        @Volatile private var channel: ChannelExec? = null
         private var input: InputStream? = null
         private var output: OutputStream? = null
         private val stderr = Stderr { text ->
@@ -407,6 +409,11 @@ class SshTunnel(
             if (closed) throw SocketException("The socket is closed")
             val ch = tunnel.openChannel(if (timeout > 0) timeout else CONNECT_TIMEOUT_MS, stderr)
             channel = ch
+            if (closed) {
+                channel = null
+                runCatching { ch.disconnect() }
+                throw SocketException("The socket is closed")
+            }
             input = Ending(ch.getInputStream())
             val raw = ch.getOutputStream()
             // JSch's channel stream buffers until it is flushed; a socket's does not. OkHttp writes

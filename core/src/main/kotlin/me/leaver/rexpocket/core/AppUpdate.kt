@@ -39,7 +39,19 @@ class AppVersion private constructor(
 
     override fun equals(other: Any?): Boolean = other is AppVersion && compareTo(other) == 0
 
-    override fun hashCode(): Int = numbers.hashCode() * 31 + preRelease.hashCode()
+    override fun hashCode(): Int {
+        var result = 1
+        var lastNonZero = numbers.size - 1
+        while (lastNonZero >= 0 && numbers[lastNonZero] == 0) lastNonZero--
+        for (i in 0..lastNonZero) result = result * 31 + numbers[i]
+        result = result * 31 + preRelease.size
+        for (part in preRelease) {
+            val (name, digits) = splitPart(part)
+            result = result * 31 + name.hashCode()
+            result = result * 31 + digits.hashCode()
+        }
+        return result
+    }
 
     override fun toString(): String =
         numbers.joinToString(".") + if (preRelease.isEmpty()) "" else "-" + preRelease.joinToString(".")
@@ -52,7 +64,7 @@ class AppVersion private constructor(
             val dash = trimmed.indexOf('-')
             val core = if (dash < 0) trimmed else trimmed.substring(0, dash)
             val tail = if (dash < 0) "" else trimmed.substring(dash + 1)
-            val numbers = core.split('.').map { it.toIntOrNull() ?: return null }
+            val numbers = core.split('.').map { it.toIntOrNull()?.takeIf { n -> n >= 0 } ?: return null }
             if (numbers.isEmpty()) return null
             val preRelease = if (tail.isEmpty()) emptyList() else tail.split('.', '-').filter { it.isNotEmpty() }
             return AppVersion(numbers, preRelease)
@@ -61,20 +73,22 @@ class AppVersion private constructor(
         /** `alpha10` against `alpha2`: the letters first, then the number they end in. */
         private fun comparePart(mine: String, theirs: String): Int {
             if (mine == theirs) return 0
-            val (myName, myNumber) = splitPart(mine)
-            val (theirName, theirNumber) = splitPart(theirs)
+            val (myName, myDigits) = splitPart(mine)
+            val (theirName, theirDigits) = splitPart(theirs)
             if (myName != theirName) {
                 // A part that is only digits ranks below one with letters, as in SemVer.
                 if (myName.isEmpty() || theirName.isEmpty()) return if (myName.isEmpty()) -1 else 1
                 return myName.compareTo(theirName)
             }
-            return myNumber.compareTo(theirNumber)
+            if (myDigits.length != theirDigits.length) return myDigits.length.compareTo(theirDigits.length)
+            return myDigits.compareTo(theirDigits)
         }
 
-        private fun splitPart(part: String): Pair<String, Long> {
+        private fun splitPart(part: String): Pair<String, String> {
             val digitsFrom = part.indexOfLast { !it.isDigit() } + 1
-            val number = part.substring(digitsFrom).toLongOrNull() ?: 0L
-            return part.substring(0, digitsFrom) to number
+            val rawDigits = part.substring(digitsFrom)
+            val normalized = rawDigits.trimStart('0').ifEmpty { "0" }
+            return part.substring(0, digitsFrom) to normalized
         }
     }
 }

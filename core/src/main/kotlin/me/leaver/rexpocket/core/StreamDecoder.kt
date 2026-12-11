@@ -64,8 +64,13 @@ sealed interface TerminalFeed {
  *
  * Not thread-safe: one reader feeds it in order.
  */
-internal class StreamDecoder(private val nonce: ULong) {
-    private val nonceText = nonce.toString()
+internal class StreamDecoder(nonce: ULong) {
+    private var nonceText = nonce.toString()
+
+    /** Updates the Rex APC nonce across a resumed socket without discarding buffered bytes. */
+    fun updateNonce(nonce: ULong) {
+        nonceText = nonce.toString()
+    }
 
     /**
      * The bytes of the stream not decoded yet, and how many of [buffer] they occupy. A large

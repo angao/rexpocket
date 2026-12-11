@@ -442,6 +442,10 @@ JNIEXPORT jintArray JNICALL FN(nativeFrame)(JNIEnv *env, jclass cls, jlong handl
       (int32_t)frame.cell_height_px,
       frame.cursor_blinking ? 1 : 0,
   };
+  if (total_words > 0x7fffffffu) {
+    free(out.images.words);
+    return NULL;
+  }
   jintArray words = (*env)->NewIntArray(env, (jsize)total_words);
   if (words) {
     jsize offset = 0;
@@ -473,8 +477,11 @@ JNIEXPORT jintArray JNICALL FN(nativeImage)(JNIEnv *env, jclass cls, jlong handl
   if (rp_image_pixels(TERM(handle), (uint32_t)image_id, &width, &height, &format, &px, &len) != 0) return NULL;
   size_t bpp = format == GHOSTTY_KITTY_IMAGE_FORMAT_RGBA ? 4 : format == GHOSTTY_KITTY_IMAGE_FORMAT_RGB ? 3
              : format == GHOSTTY_KITTY_IMAGE_FORMAT_GRAY_ALPHA ? 2 : format == GHOSTTY_KITTY_IMAGE_FORMAT_GRAY ? 1 : 0;
-  size_t count = (size_t)width * height;
-  if (!bpp || !count || count > 0x7ffffff0u || len < count * bpp) return NULL;
+  uint64_t count64 = (uint64_t)width * (uint64_t)height;
+  size_t max_count = SIZE_MAX / sizeof(int32_t) - 2u;
+  if (max_count > 0x7ffffff0u) max_count = 0x7ffffff0u;
+  if (!bpp || !count64 || count64 > max_count || count64 * (uint64_t)bpp > (uint64_t)len) return NULL;
+  size_t count = (size_t)count64;
   int32_t *argb_px = malloc((count + 2) * sizeof(*argb_px));
   if (!argb_px) return NULL;
   argb_px[0] = (int32_t)width;
@@ -514,17 +521,56 @@ JNIEXPORT jbyteArray JNICALL FN(nativeClick)(JNIEnv *env, jclass cls, jlong hand
   return to_bytes(env, out, len);
 }
 
+// Encodes UTF-16 code units from a Java string into standard RFC-3629 UTF-8 (avoiding JNI's
+// Modified UTF-8 surrogates and overlong NUL). Returns bytes written.
+static size_t utf16_to_utf8(const jchar *src, jsize src_len, char *dst, size_t cap) {
+  size_t out = 0;
+  for (jsize i = 0; i < src_len; i++) {
+    uint32_t cp = src[i];
+    if (cp >= 0xd800u && cp <= 0xdbffu && i + 1 < src_len &&
+        src[i + 1] >= 0xdc00u && src[i + 1] <= 0xdfffu) {
+      cp = 0x10000u + (((cp - 0xd800u) << 10) | ((uint32_t)src[i + 1] - 0xdc00u));
+      i++;
+    } else if (cp >= 0xd800u && cp <= 0xdfffu) {
+      cp = 0xfffdu;
+    }
+    if (cp <= 0x7fu) {
+      if (out + 1 > cap) break;
+      dst[out++] = (char)cp;
+    } else if (cp <= 0x7ffu) {
+      if (out + 2 > cap) break;
+      dst[out++] = (char)(0xc0u | (cp >> 6));
+      dst[out++] = (char)(0x80u | (cp & 0x3fu));
+    } else if (cp <= 0xffffu) {
+      if (out + 3 > cap) break;
+      dst[out++] = (char)(0xe0u | (cp >> 12));
+      dst[out++] = (char)(0x80u | ((cp >> 6) & 0x3fu));
+      dst[out++] = (char)(0x80u | (cp & 0x3fu));
+    } else {
+      if (out + 4 > cap) break;
+      dst[out++] = (char)(0xf0u | (cp >> 18));
+      dst[out++] = (char)(0x80u | ((cp >> 12) & 0x3fu));
+      dst[out++] = (char)(0x80u | ((cp >> 6) & 0x3fu));
+      dst[out++] = (char)(0x80u | (cp & 0x3fu));
+    }
+  }
+  return out;
+}
+
 // Null when the key is not one the terminal encodes; empty when it encodes to nothing.
 JNIEXPORT jbyteArray JNICALL FN(nativeKey)(JNIEnv *env, jclass cls, jlong handle, jint keycode,
                                            jboolean repeat, jint meta, jstring text) {
   (void)cls;
-  char utf8[16];
+  char utf8[64];
   size_t utf8_len = 0;
   if (text) {
-    jsize n = (*env)->GetStringUTFLength(env, text);
-    if (n > 0 && (size_t)n < sizeof(utf8)) {
-      (*env)->GetStringUTFRegion(env, text, 0, (*env)->GetStringLength(env, text), utf8);
-      utf8_len = (size_t)n;
+    jsize chars_len = (*env)->GetStringLength(env, text);
+    if (chars_len > 0) {
+      const jchar *chars = (*env)->GetStringChars(env, text, NULL);
+      if (chars) {
+        utf8_len = utf16_to_utf8(chars, chars_len, utf8, sizeof(utf8));
+        (*env)->ReleaseStringChars(env, text, chars);
+      }
     }
   }
   uint8_t out[128];

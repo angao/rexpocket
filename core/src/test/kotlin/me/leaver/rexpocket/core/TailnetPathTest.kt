@@ -10,8 +10,9 @@ class TailnetPathTest {
         val peers = mapOf("my-mac.tail1234.ts.net" to "100.64.0.2", "my-mac" to "100.64.0.2")
         assertEquals("100.64.0.2", peerFor("My-Mac.tail1234.ts.net.", peers))
         assertEquals("100.64.0.2", peerFor("my-mac", peers))
-        // An address needs no netmap.
+        // An address needs no netmap; bracketed IPv6 literals are unwrapped for ping/dial.
         assertEquals("100.64.0.9", peerFor("100.64.0.9", emptyMap()))
+        assertEquals("fd7a:115c:a1e0::1", peerFor("[fd7a:115c:a1e0::1]", emptyMap()))
         assertEquals(null, peerFor("", peers))
     }
 

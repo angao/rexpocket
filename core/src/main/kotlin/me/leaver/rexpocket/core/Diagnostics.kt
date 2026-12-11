@@ -53,11 +53,11 @@ class DiagnosticsSession(
     private val clock: () -> Long = System::currentTimeMillis,
 ) {
     private val startedAt = clock()
-    private var written = 0L
-    private var ended = false
+    private var written = if (append && file.isFile) file.length() else 0L
+    @Volatile private var ended = false
 
     /** Lines written so far, for the sheet that shows a recording running. */
-    var lines = 0
+    @Volatile var lines = 0
         private set
 
     private val out: BufferedWriter? = runCatching {
@@ -176,7 +176,7 @@ class DiagnosticReport(
         out = TAILNET_NAME.replace(out) { "$HIDDEN.${it.groupValues[1]}.net" }
         // Longest first: one host's address can be the start of another's.
         for (secret in secrets.filter { it.length >= MIN_SECRET }.sortedByDescending { it.length }) {
-            out = out.replace(secret, HIDDEN)
+            out = out.replace(secret, HIDDEN, ignoreCase = true)
         }
         return out
     }
