@@ -1,59 +1,53 @@
 package me.leaver.rexpocket.ui
 
-import androidx.compose.foundation.background
-import androidx.compose.ui.graphics.drawscope.Stroke
-import kotlinx.coroutines.coroutineScope
-import kotlinx.coroutines.Job
-import androidx.compose.ui.semantics.customActions
-import androidx.compose.ui.semantics.CustomAccessibilityAction
-import androidx.compose.ui.input.pointer.PointerEventPass
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.Canvas
-import androidx.compose.ui.graphics.Brush
-import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.text.BasicTextField
-import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.ui.focus.FocusRequester
-import androidx.compose.ui.focus.focusRequester
-import androidx.compose.ui.graphics.SolidColor
-import androidx.compose.ui.text.TextStyle
-import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.setValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.onGloballyPositioned
@@ -61,15 +55,19 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalViewConfiguration
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.semantics.onClick
 import androidx.compose.ui.semantics.onLongClick
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntRect
 import androidx.compose.ui.unit.IntSize
@@ -78,6 +76,9 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Popup
 import androidx.compose.ui.window.PopupPositionProvider
 import androidx.compose.ui.window.PopupProperties
+import kotlin.math.abs
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
@@ -87,20 +88,19 @@ import me.leaver.rexpocket.core.KeyPress
 import me.leaver.rexpocket.core.Latch
 import me.leaver.rexpocket.core.Mod
 import me.leaver.rexpocket.data.QuickCommand
-import kotlin.math.abs
 
 // The bar under the terminal: the keys a phone keyboard does not have, in floating groups.
 
 /**
- * The bar under the terminal, after Rex for iOS: two floating groups on the terminal's paper. The
- * keys a phone keyboard lacks share the wide pill, which shows what fits and scrolls to the rest;
- * the arrow stick and the keyboard key keep the right, always in the same place.
+ * The bar under the terminal: three floating capsules on the terminal's paper. The left holds
+ * Command Palette and Compose Input; the center scrolls through terminal keys and symbols; the
+ * right keeps the arrow stick and keyboard toggle in a fixed spot.
  *
- * The pill starts with what an agent asks for most: back out, interrupt, complete, accept, `ctrl`.
- * Paste, the paperclip and a slash for pi's command menu follow off the edge. C-c is red while the
- * program works or waits. `ctrl` applies to the next key, from this row or from the phone keyboard;
- * a quick second tap keeps it on, and holding it opens the other control chords. Return held is
- * shift-Return: a new line in an agent's prompt.
+ * The center pill starts with Esc, Tab, `ctrl`, C-c, optional Alt/Shift, Return, common symbols
+ * (`/`, `-`, `|`, `~`), paste, and the file picker. C-c is red while the program works or waits.
+ * `ctrl` applies to the next key, from this row or from the phone keyboard; a quick second tap
+ * locks it on, and holding it opens the control-chord grid. Return held sends shift-Return for a
+ * newline in an agent's prompt.
  *
  * The paperclip is the dock's way to send a file or an image: it opens the platform's picker, and
  * goes quiet while the file picked last is still on its way.
@@ -222,7 +222,7 @@ internal fun KeyBar(
             Modifier.height(BAR_HEIGHT).floating(pill).padding(horizontal = PILL_PAD),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            ArrowStick(Modifier.width(SIDE_KEY_WIDTH).height(KEY_HEIGHT)) { code -> onKey(KeyPress(code, 0), "") }
+            ArrowStick(Modifier.width(SIDE_KEY_WIDTH).height(KEY_SIZE)) { code -> onKey(KeyPress(code, 0), "") }
             Key(
                 stringResource(R.string.key_keyboard),
                 Modifier.width(SIDE_KEY_WIDTH),
@@ -247,7 +247,6 @@ internal fun ComposeInputBar(
     onSend: () -> Unit,
     quickCommands: List<QuickCommand> = emptyList(),
     onQuickCommand: (QuickCommand) -> Unit = {},
-    modifier: Modifier = Modifier,
 ) {
     val focus = remember { FocusRequester() }
     val canSend = text.isNotBlank()
@@ -255,7 +254,7 @@ internal fun ComposeInputBar(
         focus.requestFocus()
     }
     Column(
-        modifier
+        Modifier
             .fillMaxWidth()
             .padding(horizontal = 10.dp)
             .padding(top = 6.dp)
@@ -322,7 +321,7 @@ internal fun ComposeInputBar(
             RoundButton(
                 icon = R.drawable.ic_add,
                 spoken = stringResource(R.string.upload_attach),
-                onClick = { if (attachReady) onAttach() },
+                onClick = onAttach,
                 plate = Colors.key,
                 tint = if (attachReady) Colors.ink else Colors.muted,
                 size = 34.dp,
@@ -332,7 +331,7 @@ internal fun ComposeInputBar(
             RoundButton(
                 icon = R.drawable.ic_arrow_up,
                 spoken = stringResource(R.string.compose_send),
-                onClick = { if (canSend) onSend() },
+                onClick = onSend,
                 plate = if (canSend) Colors.accent else Colors.key,
                 tint = if (canSend) Colors.onAccent else Colors.muted,
                 size = 34.dp,
@@ -602,11 +601,10 @@ private fun StickFace(direction: String?, knob: Offset, deadZone: Float) {
  */
 internal val CTRL_CHORDS = listOf('d', 'z', 'r', 'l', 'a', 'e', 'w', 'u', 'j')
 
-/** The bar's groups, and the keys in them: a 48 dp target each, as the platform asks. */
+/** The bar's capsule and key dimensions (44 dp square center keys, 42x44 dp side keys). */
 private val BAR_HEIGHT = 52.dp
 private val KEY_SIZE = 44.dp
 private val SIDE_KEY_WIDTH = 42.dp
-private val KEY_HEIGHT = 44.dp
 private val PILL_PAD = 4.dp
 private val GROUP_GAP = 6.dp
 private val KEY_PAD = 2.dp
@@ -717,7 +715,7 @@ private fun CtrlKey(latch: Latch, modifier: Modifier, onTap: () -> Unit, onChord
     }
 
     Box(
-        modifier.height(KEY_HEIGHT)
+        modifier.height(KEY_SIZE)
             .onGloballyPositioned { anchor = it.boundsInWindow() }
             .clip(RoundedCornerShape(Radius.chip))
             .background(if (pressed || open) Colors.keyOn else modPlate(latch))
@@ -796,7 +794,7 @@ private fun CtrlKey(latch: Latch, modifier: Modifier, onTap: () -> Unit, onChord
                     verticalArrangement = Arrangement.spacedBy(CHORD_GAP),
                 ) {
                     for (row in 0 until 3) {
-                        Row(Modifier.fillMaxWidth().height(KEY_HEIGHT), horizontalArrangement = Arrangement.spacedBy(CHORD_GAP)) {
+                        Row(Modifier.fillMaxWidth().height(KEY_SIZE), horizontalArrangement = Arrangement.spacedBy(CHORD_GAP)) {
                             for (col in 0 until 3) {
                                 val index = row * 3 + col
                                 val on = index == highlighted
@@ -825,7 +823,6 @@ private val CHORD_PAD = 8.dp
 private val CHORD_GAP = 4.dp
 private val CHORD_GRID_WIDTH = 232.dp
 
-
 /**
  * One key, flat in its group, lit while pressed. A key that has a platform mark - Tab, Return,
  * paste - shows the mark and speaks its [label]; a chord such as C-c is written out in monospace,
@@ -843,7 +840,7 @@ internal fun Key(
     onClick: () -> Unit,
 ) {
     Box(
-        modifier.height(KEY_HEIGHT).clip(RoundedCornerShape(Radius.chip))
+        modifier.height(KEY_SIZE).clip(RoundedCornerShape(Radius.chip))
             .background(plate)
             .combinedClickable(role = Role.Button, onLongClick = onLongClick, onClick = onClick)
             .then(if (icon != null) Modifier.semantics { contentDescription = label } else Modifier)

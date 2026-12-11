@@ -2,6 +2,8 @@ package me.leaver.rexpocket.ui
 
 import android.app.Application
 import android.net.Uri
+import java.io.File
+import kotlin.time.Duration.Companion.milliseconds
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -15,7 +17,6 @@ import kotlinx.coroutines.withContext
 import me.leaver.rexpocket.core.Phase
 import me.leaver.rexpocket.core.PocketSession
 import me.leaver.rexpocket.core.UploadPhase
-import java.io.File
 
 /**
  * Coordinates staging, uploading, retrying, and cleaning up files sent to the shown terminal pane.
@@ -111,7 +112,7 @@ internal class UploadController(
     fun cancel(epoch: Long, target: TerminalTarget?) {
         if (!canControlUpload(epoch, target)) return
         val current = _upload.value ?: return
-        if (current.running && current.phase == UploadPhase.Finishing) {
+        if (current.phase == UploadPhase.Finishing) {
             clear()
             _upload.value = current.copy(phase = UploadPhase.Uncertain, retryable = false)
         } else {
@@ -141,7 +142,7 @@ internal class UploadController(
                     retryable = progress.phase == UploadPhase.Failed,
                 )
                 if (progress.phase == UploadPhase.Done) {
-                    delay(UPLOAD_DONE_MS)
+                    delay(UPLOAD_DONE_DELAY)
                     if (isCurrentUpload(attempt) && _upload.value?.phase == UploadPhase.Done) clear()
                 }
             }
@@ -174,6 +175,6 @@ internal class UploadController(
     }
 
     private companion object {
-        const val UPLOAD_DONE_MS = 1_500L
+        val UPLOAD_DONE_DELAY = 1_500.milliseconds
     }
 }

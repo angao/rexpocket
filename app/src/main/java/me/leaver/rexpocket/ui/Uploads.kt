@@ -3,6 +3,8 @@ package me.leaver.rexpocket.ui
 import android.content.Context
 import android.net.Uri
 import android.provider.OpenableColumns
+import java.io.File
+import java.util.UUID
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.currentCoroutineContext
@@ -10,8 +12,6 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import me.leaver.rexpocket.core.FileUpload
 import me.leaver.rexpocket.core.UploadPhase
-import java.io.File
-import java.util.UUID
 
 /** What the pill under the pane says about the file on its way to the desktop. */
 data class UploadStatus(
@@ -45,9 +45,7 @@ internal suspend fun stageUpload(context: Context, uri: Uri): StagedFile {
             directory.mkdirs()
             val cutoff = System.currentTimeMillis() - UPLOAD_CACHE_MS
             directory.listFiles()?.filter { it.lastModified() < cutoff }?.forEach { it.delete() }
-            val source = context.contentResolver.openInputStream(uri)
-                ?: error("This file is no longer available")
-            source.use { input ->
+            context.contentResolver.openInputStream(uri)?.use { input ->
                 file.outputStream().use { sink ->
                     val buffer = ByteArray(64 * 1024)
                     var total = 0L
@@ -60,7 +58,7 @@ internal suspend fun stageUpload(context: Context, uri: Uri): StagedFile {
                         sink.write(buffer, 0, count)
                     }
                 }
-            }
+            } ?: error("This file is no longer available")
             require(file.length() > 0) { "This file is empty" }
             StagedFile(file, uploadName(context, uri))
         }
@@ -72,7 +70,7 @@ internal suspend fun stageUpload(context: Context, uri: Uri): StagedFile {
 }
 
 /** The name the desktop should see: the final path component, without control characters. */
-internal fun uploadName(context: Context, uri: Uri): String {
+private fun uploadName(context: Context, uri: Uri): String {
     val queried = runCatching {
         context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->
             if (cursor.moveToFirst() && cursor.columnCount > 0) cursor.getString(0) else null

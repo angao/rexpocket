@@ -19,7 +19,6 @@ import me.leaver.rexpocket.data.SavedHost
 /** The identity of a connection is the object, not only its saved host ID. */
 internal class HostConnection(val target: SavedHost, cached: List<ListedSession>) {
     var state = PocketState(sessions = cached)
-        internal set
     var session: PocketSession? = null
     var sshTunnel: SshTunnel? = null
     var connectJob: Job? = null
@@ -60,13 +59,13 @@ internal class HostConnectionManager(
     fun publish(c: HostConnection, state: PocketState): Boolean {
         if (!isCurrent(c)) return false
         c.state = state
-        _states.value = _states.value + (c.target.id to state)
+        _states.value += c.target.id to state
         return true
     }
 
     fun publishPath(c: HostConnection, path: TailnetPath): Boolean {
         if (!isCurrent(c)) return false
-        _paths.value = _paths.value + (c.target.id to path)
+        _paths.value += c.target.id to path
         return true
     }
 
@@ -79,8 +78,8 @@ internal class HostConnectionManager(
         if (!isCurrent(c)) return null
         val id = c.target.id
         connections.remove(id)
-        _states.value = _states.value - id
-        _paths.value = _paths.value - id
+        _states.value -= id
+        _paths.value -= id
         c.connectJob?.cancel()
         c.pathJob?.cancel()
         c.ready.cancel()

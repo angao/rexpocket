@@ -5,9 +5,7 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.indication
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Box
@@ -26,6 +24,7 @@ import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
@@ -52,7 +51,6 @@ internal fun Glyph(@DrawableRes id: Int, tint: Color, modifier: Modifier = Modif
  * A round control: a [plate] of [size], the icon in it, and a touch target of at least 48 dp
  * however small the plate is drawn. Without a plate it is the platform's plain icon button.
  */
-@OptIn(ExperimentalFoundationApi::class)
 @Composable
 internal fun RoundButton(
     @DrawableRes icon: Int,
@@ -64,12 +62,11 @@ internal fun RoundButton(
     size: Dp = 40.dp,
     iconSize: Dp = 22.dp,
     enabled: Boolean = true,
-    onLongClick: (() -> Unit)? = null,
 ) {
     Box(
         modifier.minimumInteractiveComponentSize().size(size).clip(CircleShape)
             .then(if (plate != null) Modifier.background(plate) else Modifier)
-            .combinedClickable(enabled = enabled, role = Role.Button, onLongClick = onLongClick, onClick = onClick)
+            .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
             .semantics { contentDescription = spoken },
         contentAlignment = Alignment.Center,
     ) {
@@ -125,7 +122,7 @@ internal fun SidebarToggleButton(
  * The surface of a control that floats over content - a pill or a circle. A soft shadow in the day;
  * at night, where a shadow does not show, a lighter fill and a hairline edge do the same job.
  */
-internal fun Modifier.floating(shape: androidx.compose.ui.graphics.Shape = CircleShape): Modifier =
+internal fun Modifier.floating(shape: Shape = CircleShape): Modifier =
     this.shadow(if (Colors.isDark) 0.dp else 6.dp, shape, clip = false, ambientColor = Colors.shadow, spotColor = Colors.shadow)
         .clip(shape)
         .background(Colors.raised)

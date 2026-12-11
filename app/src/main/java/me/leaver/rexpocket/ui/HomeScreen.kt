@@ -4,6 +4,7 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.DragInteraction
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -24,7 +25,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.interaction.DragInteraction
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -39,7 +39,6 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.Saver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
-import kotlinx.coroutines.launch
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -53,9 +52,8 @@ import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.semantics.selected
-import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -279,7 +277,7 @@ internal fun HomeScreen(
                                 val sessionExpanded = sessionKey !in collapsedSessions || searchOpen
                                 val sessionOpening = opening?.takeIf { it.hostId == host.id && it.sessionId == row.session.id }
                                 val openingThis = sessionOpening != null
-                                item(key = sessionRowKey(host.id, row.session.id)) {
+                                item(key = sessionKey) {
                                     Box(Modifier.animateItem()) {
                                         SessionHeader(
                                             row = row,
@@ -349,7 +347,7 @@ internal fun HomeScreen(
                     }
                     // The list is the only place a host is added from, so the way to add one is at
                     // the end of it - above it, there is nothing until a host exists.
-                    if (!searchOpen && hosts.isNotEmpty()) {
+                    if (!searchOpen) {
                         item(key = "add-host") {
                             Spacer(Modifier.height(12.dp))
                             AddHostRow(onClick = { onBrowse(); onAddHost() })
@@ -394,16 +392,13 @@ internal fun HomeScreen(
         ActionSheet(onDismiss = { menuHost = null }, title = host.label) {
             Group {
                 SheetItem(stringResource(R.string.session_new), icon = R.drawable.ic_add) {
-                    menuHost = null
                     onNewSession(host)
                 }
                 SheetItem(stringResource(R.string.action_edit_host), icon = R.drawable.ic_edit) {
-                    menuHost = null
                     onEditHost(host)
                 }
                 if (host.id in hostStates) {
                     SheetItem(stringResource(R.string.action_disconnect), Colors.danger, icon = R.drawable.ic_disconnect) {
-                        menuHost = null
                         onDisconnect(host.id)
                     }
                 }
@@ -423,7 +418,7 @@ private fun FoldChevron(expanded: Boolean) {
 
 /**
  * One host: its mark, its name with the connection's dot, and what it is doing. Tapping it folds
- * its sessions, or connects it when it is not the one open; the menu edits it.
+ * its sessions, or connects it when not connected; the menu opens host actions.
  */
 @Composable
 private fun HostHeader(
@@ -631,7 +626,7 @@ private fun TabRow(
 ) {
     val selected = stringResource(R.string.state_selected)
     val busy = activity != null
-    val waitingWord = activity?.takeIf { it.state == "blocked" }?.let { statusWord(it) }
+    val waiting = activity?.state == "blocked"
     // The working directory rides beside the title when it says something the title does not.
     val inlinePath = directory?.takeIf { !title.fromDirectory && !title.text.contains(it) }
     val secondaryText = buildList {
@@ -680,7 +675,7 @@ private fun TabRow(
                 Text(
                     secondaryText,
                     color = when {
-                        waitingWord != null -> Colors.amber
+                        waiting -> Colors.amber
                         busy -> Colors.accent
                         else -> Colors.muted
                     },

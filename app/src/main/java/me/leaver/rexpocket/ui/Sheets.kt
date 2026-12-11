@@ -25,16 +25,16 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.SubcomposeLayout
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
-
+import me.leaver.rexpocket.R
 import me.leaver.rexpocket.core.PocketState
 import me.leaver.rexpocket.terminal.TerminalLink
-import me.leaver.rexpocket.R
 
 // Bottom sheets: the session switcher and the grouped action menus.
 
@@ -135,8 +135,8 @@ internal fun RexModalSheet(
 }
 
 /**
- * A bottom sheet in the app's colours: rows grouped on cards over the dark background, the same
- * look as the host and session lists.
+ * A bottom sheet in the app's colours: rows grouped on cards over the sheet background, matching
+ * the host and session lists in both light and dark appearances.
  */
 @Composable
 internal fun ActionSheet(onDismiss: () -> Unit, title: String? = null, content: @Composable SheetScope.() -> Unit) {
@@ -165,6 +165,53 @@ internal fun ActionSheet(onDismiss: () -> Unit, title: String? = null, content: 
     }
 }
 
+/** Multi-page sheet header: optional back button on the left, centred title, close button on the right. */
+@Composable
+internal fun SheetHeader(
+    title: String,
+    onClose: () -> Unit,
+    onBack: (() -> Unit)? = null,
+) {
+    Box(
+        Modifier
+            .fillMaxWidth()
+            .height(48.dp)
+            .padding(horizontal = 4.dp),
+    ) {
+        if (onBack != null) {
+            RoundButton(
+                R.drawable.ic_back,
+                stringResource(R.string.action_back),
+                onBack,
+                plate = Colors.key,
+                size = 38.dp,
+                iconSize = 20.dp,
+                modifier = Modifier.align(Alignment.CenterStart),
+            )
+        }
+        Text(
+            title,
+            color = Colors.ink,
+            fontSize = TextStyles.title,
+            fontWeight = FontWeight.SemiBold,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier
+                .align(Alignment.Center)
+                .padding(horizontal = 44.dp),
+        )
+        RoundButton(
+            R.drawable.ic_close,
+            stringResource(R.string.action_close),
+            onClose,
+            plate = Colors.key,
+            size = 38.dp,
+            iconSize = 20.dp,
+            modifier = Modifier.align(Alignment.CenterEnd),
+        )
+    }
+}
+
 /**
  * A card of rows, with an optional caption above it. The rows are separated by hairlines inset to
  * where their text starts, as the platform's grouped lists are: past the icon slot when the rows
@@ -174,7 +221,6 @@ internal fun ActionSheet(onDismiss: () -> Unit, title: String? = null, content: 
 internal fun SheetScope.Group(
     label: String? = null,
     icons: Boolean = true,
-    iconWidth: Dp = 24.dp,
     content: @Composable SheetScope.() -> Unit,
 ) {
     if (label != null) {
@@ -189,7 +235,7 @@ internal fun SheetScope.Group(
         Spacer(Modifier.height(12.dp))
     }
     Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(Radius.card)).background(Colors.surface)) {
-        val inset = if (icons) 32.dp + iconWidth else 16.dp
+        val inset = if (icons) 56.dp else 16.dp
         GroupRows(this@Group, inset, content)
     }
 }
@@ -197,7 +243,7 @@ internal fun SheetScope.Group(
 /** Lays the rows of a group out with a hairline between each pair. */
 @Composable
 private fun GroupRows(scope: SheetScope, inset: Dp, content: @Composable SheetScope.() -> Unit) {
-    androidx.compose.ui.layout.SubcomposeLayout { constraints ->
+    SubcomposeLayout { constraints ->
         val rows = subcompose("rows") { scope.content() }.map { it.measure(constraints.copy(minHeight = 0)) }
         val line = 1.dp.roundToPx()
         val height = rows.sumOf { it.height } + line * (rows.size - 1).coerceAtLeast(0)
@@ -234,8 +280,6 @@ internal fun SheetScope.SheetItem(
     marked: Boolean = false,
     icon: Int? = null,
     keepOpen: Boolean = false,
-    keepPathEnd: Boolean = false,
-    leading: (@Composable () -> Unit)? = null,
     onClick: () -> Unit,
 ) {
     Row(
@@ -244,17 +288,14 @@ internal fun SheetScope.SheetItem(
             .padding(horizontal = 16.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        if (leading != null) {
-            leading()
-        } else if (icon != null) {
+        if (icon != null) {
             Glyph(icon, if (color == Colors.ink) Colors.muted else color, size = 24.dp)
+            Spacer(Modifier.width(16.dp))
         }
-        if (leading != null || icon != null) Spacer(Modifier.width(16.dp))
         SingleLineLabel(
             label,
             color = color,
             fontWeight = if (marked) FontWeight.SemiBold else FontWeight.Normal,
-            keepPathEnd = keepPathEnd,
             modifier = Modifier.weight(1f),
         )
         if (detail != null) {

@@ -13,7 +13,6 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -75,6 +74,11 @@ internal fun ServerPromptSheet(
         onReply(reply)
     }
 
+    fun submitSelection() {
+        val ordered = prompt.items.mapNotNull { item -> item.id.takeIf { it in selected } }
+        finish(PromptReply.Items(ordered))
+    }
+
     LaunchedEffect(prompt.callId) {
         focus.requestFocus()
         if (prompt.kind == PromptKind.Input) keyboard?.show()
@@ -103,15 +107,7 @@ internal fun ServerPromptSheet(
         ).joinToString(" · ").takeIf { it.isNotEmpty() }
     }
 
-    RexModalSheet(
-        onDismissRequest = {
-            if (!answered) {
-                answered = true
-                keyboard?.hide()
-                onReply(PromptReply.Cancelled)
-            }
-        },
-    ) {
+    RexModalSheet(onDismissRequest = { finish(PromptReply.Cancelled) }) {
         Column(
             Modifier
                 .fillMaxWidth()
@@ -165,10 +161,7 @@ internal fun ServerPromptSheet(
                     prompt.kind == PromptKind.Input -> finish(PromptReply.Text(text))
                     prompt.allowOther && text.trim().isNotEmpty() -> finish(PromptReply.Text(text.trim()))
                     !prompt.multiple && filtered.size == 1 -> finish(PromptReply.Items(listOf(filtered[0].id)))
-                    prompt.multiple -> {
-                        val ordered = prompt.items.mapNotNull { item -> item.id.takeIf { it in selected } }
-                        finish(PromptReply.Items(ordered))
-                    }
+                    prompt.multiple -> submitSelection()
                 }
             }
             Row(
@@ -298,10 +291,7 @@ internal fun ServerPromptSheet(
                         Spacer(Modifier.height(10.dp))
                         val confirmLabel = prompt.confirm
                             ?: stringResource(R.string.prompt_confirm_count, selected.size)
-                        PromptSubmitCard(label = confirmLabel) {
-                            val ordered = prompt.items.mapNotNull { item -> item.id.takeIf { it in selected } }
-                            finish(PromptReply.Items(ordered))
-                        }
+                        PromptSubmitCard(label = confirmLabel, onClick = ::submitSelection)
                     }
                 }
             }

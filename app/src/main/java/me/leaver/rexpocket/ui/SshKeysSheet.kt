@@ -36,6 +36,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
@@ -90,10 +91,9 @@ internal fun SshKeysSheet(
     }
 
     ActionSheet(onDismiss = onDismiss) {
-        SshKeysHeader(
+        SheetHeader(
             title = headerTitle,
-            showBack = route != SshKeysRoute.List,
-            onBack = { route = SshKeysRoute.List },
+            onBack = if (route != SshKeysRoute.List) ({ route = SshKeysRoute.List }) else null,
             onClose = { close {} },
         )
 
@@ -753,53 +753,6 @@ internal fun GenerateSshKeyDialog(
     )
 }
 
-@Composable
-private fun SshKeysHeader(
-    title: String,
-    showBack: Boolean,
-    onBack: () -> Unit,
-    onClose: () -> Unit,
-) {
-    Box(
-        Modifier
-            .fillMaxWidth()
-            .height(48.dp)
-            .padding(horizontal = 4.dp),
-    ) {
-        if (showBack) {
-            RoundButton(
-                R.drawable.ic_back,
-                stringResource(R.string.action_back),
-                onBack,
-                plate = Colors.key,
-                size = 38.dp,
-                iconSize = 20.dp,
-                modifier = Modifier.align(Alignment.CenterStart),
-            )
-        }
-        Text(
-            title,
-            color = Colors.ink,
-            fontSize = TextStyles.title,
-            fontWeight = FontWeight.SemiBold,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-            modifier = Modifier
-                .align(Alignment.Center)
-                .padding(horizontal = 44.dp),
-        )
-        RoundButton(
-            R.drawable.ic_close,
-            stringResource(R.string.action_close),
-            onClose,
-            plate = Colors.key,
-            size = 38.dp,
-            iconSize = 20.dp,
-            modifier = Modifier.align(Alignment.CenterEnd),
-        )
-    }
-}
-
 internal const val MAX_SSH_KEY_FILE_BYTES = 64 * 1024
 private const val SSH_KEY_INSPECT_DEBOUNCE_MS = 250L
 
@@ -884,7 +837,7 @@ internal fun shortFingerprint(fingerprint: String): String =
 @Composable
 private fun KeyMaterialCard(
     title: String,
-    actionColor: androidx.compose.ui.graphics.Color,
+    actionColor: Color,
     expanded: Boolean,
     onOpen: () -> Unit,
     onDismiss: () -> Unit,

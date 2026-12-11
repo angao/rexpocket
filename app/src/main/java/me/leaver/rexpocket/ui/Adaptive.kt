@@ -107,15 +107,15 @@ internal fun showListSidebar(terminalOpen: Boolean, sidebarCollapsed: Boolean): 
     !terminalOpen || !sidebarCollapsed
 
 /** The widest a terminal's dock is drawn: one hand's reach, however wide the window is. */
-internal val DOCK_MAX = 720.dp
+private val DOCK_MAX = 720.dp
 
 /**
  * A row of controls held to the width two thumbs can reach across and centred, so a terminal's dock
  * does not run the whole width of a desk window. On a phone it is the window, edge to edge.
  */
 @Composable
-internal fun ReachableWidth(max: Dp = DOCK_MAX, content: @Composable () -> Unit) {
+internal fun ReachableWidth(content: @Composable () -> Unit) {
     Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
-        Box(Modifier.widthIn(max = max).fillMaxWidth()) { content() }
+        Box(Modifier.widthIn(max = DOCK_MAX).fillMaxWidth()) { content() }
     }
 }

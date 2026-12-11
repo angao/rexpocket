@@ -166,43 +166,11 @@ internal fun SettingsSheet(
     }
 
     ActionSheet(onDismiss = onDismiss) {
-        // Header row with back arrow (subpages), centered title, and circular close button
-        Box(
-            Modifier
-                .fillMaxWidth()
-                .height(48.dp)
-                .padding(horizontal = 4.dp),
-        ) {
-            if (page != SettingsPage.Root) {
-                RoundButton(
-                    R.drawable.ic_back,
-                    stringResource(R.string.action_back),
-                    { page = SettingsPage.Root },
-                    plate = Colors.key,
-                    size = 38.dp,
-                    iconSize = 20.dp,
-                    modifier = Modifier.align(Alignment.CenterStart),
-                )
-            }
-            Text(
-                pageTitle,
-                color = Colors.ink,
-                fontSize = TextStyles.title,
-                fontWeight = FontWeight.SemiBold,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.align(Alignment.Center),
-            )
-            RoundButton(
-                R.drawable.ic_close,
-                stringResource(R.string.action_close),
-                { close {} },
-                plate = Colors.key,
-                size = 38.dp,
-                iconSize = 20.dp,
-                modifier = Modifier.align(Alignment.CenterEnd),
-            )
-        }
+        SheetHeader(
+            title = pageTitle,
+            onBack = if (page != SettingsPage.Root) ({ page = SettingsPage.Root }) else null,
+            onClose = { close {} },
+        )
 
         val query = search.trim().lowercase()
         if (page == SettingsPage.Root && query.isNotEmpty()) {
@@ -460,7 +428,6 @@ internal fun SettingsSheet(
                 SettingsPage.Themes -> {
                     Group {
                         for (preset in TerminalThemePreset.entries) {
-                            val swatch = preset.colors(Colors.isDark)
                             SheetItem(
                                 label = stringResource(preset.label),
                                 marked = preset == terminalThemePreset,
@@ -616,7 +583,7 @@ internal fun SettingsSheet(
             }
         }
 
-        // Bottom Settings Search bar on Root page (matching Screenshot 3)
+        // Bottom search bar on the root settings page
         if (page == SettingsPage.Root) {
             Spacer(Modifier.height(16.dp))
             Row(

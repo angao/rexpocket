@@ -11,11 +11,9 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
-
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toArgb
-
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
@@ -272,7 +270,6 @@ object Space {
 object Radius {
     val chip = 12.dp
     val card = 16.dp
-    val dock = 24.dp
     val sheet = 24.dp
 }
 
@@ -293,10 +290,7 @@ object TextStyles {
 /** Line height for multi-line labels at [TextStyles.label], such as a dialog's hint. */
 val labelLeading: TextUnit = 18.sp
 
-/**
- * The terminal's own paper, ink, and optional ANSI palette overrides. An empty [palette] keeps
- * libghostty's built-in palette so only presets that define custom ANSI colours override them.
- */
+/** The terminal's own paper, ink, cursor/selection accents, and 16-color ANSI palette. */
 internal data class TerminalThemeColors(
     val background: Color,
     val foreground: Color,

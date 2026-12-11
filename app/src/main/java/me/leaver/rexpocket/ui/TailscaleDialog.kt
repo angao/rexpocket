@@ -100,7 +100,7 @@ internal fun TailscaleDialog(
                             fontSize = TextStyles.label,
                             fontFamily = FontFamily.Monospace,
                             modifier = Modifier.combinedClickable(
-                                onClick = { openLink(context, status.authUrl) },
+                                onClick = { openLink(context, status.authUrl, copied = R.string.tailscale_login_copied) },
                                 onLongClick = {
                                     clipboardSet(context, status.authUrl)
                                     toast(context, context.getString(R.string.tailscale_login_copied))

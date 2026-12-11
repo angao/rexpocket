@@ -41,14 +41,10 @@ internal fun keyBarShown(hardwareKeyboard: Boolean, always: Boolean): Boolean = 
  * screen, while a full-screen program (`pi`, `htop`, Claude Code) that hides the terminal's cursor
  * and draws down to the bottom still shifts by the full keyboard height.
  *
- * The keyboard is measured from the window's bottom edge, and the pane's own bottom edge is
- * [bottomInsetPx] above it: only the part of the keyboard above that line covers the pane, and
- * moving the pane by more than that covers would hide rows off the top of the screen for nothing.
- *
- * What the pane has to clear is the lowest thing floating over it, which is the dock and not the
- * keyboard's top edge: the dock rises with the keyboard and sits on the last [bottomInsetPx] of the
- * window, so on the terminal screen the inset is the navigation bar alone and the dock's own height
- * is not part of it.
+ * [imePx] is the height of the bottom overlay (IME/nav bar plus floating dock) measured from the
+ * window's bottom edge, and [bottomInsetPx] is the pane's resting bottom inset above that edge
+ * (navigation bar plus resting dock on the terminal screen): only the part of the overlay rising
+ * above [bottomInsetPx] covers the pane, so shifting more would hide rows off the top for nothing.
  */
 internal fun imeShift(
     imePx: Int,

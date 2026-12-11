@@ -24,6 +24,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -101,7 +102,7 @@ internal fun HostDialog(
                 existing.viaSsh == parsed.viaSsh
         }
     }
-    var exampleIndex by remember { mutableStateOf(0) }
+    var exampleIndex by remember { mutableIntStateOf(0) }
     if (initial == null && address.isEmpty()) {
         LaunchedEffect(Unit) {
             while (true) {
@@ -125,11 +126,11 @@ internal fun HostDialog(
     val canSave = parsed != null && identityReady
 
     fun savedHost(viaTailscale: Boolean): SavedHost? {
-        val address = parsed ?: return null
+        val hostAddress = parsed ?: return null
         return asSavedHost(
             initial = initial,
             label = label,
-            parsed = address,
+            parsed = hostAddress,
             viaTailscale = viaTailscale,
             sshUser = user,
             sshPassword = if (!useKey) password else "",
@@ -385,8 +386,8 @@ internal fun HostDialog(
             TextButton(
                 enabled = canSave,
                 onClick = {
-                    val address = parsed ?: return@TextButton
-                    savedHost(viaTailscale = address.viaTailscale)?.let(onSave)
+                    val hostAddress = parsed ?: return@TextButton
+                    savedHost(viaTailscale = hostAddress.viaTailscale)?.let(onSave)
                 },
             ) { Text(stringResource(R.string.action_save), color = if (canSave) Colors.accent else Colors.muted) }
         },
