@@ -65,6 +65,7 @@ enum class TerminalThemePreset {
     PureBlack,
     SolarizedLight,
     TokyoNight,
+    Dracula,
 }
 
 enum class TerminalCursorStyle {

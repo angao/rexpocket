@@ -318,6 +318,7 @@ internal val TerminalThemePreset.mark: Int
         TerminalThemePreset.PureBlack -> R.drawable.ic_nightlight
         TerminalThemePreset.SolarizedLight -> R.drawable.ic_wb_twilight
         TerminalThemePreset.TokyoNight -> R.drawable.ic_nights_stay
+        TerminalThemePreset.Dracula -> R.drawable.ic_moon_stars
     }
 
 internal fun TerminalThemePreset.colors(dark: Boolean): TerminalThemeColors = when (this) {
@@ -356,6 +357,12 @@ internal fun TerminalThemePreset.colors(dark: Boolean): TerminalThemeColors = wh
         foreground = Color(0xFFC0CAF5),
         cursor = Color(0xFF7AA2F7),
         selection = Color(0xFF33467C),
+    )
+    TerminalThemePreset.Dracula -> TerminalThemeColors(
+        background = Color(0xFF282A36),
+        foreground = Color(0xFFF8F8F2),
+        cursor = Color(0xFFBD93F9),
+        selection = Color(0xFF44475A),
     )
 }
 

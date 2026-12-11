@@ -1015,4 +1015,5 @@ private val TerminalThemePreset.label: Int
         TerminalThemePreset.PureBlack -> R.string.theme_pure_black
         TerminalThemePreset.SolarizedLight -> R.string.theme_solarized_light
         TerminalThemePreset.TokyoNight -> R.string.theme_tokyo_night
+        TerminalThemePreset.Dracula -> R.string.theme_dracula
     }
