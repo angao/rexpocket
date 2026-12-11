@@ -67,4 +67,17 @@ class AdaptiveTest {
         assertEquals(true, showListSidebar(terminalOpen = false, sidebarCollapsed = true))
         assertEquals(true, showListSidebar(terminalOpen = false, sidebarCollapsed = false))
     }
+
+    @Test
+    fun `user-resized sidebar width respects min, max, and adaptive default`() {
+        assertEquals(listPaneWidth(1280.dp), resolvedSidebarWidth(1280.dp, preferred = null))
+        assertEquals(300.dp, resolvedSidebarWidth(1280.dp, preferred = 300.dp))
+        assertEquals(500.dp, resolvedSidebarWidth(1280.dp, preferred = 500.dp))
+        assertEquals(SIDEBAR_MIN, resolvedSidebarWidth(1280.dp, preferred = 120.dp))
+        assertEquals(COLUMN_MAX, resolvedSidebarWidth(1280.dp, preferred = 720.dp))
+        // On a smaller tablet (840 dp), max is capped at 55% (462 dp) so the terminal keeps room.
+        assertEquals(462.dp, resolvedSidebarWidth(840.dp, preferred = 560.dp))
+        // Even on an unexpectedly narrow window, clamping never fails with min > max.
+        assertEquals(SIDEBAR_MIN, resolvedSidebarWidth(500.dp, preferred = 400.dp))
+    }
 }

@@ -83,6 +83,25 @@ internal fun layoutFor(size: WindowSize, hasHosts: Boolean, terminalOpen: Boolea
     else -> WindowLayout.OneColumn
 }
 
+/** Minimum user-resized sidebar width: keeps bottom floating controls and titles clear. */
+internal val SIDEBAR_MIN = 280.dp
+
+/** Minimum width kept for the terminal pane beside a user-resized sidebar. */
+private val SIDEBAR_TERMINAL_MIN = 360.dp
+
+private const val SIDEBAR_MAX_SHARE = 0.55f
+
+/**
+ * Clamps a user-chosen sidebar width to a range that keeps both the host list and the terminal
+ * pane usable; null falls back to [listPaneWidth].
+ */
+internal fun resolvedSidebarWidth(window: Dp, preferred: Dp?): Dp {
+    if (preferred == null) return listPaneWidth(window)
+    val max = minOf(window * SIDEBAR_MAX_SHARE, window - SIDEBAR_TERMINAL_MIN, COLUMN_MAX)
+        .coerceAtLeast(SIDEBAR_MIN)
+    return preferred.coerceIn(SIDEBAR_MIN, max)
+}
+
 /** Whether the side host list is visible in [WindowLayout.ListDetail]: always shown when no pane is open. */
 internal fun showListSidebar(terminalOpen: Boolean, sidebarCollapsed: Boolean): Boolean =
     !terminalOpen || !sidebarCollapsed

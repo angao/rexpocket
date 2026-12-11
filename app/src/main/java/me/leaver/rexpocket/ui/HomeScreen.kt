@@ -126,6 +126,8 @@ internal fun HomeScreen(
     hostStates: Map<String, PocketState>,
     /** True while the open pane stands beside this list, so the tab on the right carries a mark. */
     detail: Boolean = false,
+    /** Collapses the sidebar when shown beside an open terminal pane; null otherwise. */
+    onCollapseSidebar: (() -> Unit)? = null,
     tailnetPaths: Map<String, TailnetPath>,
     opening: Opening?,
     cachedSessions: (String) -> List<ListedSession>,
@@ -208,6 +210,14 @@ internal fun HomeScreen(
         Column(Modifier.fillMaxSize().background(Colors.bg).statusBarsPadding().imePadding()) {
             if (searchOpen) {
                 SearchBar(query = query, focus = focus, onQuery = { query = it }, onClose = closeSearch)
+            } else if (onCollapseSidebar != null) {
+                Row(
+                    Modifier.fillMaxWidth().padding(start = PAGE, end = 10.dp, top = 10.dp),
+                    horizontalArrangement = Arrangement.End,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    SidebarToggleButton(collapsed = false, onClick = onCollapseSidebar)
+                }
             }
             Box(Modifier.weight(1f)) {
                 LazyColumn(
@@ -216,7 +226,7 @@ internal fun HomeScreen(
                     contentPadding = PaddingValues(
                         start = PAGE,
                         end = PAGE,
-                        top = if (searchOpen) 0.dp else 8.dp,
+                        top = if (searchOpen || onCollapseSidebar != null) 0.dp else 8.dp,
                         // Clear of the floating controls, so the last tab can be scrolled above them.
                         bottom = if (searchOpen) 16.dp else navBottom + 104.dp,
                     ),

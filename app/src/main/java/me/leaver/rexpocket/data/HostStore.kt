@@ -283,6 +283,18 @@ class HostStore(context: Context) {
         prefs.edit().putBoolean(KEY_SIDEBAR_COLLAPSED, collapsed).apply()
     }
 
+    /** User-resized tablet sidebar width in dp, or null to use the adaptive default. */
+    fun sidebarWidthDp(): Float? =
+        prefs.getFloat(KEY_SIDEBAR_WIDTH_DP, -1f).takeIf { it.isFinite() && it > 0f }
+
+    fun setSidebarWidthDp(widthDp: Float?) {
+        if (widthDp == null || !widthDp.isFinite() || widthDp <= 0f) {
+            prefs.edit().remove(KEY_SIDEBAR_WIDTH_DP).apply()
+        } else {
+            prefs.edit().putFloat(KEY_SIDEBAR_WIDTH_DP, widthDp).apply()
+        }
+    }
+
     fun fontSizeSp(): Float = when {
         prefs.contains(KEY_FONT_SIZE_SP) -> clampFontSizeSp(prefs.getFloat(KEY_FONT_SIZE_SP, DEFAULT_FONT_SIZE_SP))
         prefs.contains(KEY_FONT) -> clampFontSizeSp(prefs.getFloat(KEY_FONT, 1f) * LEGACY_BASE_FONT_SP)
@@ -420,6 +432,7 @@ class HostStore(context: Context) {
         private const val KEY_KEY_BAR_SHIFT = "keybar_shift"
         private const val KEY_KEY_BAR_ALT = "keybar_alt"
         private const val KEY_SIDEBAR_COLLAPSED = "sidebar_collapsed"
+        private const val KEY_SIDEBAR_WIDTH_DP = "sidebar_width_dp"
         private const val KEY_TAILSCALE_MODE = "tailscale_mode"
         private const val KEY_TAILSCALE_ENABLED = "tailscale_enabled"
         private const val KEY_TAILSCALE_HOSTNAME = "tailscale_hostname"

@@ -2,10 +2,14 @@ package me.leaver.rexpocket.ui
 
 import androidx.annotation.DrawableRes
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.indication
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -14,6 +18,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Icon
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -25,11 +30,13 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import me.leaver.rexpocket.R
 
 // The marks and the round controls that carry them. Icons are Material Symbols Rounded, the
 // platform's own set, as vector drawables in res/drawable: one grid, one weight, one corner, so a
@@ -67,6 +74,50 @@ internal fun RoundButton(
         contentAlignment = Alignment.Center,
     ) {
         Glyph(icon, tint, size = iconSize)
+    }
+}
+
+/**
+ * Compact, tonal sidebar toggle shared between the expanded sidebar header and the collapsed
+ * terminal top bar: a 32 dp rounded square inside a 44 dp touch slot so it stays quiet and
+ * unobtrusive without shrinking the tap target.
+ */
+@Composable
+internal fun SidebarToggleButton(
+    collapsed: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val spoken = stringResource(if (collapsed) R.string.action_show_sidebar else R.string.action_hide_sidebar)
+    val shape = RoundedCornerShape(9.dp)
+    val interaction = remember { MutableInteractionSource() }
+    Box(
+        modifier
+            .size(44.dp)
+            .clickable(
+                interactionSource = interaction,
+                indication = null,
+                role = Role.Button,
+                onClick = onClick,
+            )
+            .semantics { contentDescription = spoken },
+        contentAlignment = Alignment.Center,
+    ) {
+        Box(
+            Modifier
+                .size(32.dp)
+                .clip(shape)
+                .background(Colors.key)
+                .border(1.dp, Colors.edge, shape)
+                .indication(interaction, LocalIndication.current),
+            contentAlignment = Alignment.Center,
+        ) {
+            Glyph(
+                if (collapsed) R.drawable.ic_sidebar_open else R.drawable.ic_sidebar_close,
+                Colors.muted,
+                size = 18.dp,
+            )
+        }
     }
 }
 

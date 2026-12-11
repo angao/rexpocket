@@ -3,12 +3,21 @@ package me.leaver.rexpocket.ui
 import android.Manifest
 import android.content.pm.PackageManager
 import android.os.Build
+import android.view.PointerIcon as AndroidPointerIcon
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.core.content.ContextCompat
 import me.leaver.rexpocket.alerts.Alerts
 import me.leaver.rexpocket.diagnostics.Diagnostics
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -18,10 +27,14 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.requiredWidth
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -29,14 +42,25 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
 import kotlinx.coroutines.delay
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.PointerIcon
+import androidx.compose.ui.input.pointer.pointerHoverIcon
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.LifecycleStartEffect
 import me.leaver.rexpocket.R
@@ -90,6 +114,7 @@ fun RexPocketApp(model: RexViewModel) {
     val keyBarAlt by model.keyBarAlt.collectAsState()
     val keyBar by model.keyBar.collectAsState()
     val sidebarCollapsed by model.sidebarCollapsed.collectAsState()
+    val sidebarWidthDp by model.sidebarWidthDp.collectAsState()
     val upload by model.upload.collectAsState()
     val update by model.update.collectAsState()
     val updateChannel by model.updateChannel.collectAsState()
@@ -155,10 +180,11 @@ fun RexPocketApp(model: RexViewModel) {
             // side says so and waits for a pick.
             // Keep the list's saveable state while a compact window shows only the terminal.
             val homeState = rememberSaveableStateHolder()
-            val home: @Composable (Boolean) -> Unit = { detail ->
+            val home: @Composable (Boolean, (() -> Unit)?) -> Unit = { detail, onCollapseSidebar ->
                 homeState.SaveableStateProvider("home") {
                     HomeScreen(
                         detail = detail,
+                        onCollapseSidebar = onCollapseSidebar,
                         hosts = hosts,
                         selectedHostId = selectedHostId,
                         hostStates = hostStates,
@@ -240,24 +266,105 @@ fun RexPocketApp(model: RexViewModel) {
             }
             when (layoutFor(window, hasHosts = hosts.isNotEmpty(), terminalOpen = route == Route.Term)) {
                 WindowLayout.ListDetail -> BoxWithConstraints(Modifier.fillMaxSize()) {
-                    val list = listPaneWidth(maxWidth)
+                    val windowWidth = maxWidth
                     val open = route == Route.Term
                     val showSidebar = showListSidebar(terminalOpen = open, sidebarCollapsed = sidebarCollapsed)
+                    var liveWidth by remember { mutableStateOf<Dp?>(null) }
+                    var dragging by remember { mutableStateOf(false) }
+                    LaunchedEffect(showSidebar) {
+                        if (!showSidebar) {
+                            liveWidth = null
+                            dragging = false
+                        }
+                    }
+                    val list = resolvedSidebarWidth(
+                        window = windowWidth,
+                        preferred = liveWidth ?: sidebarWidthDp?.dp,
+                    )
+                    val sidebarFraction by animateFloatAsState(
+                        targetValue = if (showSidebar) 1f else 0f,
+                        animationSpec = spring(
+                            dampingRatio = Spring.DampingRatioNoBouncy,
+                            stiffness = Spring.StiffnessMediumLow,
+                        ),
+                        visibilityThreshold = 0.001f,
+                        label = "sidebar",
+                    )
+                    val clampedFraction = sidebarFraction.coerceIn(0f, 1f)
+                    val sidebarVisible = showSidebar || clampedFraction > 0.001f
+                    val visibleSidebarWidth = list * clampedFraction
+                    val dividerColor by animateColorAsState(
+                        targetValue = if (dragging) Colors.accent else Colors.line,
+                        animationSpec = tween(120),
+                        label = "sidebarDivider",
+                    )
                     Row(Modifier.fillMaxSize()) {
-                        if (showSidebar) {
-                            Box(Modifier.width(list).fillMaxHeight()) { home(open) }
-                            Box(Modifier.width(1.dp).fillMaxHeight().background(Colors.line))
+                        if (sidebarVisible) {
+                            Box(
+                                Modifier
+                                    .width(visibleSidebarWidth)
+                                    .fillMaxHeight()
+                                    .clipToBounds(),
+                                contentAlignment = Alignment.CenterEnd,
+                            ) {
+                                Box(
+                                    Modifier
+                                        .requiredWidth(list)
+                                        .fillMaxHeight()
+                                        .graphicsLayer { alpha = 0.5f + 0.5f * clampedFraction },
+                                ) {
+                                    home(open, if (open) model::toggleSidebar else null)
+                                }
+                            }
+                            Box(
+                                Modifier
+                                    .width(1.dp)
+                                    .fillMaxHeight()
+                                    .graphicsLayer { alpha = clampedFraction }
+                                    .background(dividerColor),
+                            )
                         }
                         Box(Modifier.weight(1f).fillMaxHeight()) { if (open) term(true) else NoPaneOpen() }
+                    }
+                    if (sidebarVisible) {
+                        SidebarResizeHandle(
+                            dragging = dragging,
+                            enabled = showSidebar,
+                            alpha = clampedFraction,
+                            windowWidth = windowWidth,
+                            currentWidth = list,
+                            onDragStart = {
+                                dragging = true
+                                liveWidth = list
+                            },
+                            onDrag = { next -> liveWidth = next },
+                            onDragEnd = {
+                                liveWidth?.let { model.setSidebarWidthDp(it.value) }
+                                liveWidth = null
+                                dragging = false
+                            },
+                            onDragCancel = {
+                                liveWidth = null
+                                dragging = false
+                            },
+                            onReset = {
+                                liveWidth = null
+                                dragging = false
+                                model.setSidebarWidthDp(null)
+                            },
+                            modifier = Modifier
+                                .align(Alignment.CenterStart)
+                                .offset(x = visibleSidebarWidth - SIDEBAR_HANDLE_TOUCH_WIDTH / 2 + 0.5.dp),
+                        )
                     }
                 }
                 WindowLayout.CappedColumn -> BoxWithConstraints(
                     Modifier.fillMaxSize(),
                     contentAlignment = Alignment.TopCenter,
                 ) {
-                    Box(Modifier.width(minOf(maxWidth, COLUMN_MAX)).fillMaxHeight()) { home(false) }
+                    Box(Modifier.width(minOf(maxWidth, COLUMN_MAX)).fillMaxHeight()) { home(false, null) }
                 }
-                WindowLayout.OneColumn -> if (route == Route.Term) term(false) else home(false)
+                WindowLayout.OneColumn -> if (route == Route.Term) term(false) else home(false, null)
             }
         }
         val offered = update
@@ -459,6 +566,107 @@ fun RexPocketApp(model: RexViewModel) {
                 )
             }
         }
+    }
+}
+
+private val SIDEBAR_HANDLE_TOUCH_WIDTH = 20.dp
+
+/**
+ * Full-height invisible drag zone centered on the two-pane divider, with a quiet vertical pill
+ * grabber at the centre so tablet users can drag the sidebar width or double-tap to restore the
+ * adaptive default.
+ */
+@Composable
+private fun SidebarResizeHandle(
+    dragging: Boolean,
+    enabled: Boolean,
+    alpha: Float,
+    windowWidth: Dp,
+    currentWidth: Dp,
+    onDragStart: () -> Unit,
+    onDrag: (Dp) -> Unit,
+    onDragEnd: () -> Unit,
+    onDragCancel: () -> Unit,
+    onReset: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val context = LocalContext.current
+    val density = LocalDensity.current
+    val layoutDirection = LocalLayoutDirection.current
+    val currentWidthState = rememberUpdatedState(currentWidth)
+    val windowWidthState = rememberUpdatedState(windowWidth)
+    val onDragStartState = rememberUpdatedState(onDragStart)
+    val onDragState = rememberUpdatedState(onDrag)
+    val onDragEndState = rememberUpdatedState(onDragEnd)
+    val onDragCancelState = rememberUpdatedState(onDragCancel)
+    val onResetState = rememberUpdatedState(onReset)
+    val resizeIcon = remember(context) {
+        PointerIcon(AndroidPointerIcon.getSystemIcon(context, AndroidPointerIcon.TYPE_HORIZONTAL_DOUBLE_ARROW))
+    }
+    val pillWidth by animateDpAsState(if (dragging) 4.dp else 3.dp, tween(120), label = "pillW")
+    val pillHeight by animateDpAsState(if (dragging) 44.dp else 32.dp, tween(120), label = "pillH")
+    val pillColor by animateColorAsState(
+        if (dragging) Colors.accent else Colors.muted.copy(alpha = 0.35f),
+        tween(120),
+        label = "pillColor",
+    )
+    Box(
+        modifier
+            .width(SIDEBAR_HANDLE_TOUCH_WIDTH)
+            .fillMaxHeight()
+            .then(
+                if (enabled) {
+                    Modifier
+                        .pointerHoverIcon(resizeIcon)
+                        .pointerInput(density, layoutDirection) {
+                            var trackedWidth = 0.dp
+                            var active = false
+                            try {
+                                detectHorizontalDragGestures(
+                                    onDragStart = {
+                                        active = true
+                                        trackedWidth = currentWidthState.value
+                                        onDragStartState.value()
+                                    },
+                                    onDragEnd = {
+                                        active = false
+                                        onDragEndState.value()
+                                    },
+                                    onDragCancel = {
+                                        active = false
+                                        onDragCancelState.value()
+                                    },
+                                    onHorizontalDrag = { change, dragAmount ->
+                                        change.consume()
+                                        val signedPx = if (layoutDirection == LayoutDirection.Rtl) -dragAmount else dragAmount
+                                        val deltaDp = (signedPx / density.density).dp
+                                        trackedWidth = resolvedSidebarWidth(windowWidthState.value, trackedWidth + deltaDp)
+                                        onDragState.value(trackedWidth)
+                                    },
+                                )
+                            } finally {
+                                if (active) {
+                                    active = false
+                                    onDragCancelState.value()
+                                }
+                            }
+                        }
+                        .pointerInput(Unit) {
+                            detectTapGestures(onDoubleTap = { onResetState.value() })
+                        }
+                } else {
+                    Modifier
+                },
+            ),
+        contentAlignment = Alignment.Center,
+    ) {
+        Box(
+            Modifier
+                .graphicsLayer { this.alpha = alpha }
+                .size(width = pillWidth, height = pillHeight)
+                .clip(CircleShape)
+                .background(pillColor),
+        )
     }
 }
 

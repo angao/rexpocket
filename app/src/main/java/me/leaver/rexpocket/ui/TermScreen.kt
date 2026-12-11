@@ -6,10 +6,15 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandHorizontally
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkHorizontally
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.ExperimentalFoundationApi
@@ -81,6 +86,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.TextUnit
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
@@ -1042,7 +1048,7 @@ private fun SessionTopBar(
     status: ProgramRecord?,
     onBack: () -> Unit,
     sidebarCollapsed: Boolean,
-    /** Non-null in two-pane mode: replaces the Back button with a sidebar collapse/expand control. */
+    /** Non-null in two-pane mode: shows the sidebar expand button while collapsed, nothing while expanded. */
     onToggleSidebar: (() -> Unit)?,
     onNavigate: () -> Unit,
     onMore: () -> Unit,
@@ -1059,15 +1065,7 @@ private fun SessionTopBar(
         Modifier.fillMaxWidth().height(64.dp).padding(horizontal = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        if (onToggleSidebar != null) {
-            RoundButton(
-                if (sidebarCollapsed) R.drawable.ic_sidebar_open else R.drawable.ic_sidebar_close,
-                stringResource(if (sidebarCollapsed) R.string.action_show_sidebar else R.string.action_hide_sidebar),
-                onToggleSidebar,
-                modifier = Modifier.floating(),
-                size = 42.dp,
-            )
-        } else {
+        if (onToggleSidebar == null) {
             RoundButton(
                 R.drawable.ic_back,
                 stringResource(R.string.action_back),
@@ -1075,6 +1073,32 @@ private fun SessionTopBar(
                 modifier = Modifier.floating(),
                 size = 42.dp,
             )
+        } else {
+            val buttonSpring = spring<IntSize>(
+                dampingRatio = Spring.DampingRatioNoBouncy,
+                stiffness = Spring.StiffnessMediumLow,
+            )
+            val leadGap by animateDpAsState(
+                targetValue = if (sidebarCollapsed) 0.dp else 4.dp,
+                animationSpec = spring(
+                    dampingRatio = Spring.DampingRatioNoBouncy,
+                    stiffness = Spring.StiffnessMediumLow,
+                ),
+                label = "sidebarLeadGap",
+            )
+            AnimatedVisibility(
+                visible = sidebarCollapsed,
+                enter = expandHorizontally(animationSpec = buttonSpring, expandFrom = Alignment.Start) +
+                    fadeIn(tween(180, delayMillis = 50)),
+                exit = shrinkHorizontally(animationSpec = buttonSpring, shrinkTowards = Alignment.Start) +
+                    fadeOut(tween(120)),
+            ) {
+                SidebarToggleButton(
+                    collapsed = true,
+                    onClick = onToggleSidebar,
+                )
+            }
+            if (leadGap > 0.dp) Spacer(Modifier.width(leadGap))
         }
         Row(
             Modifier.weight(1f).height(56.dp).clip(RoundedCornerShape(Radius.card))
