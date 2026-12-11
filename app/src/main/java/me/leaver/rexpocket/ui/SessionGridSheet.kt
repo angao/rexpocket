@@ -1,5 +1,8 @@
 package me.leaver.rexpocket.ui
 
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -11,6 +14,7 @@ import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
@@ -148,15 +152,21 @@ internal fun SessionGridSheet(
             }
 
             // 2-column grid of tab preview cards + trailing "+ New tab" card.
-            // Horizontal swipe switches between sessions (aligned with Rex iOS's session pager).
+            // Horizontal swipe switches between sessions with smooth GPU drag feedback.
             val entries: List<WindowInfo?> = view.windows + listOf(null)
             val rows = entries.chunked(2)
             val haptics = LocalHapticFeedback.current
             val swipeThresholdPx = with(LocalDensity.current) { 72.dp.toPx() }
+            val maxDragVisualPx = with(LocalDensity.current) { 96.dp.toPx() }
             val currentSessions by rememberUpdatedState(state.sessions)
             val currentSessionId by rememberUpdatedState(state.activeSessionId)
             val currentOpenSession by rememberUpdatedState(onOpenSession)
             var dragTotal by remember { mutableFloatStateOf(0f) }
+            val animatedDragOffset by animateFloatAsState(
+                targetValue = (dragTotal * 0.45f).coerceIn(-maxDragVisualPx, maxDragVisualPx),
+                animationSpec = spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = Spring.StiffnessMedium),
+                label = "sessionGridDrag",
+            )
             LazyColumn(
                 modifier = Modifier
                     .weight(1f)
@@ -183,11 +193,15 @@ internal fun SessionGridSheet(
                                 dragTotal += dragAmount
                             },
                         )
-                    },
+                    }
+                    .graphicsLayer { translationX = animatedDragOffset },
                 contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
                 verticalArrangement = Arrangement.spacedBy(16.dp),
             ) {
-                items(rows) { pair ->
+                items(
+                    items = rows,
+                    key = { pair -> pair.joinToString("|") { it?.id ?: "__new__" } },
+                ) { pair ->
                     Row(
                         Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(12.dp),

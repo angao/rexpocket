@@ -48,6 +48,7 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
@@ -155,6 +156,7 @@ internal fun HomeScreen(
     var hostFilter by rememberSaveable(stateSaver = HostFilterSaver) { mutableStateOf(HostFilter()) }
     var collapsedHosts by rememberSaveable(stateSaver = StringSetSaver) { mutableStateOf(emptySet<String>()) }
     var collapsedSessions by rememberSaveable(stateSaver = StringSetSaver) { mutableStateOf(emptySet<String>()) }
+    val context = LocalContext.current
     val focus = remember { FocusRequester() }
     val keyboard = LocalSoftwareKeyboardController.current
     val closeSearch: () -> Unit = {
@@ -185,26 +187,37 @@ internal fun HomeScreen(
         }
         val q = query.trim().lowercase()
         // Visibility is independent from the connections and alerts owned by the model.
-        val visibleHosts = hosts.filter { hostFilter.includes(it.id, hostStates[it.id]?.phase) }
-        val rows = visibleHosts.mapNotNull { host ->
-            val state = hostStates[host.id] ?: PocketState()
-            val live = state.phase == Phase.Live
-            val allSessions = if (live) state.sessions else cachedSessions(host.id)
-            val hostMatch = q.isEmpty() || host.label.lowercase().contains(q) || host.host.contains(q)
-            val sessions = allSessions.mapNotNull { session ->
-                val view = if (live) state.views[session.id] else null
-                val tabs = view?.windows.orEmpty()
-                val sessionActivity = tabs.any { window -> window.blocks.any { state.activityOf(it) != null } }
-                if (activeOnly && !sessionActivity) return@mapNotNull null
-                val labelMatch = hostMatch || session.label.lowercase().contains(q)
-                // The eye keeps the tabs that are doing something; search then narrows by name.
-                val activeTabs = if (activeOnly) tabs.filter { window -> window.blocks.any { state.activityOf(it) != null } } else tabs
-                val shownTabs = if (labelMatch || view == null) activeTabs else activeTabs.filter { tabTitle(view, it, state).text.lowercase().contains(q) }
-                if (!labelMatch && shownTabs.isEmpty()) return@mapNotNull null
-                HomeSession(session, view, shownTabs, sessionActivity)
+        val visibleHosts = remember(hosts, hostStates, hostFilter) {
+            hosts.filter { hostFilter.includes(it.id, hostStates[it.id]?.phase) }
+        }
+        val rows = remember(visibleHosts, hostStates, q, activeOnly) {
+            visibleHosts.mapNotNull { host ->
+                val state = hostStates[host.id] ?: PocketState()
+                val live = state.phase == Phase.Live
+                val allSessions = if (live) state.sessions else cachedSessions(host.id)
+                val hostMatch = q.isEmpty() || host.label.lowercase().contains(q) || host.host.contains(q)
+                val sessions = allSessions.mapNotNull { session ->
+                    val view = if (live) state.views[session.id] else null
+                    val tabs = view?.windows.orEmpty()
+                    val sessionActivity = tabs.any { window -> window.blocks.any { state.activityOf(it) != null } }
+                    if (activeOnly && !sessionActivity) return@mapNotNull null
+                    val labelMatch = hostMatch || session.label.lowercase().contains(q)
+                    // The eye keeps the tabs that are doing something; search then narrows by name.
+                    val activeTabs = if (activeOnly) tabs.filter { window -> window.blocks.any { state.activityOf(it) != null } } else tabs
+                    val shownTabs = if (labelMatch || view == null) {
+                        activeTabs
+                    } else {
+                        activeTabs.filter {
+                            resolveTabTitle(view, it, state) { n -> context.getString(R.string.tab_number, n) }
+                                .text.lowercase().contains(q)
+                        }
+                    }
+                    if (!labelMatch && shownTabs.isEmpty()) return@mapNotNull null
+                    HomeSession(session, view, shownTabs, sessionActivity)
+                }
+                if (sessions.isEmpty() && (activeOnly || !hostMatch)) return@mapNotNull null
+                host to sessions
             }
-            if (sessions.isEmpty() && (activeOnly || !hostMatch)) return@mapNotNull null
-            host to sessions
         }
         val navBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
         Column(Modifier.fillMaxSize().background(Colors.bg).statusBarsPadding().imePadding()) {
@@ -237,26 +250,28 @@ internal fun HomeScreen(
                         val live = state.phase == Phase.Live
                         val hostExpanded = host.id !in collapsedHosts || searchOpen
                         item(key = "host-${host.id}") {
-                            if (index > 0) Spacer(Modifier.height(12.dp))
-                            HostHeader(
-                                host = host,
-                                live = connected,
-                                status = if (connected) phaseText(state) else null,
-                                phase = if (connected) state.phase else null,
-                                sessionCount = sessions.size,
-                                expanded = hostExpanded,
-                                onToggle = {
-                                    if (connected) {
-                                        onBrowse()
-                                        collapsedHosts = if (hostExpanded) collapsedHosts + host.id else collapsedHosts - host.id
-                                    } else {
-                                        onConnect(host)
-                                    }
-                                },
-                                onMenu = { onBrowse(); menuHost = host },
-                            )
-                            if (connected) HostStatus(state, tailnetPaths[host.id],
-                                { onRetry(host.id) }, { onProbePath(host.id) }, { onDismissHostNotice(host.id, it) })
+                            Column(Modifier.animateItem()) {
+                                if (index > 0) Spacer(Modifier.height(12.dp))
+                                HostHeader(
+                                    host = host,
+                                    live = connected,
+                                    status = if (connected) phaseText(state) else null,
+                                    phase = if (connected) state.phase else null,
+                                    sessionCount = sessions.size,
+                                    expanded = hostExpanded,
+                                    onToggle = {
+                                        if (connected) {
+                                            onBrowse()
+                                            collapsedHosts = if (hostExpanded) collapsedHosts + host.id else collapsedHosts - host.id
+                                        } else {
+                                            onConnect(host)
+                                        }
+                                    },
+                                    onMenu = { onBrowse(); menuHost = host },
+                                )
+                                if (connected) HostStatus(state, tailnetPaths[host.id],
+                                    { onRetry(host.id) }, { onProbePath(host.id) }, { onDismissHostNotice(host.id, it) })
+                            }
                         }
                         if (hostExpanded) {
                             sessions.forEach { row ->
@@ -265,46 +280,50 @@ internal fun HomeScreen(
                                 val sessionOpening = opening?.takeIf { it.hostId == host.id && it.sessionId == row.session.id }
                                 val openingThis = sessionOpening != null
                                 item(key = sessionRowKey(host.id, row.session.id)) {
-                                    SessionHeader(
-                                        row = row,
-                                        live = live,
-                                        opening = openingThis,
-                                        expanded = sessionExpanded,
-                                        onToggle = {
-                                            if (row.view == null) {
-                                                onOpenSession(host, row.session.id)
-                                            } else {
-                                                onBrowse()
-                                                collapsedSessions = if (sessionExpanded) collapsedSessions + sessionKey else collapsedSessions - sessionKey
-                                            }
-                                        },
-                                        onNewTab = { onNewTab(host, row.session.id) },
-                                    )
+                                    Box(Modifier.animateItem()) {
+                                        SessionHeader(
+                                            row = row,
+                                            live = live,
+                                            opening = openingThis,
+                                            expanded = sessionExpanded,
+                                            onToggle = {
+                                                if (row.view == null) {
+                                                    onOpenSession(host, row.session.id)
+                                                } else {
+                                                    onBrowse()
+                                                    collapsedSessions = if (sessionExpanded) collapsedSessions + sessionKey else collapsedSessions - sessionKey
+                                                }
+                                            },
+                                            onNewTab = { onNewTab(host, row.session.id) },
+                                        )
+                                    }
                                 }
                                 if (sessionExpanded) {
                                     item(key = tabsRowKey(host.id, row.session.id)) {
-                                        if (row.tabs.isEmpty()) {
-                                            EmptyTabs(
-                                                text = when {
-                                                    openingThis -> stringResource(R.string.session_opening)
-                                                    !live -> stringResource(R.string.session_cached)
-                                                    row.view == null -> stringResource(R.string.session_open_to_load)
-                                                    else -> stringResource(R.string.no_tabs)
-                                                },
-                                                canOpen = row.view == null && !openingThis,
-                                                onOpen = { onOpenSession(host, row.session.id) },
-                                            )
-                                        } else {
-                                            TabCard(
-                                                hostId = host.id,
-                                                row = row,
-                                                state = state,
-                                                opening = sessionOpening,
-                                                open = detail && live && selectedHostId == host.id && state.activeSessionId == row.session.id,
-                                                onOpen = { windowId -> onOpenTab(host, row.session.id, windowId) },
-                                            )
+                                        Column(Modifier.animateItem()) {
+                                            if (row.tabs.isEmpty()) {
+                                                EmptyTabs(
+                                                    text = when {
+                                                        openingThis -> stringResource(R.string.session_opening)
+                                                        !live -> stringResource(R.string.session_cached)
+                                                        row.view == null -> stringResource(R.string.session_open_to_load)
+                                                        else -> stringResource(R.string.no_tabs)
+                                                    },
+                                                    canOpen = row.view == null && !openingThis,
+                                                    onOpen = { onOpenSession(host, row.session.id) },
+                                                )
+                                            } else {
+                                                TabCard(
+                                                    hostId = host.id,
+                                                    row = row,
+                                                    state = state,
+                                                    opening = sessionOpening,
+                                                    open = detail && live && selectedHostId == host.id && state.activeSessionId == row.session.id,
+                                                    onOpen = { windowId -> onOpenTab(host, row.session.id, windowId) },
+                                                )
+                                            }
+                                            Spacer(Modifier.height(4.dp))
                                         }
-                                        Spacer(Modifier.height(4.dp))
                                     }
                                 }
                             }
@@ -338,9 +357,11 @@ internal fun HomeScreen(
                     }
                 }
                 if (!searchOpen) {
-                    val hasAnyActivity = hostStates.values.any { st ->
-                        st.phase == Phase.Live && st.views.values.any { v ->
-                            v.windows.any { w -> w.blocks.any { st.activityOf(it) != null } }
+                    val hasAnyActivity = remember(hostStates) {
+                        hostStates.values.any { st ->
+                            st.phase == Phase.Live && st.views.values.any { v ->
+                                v.windows.any { w -> w.blocks.any { st.activityOf(it) != null } }
+                            }
                         }
                     }
                     FloatingControls(

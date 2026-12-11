@@ -9,12 +9,19 @@ import androidx.core.content.ContextCompat
 import me.leaver.rexpocket.alerts.Alerts
 import me.leaver.rexpocket.diagnostics.Diagnostics
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
@@ -29,7 +36,6 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.requiredWidth
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
@@ -80,13 +86,16 @@ import me.leaver.rexpocket.update.UpdateState
 /** How long the shown pane's place in its tab stays up after a switch: long enough to read at a glance. */
 private const val PANE_HINT_MS = 1600L
 
+/** Smooth GPU-composited Home <-> Terminal page transition timings. */
+private const val PAGE_SWITCH_MS = 200
+private const val PAGE_SWITCH_EXIT_MS = 150
+
 @Composable
 fun RexPocketApp(model: RexViewModel) {
     val terminal by model.terminalUi.collectAsState()
     val route = terminal.route
     val pocket = terminal.pocket
     val selectedHostId = terminal.hostId
-    val terminalEpoch = terminal.epoch
     val hosts by model.hosts.collectAsState()
     val hostStates by model.hostStates.collectAsState()
     val fontSizeSp by model.fontSizeSp.collectAsState()
@@ -207,15 +216,26 @@ fun RexPocketApp(model: RexViewModel) {
                     )
                 }
             }
+            val lastActiveTerminal = remember { arrayOf(terminal) }
+            if (route == Route.Term) lastActiveTerminal[0] = terminal
             val term: @Composable (Boolean) -> Unit = { embedded ->
-                // Bind callbacks and Compose state to this terminal, not a mutable selected host.
-                val epoch = terminalEpoch
-                val terminalHostId = selectedHostId
+                // Freeze the outgoing terminal snapshot while OneColumn's exit transition slides
+                // Route.Term out after showHome() bumps epoch, avoiding rebuilding TermScreen and
+                // its AndroidViews solely for a 150ms fade-out.
+                val snapshot = if (route == Route.Term) terminal else lastActiveTerminal[0]
+                val epoch = snapshot.epoch
+                val terminalHostId = snapshot.hostId
+                val termPocket = snapshot.pocket
                 val target = terminalHostId?.let { id ->
-                    pocket.view?.let { view ->
+                    termPocket.view?.let { view ->
                         view.focusedBlock()?.let { TerminalTarget(id, view.sessionId, it.id) }
                     }
                 }
+                // Keep the TermScreen key stable when a control-link reconnect momentarily clears
+                // pocket.view on the same (epoch, host), preserving compose drafts, IME, and sheets.
+                val stableTargetRef = remember(epoch, terminalHostId) { arrayOfNulls<TerminalTarget>(1) }
+                if (target != null) stableTargetRef[0] = target
+                val keyTarget = target ?: stableTargetRef[0]
                 val hostLabel = hosts.firstOrNull { it.id == terminalHostId }?.label
                 // A pane switch inside a split shows where the pane sits for a moment. The terminal
                 // below is recreated for every pane, so the switch has to be noticed above that key.
@@ -223,16 +243,17 @@ fun RexPocketApp(model: RexViewModel) {
                 var lastTarget by remember { mutableStateOf<TerminalTarget?>(null) }
                 LaunchedEffect(target) {
                     val previous = lastTarget
-                    lastTarget = target
-                    val switched = previous?.hostId == target?.hostId &&
-                        previous?.sessionId == target?.sessionId &&
-                        previous?.blockId != target?.blockId
+                    if (target != null) lastTarget = target
+                    val switched = previous != null && target != null &&
+                        previous.hostId == target.hostId &&
+                        previous.sessionId == target.sessionId &&
+                        previous.blockId != target.blockId
                     if (!switched) return@LaunchedEffect
                     paneHint = true
                     delay(PANE_HINT_MS)
                     paneHint = false
                 }
-                key(epoch, target?.hostId, target?.sessionId, target?.blockId) { TermScreen(
+                key(epoch, keyTarget?.hostId, keyTarget?.sessionId, keyTarget?.blockId) { TermScreen(
                     sidebarCollapsed = sidebarCollapsed,
                     onToggleSidebar = if (embedded) model::toggleSidebar else null,
                     hostLabel = hostLabel,
@@ -240,7 +261,7 @@ fun RexPocketApp(model: RexViewModel) {
                     keyBarWithKeyboard = keyBar,
                     keyBarShift = keyBarShift,
                     keyBarAlt = keyBarAlt,
-                    state = pocket,
+                    state = termPocket,
                     fontSizeSp = fontSizeSp,
                     terminalTypeface = terminalTypeface,
                     cjkFallbackTypeface = terminalCjkTypeface,
@@ -292,39 +313,59 @@ fun RexPocketApp(model: RexViewModel) {
                     )
                     val clampedFraction = sidebarFraction.coerceIn(0f, 1f)
                     val sidebarVisible = showSidebar || clampedFraction > 0.001f
+                    val sidebarSettledOpen = showSidebar && clampedFraction > 0.999f
                     val visibleSidebarWidth = list * clampedFraction
                     val dividerColor by animateColorAsState(
                         targetValue = if (dragging) Colors.accent else Colors.line,
                         animationSpec = tween(120),
                         label = "sidebarDivider",
                     )
-                    Row(Modifier.fillMaxSize()) {
+                    val density = LocalDensity.current
+                    val rtlSign = if (LocalLayoutDirection.current == LayoutDirection.Rtl) -1f else 1f
+                    val sidebarSpanPx = with(density) { (list + 1.dp).toPx() }
+                    // Slide both panes on the GPU during the collapse/expand spring so TerminalView
+                    // never relayouts or triggers fitGrid() per frame; commit exact layout on settle.
+                    Box(Modifier.fillMaxSize().clipToBounds()) {
+                        Box(
+                            Modifier
+                                .fillMaxSize()
+                                .padding(start = if (sidebarSettledOpen) list + 1.dp else 0.dp)
+                                .graphicsLayer {
+                                    translationX = if (!sidebarSettledOpen && clampedFraction > 0.001f) {
+                                        rtlSign * sidebarSpanPx * clampedFraction
+                                    } else {
+                                        0f
+                                    }
+                                },
+                        ) {
+                            if (open) term(true) else NoPaneOpen()
+                        }
                         if (sidebarVisible) {
-                            Box(
+                            Row(
                                 Modifier
-                                    .width(visibleSidebarWidth)
+                                    .width(list + 1.dp)
                                     .fillMaxHeight()
-                                    .clipToBounds(),
-                                contentAlignment = Alignment.CenterEnd,
+                                    .graphicsLayer {
+                                        translationX = -rtlSign * sidebarSpanPx * (1f - clampedFraction)
+                                    },
                             ) {
                                 Box(
                                     Modifier
-                                        .requiredWidth(list)
+                                        .width(list)
                                         .fillMaxHeight()
                                         .graphicsLayer { alpha = 0.5f + 0.5f * clampedFraction },
                                 ) {
                                     home(open, if (open) model::toggleSidebar else null)
                                 }
+                                Box(
+                                    Modifier
+                                        .width(1.dp)
+                                        .fillMaxHeight()
+                                        .graphicsLayer { alpha = clampedFraction }
+                                        .background(dividerColor),
+                                )
                             }
-                            Box(
-                                Modifier
-                                    .width(1.dp)
-                                    .fillMaxHeight()
-                                    .graphicsLayer { alpha = clampedFraction }
-                                    .background(dividerColor),
-                            )
                         }
-                        Box(Modifier.weight(1f).fillMaxHeight()) { if (open) term(true) else NoPaneOpen() }
                     }
                     if (sidebarVisible) {
                         SidebarResizeHandle(
@@ -364,7 +405,24 @@ fun RexPocketApp(model: RexViewModel) {
                 ) {
                     Box(Modifier.width(minOf(maxWidth, COLUMN_MAX)).fillMaxHeight()) { home(false, null) }
                 }
-                WindowLayout.OneColumn -> if (route == Route.Term) term(false) else home(false, null)
+                WindowLayout.OneColumn -> AnimatedContent(
+                    targetState = route,
+                    transitionSpec = {
+                        val toTerm = targetState == Route.Term
+                        val enter = slideInHorizontally(
+                            animationSpec = tween(PAGE_SWITCH_MS, easing = FastOutSlowInEasing),
+                            initialOffsetX = { fullWidth -> if (toTerm) (fullWidth * 0.12f).toInt() else -(fullWidth * 0.06f).toInt() },
+                        ) + fadeIn(tween(PAGE_SWITCH_MS, easing = FastOutSlowInEasing))
+                        val exit = slideOutHorizontally(
+                            animationSpec = tween(PAGE_SWITCH_EXIT_MS, easing = FastOutSlowInEasing),
+                            targetOffsetX = { fullWidth -> if (toTerm) -(fullWidth * 0.06f).toInt() else (fullWidth * 0.12f).toInt() },
+                        ) + fadeOut(tween(PAGE_SWITCH_EXIT_MS, easing = FastOutSlowInEasing))
+                        enter togetherWith exit
+                    },
+                    label = "routeSwitch",
+                ) { targetRoute ->
+                    if (targetRoute == Route.Term) term(false) else home(false, null)
+                }
             }
         }
         val offered = update
