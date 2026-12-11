@@ -16,9 +16,9 @@
     <string name="host_transport_plain">明文</string>
     <string name="host_transport_tls">TLS</string>
     <string name="host_transport_ssh">SSH</string>
-    <string name="ssh_address_hint">透過這台機器的 SSH 服務連線到 Rex，不需要開放 Rex 連接埠。位址填 ssh://host[:port]，帳號和登入方式填在下面。</string>
-    <string name="ssh_user">帳號</string>
-    <string name="ssh_user_required">登入需要帳號。</string>
+    <string name="ssh_address_hint">透過這台機器的 SSH 服務連線到 Rex，不需要開放 Rex 連接埠。位址填 ssh://host[:port]，使用者名稱和登入方式填在下面。</string>
+    <string name="ssh_user">使用者名稱</string>
+    <string name="ssh_user_required">登入需要使用者名稱。</string>
     <string name="ssh_auth_password">密碼</string>
     <string name="ssh_auth_key">私鑰</string>
     <string name="ssh_password">密碼（使用 Tailscale SSH 時留空）</string>
@@ -78,6 +78,7 @@
     <string name="action_delete">刪除</string>
     <string name="action_cancel">取消</string>
     <string name="field_name">名稱</string>
+    <string name="field_alias">別名</string>
     <string name="field_name_optional">可留空，預設使用位址</string>
     <string name="field_address">位址</string>
     <string name="field_address_placeholder">192.168.1.10</string>

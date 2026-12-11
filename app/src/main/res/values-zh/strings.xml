@@ -16,9 +16,9 @@
     <string name="host_transport_plain">明文</string>
     <string name="host_transport_tls">TLS</string>
     <string name="host_transport_ssh">SSH</string>
-    <string name="ssh_address_hint">通过这台机器的 SSH 服务连接 Rex，不需要开放 Rex 端口。地址填 ssh://host[:port]，账号和登录方式填在下面。</string>
-    <string name="ssh_user">账号</string>
-    <string name="ssh_user_required">登录需要账号。</string>
+    <string name="ssh_address_hint">通过这台机器的 SSH 服务连接 Rex，不需要开放 Rex 端口。地址填 ssh://host[:port]，用户名和登录方式填在下面。</string>
+    <string name="ssh_user">用户名</string>
+    <string name="ssh_user_required">登录需要用户名。</string>
     <string name="ssh_auth_password">密码</string>
     <string name="ssh_auth_key">私钥</string>
     <string name="ssh_password">密码（使用 Tailscale SSH 时留空）</string>
@@ -78,6 +78,7 @@
     <string name="action_delete">删除</string>
     <string name="action_cancel">取消</string>
     <string name="field_name">名称</string>
+    <string name="field_alias">别名</string>
     <string name="field_name_optional">可留空，默认用地址</string>
     <string name="field_address">地址</string>
     <string name="field_address_placeholder">192.168.1.10</string>

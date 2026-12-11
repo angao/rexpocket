@@ -52,11 +52,11 @@ import me.leaver.rexpocket.data.SavedSshKey
 import me.leaver.rexpocket.data.TailscaleSettings
 
 /**
- * Adding a host is a name and an address. The port, the scheme and whether the address has to go
- * through the built-in Tailscale node all follow from the address, and the line under the field
- * says what the app made of it - or, while there is nothing to make of it yet, what can be typed
- * there. `ssh://user@host` adds the account: Rex is then reached through that machine's SSH daemon,
- * with a password or a private key.
+ * Adding a host is an address and an optional alias. The port, the scheme and whether the address
+ * has to go through the built-in Tailscale node all follow from the address, and the line under the
+ * field says what the app made of it - or, while there is nothing to make of it yet, what can be
+ * typed there. `ssh://user@host` adds the account: Rex is then reached through that machine's SSH
+ * daemon, with a password or a private key.
  */
 @Composable
 internal fun HostDialog(
@@ -170,11 +170,6 @@ internal fun HostDialog(
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
                 Field(
-                    stringResource(R.string.field_name),
-                    label,
-                    placeholder = stringResource(R.string.field_name_optional),
-                ) { label = it }
-                Field(
                     stringResource(R.string.field_address),
                     address,
                     placeholder = if (initial == null) ADDRESS_EXAMPLES[exampleIndex] else stringResource(R.string.field_address_placeholder),
@@ -212,6 +207,11 @@ internal fun HostDialog(
                         lineHeight = labelLeading,
                     )
                 }
+                Field(
+                    stringResource(R.string.field_alias),
+                    label,
+                    placeholder = stringResource(R.string.field_name_optional),
+                ) { label = it }
                 if (ssh) {
                     Text(stringResource(R.string.ssh_address_hint), color = Colors.muted, fontSize = TextStyles.label)
                     Field(stringResource(R.string.ssh_user), sshUser) { sshUser = it }

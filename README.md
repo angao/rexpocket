@@ -71,7 +71,7 @@ sends with the window, so a pane that spans two rows is drawn that way.
   desktop keeps its own tab. **Release** hands a pane back to the desk until you **Take over**.
 - **Your tailnet, without the Tailscale app.** The app runs its own Tailscale node, so a host is
   reachable by its MagicDNS name or `100.x` address without taking the phone's VPN slot.
-- **Hosts over SSH.** Add `ssh://host` and sign in with an account and a password or a private key;
+- **Hosts over SSH.** Add `ssh://host` and sign in with a username and a password or a private key;
   the app reaches Rex through the SSH daemon the machine already runs - no Rex port has to be open.
   The host key is shown and pinned on the first connection; a changed one stops the connection
   until you confirm it. A tailnet address is still dialed through the built-in node.
@@ -106,13 +106,13 @@ reaches the server through the machine's own SSH daemon. How the transport works
 
 ## Use the app
 
-1. **Add a host.** The **Add host** row under the list, or Settings › Remote hosts. A name and an
-   address is all it takes:
+1. **Add a host.** The **Add host** row under the list, or Settings › Remote hosts. An address and
+   an optional alias is all it takes:
    - `192.0.2.10` - plaintext on port 7297
    - `192.0.2.10:7300` - another port
    - `my-mac.tail1234.ts.net` or a `100.x` address - through Tailscale, on 443 with TLS
    - `ssh://192.0.2.10` or `ssh://my-mac.tail1234.ts.net` - through that machine's SSH daemon;
-     type the account and a password or a private key, and the first connection asks you to
+     type the username and a password or a private key, and the first connection asks you to
      confirm its host key
 
    The line under the field shows how the app will connect.

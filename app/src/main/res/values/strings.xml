@@ -16,9 +16,9 @@
     <string name="host_transport_plain">plain</string>
     <string name="host_transport_tls">TLS</string>
     <string name="host_transport_ssh">SSH</string>
-    <string name="ssh_address_hint">Rex is reached through this machine\'s SSH daemon, so no Rex port has to be open. Type ssh://host[:port], then the account and how to sign in below.</string>
+    <string name="ssh_address_hint">Rex is reached through this machine\'s SSH daemon, so no Rex port has to be open. Type ssh://host[:port], then the username and how to sign in below.</string>
     <string name="ssh_user">Username</string>
-    <string name="ssh_user_required">The account is needed to sign in.</string>
+    <string name="ssh_user_required">A username is needed to sign in.</string>
     <string name="ssh_auth_password">Password</string>
     <string name="ssh_auth_key">Private key</string>
     <string name="ssh_password">Password (leave blank for Tailscale SSH)</string>
@@ -78,6 +78,7 @@
     <string name="action_delete">Delete</string>
     <string name="action_cancel">Cancel</string>
     <string name="field_name">Name</string>
+    <string name="field_alias">Alias</string>
     <string name="field_name_optional">Optional; the address is used</string>
     <string name="field_address">Address</string>
     <string name="field_address_placeholder">192.168.1.10</string>
