@@ -1,5 +1,6 @@
 package me.leaver.rexpocket.ui
 
+import android.annotation.SuppressLint
 import android.content.Context
 import android.graphics.Rect
 import android.os.Build
@@ -14,12 +15,14 @@ import android.view.inputmethod.InputMethodManager
 import android.view.inputmethod.TextAttribute
 import android.widget.EditText
 import androidx.annotation.RequiresApi
+import kotlin.math.abs
 import me.leaver.rexpocket.terminal.TerminalView
 
 /**
  * The editor behind the pane. Android keeps the IME's surrounding text, selection and composing
  * spans here. Only this keyboard's current input is editable. The remote program owns the screen.
  */
+@SuppressLint("ViewConstructor")
 internal class TerminalImeView(context: Context, private val flushInput: ((String) -> Unit)? = null) : EditText(context) {
     var pane: TerminalView? = null
         set(value) {
@@ -104,7 +107,7 @@ internal class TerminalImeView(context: Context, private val flushInput: ((Strin
                 val buffer = editableText
                 val start = BaseInputConnection.getComposingSpanStart(buffer)
                 val end = BaseInputConnection.getComposingSpanEnd(buffer)
-                if (start >= 0 && end > start && modifiedKey(buffer.subSequence(start, end))) return true
+                if (start in 0..<end && modifiedKey(buffer.subSequence(start, end))) return true
                 return super.finishComposingText()
             }
 
@@ -167,7 +170,7 @@ internal class TerminalImeView(context: Context, private val flushInput: ((Strin
         val end = BaseInputConnection.getComposingSpanEnd(buffer)
         val committed = committedInBatch
         committedInBatch = null
-        val edit = if (start >= 0 && end > start) {
+        val edit = if (start in 0..<end) {
             line.compose(buffer.toString(), start, end, committed)
         } else {
             val caret = selectionEnd.takeIf { it >= 0 && selectionStart == it }
@@ -184,7 +187,7 @@ internal class TerminalImeView(context: Context, private val flushInput: ((Strin
 
     private fun move(steps: Int) {
         val direction = if (steps < 0) KeyEvent.KEYCODE_DPAD_LEFT else KeyEvent.KEYCODE_DPAD_RIGHT
-        repeat(kotlin.math.abs(steps)) { key(direction) }
+        repeat(abs(steps)) { key(direction) }
     }
 
     /** Backspacing edits a pending composition first. At the edge of our input the shell can
@@ -206,8 +209,8 @@ internal class TerminalImeView(context: Context, private val flushInput: ((Strin
         } else {
             right + minOf(after, buffer.length - right)
         }
-        if (from in 1 until left && Character.isSurrogatePair(buffer[from - 1], buffer[from])) from--
-        if (to > right && to < buffer.length && Character.isSurrogatePair(buffer[to - 1], buffer[to])) to++
+        if (buffer.splitsSurrogate(from)) from--
+        if (buffer.splitsSurrogate(to)) to++
         val removedBefore = if (byCodePoint) Character.codePointCount(buffer, from, left) else left - from
         val removedAfter = if (byCodePoint) Character.codePointCount(buffer, right, to) else to - right
         beginBatchEdit()
@@ -255,7 +258,11 @@ internal class TerminalImeView(context: Context, private val flushInput: ((Strin
         }
     }
 
+    /** Clears editor buffer and composing spans when switching panes while keeping IME focus open. */
+    fun resetForPaneSwitch() = resetEditor()
+
     private fun resetEditor() {
+        BaseInputConnection.removeComposingSpans(editableText)
         line = TerminalInputLine()
         committedInBatch = null
         pane?.setComposingText("")

@@ -3,34 +3,52 @@ package me.leaver.rexpocket.ui
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
+import android.graphics.Typeface
 import android.os.Build
 import android.os.Handler
-import android.os.SystemClock
 import android.os.Looper
-import androidx.compose.runtime.Composable
+import android.os.SystemClock
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.State
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.viewinterop.AndroidView
+import java.io.ByteArrayOutputStream
+import java.util.concurrent.atomic.AtomicLong
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.receiveAsFlow
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.withContext
 import me.leaver.rexpocket.R
 import me.leaver.rexpocket.core.TerminalFeed
 import me.leaver.rexpocket.data.TerminalCursorSettings
@@ -40,22 +58,9 @@ import me.leaver.rexpocket.terminal.EchoPredictor
 import me.leaver.rexpocket.terminal.TerminalCursorConfig
 import me.leaver.rexpocket.terminal.TerminalFrame
 import me.leaver.rexpocket.terminal.TerminalFrameCache
+import me.leaver.rexpocket.terminal.TerminalLink
 import me.leaver.rexpocket.terminal.TerminalSession
 import me.leaver.rexpocket.terminal.TerminalView
-import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.NonCancellable
-import kotlinx.coroutines.channels.Channel
-import kotlinx.coroutines.currentCoroutineContext
-import kotlinx.coroutines.ensureActive
-import kotlinx.coroutines.flow.Flow
-import kotlinx.coroutines.flow.collectLatest
-import kotlinx.coroutines.flow.receiveAsFlow
-import kotlinx.coroutines.delay
-import kotlinx.coroutines.isActive
-import kotlinx.coroutines.withContext
-import java.io.ByteArrayOutputStream
-import java.util.concurrent.atomic.AtomicLong
 
 /**
  * Terminal surface backed by the official libghostty-vt: [TerminalSession] holds the emulator and
@@ -70,13 +75,17 @@ internal fun TerminalPane(
     blockId: String,
     feeds: (String) -> Flow<TerminalFeed>,
     fontSizeSp: Float,
-    terminalTypeface: android.graphics.Typeface,
-    cjkFallbackTypeface: android.graphics.Typeface? = null,
-    cursorSettings: TerminalCursorSettings = TerminalCursorSettings(),
+    terminalTypeface: Typeface,
     onFont: (Float) -> Unit,
     onInput: (ByteArray) -> Unit,
     onResize: (columns: Int, rows: Int, cellWidthPx: Int, cellHeightPx: Int) -> Unit,
     modifier: Modifier = Modifier,
+    cjkFallbackTypeface: Typeface? = null,
+    cursorSettings: TerminalCursorSettings = TerminalCursorSettings(),
+    /** Interaction generation for the active pane; changing it restarts the stream without recreating views. */
+    epoch: Long = 0L,
+    /** Session that owns [blockId], used to scope per-pane state across switches. */
+    sessionId: String = "",
     /**
      * Offered what the keyboard typed before it is sent; true when the screen sent it itself, as a
      * key with the key row's modifiers. It calls the second argument first, which sends what is
@@ -84,7 +93,7 @@ internal fun TerminalPane(
      */
     onTyped: (ByteArray, () -> Unit) -> Boolean = { _, _ -> false },
     /** A link the user long-pressed in the pane: a hyperlink the program set, or a URL in its text. */
-    onLink: (me.leaver.rexpocket.terminal.TerminalLink) -> Unit = {},
+    onLink: (TerminalLink) -> Unit = {},
     onSession: (TerminalSession?) -> Unit = {},
     /** The pane's editor, which is what raises and drops the keyboard for it. */
     onKeyboard: (TerminalImeView?) -> Unit = {},
@@ -116,10 +125,11 @@ internal fun TerminalPane(
     val clipboardManager = remember(context) { context.getSystemService(ClipboardManager::class.java) }
     val mainHandler = remember { Handler(Looper.getMainLooper()) }
     // Replaced when Rex sends a new snapshot: a reconnect, or a pane whose stream started over.
-    var session by remember(blockId) { mutableStateOf<TerminalSession?>(null) }
+    val sessionState = remember(epoch, sessionId, blockId) { mutableStateOf<TerminalSession?>(null) }
+    var session by sessionState
     // Collected again from the top when the user asks for the picture again.
-    var attempt by remember(blockId) { mutableStateOf(0) }
-    val currentInput = rememberUpdatedState(onInput)
+    var attempt by remember(epoch, sessionId, blockId) { mutableIntStateOf(0) }
+    val currentFeeds = rememberUpdatedState(feeds)
     val currentTyped = rememberUpdatedState(onTyped)
     val currentLink = rememberUpdatedState(onLink)
     val currentResize = rememberUpdatedState(onResize)
@@ -132,10 +142,16 @@ internal fun TerminalPane(
     val currentFont = rememberUpdatedState(onFont)
     val currentRttMs = rememberUpdatedState(rttMs)
     val currentProbeEcho = rememberUpdatedState(onProbeEcho)
-    val input = remember { InputBatcher { bytes -> currentInput.value(bytes) } }
-    val echoProbeRequests = remember(blockId) { Channel<Long>(Channel.CONFLATED) }
-    val lastTypingAtMs = remember(blockId) { AtomicLong(0L) }
-    val lastProbeAtMs = remember(blockId) { AtomicLong(0L) }
+    val currentOnSession = rememberUpdatedState(onSession)
+    val currentOnError = rememberUpdatedState(onError)
+    val paneKey = Triple(epoch, sessionId, blockId)
+    val currentPaneKey = rememberUpdatedState(paneKey)
+    val sendForPane = remember(epoch, sessionId, blockId) { onInput }
+    val input = remember(epoch, sessionId, blockId) { InputBatcher(sendForPane) }
+    val currentBatcher = rememberUpdatedState(input)
+    val echoProbeRequests = remember(epoch, sessionId, blockId) { Channel<Long>(Channel.CONFLATED) }
+    val lastTypingAtMs = remember(epoch, sessionId, blockId) { AtomicLong(0L) }
+    val lastProbeAtMs = remember(epoch, sessionId, blockId) { AtomicLong(0L) }
     fun scheduleEchoProbe(delayMs: Long) {
         echoProbeRequests.trySend(delayMs)
     }
@@ -147,7 +163,8 @@ internal fun TerminalPane(
             lastTypingAtMs.set(SystemClock.uptimeMillis())
         }
     }
-    val previewFrame = remember(blockId) { TerminalFrameCache.get(blockId) }
+    val currentHandleLocal = rememberUpdatedState<(ByteArray, TerminalView) -> Unit>(::handleLocalInput)
+    val previewFrame = remember(epoch, sessionId, blockId) { TerminalFrameCache.get(blockId) }
     val pane = remember(context) {
         TerminalView(context).also { view ->
             view.previewFrame = previewFrame
@@ -155,8 +172,8 @@ internal fun TerminalPane(
             // A long press on a link offers it instead of selecting its text: agents print the pull
             // requests and sign-in pages they want you to open.
             view.onLink = { currentLink.value(it) }
-            // A horizontal swipe moves between the panes of a split, which is what the dots under
-            // the card promise. Vertical drags stay the pane's own: history, or the program's wheel.
+            // A horizontal swipe moves between the panes of a split. Vertical drags stay the
+            // pane's own: history, or the program's wheel.
             view.onSwipe = { forward -> currentSwipe.value?.invoke(forward) }
             view.onContentBoundsChanged = { bottomRow, cellHeightPx, unscaledCellHeightPx ->
                 currentContentBounds.value(bottomRow, cellHeightPx, unscaledCellHeightPx)
@@ -167,21 +184,24 @@ internal fun TerminalPane(
             view.rttMsProvider = { currentRttMs.value() }
         }
     }
-    LaunchedEffect(blockId, echoProbeTrigger) {
+    LaunchedEffect(epoch, sessionId, blockId, echoProbeTrigger) {
         if (blockId.isBlank() || echoProbeTrigger == 0) return@LaunchedEffect
         scheduleEchoProbe(maxOf(currentRttMs.value() + ECHO_PROBE_RTT_MARGIN_MS, ECHO_PROBE_DEBOUNCE_MS))
     }
-    LaunchedEffect(blockId) {
+    LaunchedEffect(epoch, sessionId, blockId) {
         if (blockId.isBlank()) return@LaunchedEffect
+        val activeKey = Triple(epoch, sessionId, blockId)
         echoProbeRequests.receiveAsFlow().collectLatest { delayMs ->
             val probe = currentProbeEcho.value ?: return@collectLatest
             if (delayMs > 0L) delay(delayMs)
             lastProbeAtMs.set(SystemClock.uptimeMillis())
-            probe { enabled -> pane.setRemoteEcho(enabled) }
+            probe { enabled ->
+                if (currentPaneKey.value == activeKey) pane.setRemoteEcho(enabled)
+            }
         }
     }
 
-    LaunchedEffect(blockId, attempt) {
+    LaunchedEffect(epoch, sessionId, blockId, attempt) {
         if (blockId.isBlank()) return@LaunchedEffect
         // How long a picture takes to arrive is the number that says whether the tunnel under it is
         // good enough, so it is logged with the snapshot's size.
@@ -189,10 +209,10 @@ internal fun TerminalPane(
         val stream = StreamMeter(blockId)
         // Resolve the flow on Main so ViewModel/HostConnectionManager state stays Main-confined,
         // then collect and feed output on Dispatchers.Default so chunks avoid bouncing through Main.
-        val feedFlow = feeds(blockId)
+        val feedFlow = currentFeeds.value(blockId)
         try {
             withContext(Dispatchers.Default) {
-                var activeSession: TerminalSession? = session
+                var activeSession: TerminalSession? = sessionState.value
                 feedFlow.collect { feed ->
                     when (feed) {
                         is TerminalFeed.Snapshot -> {
@@ -211,8 +231,8 @@ internal fun TerminalPane(
                                 input,
                                 currentTyped,
                                 currentResize,
-                                currentInput,
-                                onLocalInput = { bytes -> handleLocalInput(bytes, pane) },
+                                sendForPane,
+                                onLocalInput = { bytes -> currentHandleLocal.value(bytes, pane) },
                                 clipboardManager,
                                 mainHandler,
                                 context,
@@ -224,10 +244,11 @@ internal fun TerminalPane(
                             var previous: TerminalSession? = null
                             try {
                                 withContext(Dispatchers.Main.immediate) {
-                                    previous = session
+                                    ensureActive()
+                                    previous = sessionState.value
                                     pane.session = restored
-                                    session = restored
-                                    onSession(restored)
+                                    sessionState.value = restored
+                                    currentOnSession.value(restored)
                                     handedOff = true
                                 }
                             } finally {
@@ -265,21 +286,22 @@ internal fun TerminalPane(
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            onError(e)
+            currentOnError.value(e)
         }
     }
 
     val theme = remember(Colors.isDark, Colors.terminalPreset) { terminalTheme() }
     // The keyboard types into this, not into the pane: see TerminalImeView for why the pane cannot
-    // hold it itself. It sits under the terminal, so every gesture still lands on the pane.
+    // hold it itself. It sits under the terminal, so every gesture still lands on the pane, and
+    // stays attached across pane/tab switches so the soft keyboard never closes mid-switch.
     val keyboard = remember(context) {
         TerminalImeView(context) { pending ->
             if (pending.isNotEmpty()) {
                 val bytes = pending.toByteArray(Charsets.UTF_8)
-                handleLocalInput(bytes, pane)
-                input.postImmediate(bytes)
+                currentHandleLocal.value(bytes, pane)
+                currentBatcher.value.postImmediate(bytes)
             }
-            input.flush()
+            currentBatcher.value.flush()
         }
     }
     // With a keyboard on the desk the pane holds the focus itself, so its keys reach the program
@@ -295,6 +317,9 @@ internal fun TerminalPane(
         keyboard.onModifiedCommit = { text -> currentTyped.value(text.toByteArray(Charsets.UTF_8), input::flush) }
         pane.onTap = { keyboard.showIme() }
         pane.onEchoStalled = { scheduleEchoProbe(0L) }
+        // Applied after DisposableEffect detaches any outgoing pane's session so an occlusion
+        // transition on switch never emits a spurious resize for the pane we just left.
+        pane.bottomOccludedPx = bottomOccludedPx
     }
     // Published before the terminal view exists, so the key row can raise the keyboard at once.
     LaunchedEffect(keyboard) { currentKeyboard.value(keyboard) }
@@ -313,9 +338,6 @@ internal fun TerminalPane(
                 view.cjkFallbackTypeface = cjkFallbackTypeface
                 view.fontSizeSp = fontSizeSp
                 view.hardwareKeys = hardwareKeyboard
-                view.bottomOccludedPx = bottomOccludedPx
-                view.previewFrame = previewFrame
-                view.session = session
             },
         )
         // Until the first live snapshot arrives, offer status and retry: invisible during normal
@@ -331,20 +353,30 @@ internal fun TerminalPane(
         }
     }
 
-    androidx.compose.runtime.DisposableEffect(blockId) {
+    DisposableEffect(epoch, sessionId, blockId) {
+        pane.previewFrame = previewFrame
         onDispose {
-            pane.snapshotFrame()?.let { TerminalFrameCache.put(blockId, it) }
-            keyboard.pane = null
-            pane.onEchoStalled = null
+            val frame = sessionState.value?.frame() ?: pane.snapshotFrame()
+            if (frame != null && blockId.isNotEmpty()) TerminalFrameCache.put(blockId, frame)
             input.flush()
-            onSession(null)
-            onKeyboard(null)
-            session?.let { s ->
+            sessionState.value?.let { s ->
+                if (pane.session === s) pane.session = null
                 s.transport = null
                 s.clipboard = null
                 s.close()
             }
-            session = null
+            sessionState.value = null
+            currentOnSession.value(null)
+            keyboard.resetForPaneSwitch()
+            pane.resetForPaneSwitch(null)
+        }
+    }
+
+    DisposableEffect(Unit) {
+        onDispose {
+            keyboard.pane = null
+            pane.onEchoStalled = null
+            currentKeyboard.value(null)
         }
     }
 }
@@ -353,9 +385,9 @@ internal fun TerminalPane(
 private fun bind(
     session: TerminalSession,
     input: InputBatcher,
-    typed: androidx.compose.runtime.State<(ByteArray, () -> Unit) -> Boolean>,
-    resize: androidx.compose.runtime.State<(Int, Int, Int, Int) -> Unit>,
-    rawInput: androidx.compose.runtime.State<(ByteArray) -> Unit>,
+    typed: State<(ByteArray, () -> Unit) -> Boolean>,
+    resize: State<(Int, Int, Int, Int) -> Unit>,
+    rawInput: (ByteArray) -> Unit,
     onLocalInput: (ByteArray) -> Unit,
     clipboardManager: ClipboardManager?,
     mainHandler: Handler,
@@ -377,7 +409,7 @@ private fun bind(
         }
 
         override fun sendReply(data: ByteArray) {
-            mainHandler.post { rawInput.value(data) }
+            mainHandler.post { rawInput(data) }
         }
 
         override fun sendResize(columns: Int, rows: Int, cellWidthPx: Int, cellHeightPx: Int) {

@@ -395,6 +395,35 @@ class TerminalImeTest {
         }
     }
 
+    @Test
+    fun paneSwitchClearsComposingWithoutDetachingImeForNextSession() = onMain {
+        val secondSent = StringBuilder()
+        val second = requireNotNull(TerminalSession.create(80, 24))
+        try {
+            second.transport = object : TerminalSession.Transport {
+                override fun sendInput(data: ByteArray) { secondSent.append(String(data, Charsets.UTF_8)) }
+                override fun sendResize(columns: Int, rows: Int, cellWidthPx: Int, cellHeightPx: Int) = Unit
+            }
+            val ic = connect()
+            ic.setComposingText("nih", 1)
+            assertEquals("", sent.toString())
+
+            // Simulate switching panes on the same mounted TerminalImeView + TerminalView.
+            keyboard.resetForPaneSwitch()
+            pane.resetForPaneSwitch(null)
+            assertEquals("", ic.getTextBeforeCursor(20, 0).toString())
+
+            // Typing while the next pane's snapshot is in flight lands cleanly on the new session.
+            ic.commitText("ls", 1)
+            pane.session = second
+            assertEquals("", sent.toString())
+            assertEquals("ls", secondSent.toString())
+        } finally {
+            pane.session = null
+            second.close()
+        }
+    }
+
     private fun onMain(block: () -> Unit) {
         var failure: Throwable? = null
         InstrumentationRegistry.getInstrumentation().runOnMainSync { failure = runCatching(block).exceptionOrNull() }

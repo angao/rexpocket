@@ -1143,7 +1143,10 @@ class PocketSession(
         val payload = reply.payload
         val sessions = parseSessions(payload.optJSONObject("attach_all")?.optJSONArray("sessions"))
         val selected = payload.optJSONObject("selected_session")
-        val view = selected?.optJSONObject("view")?.let { parseView(it) }?.let { it.placedAt(places[it.sessionId]) }
+        val previousViews = _state.value.views
+        val view = selected?.optJSONObject("view")?.let { parseView(it) }?.let { raw ->
+            placeView(raw, previousViews[raw.sessionId])
+        }
         val active = view?.sessionId ?: selected?.optJSONObject("session")?.optNullableString("session_id")
         // The first snapshot of a connection is what the events that follow it describe.
         view?.let { paneOwners.seed(it.allBlocks().associate { block -> block.id to block.owner }) }
@@ -1596,6 +1599,19 @@ class PocketSession(
         }
     }
 
+    private fun placeView(fromRex: SessionView, previous: SessionView?): SessionView {
+        val place = places[fromRex.sessionId]
+        if (place != null && fromRex.allBlocks().none { it.id == place }) {
+            val fallback = previous?.fallbackBlockAfterClose(place, fromRex)
+            if (fallback != null) {
+                places[fromRex.sessionId] = fallback
+            } else {
+                places.remove(fromRex.sessionId)
+            }
+        }
+        return fromRex.placedAt(places[fromRex.sessionId])
+    }
+
     private fun applyView(fromRex: SessionView) {
         if (fromRex.sessionId.isEmpty()) return
         val previous = state.value.views[fromRex.sessionId]
@@ -1618,10 +1634,9 @@ class PocketSession(
                 }
             }
         }
-        // A pane the phone was on that has closed gives the place back to Rex's choice.
-        val place = places[fromRex.sessionId]
-        if (place != null && fromRex.allBlocks().none { it.id == place }) places.remove(fromRex.sessionId)
-        val view = fromRex.placedAt(places[fromRex.sessionId])
+        // If the pane the phone was on closed, stay in the same tab when sibling panes remain,
+        // or move to an adjacent tab, instead of snapping back to the desktop's active tab.
+        val view = placeView(fromRex, previous)
         // A view can lag behind an owner change the events already named; it only fills in gaps.
         paneOwners.noteOwners(view.allBlocks().associate { block -> block.id to block.owner })
         val oldBlocks = _state.value.views[view.sessionId]?.allBlocks()?.map { it.id }.orEmpty()

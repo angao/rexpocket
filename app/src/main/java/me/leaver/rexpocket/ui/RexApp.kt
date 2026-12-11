@@ -179,7 +179,7 @@ fun RexPocketApp(model: RexViewModel) {
     val authUrl = tailscaleStatus.authUrl
     LaunchedEffect(authUrl) {
         if (authUrl.isBlank()) return@LaunchedEffect
-        openLink(context, authUrl)
+        openLink(context, authUrl, copied = R.string.tailscale_login_copied)
     }
     RexTheme(designMode, terminalThemePreset) {
         Box(Modifier.fillMaxSize().background(Colors.bg)) {
@@ -231,14 +231,11 @@ fun RexPocketApp(model: RexViewModel) {
                         view.focusedBlock()?.let { TerminalTarget(id, view.sessionId, it.id) }
                     }
                 }
-                // Keep the TermScreen key stable when a control-link reconnect momentarily clears
-                // pocket.view on the same (epoch, host), preserving compose drafts, IME, and sheets.
-                val stableTargetRef = remember(epoch, terminalHostId) { arrayOfNulls<TerminalTarget>(1) }
-                if (target != null) stableTargetRef[0] = target
-                val keyTarget = target ?: stableTargetRef[0]
+                // Keep TermScreen mounted across pane/tab/session switches on the same host so
+                // TerminalImeView stays attached and the soft keyboard never closes mid-switch.
+                // Per-pane streams and state still restart cleanly via epoch/sessionId/blockId.
                 val hostLabel = hosts.firstOrNull { it.id == terminalHostId }?.label
-                // A pane switch inside a split shows where the pane sits for a moment. The terminal
-                // below is recreated for every pane, so the switch has to be noticed above that key.
+                // A pane switch inside a split shows where the pane sits for a moment.
                 var paneHint by remember { mutableStateOf(false) }
                 var lastTarget by remember { mutableStateOf<TerminalTarget?>(null) }
                 LaunchedEffect(target) {
@@ -253,7 +250,8 @@ fun RexPocketApp(model: RexViewModel) {
                     delay(PANE_HINT_MS)
                     paneHint = false
                 }
-                key(epoch, keyTarget?.hostId, keyTarget?.sessionId, keyTarget?.blockId) { TermScreen(
+                key(terminalHostId) { TermScreen(
+                    epoch = epoch,
                     sidebarCollapsed = sidebarCollapsed,
                     onToggleSidebar = if (embedded) model::toggleSidebar else null,
                     hostLabel = hostLabel,

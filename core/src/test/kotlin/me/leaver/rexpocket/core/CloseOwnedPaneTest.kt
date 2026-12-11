@@ -1082,11 +1082,47 @@ class CloseOwnedPaneTest {
             }
         }
     }
+
+    @Test
+    fun closingSplitPaneInNonDesktopTabStaysInThatTab(): Unit = runBlocking {
+        FakeRexForClose(
+            sendBlockClosedEvent = true,
+            initialWindows = mapOf(
+                "session:1" to listOf(
+                    "win:1" to listOf("block:1"),
+                    "win:2" to listOf("block:2", "block:3"),
+                ),
+            ),
+        ).use { rex ->
+            val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+            val session = PocketSession(rex.endpoint)
+            try {
+                session.start(scope)
+                withTimeout(5_000) { session.awaitReady() }
+
+                // Desktop stays on win:1; phone switches to block:3 in win:2 and closes it.
+                session.focusBlock("block:3")
+                assertEquals("win:2", session.state.value.view?.activeWindowId)
+                assertEquals("block:3", session.state.value.view?.focusedBlock()?.id)
+
+                session.closeBlock("block:3")
+                val next = withTimeout(5_000) {
+                    session.state.first { it.view?.allBlocks()?.none { b -> b.id == "block:3" } == true }
+                }
+                assertEquals("closing a split pane must stay in win:2", "win:2", next.view?.activeWindowId)
+                assertEquals("remaining sibling block:2 should take focus", "block:2", next.view?.focusedBlock()?.id)
+            } finally {
+                session.stop()
+                scope.cancel()
+            }
+        }
+    }
 }
 
 private class FakeRexForClose(
     private val sendBlockClosedEvent: Boolean,
     initialSessions: Map<String, List<String>> = mapOf("session:1" to listOf("block:1", "block:2")),
+    initialWindows: Map<String, List<Pair<String, List<String>>>>? = null,
     transientDisownErrors: Int = 0,
     private val reportedDirectories: Map<String, String> = emptyMap(),
     private val processDirectories: Map<String, String> = emptyMap(),
@@ -1108,9 +1144,22 @@ private class FakeRexForClose(
     private val staleOwnerChangeBeforeReply: Boolean = false,
 ) : AutoCloseable {
     private val server = MockWebServer()
-    private val sessionOrder = CopyOnWriteArrayList(initialSessions.keys)
+    private val sessionOrder = CopyOnWriteArrayList((initialWindows ?: initialSessions).keys)
+    private val liveWindows = ConcurrentHashMap<String, CopyOnWriteArrayList<Pair<String, CopyOnWriteArrayList<String>>>>().apply {
+        if (initialWindows != null) {
+            for ((sid, wins) in initialWindows) {
+                put(sid, CopyOnWriteArrayList(wins.map { (wid, blks) -> wid to CopyOnWriteArrayList(blks) }))
+            }
+        } else {
+            for ((sid, blocks) in initialSessions) {
+                put(sid, CopyOnWriteArrayList(listOf("win:1" to CopyOnWriteArrayList(blocks))))
+            }
+        }
+    }
     private val liveBlocks = ConcurrentHashMap<String, CopyOnWriteArrayList<String>>().apply {
-        for ((sid, blocks) in initialSessions) put(sid, CopyOnWriteArrayList(blocks))
+        for ((sid, wins) in liveWindows) {
+            put(sid, CopyOnWriteArrayList(wins.flatMap { it.second }))
+        }
     }
     private val owners = ConcurrentHashMap<String, String>()
     private val phoneClaims: MutableSet<String> = ConcurrentHashMap.newKeySet()
@@ -1518,9 +1567,19 @@ private class FakeRexForClose(
                 val sid = payload.getString("session_id")
                 val blockId = payload.getString("block_id")
                 closeBlockCalls += blockId
-                val blocks = liveBlocks[sid]
-                val removed = blocks?.remove(blockId) == true
+                val wins = liveWindows[sid]
+                var removed = false
+                if (wins != null) {
+                    for ((_, blocks) in wins) {
+                        if (blocks.remove(blockId)) {
+                            removed = true
+                            break
+                        }
+                    }
+                    wins.removeIf { it.second.isEmpty() }
+                }
                 if (removed) {
+                    liveBlocks[sid]?.remove(blockId)
                     phoneClaims -= blockId
                     owners.remove(blockId)
                     revision.incrementAndGet()
@@ -1574,27 +1633,32 @@ private class FakeRexForClose(
     }
 
     private fun viewJson(sid: String): JSONObject {
-        val sessionBlocks = liveBlocks[sid].orEmpty()
-        val blocks = JSONArray()
-        for (blockId in sessionBlocks) {
-            val block = JSONObject()
-                .put("block_id", blockId)
-                .put("label", blockId)
-                .put("creator_name", "com.superlogical.terminal")
-            owners[blockId]?.let { block.put("owner", it) }
-            blocks.put(block)
+        val wins = liveWindows[sid].orEmpty()
+        val windowsJson = JSONArray()
+        for ((wid, sessionBlocks) in wins) {
+            val blocks = JSONArray()
+            for (blockId in sessionBlocks) {
+                val block = JSONObject()
+                    .put("block_id", blockId)
+                    .put("label", blockId)
+                    .put("creator_name", "com.superlogical.terminal")
+                owners[blockId]?.let { block.put("owner", it) }
+                blocks.put(block)
+            }
+            windowsJson.put(
+                JSONObject()
+                    .put("window_id", wid)
+                    .put("label", wid)
+                    .put("focused_block_id", sessionBlocks.firstOrNull())
+                    .put("layers", JSONArray().put(JSONObject().put("blocks", blocks))),
+            )
         }
-        val window = JSONObject()
-            .put("window_id", "win:1")
-            .put("label", "tab")
-            .put("focused_block_id", sessionBlocks.firstOrNull())
-            .put("layers", JSONArray().put(JSONObject().put("blocks", blocks)))
         return JSONObject()
             .put("revision", revision.get())
             .put("session_id", sid)
             .put("label", labels[sid] ?: sid)
-            .put("active_window_id", "win:1")
-            .put("windows", JSONArray().put(window))
+            .put("active_window_id", wins.firstOrNull()?.first ?: "win:1")
+            .put("windows", windowsJson)
     }
 
     private fun data() = object : WebSocketListener() {

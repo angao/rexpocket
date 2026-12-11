@@ -123,6 +123,22 @@ class EchoPredictorTest {
         assertEquals(8, predictor.cells()[0].column)
     }
 
+    @Test
+    fun resetDisablesRemoteEchoAndClearsCooldownAcrossPaneSwitch() {
+        val predictor = EchoPredictor().apply { setRemoteEcho(true) }
+        val frame = frameOf(cursorX = 2, cursorY = 0)
+        assertTrue(predictor.onInput("a".toByteArray(), frame, nowMs = 1_000L, srttMs = 150L))
+        // Trigger a mismatch cooldown on pane A.
+        assertTrue(predictor.reconcile(frameOf(cursorX = 3, cursorY = 0, cells = mapOf((2 to 0) to 'x')), nowMs = 1_050L, srttMs = 150L))
+        // Switching to pane B resets echo trust (never echoes passwords before probe) and cooldown.
+        predictor.reset()
+        assertFalse(predictor.hasPredictions)
+        assertFalse(predictor.onInput("s".toByteArray(), frame, nowMs = 1_100L, srttMs = 150L))
+        // Once pane B confirms remote echo, prediction works immediately without inheriting pane A's cooldown.
+        predictor.setRemoteEcho(true)
+        assertTrue(predictor.onInput("s".toByteArray(), frame, nowMs = 1_100L, srttMs = 150L))
+    }
+
     private fun frameOf(
         columns: Int = 20,
         rows: Int = 5,

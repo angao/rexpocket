@@ -509,6 +509,37 @@ internal class TerminalView(context: Context) : View(context) {
     /** Most recent authoritative frame drawn by this view, for instant warm-switch previews. */
     fun snapshotFrame(): TerminalFrame? = session?.frame() ?: lastFrame
 
+    /** Clears per-pane visual, echo-prediction, and gesture state when reusing this view for a different pane. */
+    fun resetForPaneSwitch(preview: TerminalFrame? = null) {
+        session = null
+        clearSelection()
+        removeCallbacks(predictionTick)
+        resetCursorBlink()
+        lastBlinkCursorX = -1
+        lastBlinkCursorY = -1
+        echoPredictor.reset()
+        dropBitmaps()
+        lastFrame = null
+        previewFrame = preview
+        lastFrameColumns = 0
+        lastFrameRows = 0
+        lastReportedFrame = null
+        lastReportedBottomRow = Int.MIN_VALUE
+        lastReportedCellHeight = -1f
+        lastReportedUnscaledCellHeight = -1f
+        lastReportedScrolledBack = false
+        lastReportedAlternateScreen = null
+        lastScrollAt = 0L
+        scroller.forceFinished(true)
+        flingLast = 0
+        scrollRemainder = 0f
+        axis = Axis.None
+        handled.clear()
+        composing = ""
+        invalidateGridCache()
+        invalidate()
+    }
+
     private fun currentFrame(): TerminalFrame? {
         val frame = session?.frame()
         if (frame != null) lastFrame = frame

@@ -118,6 +118,45 @@ class RexModelsTest {
         assertEquals(view, view.placedAt(null))
     }
 
+    @Test
+    fun closingAPaneStaysInTheSameTabOrMovesToAnAdjacentTab() {
+        val before = view(
+            active = "w1",
+            window("w1", focused = "a", "a"),
+            window("w2", focused = "b", "b", "c", "d"),
+            window("w3", focused = "e", "e"),
+        )
+        // Closing middle pane "c" in w2 moves to next sibling "d", not desktop's w1.
+        val afterCloseMiddle = view(
+            active = "w1",
+            window("w1", focused = "a", "a"),
+            window("w2", focused = "b", "b", "d"),
+            window("w3", focused = "e", "e"),
+        )
+        assertEquals("d", before.fallbackBlockAfterClose("c", afterCloseMiddle))
+
+        // Closing last pane "d" in w2 moves to preceding sibling "c", staying in w2.
+        val afterCloseLast = view(
+            active = "w1",
+            window("w1", focused = "a", "a"),
+            window("w2", focused = "b", "b", "c"),
+            window("w3", focused = "e", "e"),
+        )
+        assertEquals("c", before.fallbackBlockAfterClose("d", afterCloseLast))
+
+        // Closing the only pane of w3 moves to adjacent tab w2 instead of jumping to w1.
+        val afterCloseTab = view(
+            active = "w1",
+            window("w1", focused = "a", "a"),
+            window("w2", focused = "b", "b", "c", "d"),
+        )
+        assertEquals("b", before.fallbackBlockAfterClose("e", afterCloseTab))
+
+        // Closing the final pane of the session has no fallback.
+        val empty = SessionView(revision = 1, sessionId = "s", label = "s", activeWindowId = null, windows = emptyList())
+        assertNull(before.fallbackBlockAfterClose("a", empty))
+    }
+
     /** What a pane runs: the app a program reported first, else the foreground process Rex sees. */
     @Test
     fun aPaneIsNamedAfterWhatItRuns() {

@@ -2,51 +2,80 @@ package me.leaver.rexpocket.ui
 
 import android.app.Application
 import android.net.Uri
-import android.util.Log
-import me.leaver.rexpocket.BuildConfig
 import android.os.SystemClock
-import androidx.compose.foundation.background
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.setValue
+import android.util.Log
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
-import me.leaver.rexpocket.core.ClientInfo
-import me.leaver.rexpocket.core.Endpoint
-import me.leaver.rexpocket.core.FileUpload
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Deferred
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.TimeoutCancellationException
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.channelFlow
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.emptyFlow
+import kotlinx.coroutines.flow.filter
+import kotlinx.coroutines.flow.filterNotNull
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.mapNotNull
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.withTimeoutOrNull
+import me.leaver.rexpocket.BuildConfig
 import me.leaver.rexpocket.R
 import me.leaver.rexpocket.alerts.Alert
 import me.leaver.rexpocket.alerts.AlertTarget
 import me.leaver.rexpocket.alerts.Alerts
+import me.leaver.rexpocket.core.ClientInfo
+import me.leaver.rexpocket.core.Endpoint
+import me.leaver.rexpocket.core.FileUpload
 import me.leaver.rexpocket.core.ListedSession
+import me.leaver.rexpocket.core.NotReadyException
 import me.leaver.rexpocket.core.Phase
 import me.leaver.rexpocket.core.PocketSession
 import me.leaver.rexpocket.core.PocketState
 import me.leaver.rexpocket.core.Problem
 import me.leaver.rexpocket.core.PromptReply
+import me.leaver.rexpocket.core.RexClient
 import me.leaver.rexpocket.core.SshCredentials
 import me.leaver.rexpocket.core.SshSettings
 import me.leaver.rexpocket.core.SshTunnel
 import me.leaver.rexpocket.core.TailnetPath
 import me.leaver.rexpocket.core.TailnetRoute
 import me.leaver.rexpocket.core.TailscaleMode
-import me.leaver.rexpocket.core.Trouble
-import me.leaver.rexpocket.core.tailnetRoute
-import kotlinx.coroutines.flow.emptyFlow
-import kotlinx.coroutines.flow.Flow
-import kotlinx.coroutines.flow.update
 import me.leaver.rexpocket.core.TerminalFeed
+import me.leaver.rexpocket.core.Trouble
 import me.leaver.rexpocket.core.UpdateChannel
+import me.leaver.rexpocket.core.tailnetRoute
 import me.leaver.rexpocket.core.toProblem
-import me.leaver.rexpocket.core.RexClient
 import me.leaver.rexpocket.data.DesignMode
-import me.leaver.rexpocket.data.TerminalCursorSettings
-import me.leaver.rexpocket.data.TerminalThemePreset
 import me.leaver.rexpocket.data.HostStore
 import me.leaver.rexpocket.data.QuickCommand
-import me.leaver.rexpocket.data.SavedSshKey
 import me.leaver.rexpocket.data.SavedHost
-import me.leaver.rexpocket.data.clampFontSizeSp
+import me.leaver.rexpocket.data.SavedSshKey
 import me.leaver.rexpocket.data.TailscaleSettings
+import me.leaver.rexpocket.data.TerminalCursorSettings
+import me.leaver.rexpocket.data.TerminalThemePreset
+import me.leaver.rexpocket.data.clampFontSizeSp
 import me.leaver.rexpocket.diagnostics.Diagnostics
 import me.leaver.rexpocket.net.NetworkWatcher
 import me.leaver.rexpocket.net.TailscaleBox
@@ -55,37 +84,6 @@ import me.leaver.rexpocket.net.TailscaleStatus
 import me.leaver.rexpocket.update.InstallResult
 import me.leaver.rexpocket.update.UpdateState
 import me.leaver.rexpocket.update.Updater
-import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.Deferred
-import kotlinx.coroutines.currentCoroutineContext
-import kotlinx.coroutines.ensureActive
-import kotlinx.coroutines.delay
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Job
-import kotlinx.coroutines.isActive
-import kotlinx.coroutines.NonCancellable
-import kotlinx.coroutines.cancelAndJoin
-import kotlinx.coroutines.flow.channelFlow
-import kotlinx.coroutines.flow.collectLatest
-import kotlinx.coroutines.flow.flowOn
-import kotlinx.coroutines.sync.Mutex
-import kotlinx.coroutines.sync.withLock
-import kotlinx.coroutines.withTimeout
-import kotlinx.coroutines.coroutineScope
-import kotlinx.coroutines.flow.combine
-import kotlinx.coroutines.flow.distinctUntilChanged
-import kotlinx.coroutines.flow.filter
-import kotlinx.coroutines.flow.filterNotNull
-import kotlinx.coroutines.flow.first
-import kotlinx.coroutines.flow.map
-import kotlinx.coroutines.flow.mapNotNull
-import kotlinx.coroutines.withTimeoutOrNull
-import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 
 // One control connection per monitored host; terminal selection is independent of monitoring.
@@ -111,7 +109,7 @@ sealed interface Opening {
     fun blocks(next: Opening): Boolean = isCreate || this == next
 }
 
-/** One pane of the session the user opened, offered before the terminal appears. */
+/** Top-level screen route: either the host/session list or the active terminal. */
 sealed interface Route {
     data object Home : Route
     data object Term : Route
@@ -147,7 +145,7 @@ class RexViewModel(app: Application) : AndroidViewModel(app) {
     val tailnetPaths: StateFlow<Map<String, TailnetPath>> = connections.paths
     private val _selectedHostId = MutableStateFlow<String?>(null)
     private val selectedConnection: HostConnection? get() = connections[_selectedHostId.value]
-    val host: SavedHost? get() = selectedConnection?.target
+    private val host: SavedHost? get() = selectedConnection?.target
     private val session: PocketSession? get() = selectedConnection?.session
     // Published on Main alongside _terminalUi so background stream collectors can read RTT without
     // touching the Main-confined HostConnectionManager map.
@@ -220,7 +218,6 @@ class RexViewModel(app: Application) : AndroidViewModel(app) {
 
     private val route = MutableStateFlow<Route>(Route.Home)
     private val _pocket = MutableStateFlow(PocketState())
-    private val pocket: StateFlow<PocketState> = _pocket
     private val _terminalUi = MutableStateFlow(TerminalUi())
     val terminalUi: StateFlow<TerminalUi> = _terminalUi
 
@@ -328,7 +325,7 @@ class RexViewModel(app: Application) : AndroidViewModel(app) {
         // flow gets its own coroutine: collecting one never ends, so a second collect after it in
         // the same coroutine would never run.
         viewModelScope.launch {
-            pocket.map { it.phase to it.problem }.distinctUntilChanged().collect { (phase, problem) ->
+            _pocket.map { it.phase to it.problem }.distinctUntilChanged().collect { (phase, problem) ->
                 Diagnostics.event(CONN_TAG, "phase $phase" + (problem?.let { " · ${it.describe()}" } ?: ""))
                 // How long an app switch costs the person: from the screen coming back to a live link.
                 if (phase == Phase.Live && returnedAt != 0L) {
@@ -342,7 +339,7 @@ class RexViewModel(app: Application) : AndroidViewModel(app) {
         // An action that failed while the connection was fine: the pane could not be renamed, a
         // file did not go - the sort of thing that is invisible in a report otherwise.
         viewModelScope.launch {
-            pocket.mapNotNull { it.notice }.distinctUntilChanged().collect { notice ->
+            _pocket.mapNotNull { it.notice }.distinctUntilChanged().collect { notice ->
                 Diagnostics.event(CONN_TAG, "action failed: ${notice.problem.describe()}")
             }
         }
@@ -353,10 +350,6 @@ class RexViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    /**
-     * Turns background alerts on or off. Called from the settings screen, which is on screen: Android
-     * only lets an app start its foreground service while the person can see it.
-     */
     fun setKeyBar(always: Boolean) {
         keyBar.value = always
         store.setKeyBarAlways(always)
@@ -384,6 +377,10 @@ class RexViewModel(app: Application) : AndroidViewModel(app) {
         sidebarWidthDp.value = normalized
     }
 
+    /**
+     * Turns background alerts on or off. Called from the settings screen, which is on screen: Android
+     * only lets an app start its foreground service while the person can see it.
+     */
     fun setAlerts(on: Boolean) {
         Alerts.enabled.value = on
         if (on) updateWatchNotification()
@@ -717,7 +714,7 @@ class RexViewModel(app: Application) : AndroidViewModel(app) {
         enterSession(saved, Opening.Existing(saved.id, target.sessionId, blockId = target.blockId)) {
             openSession(target.sessionId, target.blockId)
             if (shownPane(state.value) != (target.sessionId to target.blockId)) {
-                throw me.leaver.rexpocket.core.NotReadyException("The alert's pane no longer exists")
+                throw NotReadyException("The alert's pane no longer exists")
             }
         }
     }
@@ -781,10 +778,32 @@ class RexViewModel(app: Application) : AndroidViewModel(app) {
     fun createSessionOn(target: SavedHost) =
         enterSession(target, Opening.New(target.id)) { createShell(null) }
 
-    fun openTabOn(target: SavedHost, sessionId: String, windowId: String) =
+    fun openTabOn(target: SavedHost, sessionId: String, windowId: String) {
+        val c = connections[target.id]
+        val liveState = c?.session?.state?.value
+        val view = liveState?.view
+        if (c != null &&
+            c === selectedConnection &&
+            route.value == Route.Term &&
+            openingJob == null &&
+            liveState != null &&
+            liveState.phase == Phase.Live &&
+            liveState.activeSessionId == sessionId &&
+            view != null &&
+            view.sessionId == sessionId &&
+            view.windows.any { it.id == windowId }
+        ) {
+            if (view.activeWindowId == windowId) return
+            val currentTarget = view.focusedBlock()?.let { TerminalTarget(target.id, sessionId, it.id) }
+            if (currentTarget != null) {
+                act(_terminalEpoch.value, currentTarget) { focusWindow(windowId) }
+                return
+            }
+        }
         enterSession(target, Opening.Existing(target.id, sessionId, windowId)) {
             openSession(sessionId, store.lastPane(target.id, sessionId), windowId)
         }
+    }
 
     fun newTabOn(target: SavedHost, sessionId: String) =
         enterSession(target, Opening.NewTab(target.id, sessionId)) {
@@ -855,7 +874,7 @@ class RexViewModel(app: Application) : AndroidViewModel(app) {
                         showTerminal()
                     }
                 }
-            } catch (e: kotlinx.coroutines.TimeoutCancellationException) {
+            } catch (e: TimeoutCancellationException) {
                 c.session?.note(Problem(Trouble.TimedOut, null))
             } catch (e: CancellationException) {
                 throw e
@@ -908,8 +927,8 @@ class RexViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     /**
-     * Looks for a newer build and downloads it. Starting the app only asks when the last check is
-     * old; the settings row asks every time it is tapped.
+     * Checks whether a newer release is available without downloading it. Starting the app only
+     * asks when the last check is old; the settings row asks every time it is tapped.
      */
     fun checkForUpdates(force: Boolean = false) {
         viewModelScope.launch { updater.check(force) }
@@ -933,8 +952,10 @@ class RexViewModel(app: Application) : AndroidViewModel(app) {
     /** Opens the system installer on the downloaded APK; see [Updater.install]. */
     fun installUpdate(): InstallResult = updater.install()
 
-    /** The shown pane's bytes for as long as the screen collects them; see [PocketSession.watchPane]. */
-    /** Only the visible terminal collects a data stream; all other hosts keep their control links. */
+    /**
+     * The shown pane's bytes for as long as the screen collects them; see [PocketSession.watchPane].
+     * Only the visible terminal collects a data stream; all other hosts keep their control links.
+     */
     fun watchPane(epoch: Long, target: TerminalTarget?, blockId: String): Flow<TerminalFeed> {
         val c = selectedConnection ?: return emptyFlow()
         val s = c.session ?: return emptyFlow()
@@ -1011,7 +1032,7 @@ class RexViewModel(app: Application) : AndroidViewModel(app) {
                 host?.viaTailscale == true -> "tailnet(external)"
                 else -> "direct"
             }
-            Diagnostics.event(CONN_TAG, "returned: phase ${pocket.value.phase}, $pathKind")
+            Diagnostics.event(CONN_TAG, "returned: phase ${_pocket.value.phase}, $pathKind")
             if (builtInTailnet) viewModelScope.launch(Dispatchers.IO) { tailscaleBox.returned() }
         }
         if (leaving) {
@@ -1052,7 +1073,7 @@ class RexViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     private fun diagnosticInputs(): DiagnosticInputs = buildDiagnosticInputs(
-        state = pocket.value,
+        state = _pocket.value,
         open = host,
         route = route.value,
         hosts = hosts.value,
@@ -1077,7 +1098,7 @@ class RexViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     /** Back to the list keeps every control connection, not the terminal stream or ownership. */
-    fun showHome() {
+    private fun showHome() {
         store.setLastHost(_selectedHostId.value, terminalOpen = false)
         invalidateTerminal()
     }
@@ -1257,10 +1278,8 @@ private var activityTeardown: Job? = null
 /** How long after a connection goes live the path is measured: Tailscale needs a moment to go direct. */
 private const val PATH_SETTLE_MS = 3_000L
 
-/** How long a sent file stays on screen as green before the pill clears itself. */
-
 /** How long a connection waits for the tailnet node to come up before dialing anyway. */
-internal const val NODE_READY_MS = 30_000L
+private const val NODE_READY_MS = 30_000L
 
 /** How long a running node may take to list the host as a peer before it is dialed anyway. */
 private const val PEER_READY_MS = 10_000L

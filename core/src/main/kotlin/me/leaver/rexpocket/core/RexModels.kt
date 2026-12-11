@@ -148,6 +148,37 @@ data class SessionView(
             windows = windows.map { if (it.id == window.id) it.copy(focusedBlockId = place) else it },
         )
     }
+
+    /**
+     * When the phone's shown pane [closedBlockId] is no longer in [next], chooses the best
+     * surviving pane to stay on instead of jumping back to the desktop's active tab:
+     * 1. A remaining sibling pane in the same tab (preferring the next sibling after the closed
+     *    pane, then the preceding sibling, then the tab's focused block).
+     * 2. If the tab itself closed, an adjacent surviving tab's focused block.
+     */
+    fun fallbackBlockAfterClose(closedBlockId: String, next: SessionView): String? {
+        val prevWindowIndex = windows.indexOfFirst { w -> w.blocks.any { it.id == closedBlockId } }
+        if (prevWindowIndex < 0) return null
+        val prevWindow = windows[prevWindowIndex]
+        val nextWindow = next.windows.firstOrNull { it.id == prevWindow.id }
+        if (nextWindow != null && nextWindow.blocks.isNotEmpty()) {
+            val surviving = nextWindow.blocks.mapTo(HashSet()) { it.id }
+            val closedIndex = prevWindow.blocks.indexOfFirst { it.id == closedBlockId }
+            val after = (closedIndex + 1 until prevWindow.blocks.size)
+                .firstOrNull { prevWindow.blocks[it].id in surviving }
+                ?.let { prevWindow.blocks[it].id }
+            val before = (closedIndex - 1 downTo 0)
+                .firstOrNull { prevWindow.blocks[it].id in surviving }
+                ?.let { prevWindow.blocks[it].id }
+            return after ?: before ?: nextWindow.focusedBlock()?.id
+        }
+        val survivingWindows = next.windows.associateBy { it.id }
+        val afterWindow = (prevWindowIndex + 1 until windows.size)
+            .firstNotNullOfOrNull { survivingWindows[windows[it].id]?.focusedBlock()?.id }
+        val beforeWindow = (prevWindowIndex - 1 downTo 0)
+            .firstNotNullOfOrNull { survivingWindows[windows[it].id]?.focusedBlock()?.id }
+        return afterWindow ?: beforeWindow ?: next.focusedBlock()?.id
+    }
 }
 
 data class ProgramRecord(

@@ -56,6 +56,13 @@ internal class EchoPredictor {
         cursorY = -1
     }
 
+    /** Resets per-pane echo trust and cooldown when reusing [TerminalView] for a different pane. */
+    fun reset() {
+        remoteEchoEnabled = false
+        cooldownUntilMs = 0L
+        clear()
+    }
+
     private fun clearTransients() {
         transientChars.clear()
         openBackspaces.clear()
