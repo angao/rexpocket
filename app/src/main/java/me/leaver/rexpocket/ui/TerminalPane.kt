@@ -39,17 +39,23 @@ import me.leaver.rexpocket.diagnostics.Diagnostics
 import me.leaver.rexpocket.terminal.EchoPredictor
 import me.leaver.rexpocket.terminal.TerminalCursorConfig
 import me.leaver.rexpocket.terminal.TerminalFrame
+import me.leaver.rexpocket.terminal.TerminalFrameCache
 import me.leaver.rexpocket.terminal.TerminalSession
 import me.leaver.rexpocket.terminal.TerminalView
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.withContext
 import java.io.ByteArrayOutputStream
+import java.util.concurrent.atomic.AtomicLong
 
 /**
  * Terminal surface backed by the official libghostty-vt: [TerminalSession] holds the emulator and
@@ -87,7 +93,7 @@ internal fun TerminalPane(
     /** A horizontal swipe across the pane: forward means towards the next pane. */
     onSwipe: ((forward: Boolean) -> Unit)? = null,
     /** Reported when the lowest visible row with content or the cell height changes. */
-    onContentBounds: (contentBottomRow: Int, cellHeightPx: Float) -> Unit = { _, _ -> },
+    onContentBounds: (contentBottomRow: Int, cellHeightPx: Float, unscaledCellHeightPx: Float) -> Unit = { _, _, _ -> },
     /** Reported when the viewport scrolls into scrollback history or returns to the bottom. */
     onScrolledBack: (Boolean) -> Unit = {},
     /** Reported when the terminal enters or leaves the alternate screen buffer. */
@@ -128,8 +134,8 @@ internal fun TerminalPane(
     val currentProbeEcho = rememberUpdatedState(onProbeEcho)
     val input = remember { InputBatcher { bytes -> currentInput.value(bytes) } }
     val echoProbeRequests = remember(blockId) { Channel<Long>(Channel.CONFLATED) }
-    // Non-UI timestamps: [0] = last typing input, [1] = last echo probe dispatch.
-    val probeTimestamps = remember(blockId) { LongArray(2) }
+    val lastTypingAtMs = remember(blockId) { AtomicLong(0L) }
+    val lastProbeAtMs = remember(blockId) { AtomicLong(0L) }
     fun scheduleEchoProbe(delayMs: Long) {
         echoProbeRequests.trySend(delayMs)
     }
@@ -138,11 +144,13 @@ internal fun TerminalPane(
         if (bytes.any { it == CR || it == LF || it == CTRL_C || it == CTRL_D }) {
             scheduleEchoProbe(maxOf(currentRttMs.value() + ECHO_PROBE_RTT_MARGIN_MS, ECHO_PROBE_DEBOUNCE_MS))
         } else {
-            probeTimestamps[0] = SystemClock.uptimeMillis()
+            lastTypingAtMs.set(SystemClock.uptimeMillis())
         }
     }
+    val previewFrame = remember(blockId) { TerminalFrameCache.get(blockId) }
     val pane = remember(context) {
         TerminalView(context).also { view ->
+            view.previewFrame = previewFrame
             view.onFontSizeChanged = { currentFont.value(it) }
             // A long press on a link offers it instead of selecting its text: agents print the pull
             // requests and sign-in pages they want you to open.
@@ -150,8 +158,8 @@ internal fun TerminalPane(
             // A horizontal swipe moves between the panes of a split, which is what the dots under
             // the card promise. Vertical drags stay the pane's own: history, or the program's wheel.
             view.onSwipe = { forward -> currentSwipe.value?.invoke(forward) }
-            view.onContentBoundsChanged = { bottomRow, cellHeightPx ->
-                currentContentBounds.value(bottomRow, cellHeightPx)
+            view.onContentBoundsChanged = { bottomRow, cellHeightPx, unscaledCellHeightPx ->
+                currentContentBounds.value(bottomRow, cellHeightPx, unscaledCellHeightPx)
             }
             view.onScrollStateChanged = { currentScrolledBack.value(it) }
             view.onAlternateScreenChanged = { currentAlternateScreen.value(it) }
@@ -168,7 +176,7 @@ internal fun TerminalPane(
         echoProbeRequests.receiveAsFlow().collectLatest { delayMs ->
             val probe = currentProbeEcho.value ?: return@collectLatest
             if (delayMs > 0L) delay(delayMs)
-            probeTimestamps[1] = SystemClock.uptimeMillis()
+            lastProbeAtMs.set(SystemClock.uptimeMillis())
             probe { enabled -> pane.setRemoteEcho(enabled) }
         }
     }
@@ -179,56 +187,77 @@ internal fun TerminalPane(
         // good enough, so it is logged with the snapshot's size.
         val askedAt = SystemClock.elapsedRealtime()
         val stream = StreamMeter(blockId)
-        // The stream reports its own failures; anything that still escapes must not take the app down.
+        // Resolve the flow on Main so ViewModel/HostConnectionManager state stays Main-confined,
+        // then collect and feed output on Dispatchers.Default so chunks avoid bouncing through Main.
+        val feedFlow = feeds(blockId)
         try {
-            feeds(blockId).collect { feed ->
-                when (feed) {
-                    is TerminalFeed.Snapshot -> {
-                        Diagnostics.event(CONN_TAG, "pane $blockId: ${feed.bytes.size} bytes after ${SystemClock.elapsedRealtime() - askedAt}ms")
-                        val restored = withContext(Dispatchers.Default) {
-                            TerminalSession.restore(feed.bytes, remoteSized = true)
+            withContext(Dispatchers.Default) {
+                var activeSession: TerminalSession? = session
+                feedFlow.collect { feed ->
+                    when (feed) {
+                        is TerminalFeed.Snapshot -> {
+                            Diagnostics.event(CONN_TAG, "pane $blockId: ${feed.bytes.size} bytes after ${SystemClock.elapsedRealtime() - askedAt}ms")
+                            val restored = TerminalSession.restore(feed.bytes, remoteSized = true)
+                            if (restored == null) {
+                                Diagnostics.event(CONN_TAG, "pane $blockId: the snapshot did not restore")
+                                return@collect
+                            }
+                            if (!currentCoroutineContext().isActive) {
+                                restored.close()
+                                currentCoroutineContext().ensureActive()
+                            }
+                            bind(
+                                restored,
+                                input,
+                                currentTyped,
+                                currentResize,
+                                currentInput,
+                                onLocalInput = { bytes -> handleLocalInput(bytes, pane) },
+                                clipboardManager,
+                                mainHandler,
+                                context,
+                            )
+                            // Swap on Main so TerminalView detaches from the old session before we
+                            // close it. Track handoff explicitly so cancellation after the Main
+                            // block runs never closes the live session or leaks the replaced handle.
+                            var handedOff = false
+                            var previous: TerminalSession? = null
+                            try {
+                                withContext(Dispatchers.Main.immediate) {
+                                    previous = session
+                                    pane.session = restored
+                                    session = restored
+                                    onSession(restored)
+                                    handedOff = true
+                                }
+                            } finally {
+                                if (!handedOff) {
+                                    withContext(NonCancellable) { restored.close() }
+                                } else {
+                                    previous?.let { old -> withContext(NonCancellable) { old.close() } }
+                                }
+                            }
+                            activeSession = restored
+                            scheduleEchoProbe(0L)
                         }
-                        if (restored == null) {
-                            Diagnostics.event(CONN_TAG, "pane $blockId: the snapshot did not restore")
-                            return@collect
+                        is TerminalFeed.Resize -> {
+                            // Applied strictly in stream order between pre-resize bytes and post-resize redraw.
+                            activeSession?.applyRemoteResize(feed.columns, feed.rows, feed.cellWidthPx, feed.cellHeightPx)
                         }
-                        bind(
-                            restored,
-                            input,
-                            currentTyped,
-                            currentResize,
-                            currentInput,
-                            onLocalInput = { bytes -> handleLocalInput(bytes, pane) },
-                            clipboardManager,
-                            mainHandler,
-                            context,
-                        )
-                        // The old emulator goes only after the new one is ready, so nothing flashes.
-                        val previous = session
-                        session = restored
-                        onSession(restored)
-                        scheduleEchoProbe(0L)
-                        withContext(Dispatchers.Default) { previous?.close() }
-                    }
-                    is TerminalFeed.Resize -> {
-                        // Applied strictly in stream order between pre-resize bytes and post-resize redraw.
-                        withContext(Dispatchers.Default) {
-                            session?.applyRemoteResize(feed.columns, feed.rows, feed.cellWidthPx, feed.cellHeightPx)
-                        }
-                    }
-                    is TerminalFeed.Output -> {
-                        // One reader, in order: a second coroutine would interleave the bytes.
-                        withContext(Dispatchers.Default) { session?.feedOutput(feed.bytes) }
-                        stream.add(feed.bytes.size)
-                        // Re-probe PTY echo after unsolicited remote output (e.g. ssh/sudo password prompt)
-                        // settles on high-RTT links where local echo prediction is active, throttled so
-                        // continuous logs/spinners never spam control RPCs.
-                        val nowMs = SystemClock.uptimeMillis()
-                        if (!pane.isAlternateScreen &&
-                            currentRttMs.value() >= EchoPredictor.ADAPTIVE_RTT_THRESHOLD_MS &&
-                            nowMs - probeTimestamps[0] >= OUTPUT_PROBE_QUIET_MS &&
-                            nowMs - probeTimestamps[1] >= OUTPUT_PROBE_MIN_INTERVAL_MS) {
-                            scheduleEchoProbe(ECHO_PROBE_DEBOUNCE_MS)
+                        is TerminalFeed.Output -> {
+                            // One reader, in order: a second coroutine would interleave the bytes.
+                            activeSession?.feedOutput(feed.bytes)
+                            stream.add(feed.bytes.size)
+                            // Re-probe PTY echo after unsolicited remote output (e.g. ssh/sudo password prompt)
+                            // settles on high-RTT links where local echo prediction is active, throttled so
+                            // continuous logs/spinners never spam control RPCs.
+                            val nowMs = SystemClock.uptimeMillis()
+                            if (!pane.isAlternateScreen &&
+                                currentRttMs.value() >= EchoPredictor.ADAPTIVE_RTT_THRESHOLD_MS &&
+                                nowMs - lastTypingAtMs.get() >= OUTPUT_PROBE_QUIET_MS &&
+                                nowMs - lastProbeAtMs.get() >= OUTPUT_PROBE_MIN_INTERVAL_MS) {
+                                scheduleEchoProbe(ECHO_PROBE_DEBOUNCE_MS)
+                            }
                         }
                     }
                 }
@@ -285,16 +314,26 @@ internal fun TerminalPane(
                 view.fontSizeSp = fontSizeSp
                 view.hardwareKeys = hardwareKeyboard
                 view.bottomOccludedPx = bottomOccludedPx
+                view.previewFrame = previewFrame
                 view.session = session
             },
         )
-        // Until the first snapshot there is nothing to draw; a black rectangle with no words looks
-        // like a broken app, so it says what it is waiting for and offers to ask again.
-        if (session == null) WaitingForPane(blockId, onRetry = { attempt++ }, Modifier.fillMaxSize())
+        // Until the first live snapshot arrives, offer status and retry: invisible during normal
+        // warm switches with a cached preview, surfacing a retry card if the stream stalls.
+        if (session == null) {
+            WaitingForPane(
+                blockId = blockId,
+                attempt = attempt,
+                hasPreview = previewFrame != null,
+                onRetry = { attempt++ },
+                modifier = Modifier.fillMaxSize(),
+            )
+        }
     }
 
-    androidx.compose.runtime.DisposableEffect(Unit) {
+    androidx.compose.runtime.DisposableEffect(blockId) {
         onDispose {
+            pane.snapshotFrame()?.let { TerminalFrameCache.put(blockId, it) }
             keyboard.pane = null
             pane.onEchoStalled = null
             input.flush()
@@ -392,14 +431,30 @@ private fun TerminalCursorSettings.toTerminalConfig(): TerminalCursorConfig = Te
 
 /** What a pane shows before Rex has sent its first snapshot: a line of state, and a way to ask again. */
 @Composable
-private fun WaitingForPane(blockId: String, onRetry: () -> Unit, modifier: Modifier = Modifier) {
-    var waited by remember(blockId) { mutableStateOf(false) }
-    LaunchedEffect(blockId) {
+private fun WaitingForPane(
+    blockId: String,
+    attempt: Int,
+    hasPreview: Boolean,
+    onRetry: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    var waited by remember(blockId, attempt) { mutableStateOf(false) }
+    LaunchedEffect(blockId, attempt) {
         delay(PANE_WAIT_MS)
         waited = true
     }
+    if (hasPreview && !waited) return
     Box(modifier, contentAlignment = Alignment.Center) {
-        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+        Column(
+            horizontalAlignment = Alignment.CenterHorizontally,
+            modifier = if (hasPreview) {
+                Modifier
+                    .floating(RoundedCornerShape(Radius.card))
+                    .padding(horizontal = Space.l, vertical = Space.m)
+            } else {
+                Modifier
+            },
+        ) {
             Text(
                 stringResource(if (waited) R.string.pane_no_picture else R.string.pane_reading),
                 color = Colors.muted,

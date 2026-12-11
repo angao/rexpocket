@@ -247,6 +247,7 @@ internal fun TermScreen(
             toast(context, context.getString(R.string.toast_clipboard_empty))
         } else {
             keyboard?.finishInput()
+            keyboard?.pane?.clearEchoPrediction()
             onAct { paste(text) }
         }
     }
@@ -254,6 +255,7 @@ internal fun TermScreen(
     /** Sends a key with the modifiers the key row holds; the ones on for one key are then used up. */
     fun sendKeyPress(key: KeyPress, own: String = "") {
         val e = mods.event(key, own)
+        keyboard?.pane?.clearEchoPrediction()
         if (e.code == "enter" || e.mods.contains("ctrl")) echoProbeTrigger++
         onAct { sendKey(e.code, mods = e.mods, text = e.text, codepoint = e.codepoint, consumedMods = e.consumedMods) }
         mods = mods.consume()
@@ -285,6 +287,7 @@ internal fun TermScreen(
         val payload = text.trimEnd('\r', '\n')
         if (payload.isBlank()) return
         composeDraft = ""
+        keyboard?.pane?.clearEchoPrediction()
         echoProbeTrigger++
         onAct {
             paste(payload)
@@ -298,6 +301,7 @@ internal fun TermScreen(
             return
         }
         if (!fromCompose) keyboard?.finishInput()
+        keyboard?.pane?.clearEchoPrediction()
         echoProbeTrigger++
         onAct {
             paste(cmd.command)
@@ -393,6 +397,7 @@ internal fun TermScreen(
     val shown = focused?.id
     var contentBottomRow by remember(sessionId, shown) { mutableStateOf<Int?>(null) }
     var cellHeightPx by remember(sessionId, shown) { mutableFloatStateOf(0f) }
+    var unscaledCellHeightPx by remember(sessionId, shown) { mutableFloatStateOf(0f) }
     var alternateScreen by remember(sessionId, shown) { mutableStateOf(false) }
     // Non-state holder written in graphicsLayer draw phase and read lazily by floating selection UI.
     val paneTranslationY = remember(sessionId, shown) { FloatArray(1) }
@@ -417,7 +422,7 @@ internal fun TermScreen(
                 restingNavPx = restingNavPx,
                 restingDockPx = restingDockPx,
                 paneHeightPx = panePx,
-                cellHeightPx = cellHeightPx,
+                cellHeightPx = unscaledCellHeightPx,
             )
         }
     }
@@ -469,9 +474,10 @@ internal fun TermScreen(
                                 if (next != index) onAct { focusBlock(panes[next].id) }
                             }
                         },
-                        onContentBounds = { bottomRow, cellHeight ->
+                        onContentBounds = { bottomRow, cellHeight, unscaledCellHeight ->
                             contentBottomRow = bottomRow
                             cellHeightPx = cellHeight
+                            unscaledCellHeightPx = unscaledCellHeight
                         },
                         onScrolledBack = { scrolledBack = it },
                         onAlternateScreen = { alternateScreen = it },
@@ -1629,13 +1635,24 @@ private fun TerminalBottomDock(
  */
 @Composable
 internal fun tabTitle(view: SessionView, window: WindowInfo, state: PocketState): TabTitle {
+    val index = view.windows.indexOf(window) + 1
+    val fallback = stringResource(R.string.tab_number, index)
+    return resolveTabTitle(view, window, state) { fallback }
+}
+
+internal fun resolveTabTitle(
+    view: SessionView,
+    window: WindowInfo,
+    state: PocketState,
+    numberFallback: (Int) -> String,
+): TabTitle {
     namedTabTitle(window, state)?.let { return TabTitle(it) }
     val path = window.focusedBlock()?.id?.let { state.directories[it]?.displayPath }
     if (path != null) {
         val program = tabProgram(window, state)?.let { "$it " }.orEmpty()
         return TabTitle(program + path, fromDirectory = true)
     }
-    return TabTitle(stringResource(R.string.tab_number, view.windows.indexOf(window) + 1))
+    return TabTitle(numberFallback(view.windows.indexOf(window) + 1))
 }
 
 internal data class TabTitle(val text: String, val fromDirectory: Boolean = false)

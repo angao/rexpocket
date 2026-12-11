@@ -103,9 +103,13 @@ internal class UploadController(
         attempt.job = scope.launch { runUpload(attempt) }
     }
 
+    private fun canControlUpload(epoch: Long, target: TerminalTarget?): Boolean =
+        isCurrentTarget(epoch, target) ||
+            (isCurrentTerminal(epoch) && uploadAttempt?.let(::isCurrentUpload) == true)
+
     /** Cancel the captured attempt; late progress or failure must not write into a replacement. */
     fun cancel(epoch: Long, target: TerminalTarget?) {
-        if (!isCurrentTarget(epoch, target)) return
+        if (!canControlUpload(epoch, target)) return
         val current = _upload.value ?: return
         if (current.running && current.phase == UploadPhase.Finishing) {
             clear()
@@ -116,7 +120,7 @@ internal class UploadController(
     }
 
     fun dismiss(epoch: Long, target: TerminalTarget?) {
-        if (!isCurrentTarget(epoch, target)) return
+        if (!canControlUpload(epoch, target)) return
         if (_upload.value?.running == true) cancel(epoch, target) else clear()
     }
 

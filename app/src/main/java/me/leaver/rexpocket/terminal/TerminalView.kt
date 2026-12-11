@@ -8,7 +8,9 @@ import android.graphics.Canvas
 import android.graphics.Paint
 import android.graphics.Rect
 import android.graphics.RectF
+import android.graphics.RenderNode
 import android.graphics.Typeface
+import android.os.Build
 import android.os.SystemClock
 import android.util.TypedValue
 import android.view.ActionMode
@@ -74,6 +76,7 @@ internal class TerminalView(context: Context) : View(context) {
             }
             reportScrollState(false)
             lastReportedAlternateScreen = null
+            invalidateGridCache()
             fitGrid()
             invalidate()
             onSessionChanged?.invoke(previous)
@@ -87,6 +90,7 @@ internal class TerminalView(context: Context) : View(context) {
             if (field == value) return
             field = value
             session?.theme = value
+            invalidateGridCache()
             invalidate()
         }
 
@@ -111,6 +115,7 @@ internal class TerminalView(context: Context) : View(context) {
             if (field === value) return
             field = value
             updateCjkFallback()
+            invalidateGridCache()
             invalidate()
         }
 
@@ -135,7 +140,7 @@ internal class TerminalView(context: Context) : View(context) {
     var onSwipe: ((forward: Boolean) -> Unit)? = null
 
     /** Reported when the lowest visible row with content or the cell height changes. */
-    var onContentBoundsChanged: ((contentBottomRow: Int, cellHeightPx: Float) -> Unit)? = null
+    var onContentBoundsChanged: ((contentBottomRow: Int, cellHeightPx: Float, unscaledCellHeightPx: Float) -> Unit)? = null
 
     /** Reported when the user scrolls up into history or returns to the bottom. */
     var onScrollStateChanged: ((scrolledBack: Boolean) -> Unit)? = null
@@ -202,7 +207,17 @@ internal class TerminalView(context: Context) : View(context) {
         }
     }
 
-    val isAlternateScreen: Boolean get() = currentFrame()?.alternateScreen == true
+    /** Cancels active local echo predictions when input is sent outside the soft IME (key bar, paste, compose). */
+    fun clearEchoPrediction() {
+        removeCallbacks(predictionTick)
+        if (echoPredictor.hasPredictions) {
+            echoPredictor.clear()
+            resetCursorBlink()
+            invalidate()
+        }
+    }
+
+    val isAlternateScreen: Boolean get() = lastReportedAlternateScreen == true
 
     fun setRemoteEcho(enabled: Boolean) {
         echoPredictor.setRemoteEcho(enabled)
@@ -241,8 +256,25 @@ internal class TerminalView(context: Context) : View(context) {
     private var lastReportedFrame: TerminalFrame? = null
     private var lastReportedBottomRow = Int.MIN_VALUE
     private var lastReportedCellHeight = -1f
+    private var lastReportedUnscaledCellHeight = -1f
     private var lastReportedScrolledBack = false
-    private var lastReportedAlternateScreen: Boolean? = null
+    @Volatile private var lastReportedAlternateScreen: Boolean? = null
+    private var lastFrameColumns = 0
+    private var lastFrameRows = 0
+    private val singleGlyph = CharArray(2)
+    private val glyphWidthCache = HashMap<Long, Float>(256)
+    private val scrollbarRect = RectF()
+    private var gridNode: RenderNode? = null
+    private var gridCacheFrame: TerminalFrame? = null
+    private var gridCacheWidth = 0
+    private var gridCacheHeight = 0
+    private var gridCachePaintVersion = -1
+    private var paintVersion = 0
+
+    private fun invalidateGridCache() {
+        paintVersion++
+        gridCacheFrame = null
+    }
 
     /** What the pane drew last, for the moment a session is being replaced and has nothing yet. */
     private var lastFrame: TerminalFrame? = null
@@ -385,6 +417,7 @@ internal class TerminalView(context: Context) : View(context) {
     // ---- Layout ----------------------------------------------------------------------------
 
     private fun updateCjkFallback() {
+        glyphWidthCache.clear()
         val face = cjkFallbackTypeface ?: return
         cjkRegular.typeface = face
         cjkBold.typeface = Typeface.create(face, Typeface.BOLD)
@@ -393,6 +426,8 @@ internal class TerminalView(context: Context) : View(context) {
     }
 
     private fun measureFont() {
+        glyphWidthCache.clear()
+        invalidateGridCache()
         val px = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, fontSizeSp, resources.displayMetrics)
         regular.typeface = typeface
         bold.typeface = Typeface.create(typeface, Typeface.BOLD)
@@ -431,13 +466,20 @@ internal class TerminalView(context: Context) : View(context) {
     private fun reportContentBounds(frame: TerminalFrame, scale: Float) {
         val callback = onContentBoundsChanged ?: return
         val effectiveCellHeight = cellHeight * scale
-        if (frame === lastReportedFrame && effectiveCellHeight == lastReportedCellHeight) return
+        if (frame === lastReportedFrame &&
+            effectiveCellHeight == lastReportedCellHeight &&
+            cellHeight == lastReportedUnscaledCellHeight
+        ) return
         lastReportedFrame = frame
         val bottomRow = frame.contentBottomRow()
-        if (bottomRow == lastReportedBottomRow && effectiveCellHeight == lastReportedCellHeight) return
+        if (bottomRow == lastReportedBottomRow &&
+            effectiveCellHeight == lastReportedCellHeight &&
+            cellHeight == lastReportedUnscaledCellHeight
+        ) return
         lastReportedBottomRow = bottomRow
         lastReportedCellHeight = effectiveCellHeight
-        callback(bottomRow, effectiveCellHeight)
+        lastReportedUnscaledCellHeight = cellHeight
+        callback(bottomRow, effectiveCellHeight, cellHeight)
     }
 
     private fun reportScrollState(scrolledBack: Boolean) {
@@ -448,14 +490,29 @@ internal class TerminalView(context: Context) : View(context) {
 
     private fun reportAlternateScreen(alternateScreen: Boolean) {
         if (alternateScreen == lastReportedAlternateScreen) return
+        if (lastReportedAlternateScreen != null && selection != null) clearSelection()
         lastReportedAlternateScreen = alternateScreen
         onAlternateScreenChanged?.invoke(alternateScreen)
     }
 
+    /** Last rendered frame shown until the first live frame of a newly attached session arrives. */
+    var previewFrame: TerminalFrame? = null
+        set(value) {
+            if (field === value) return
+            field = value
+            if (session == null && lastFrame == null) {
+                invalidateGridCache()
+                invalidate()
+            }
+        }
+
+    /** Most recent authoritative frame drawn by this view, for instant warm-switch previews. */
+    fun snapshotFrame(): TerminalFrame? = session?.frame() ?: lastFrame
+
     private fun currentFrame(): TerminalFrame? {
         val frame = session?.frame()
         if (frame != null) lastFrame = frame
-        return frame ?: lastFrame
+        return frame ?: lastFrame ?: previewFrame
     }
 
     private fun cellAt(x: Float, y: Float): Pair<Int, Int> {
@@ -470,31 +527,86 @@ internal class TerminalView(context: Context) : View(context) {
 
     override fun onDraw(canvas: Canvas) {
         val frame = currentFrame()
-        canvas.drawColor(frame?.background ?: theme.background)
         if (frame == null) {
+            canvas.drawColor(theme.background)
             resetCursorBlink()
             reportScrollState(false)
             reportAlternateScreen(false)
             return
         }
+        if (selection != null &&
+            (lastFrameColumns != 0 && (frame.columns != lastFrameColumns || frame.rows != lastFrameRows))
+        ) {
+            clearSelection()
+        }
+        lastFrameColumns = frame.columns
+        lastFrameRows = frame.rows
         val scale = frameScale(frame)
         reportContentBounds(frame, scale)
         reportScrollState(!frame.atBottom && !frame.alternateScreen)
         reportAlternateScreen(frame.alternateScreen)
         val columns = if (scale < 1f) frame.columns else min(frame.columns, ceil(width / cellWidth).toInt())
         val rows = if (scale < 1f) frame.rows else min(frame.rows, ceil(height / cellHeight).toInt())
-        val images = if (frame.images.isEmpty()) emptyList() else frame.images.sortedWith(compareBy({ it.layer }, { it.z }))
-        keepBitmaps(images)
+        val images = when {
+            frame.images.size <= 1 -> frame.images
+            else -> frame.images.sortedWith(compareBy({ it.layer }, { it.z }))
+        }
+        if (images.isNotEmpty() || bitmaps.isNotEmpty()) keepBitmaps(images)
+
+        // Reuse a hardware RenderNode for the static cell grid so cursor blinks, scrollbar fades,
+        // and local echo typing replay the terminal display list on the GPU without re-walking cells.
+        val canUseGridCache = Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q &&
+            canvas.isHardwareAccelerated &&
+            selection == null &&
+            images.isEmpty() &&
+            width > 0 && height > 0
+        if (canUseGridCache) {
+            val node = gridNode ?: RenderNode("terminal-grid").also { gridNode = it }
+            if (gridCacheFrame !== frame ||
+                gridCacheWidth != width ||
+                gridCacheHeight != height ||
+                gridCachePaintVersion != paintVersion ||
+                !node.hasDisplayList()
+            ) {
+                node.setPosition(0, 0, width, height)
+                val rec = node.beginRecording(width, height)
+                try {
+                    rec.drawColor(frame.background)
+                    if (scale < 1f) {
+                        rec.save()
+                        rec.scale(scale, scale)
+                    }
+                    for (row in 0 until rows) drawBackgrounds(rec, frame, row, columns)
+                    for (row in 0 until rows) drawText(rec, frame, row, columns)
+                    if (scale < 1f) rec.restore()
+                } finally {
+                    node.endRecording()
+                }
+                gridCacheFrame = frame
+                gridCacheWidth = width
+                gridCacheHeight = height
+                gridCachePaintVersion = paintVersion
+            }
+            canvas.drawRenderNode(node)
+        } else {
+            canvas.drawColor(frame.background)
+            if (scale < 1f) {
+                canvas.save()
+                canvas.scale(scale, scale)
+            }
+            drawImages(canvas, frame, images, TerminalImage.LAYER_BELOW_BACKGROUND, scale)
+            for (row in 0 until rows) drawBackgrounds(canvas, frame, row, columns)
+            drawImages(canvas, frame, images, TerminalImage.LAYER_BELOW_TEXT, scale)
+            for (row in 0 until rows) drawText(canvas, frame, row, columns)
+            drawImages(canvas, frame, images, TerminalImage.LAYER_ABOVE_TEXT, scale)
+            if (scale < 1f) canvas.restore()
+        }
+
         if (scale < 1f) {
             canvas.save()
             canvas.scale(scale, scale)
         }
-        drawImages(canvas, frame, images, TerminalImage.LAYER_BELOW_BACKGROUND, scale)
-        for (row in 0 until rows) drawBackgrounds(canvas, frame, row, columns)
-        drawImages(canvas, frame, images, TerminalImage.LAYER_BELOW_TEXT, scale)
-        for (row in 0 until rows) drawText(canvas, frame, row, columns)
-        drawImages(canvas, frame, images, TerminalImage.LAYER_ABOVE_TEXT, scale)
-        if (selection == null) {
+        if (selection == null && session != null) {
             echoPredictor.reconcile(frame, SystemClock.uptimeMillis(), rttMsProvider())
             drawPredictedEcho(canvas, frame)
             drawCursor(canvas, frame)
@@ -693,13 +805,37 @@ internal class TerminalView(context: Context) : View(context) {
     /** One cell's text, squeezed into the cell if the font made it wider than the cell allows. */
     private fun drawGlyph(canvas: Canvas, frame: TerminalFrame, i: Int, column: Int, row: Int, color: Int) {
         val flags = frame.flags[i]
+        val left = x(column)
+        val y = row * cellHeight + baseline
+        val allowed = max(1, frame.width(i)) * cellWidth
+        val cp = frame.singleCodePoint(i)
+        if (cp > 0) {
+            val useCjk = isCjkFallbackCodePoint(cp)
+            val paint = paintFor(flags, useCjk)
+            paint.color = color
+            paint.alpha = if (flags and TerminalFrame.FLAG_FAINT != 0) FAINT_ALPHA else 255
+            val count = Character.toChars(cp, singleGlyph, 0)
+            val styleBits = flags and (TerminalFrame.FLAG_BOLD or TerminalFrame.FLAG_ITALIC)
+            val cacheKey = (styleBits.toLong() shl 22) or (if (useCjk) (1L shl 21) else 0L) or cp.toLong()
+            val advance = glyphWidthCache[cacheKey] ?: paint.measureText(singleGlyph, 0, count).also {
+                if (glyphWidthCache.size >= MAX_GLYPH_WIDTH_CACHE) glyphWidthCache.clear()
+                glyphWidthCache[cacheKey] = it
+            }
+            if (advance > allowed * 1.02f) {
+                canvas.save()
+                canvas.clipRect(left, row * cellHeight, left + allowed, (row + 1) * cellHeight)
+                canvas.scale(allowed / advance, 1f, left, y)
+                canvas.drawText(singleGlyph, 0, count, left, y, paint)
+                canvas.restore()
+            } else {
+                canvas.drawText(singleGlyph, 0, count, left, y, paint)
+            }
+            return
+        }
         val text = frame.cellText(i)
         val paint = paintFor(flags, isCjkFallbackCodePoint(text.codePointAt(0)))
         paint.color = color
         paint.alpha = if (flags and TerminalFrame.FLAG_FAINT != 0) FAINT_ALPHA else 255
-        val left = x(column)
-        val y = row * cellHeight + baseline
-        val allowed = max(1, frame.width(i)) * cellWidth
         val advance = paint.measureText(text)
         if (advance > allowed * 1.02f) {
             canvas.save()
@@ -810,8 +946,8 @@ internal class TerminalView(context: Context) : View(context) {
         val barHeight = max(24 * density, trackHeight * frame.scrollVisible / frame.scrollTotal)
         val barTop = (trackHeight - barHeight) * frame.scrollOffset / (frame.scrollTotal - frame.scrollVisible)
         fill.color = (theme.foreground and 0xFFFFFF) or ((120 * (1f - age / SCROLLBAR_MS.toFloat())).toInt() shl 24)
-        val bar = RectF(width - 4 * density, barTop, width - 1 * density, barTop + barHeight)
-        canvas.drawRoundRect(bar, 2 * density, 2 * density, fill)
+        scrollbarRect.set(width - 4 * density, barTop, width - 1 * density, barTop + barHeight)
+        canvas.drawRoundRect(scrollbarRect, 2 * density, 2 * density, fill)
         postInvalidateOnAnimation()
     }
 
@@ -1048,17 +1184,23 @@ internal class TerminalView(context: Context) : View(context) {
                     val scale = frameScale(frame)
                     val startRow = (s.first.screenRow - frame.scrollOffset).coerceIn(0, frame.rows - 1)
                     val endRow = (s.last.screenRow - frame.scrollOffset).coerceIn(startRow, frame.rows - 1)
-                    val leftCol = if (s.first.screenRow >= frame.scrollOffset) s.first.column else 0
-                    val rightCol = if (s.last.screenRow < frame.scrollOffset + frame.rows) s.endColumn(s.last, frame) else frame.columns
+                    val multiLine = s.first.screenRow < s.last.screenRow
+                    val leftCol = if (multiLine || s.first.screenRow < frame.scrollOffset) {
+                        0
+                    } else {
+                        s.first.column.coerceIn(0, frame.columns)
+                    }
+                    val rightCol = if (multiLine || s.last.screenRow >= frame.scrollOffset + frame.rows) {
+                        frame.columns
+                    } else {
+                        s.endColumn(s.last, frame).coerceIn(leftCol, frame.columns)
+                    }
                     val shiftY = visualTranslationYProvider().roundToInt()
+                    val left = (x(leftCol) * scale).toInt().coerceIn(0, width)
+                    val right = (x(rightCol) * scale).toInt().coerceIn(left, width)
                     val top = ((startRow * cellHeight * scale).toInt() + shiftY).coerceIn(0, height)
                     val bottom = (((endRow + 1) * cellHeight * scale).toInt() + shiftY).coerceIn(top, height)
-                    outRect.set(
-                        (x(leftCol) * scale).toInt(),
-                        top,
-                        min(width, (x(rightCol) * scale).toInt()),
-                        bottom,
-                    )
+                    outRect.set(left, top, right, bottom)
                 }
             },
             ActionMode.TYPE_FLOATING,
@@ -1080,6 +1222,8 @@ internal class TerminalView(context: Context) : View(context) {
         resetCursorBlink()
         clearSelection()
         dropBitmaps()
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) gridNode?.discardDisplayList()
+        gridCacheFrame = null
         scroller.abortAnimation()
         super.onDetachedFromWindow()
     }
@@ -1162,6 +1306,7 @@ internal class TerminalView(context: Context) : View(context) {
         const val SCROLLBAR_MS = 900L
         const val COMBINING_ACCENT = Int.MIN_VALUE
         const val DELETE = 0x7f
+        const val MAX_GLYPH_WIDTH_CACHE = 2048
     }
 }
 

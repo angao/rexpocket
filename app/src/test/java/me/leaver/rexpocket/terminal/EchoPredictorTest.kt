@@ -101,6 +101,28 @@ class EchoPredictorTest {
         assertTrue(predictor.onInput("w".toByteArray(), frame, nowMs = 4_000L, srttMs = 100L))
     }
 
+    @Test
+    fun serverBackspacePausesPredictionToAvoidStaleAutocorrectOverlay() {
+        val predictor = EchoPredictor().apply { setRemoteEcho(true) }
+        val frame = frameOf(cursorX = 10, cursorY = 0, cells = mapOf((7 to 0) to 't', (8 to 0) to 'e', (9 to 0) to 'h'))
+        // IME autocorrect deletes confirmed server text ("eh") then types "he".
+        assertFalse(predictor.onInput(byteArrayOf(0x7F), frame, nowMs = 1_000L, srttMs = 150L))
+        assertFalse(predictor.onInput("he".toByteArray(), frame, nowMs = 1_005L, srttMs = 150L))
+        assertFalse(predictor.hasPredictions)
+    }
+
+    @Test
+    fun onInputReconcilesNewerFrameBeforePredicting() {
+        val predictor = EchoPredictor().apply { setRemoteEcho(true) }
+        val frame0 = frameOf(cursorX = 5, cursorY = 0)
+        assertTrue(predictor.onInput("a".toByteArray(), frame0, nowMs = 1_000L, srttMs = 150L))
+        // Server echoed 'a' and moved cursor to 8 before onDraw ran reconcile().
+        val frame1 = frameOf(cursorX = 8, cursorY = 0, cells = mapOf((5 to 0) to 'a'))
+        assertTrue(predictor.onInput("d".toByteArray(), frame1, nowMs = 1_050L, srttMs = 150L))
+        assertEquals(listOf('d'), predictor.cells().map { it.ch })
+        assertEquals(8, predictor.cells()[0].column)
+    }
+
     private fun frameOf(
         columns: Int = 20,
         rows: Int = 5,

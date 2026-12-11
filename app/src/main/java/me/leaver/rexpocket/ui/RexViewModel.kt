@@ -149,6 +149,9 @@ class RexViewModel(app: Application) : AndroidViewModel(app) {
     private val selectedConnection: HostConnection? get() = connections[_selectedHostId.value]
     val host: SavedHost? get() = selectedConnection?.target
     private val session: PocketSession? get() = selectedConnection?.session
+    // Published on Main alongside _terminalUi so background stream collectors can read RTT without
+    // touching the Main-confined HostConnectionManager map.
+    @Volatile private var selectedSession: PocketSession? = null
 
     // Invalidated before changing the visible terminal, including callbacks from disposed views.
     private val _terminalEpoch = MutableStateFlow(0L)
@@ -187,8 +190,10 @@ class RexViewModel(app: Application) : AndroidViewModel(app) {
         if (_selectedHostId.value == id) {
             val pane = shownPane(state)
             // Treat a new concrete pane on the same host as a new interaction generation.
-            // A temporarily missing view during reconnect is not a navigation event.
-            if (route.value == Route.Term && pane != null && displayedPane != pane) {
+            // A temporarily missing view during reconnect is not a navigation event, and events
+            // arriving while an explicit session switch (openingJob) is in flight must not
+            // bump the epoch or abort the switch.
+            if (route.value == Route.Term && openingJob == null && pane != null && displayedPane != pane) {
                 _terminalEpoch.value += 1
                 displayedPane = pane
                 queueTerminalCleanup()
@@ -220,6 +225,7 @@ class RexViewModel(app: Application) : AndroidViewModel(app) {
     val terminalUi: StateFlow<TerminalUi> = _terminalUi
 
     private fun syncTerminalUi() {
+        selectedSession = selectedConnection?.session
         _terminalUi.value = TerminalUi(route.value, _selectedHostId.value, _terminalEpoch.value, _pocket.value)
     }
     val fontSizeSp = MutableStateFlow(store.fontSizeSp())
@@ -600,7 +606,8 @@ class RexViewModel(app: Application) : AndroidViewModel(app) {
             } else {
                 null
             }
-            val httpFactory: () -> OkHttpClient = { ssh?.http() ?: RexClient.defaultHttp(socksPort) }
+            val directHttp = if (ssh == null) RexClient.defaultHttp(socksPort) else null
+            val httpFactory: () -> OkHttpClient = { ssh?.http() ?: directHttp!! }
             // What `rex client ls` shows for this phone: the build's own version, never a constant.
             val clientInfo = ClientInfo(version = BuildConfig.VERSION_NAME)
             val s = PocketSession(
@@ -622,6 +629,7 @@ class RexViewModel(app: Application) : AndroidViewModel(app) {
                 onTransportReset = { ssh?.resetSession() },
             )
             c.session = s
+            if (_selectedHostId.value == target.id) selectedSession = s
             c.ready.complete(s)
             s.setActive(foreground)
             s.setWatching(Alerts.enabled.value)
@@ -636,7 +644,7 @@ class RexViewModel(app: Application) : AndroidViewModel(app) {
         launch {
             s.state.collect {
                 publish(c, it)
-                if (selectedConnection === c && route.value == Route.Term && shouldLeaveTerminal(it)) {
+                if (selectedConnection === c && route.value == Route.Term && openingJob == null && shouldLeaveTerminal(it)) {
                     showHome()
                 }
             }
@@ -741,13 +749,13 @@ class RexViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    private fun invalidateTerminal(): Deferred<Unit> {
+    private fun invalidateTerminal(keepRoute: Boolean = false): Deferred<Unit> {
         val opening = openingJob
         openingJob = null
         _opening.value = null
         _terminalEpoch.value += 1
         displayedPane = null
-        route.value = Route.Home
+        if (!keepRoute) route.value = Route.Home
         val cleanup = queueTerminalCleanup(opening)
         clearUpload()
         syncTerminalUi()
@@ -758,7 +766,7 @@ class RexViewModel(app: Application) : AndroidViewModel(app) {
         epoch == _terminalEpoch.value && route.value == Route.Term
 
     private fun isCurrentTarget(epoch: Long, target: TerminalTarget?): Boolean {
-        if (!isCurrentTerminal(epoch) || target == null || _selectedHostId.value != target.hostId) return false
+        if (!isCurrentTerminal(epoch) || openingJob != null || target == null || _selectedHostId.value != target.hostId) return false
         val pane = session?.state?.value?.let(::shownPane) ?: return false
         return pane.first == target.sessionId && pane.second == target.blockId
     }
@@ -801,14 +809,18 @@ class RexViewModel(app: Application) : AndroidViewModel(app) {
             if (!resume) browseHome()
             return
         }
-        val cleanup = invalidateTerminal()
+        // Switching sessions while already on a live terminal keeps the terminal route active
+        // instead of briefly flashing HomeScreen between sessions. While openingJob is active,
+        // isCurrentTarget() stays false so the outgoing pane is never re-subscribed mid-switch.
+        val keepTerminal = !resume && route.value == Route.Term && c.state.phase == Phase.Live
+        val cleanup = invalidateTerminal(keepRoute = keepTerminal)
         _selectedHostId.value = target.id
         _pocket.value = c.state
-        syncTerminalUi()
         // A new tap is remembered only after it opens. An automatic restore keeps the prior
         // intent if the process dies while connecting; browsing or a failed open clears it.
         store.setLastHost(target.id, terminalOpen = resume)
-        val epoch = _terminalEpoch.value
+        var activeEpoch = _terminalEpoch.value
+        var opened = false
         // Restore is tracked by openingJob, while Home remains browsable. Keeping its row
         // marker empty lets a user's drag cancel restore, as it does in the single-host UI.
         _opening.value = if (resume) null else what
@@ -822,15 +834,26 @@ class RexViewModel(app: Application) : AndroidViewModel(app) {
                 } ?: return@launch
                 // The preceding terminal collector and actions have to finish before another can take a pane.
                 cleanup.await()
-                if (selectedConnection !== c || epoch != _terminalEpoch.value) return@launch
+                if (selectedConnection !== c || activeEpoch != _terminalEpoch.value) return@launch
                 // A cleanup may have had to reconnect this same host to abandon an uncertain claim.
                 withTimeout(30_000) { s.state.first { it.phase == Phase.Live } }
-                if (selectedConnection !== c || epoch != _terminalEpoch.value) return@launch
+                if (selectedConnection !== c || activeEpoch != _terminalEpoch.value) return@launch
                 s.open()
-                if (selectedConnection === c && epoch == _terminalEpoch.value) {
-                    publish(c, s.state.value)
+                if (selectedConnection === c && activeEpoch == _terminalEpoch.value) {
+                    openingJob = null
+                    _opening.value = null
                     displayedPane = shownPane(s.state.value)
-                    if (shouldLeaveTerminal(s.state.value)) showHome() else showTerminal()
+                    if (shouldLeaveTerminal(s.state.value)) {
+                        showHome()
+                    } else {
+                        opened = true
+                        if (keepTerminal) {
+                            _terminalEpoch.value += 1
+                            activeEpoch = _terminalEpoch.value
+                        }
+                        publish(c, s.state.value)
+                        showTerminal()
+                    }
                 }
             } catch (e: kotlinx.coroutines.TimeoutCancellationException) {
                 c.session?.note(Problem(Trouble.TimedOut, null))
@@ -839,15 +862,18 @@ class RexViewModel(app: Application) : AndroidViewModel(app) {
             } catch (e: Exception) {
                 c.session?.note(e.toProblem())
             } finally {
-                if (epoch == _terminalEpoch.value) {
-                    // A failed restore must not retry an unattainable session next launch. An
-                    // Activity teardown cancels this job and preserves the prior intent instead.
-                    if (isActive && route.value == Route.Home) store.setLastHost(target.id, terminalOpen = false)
+                if (activeEpoch == _terminalEpoch.value) {
                     _opening.value = null
                     openingJob = null
+                    if (!opened && keepTerminal && selectedConnection === c) {
+                        showHome()
+                    } else if (isActive && route.value == Route.Home) {
+                        store.setLastHost(target.id, terminalOpen = false)
+                    }
                 }
             }
         }
+        syncTerminalUi()
     }
 
     /** Automatically monitor every saved host except those explicitly disconnected by the user. */
@@ -946,7 +972,8 @@ class RexViewModel(app: Application) : AndroidViewModel(app) {
         }.flowOn(Dispatchers.Main.immediate)
     }
 
-    fun smoothedRttMs(hostId: String?): Long = connections[hostId]?.session?.smoothedRttMs ?: 0L
+    fun smoothedRttMs(hostId: String?): Long =
+        if (hostId != null && hostId == _selectedHostId.value) selectedSession?.smoothedRttMs ?: 0L else 0L
 
     fun retryNow(hostId: String) {
         val c = connections[hostId] ?: return

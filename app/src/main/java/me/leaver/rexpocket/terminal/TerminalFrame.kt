@@ -188,7 +188,7 @@ internal class TerminalFrame(
                 at += CELL_WORDS + glyphs
             }
             val imageCount = words[12]
-            require(imageCount >= 0 && at + imageCount * IMAGE_WORDS <= words.size) { "frame ends inside its images" }
+            require(imageCount >= 0 && imageCount <= (words.size - at) / IMAGE_WORDS) { "frame ends inside its images" }
             val images = List(imageCount) { n ->
                 val w = at + n * IMAGE_WORDS
                 TerminalImage(
@@ -234,5 +234,26 @@ internal class TerminalFrame(
                 text = text,
             )
         }
+    }
+}
+
+/**
+ * Small bounded LRU of recently rendered immutable [TerminalFrame]s (zero native handles), so
+ * revisiting a pane, tab, or session paints its last known screen on the very first frame while
+ * the live stream reconnects and swaps in the authoritative snapshot.
+ */
+internal object TerminalFrameCache {
+    private const val MAX_ENTRIES = 12
+    private val entries = object : LinkedHashMap<String, TerminalFrame>(16, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, TerminalFrame>?): Boolean =
+            size > MAX_ENTRIES
+    }
+
+    @Synchronized
+    fun get(key: String): TerminalFrame? = if (key.isEmpty()) null else entries[key]
+
+    @Synchronized
+    fun put(key: String, frame: TerminalFrame) {
+        if (key.isNotEmpty()) entries[key] = frame
     }
 }

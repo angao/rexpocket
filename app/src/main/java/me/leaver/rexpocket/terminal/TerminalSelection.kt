@@ -17,11 +17,11 @@ internal class TerminalSelection(frame: TerminalFrame, column: Int, viewportRow:
     val first: Point get() = minOf(anchor, extent)
     val last: Point get() = maxOf(anchor, extent)
 
-    /** A cell inside [frame], moved to the head of a wide character if it landed on its tail. */
+    /** A cell inside [frame], moved to the head of a wide character if it landed on its tail or wrap spacer. */
     private fun point(frame: TerminalFrame, column: Int, viewportRow: Int): Point {
         val r = viewportRow.coerceIn(0, frame.rows - 1)
         var c = column.coerceIn(0, frame.columns - 1)
-        if (c > 0 && frame.width(frame.index(c, r)) == 0) c--
+        while (c > 0 && frame.width(frame.index(c, r)) == 0) c--
         return Point(c, frame.scrollOffset + r)
     }
 

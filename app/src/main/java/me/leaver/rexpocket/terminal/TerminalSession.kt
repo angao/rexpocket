@@ -105,45 +105,59 @@ internal class TerminalSession private constructor(
     private var cachedVersion = -1
 
     private val main = Handler(Looper.getMainLooper())
+    private val resizeLock = Any()
     private var pendingResize: Runnable? = null
+    @Volatile private var closed = false
+    private val pendingClipWrites = ArrayList<String>(1)
+    private val pendingClipReplies = ArrayList<ByteArray>(1)
+    private val clipboardBridge = object : GhosttyVt.ClipboardBridge {
+        override fun onWrite(location: Int, data: ByteArray): Boolean {
+            pendingClipWrites += data.toString(Charsets.UTF_8)
+            return true
+        }
+
+        override fun onRead(location: Int, listOnly: Boolean): ByteArray? {
+            val text = runCatching { clipboard?.read() }.getOrNull()
+            if (text.isNullOrEmpty()) return null
+            return if (listOnly) EMPTY else text.toByteArray(Charsets.UTF_8)
+        }
+
+        override fun onReply(bytes: ByteArray) {
+            if (bytes.isEmpty()) return
+            pendingClipReplies += bytes
+        }
+    }
 
     private inline fun <T> withHandle(block: (Long) -> T): T? = synchronized(lock) { if (handle == 0L) null else block(handle) }
 
     /** Feeds what the program printed. Safe from any thread. */
     fun feedOutput(bytes: ByteArray) {
-        val clip = clipboard
-        var pendingWrites: MutableList<String>? = null
-        var pendingReplies: MutableList<ByteArray>? = null
-        val bridge = if (clip == null) {
-            null
-        } else {
-            object : GhosttyVt.ClipboardBridge {
-                override fun onWrite(location: Int, data: ByteArray): Boolean {
-                    val list = pendingWrites ?: ArrayList<String>(1).also { pendingWrites = it }
-                    list += data.toString(Charsets.UTF_8)
-                    return true
+        val bridge = if (clipboard == null) null else clipboardBridge
+        var writes: List<String>? = null
+        var replies: List<ByteArray>? = null
+        val result = synchronized(lock) {
+            if (handle == 0L) {
+                null
+            } else {
+                pendingClipWrites.clear()
+                pendingClipReplies.clear()
+                val rc = GhosttyVt.nativeWrite(handle, bytes, 0, bytes.size, bridge)
+                version++
+                if (pendingClipWrites.isNotEmpty()) {
+                    writes = ArrayList(pendingClipWrites)
+                    pendingClipWrites.clear()
                 }
-
-                override fun onRead(location: Int, listOnly: Boolean): ByteArray? {
-                    val text = runCatching { clip.read() }.getOrNull()
-                    if (text.isNullOrEmpty()) return null
-                    return if (listOnly) EMPTY else text.toByteArray(Charsets.UTF_8)
+                if (pendingClipReplies.isNotEmpty()) {
+                    replies = ArrayList(pendingClipReplies)
+                    pendingClipReplies.clear()
                 }
-
-                override fun onReply(bytes: ByteArray) {
-                    if (bytes.isEmpty()) return
-                    val list = pendingReplies ?: ArrayList<ByteArray>(1).also { pendingReplies = it }
-                    list += bytes
-                }
+                rc
             }
-        }
-        val result = withHandle {
-            GhosttyVt.nativeWrite(it, bytes, 0, bytes.size, bridge).also { version++ }
         }
         // Dispatch side effects after releasing [lock] so callbacks never deadlock with UI reads.
         if (result != null) {
-            pendingWrites?.forEach { text -> runCatching { clipboard?.write(text) } }
-            pendingReplies?.forEach { reply -> transport?.sendReply(reply) }
+            writes?.forEach { text -> runCatching { clipboard?.write(text) } }
+            replies?.forEach { reply -> transport?.sendReply(reply) }
             onChanged?.invoke()
         }
     }
@@ -166,7 +180,7 @@ internal class TerminalSession private constructor(
      * final (e.g. IME target height for an alt-screen TUI) to avoid waiting for the debounce window.
      */
     fun resize(columns: Int, rows: Int, cellWidthPx: Int, cellHeightPx: Int, immediate: Boolean = false) {
-        if (columns <= 0 || rows <= 0) return
+        if (columns <= 0 || rows <= 0 || closed) return
         val cw = cellWidthPx.coerceAtLeast(1)
         val ch = cellHeightPx.coerceAtLeast(1)
         if (columns == requestedColumns && rows == requestedRows && cw == requestedCellWidthPx && ch == requestedCellHeightPx) return
@@ -184,18 +198,26 @@ internal class TerminalSession private constructor(
             }
             onChanged?.invoke()
         }
-        pendingResize?.let(main::removeCallbacks)
-        pendingResize = null
-        if (immediate) {
-            transport?.sendResize(columns, rows, cw, ch)
-            return
-        }
-        val send = Runnable {
+        var immediateTransport: Transport? = null
+        synchronized(resizeLock) {
+            pendingResize?.let(main::removeCallbacks)
             pendingResize = null
-            transport?.sendResize(columns, rows, cw, ch)
+            if (closed) return
+            if (immediate) {
+                immediateTransport = transport
+            } else {
+                val send = Runnable {
+                    val activeTransport = synchronized(resizeLock) {
+                        pendingResize = null
+                        if (closed) null else transport
+                    }
+                    activeTransport?.sendResize(columns, rows, cw, ch)
+                }
+                pendingResize = send
+                main.postDelayed(send, RESIZE_DEBOUNCE_MS)
+            }
         }
-        pendingResize = send
-        main.postDelayed(send, RESIZE_DEBOUNCE_MS)
+        immediateTransport?.sendResize(columns, rows, cw, ch)
     }
 
     /**
@@ -284,9 +306,12 @@ internal class TerminalSession private constructor(
     fun selectionText(): String = selection?.invoke().orEmpty()
 
     fun close() {
-        pendingResize?.let(main::removeCallbacks)
-        pendingResize = null
-        transport = null
+        synchronized(resizeLock) {
+            closed = true
+            pendingResize?.let(main::removeCallbacks)
+            pendingResize = null
+            transport = null
+        }
         clipboard = null
         onChanged = null
         onScrollToBottom = null

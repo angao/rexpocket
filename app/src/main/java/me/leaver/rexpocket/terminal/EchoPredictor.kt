@@ -89,9 +89,11 @@ internal class EchoPredictor {
         if (transientChars.isNotEmpty() && nowMs > transientUntilMs) {
             clearTransients()
         }
-        if (pending.isNotEmpty() && (frame.cursorY != pending[0].row || frame.cursorX < pending[0].column)) {
-            clear()
-            changed = true
+        // Reconcile against the latest authoritative frame before appending so a newer server
+        // cursor position is never overwritten with stale coordinates when onInput precedes onDraw.
+        if (pending.isNotEmpty()) {
+            if (reconcile(frame, nowMs, srttMs)) changed = true
+            if (!remoteEchoEnabled || nowMs < cooldownUntilMs) return changed
         }
         for (b in bytes) {
             val v = b.toInt() and 0xFF
@@ -112,6 +114,10 @@ internal class EchoPredictor {
                     }
                     changed = true
                 } else {
+                    // Deleting server-confirmed text moves the remote cursor left; pause local
+                    // prediction briefly so immediately following bytes (e.g. IME autocorrect) are
+                    // not painted at the stale pre-backspace cursor position.
+                    cooldownUntilMs = maxOf(cooldownUntilMs, nowMs + maxOf(srttMs * 2L, SERVER_BACKSPACE_COOLDOWN_MS))
                     return changed
                 }
             } else {
@@ -255,5 +261,6 @@ internal class EchoPredictor {
         const val MIN_EXPIRY_MS = 600L
         const val MISMATCH_COOLDOWN_MS = 2_000L
         const val MAX_PENDING = 64
+        private const val SERVER_BACKSPACE_COOLDOWN_MS = 250L
     }
 }
