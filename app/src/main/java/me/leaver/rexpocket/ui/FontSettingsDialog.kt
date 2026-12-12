@@ -131,7 +131,11 @@ internal fun FontSettingsDialog(
                 val downloaded = font.id in state.available
                 val detail = when {
                     font.bundled -> stringResource(R.string.terminal_font_bundled)
-                    state.downloading == font.id -> stringResource(R.string.terminal_font_downloading, (state.progress * 100).toInt())
+                    state.downloading == font.id -> stringResource(
+                        R.string.terminal_font_downloading,
+                        (state.progress * 100).toInt()
+                    )
+
                     downloaded -> stringResource(R.string.terminal_font_saved)
                     else -> stringResource(R.string.terminal_font_download, font.downloadMb)
                 }
@@ -164,12 +168,12 @@ private fun FontPreviewCard(typeface: Typeface, cjkFallbackTypeface: Typeface?, 
     val preview = stringResource(R.string.terminal_font_preview_text)
     val previewSize = fontSizeSp.sp
     val previewLineHeight = (previewSize.value * 1.45f).sp
+    val previewShape = RoundedCornerShape(Radius.card)
+    val previewTint = terminalPreviewTint(Colors.terminal)
     Column(
         Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(Radius.card))
-            .background(Colors.terminal)
-            .border(1.dp, Colors.line, RoundedCornerShape(Radius.card))
+            .glassCard(shape = previewShape, surfaceColor = previewTint)
             .padding(horizontal = Space.l, vertical = 14.dp),
     ) {
         Text(
@@ -220,7 +224,12 @@ private fun FontRow(
         Row(
             Modifier.weight(1f).heightIn(min = 58.dp)
                 .selectable(selected = selected, enabled = enabled, role = Role.RadioButton, onClick = onSelect)
-                .padding(start = Space.l, end = if (onRemove == null) Space.l else Space.xs, top = 10.dp, bottom = 10.dp),
+                .padding(
+                    start = Space.l,
+                    end = if (onRemove == null) Space.l else Space.xs,
+                    top = 10.dp,
+                    bottom = 10.dp
+                ),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Column(Modifier.weight(1f)) {

@@ -18,6 +18,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
@@ -32,6 +33,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.viewinterop.AndroidView
@@ -117,6 +119,8 @@ internal fun TerminalPane(
     onProbeEcho: (((Boolean) -> Unit) -> Unit)? = null,
     /** Incremented by external key senders (key bar, Compose Input) when Enter/Ctrl may change PTY echo. */
     echoProbeTrigger: Int = 0,
+    /** Optional Kyant0 [TerminalBackdrop] bridged to this pane's GPU grid cache without freezing cursor blink. */
+    terminalBackdrop: TerminalBackdrop? = null,
     onError: (Exception) -> Unit = {},
 ) {
     val context = LocalContext.current
@@ -317,6 +321,8 @@ internal fun TerminalPane(
         keyboard.onModifiedCommit = { text -> currentTyped.value(text.toByteArray(Charsets.UTF_8), input::flush) }
         pane.onTap = { keyboard.showIme() }
         pane.onEchoStalled = { scheduleEchoProbe(0L) }
+        pane.onGridRecorded = terminalBackdrop?.let { bd -> { bd.notifyGridUpdated() } }
+        terminalBackdrop?.terminalView = pane
         // Applied after DisposableEffect detaches any outgoing pane's session so an occlusion
         // transition on switch never emits a spurious resize for the pane we just left.
         pane.bottomOccludedPx = bottomOccludedPx
@@ -328,7 +334,9 @@ internal fun TerminalPane(
         AndroidView(
             factory = { pane },
             // The view fills its whole canvas; Compose hosts Android views without clipping.
-            modifier = Modifier.fillMaxSize().clipToBounds(),
+            modifier = Modifier.fillMaxSize().clipToBounds().onGloballyPositioned { coords ->
+                terminalBackdrop?.terminalCoordinates = coords
+            },
             update = { view ->
                 // A restored snapshot carries the desktop's default colours; the app's own are applied
                 // here, so a pane never flips from the app's paper to a white one after a reconnect.
@@ -343,13 +351,15 @@ internal fun TerminalPane(
         // Until the first live snapshot arrives, offer status and retry: invisible during normal
         // warm switches with a cached preview, surfacing a retry card if the stream stalls.
         if (session == null) {
-            WaitingForPane(
-                blockId = blockId,
-                attempt = attempt,
-                hasPreview = previewFrame != null,
-                onRetry = { attempt++ },
-                modifier = Modifier.fillMaxSize(),
-            )
+            CompositionLocalProvider(LocalGlassBackdrop provides terminalBackdrop) {
+                WaitingForPane(
+                    blockId = blockId,
+                    attempt = attempt,
+                    hasPreview = previewFrame != null,
+                    onRetry = { attempt++ },
+                    modifier = Modifier.fillMaxSize(),
+                )
+            }
         }
     }
 
@@ -376,6 +386,13 @@ internal fun TerminalPane(
         onDispose {
             keyboard.pane = null
             pane.onEchoStalled = null
+            pane.onGridRecorded = null
+            terminalBackdrop?.let {
+                if (it.terminalView === pane) {
+                    it.terminalView = null
+                    it.terminalCoordinates = null
+                }
+            }
             currentKeyboard.value(null)
         }
     }

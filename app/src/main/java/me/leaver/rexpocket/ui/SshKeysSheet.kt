@@ -19,11 +19,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -141,16 +137,19 @@ internal fun SshKeysSheet(
     val deleting = confirmDelete
     if (deleting != null) {
         val affectedHosts = hosts.filter { it.sshKeyId == deleting.id }
-        AlertDialog(
+        RexAlertDialog(
             onDismissRequest = { confirmDelete = null },
-            containerColor = Colors.surface,
+            destructive = true,
+            alert = true,
             title = { Text(stringResource(R.string.ssh_key_delete_title, deleting.label), color = Colors.ink) },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(stringResource(R.string.ssh_key_delete_body), color = Colors.muted)
                     if (affectedHosts.isNotEmpty()) {
                         Text(
-                            stringResource(R.string.ssh_key_delete_affected, affectedHosts.joinToString(", ") { it.label }),
+                            stringResource(
+                                R.string.ssh_key_delete_affected,
+                                affectedHosts.joinToString(", ") { it.label }),
                             color = Colors.amber,
                             fontSize = TextStyles.label,
                             lineHeight = labelLeading,
@@ -159,7 +158,7 @@ internal fun SshKeysSheet(
                 }
             },
             confirmButton = {
-                TextButton(
+                GlassTextButton(
                     onClick = {
                         confirmDelete = null
                         onDelete(deleting.id)
@@ -168,12 +167,20 @@ internal fun SshKeysSheet(
                         }
                     },
                 ) {
-                    Text(stringResource(R.string.action_delete), color = Colors.danger)
+                    Text(
+                        stringResource(R.string.action_delete),
+                        color = Colors.danger,
+                        fontWeight = FontWeight.SemiBold,
+                    )
                 }
             },
             dismissButton = {
-                TextButton(onClick = { confirmDelete = null }) {
-                    Text(stringResource(R.string.action_cancel), color = Colors.muted)
+                GlassTextButton(onClick = { confirmDelete = null }) {
+                    Text(
+                        stringResource(R.string.action_cancel),
+                        color = Colors.ink,
+                        fontWeight = FontWeight.Medium,
+                    )
                 }
             },
         )
@@ -331,7 +338,7 @@ private fun SshKeyImportContent(
         scope.launch {
             val key = readSshKeyFile(context, uri)
             if (key.isNullOrBlank()) {
-                toast(context, context.getString(R.string.ssh_key_unreadable))
+                toast(context, R.string.ssh_key_unreadable)
             } else {
                 privateKey = key
             }
@@ -357,7 +364,7 @@ private fun SshKeyImportContent(
         onChange = { privateKey = it },
     )
     Row(verticalAlignment = Alignment.CenterVertically) {
-        TextButton(onClick = { pickKey.launch(arrayOf("*/*")) }) {
+        GlassTextButton(onClick = { pickKey.launch(arrayOf("*/*")) }) {
             Text(stringResource(R.string.ssh_key_file), color = Colors.accent)
         }
         val fp = current?.fingerprint
@@ -428,14 +435,16 @@ private fun SheetScope.SshKeyDetailContent(
         }
         val trimmed = label.trim()
         if (trimmed.isNotBlank() && trimmed != savedKey.label) {
-            TextButton(onClick = { onSave(savedKey.copy(label = trimmed)) }) {
+            GlassTextButton(onClick = { onSave(savedKey.copy(label = trimmed)) }) {
                 Text(stringResource(R.string.action_save), color = Colors.accent, fontWeight = FontWeight.SemiBold)
             }
         }
     }
     val statusParts = listOfNotNull(
         if (savedKey.passphrase.isNotEmpty()) stringResource(R.string.ssh_key_protected) else null,
-        if (usedBy.isNotEmpty()) stringResource(R.string.ssh_key_regenerate_affected, usedBy.joinToString(", ") { it.label }) else null,
+        if (usedBy.isNotEmpty()) stringResource(
+            R.string.ssh_key_regenerate_affected,
+            usedBy.joinToString(", ") { it.label }) else null,
     )
     if (statusParts.isNotEmpty()) {
         Spacer(Modifier.height(Space.s))
@@ -475,16 +484,17 @@ private fun SheetScope.SshKeyDetailContent(
 
     if (confirmRegenerate) {
         val effectiveLabel = label.trim().ifBlank { savedKey.label }
-        AlertDialog(
+        RexAlertDialog(
             onDismissRequest = { if (!regenerating) confirmRegenerate = false },
-            containerColor = Colors.surface,
             title = { Text(stringResource(R.string.ssh_key_regenerate_title, effectiveLabel), color = Colors.ink) },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Text(stringResource(R.string.ssh_key_regenerate_body), color = Colors.muted)
                     if (usedBy.isNotEmpty()) {
                         Text(
-                            stringResource(R.string.ssh_key_regenerate_affected, usedBy.joinToString(", ") { it.label }),
+                            stringResource(
+                                R.string.ssh_key_regenerate_affected,
+                                usedBy.joinToString(", ") { it.label }),
                             color = Colors.amber,
                             fontSize = TextStyles.label,
                             lineHeight = labelLeading,
@@ -499,7 +509,7 @@ private fun SheetScope.SshKeyDetailContent(
                 }
             },
             confirmButton = {
-                TextButton(
+                GlassTextButton(
                     enabled = !regenerating,
                     onClick = {
                         regenerating = true
@@ -513,7 +523,7 @@ private fun SheetScope.SshKeyDetailContent(
                             regenerating = false
                             confirmRegenerate = false
                             if (generated == null) {
-                                toast(context, context.getString(R.string.ssh_key_generate_failed))
+                                toast(context, R.string.ssh_key_generate_failed)
                                 return@launch
                             }
                             onSave(
@@ -523,18 +533,19 @@ private fun SheetScope.SshKeyDetailContent(
                                     passphrase = secret,
                                 ),
                             )
-                            toast(context, context.getString(R.string.ssh_key_regenerated))
+                            toast(context, R.string.ssh_key_regenerated)
                         }
                     },
                 ) {
                     Text(
                         stringResource(if (regenerating) R.string.ssh_key_generating else R.string.ssh_key_regenerate),
                         color = Colors.accent,
+                        fontWeight = FontWeight.SemiBold,
                     )
                 }
             },
             dismissButton = {
-                TextButton(enabled = !regenerating, onClick = { confirmRegenerate = false }) {
+                GlassTextButton(enabled = !regenerating, onClick = { confirmRegenerate = false }) {
                     Text(stringResource(R.string.action_cancel), color = Colors.muted)
                 }
             },
@@ -592,24 +603,23 @@ internal fun SshKeyMaterialCards(
                     )
                 },
                 menu = {
-                    DropdownMenuItem(
-                        text = { Text(stringResource(R.string.ssh_key_copy_public), color = Colors.ink) },
-                        leadingIcon = { Glyph(R.drawable.ic_copy, Colors.accent, size = 18.dp) },
-                        onClick = {
-                            publicMenuOpen = false
-                            clipboardSet(context, publicKey)
-                            toast(context, context.getString(R.string.ssh_key_public_copied))
-                        },
-                    )
-                    DropdownMenuItem(
-                        text = { Text(stringResource(R.string.ssh_key_copy_install_cmd), color = Colors.ink) },
-                        leadingIcon = { Glyph(R.drawable.ic_command, Colors.muted, size = 18.dp) },
-                        onClick = {
-                            publicMenuOpen = false
-                            clipboardSet(context, authorizedKeysInstallCommand(publicKey))
-                            toast(context, context.getString(R.string.ssh_key_install_cmd_copied))
-                        },
-                    )
+                    GlassDropdownItem(
+                        label = stringResource(R.string.ssh_key_copy_public),
+                        icon = R.drawable.ic_copy,
+                        iconTint = Colors.accent,
+                    ) {
+                        publicMenuOpen = false
+                        clipboardSet(context, publicKey)
+                        toast(context, R.string.ssh_key_public_copied)
+                    }
+                    GlassDropdownItem(
+                        label = stringResource(R.string.ssh_key_copy_install_cmd),
+                        icon = R.drawable.ic_command,
+                    ) {
+                        publicMenuOpen = false
+                        clipboardSet(context, authorizedKeysInstallCommand(publicKey))
+                        toast(context, R.string.ssh_key_install_cmd_copied)
+                    }
                 },
             )
         }
@@ -638,38 +648,41 @@ internal fun SshKeyMaterialCards(
                     )
                 },
                 menu = {
-                    DropdownMenuItem(
-                        text = { Text(stringResource(R.string.ssh_key_copy_private), color = Colors.ink) },
-                        leadingIcon = { Glyph(R.drawable.ic_copy, Colors.amber, size = 18.dp) },
-                        onClick = {
-                            privateMenuOpen = false
-                            confirmCopyPrivate = true
-                        },
-                    )
+                    GlassDropdownItem(
+                        label = stringResource(R.string.ssh_key_copy_private),
+                        icon = R.drawable.ic_copy,
+                        iconTint = Colors.amber,
+                    ) {
+                        privateMenuOpen = false
+                        confirmCopyPrivate = true
+                    }
                 },
             )
         }
     }
 
     if (confirmCopyPrivate) {
-        AlertDialog(
+        RexAlertDialog(
             onDismissRequest = { confirmCopyPrivate = false },
-            containerColor = Colors.surface,
             title = { Text(stringResource(R.string.ssh_key_copy_private_title), color = Colors.ink) },
             text = { Text(stringResource(R.string.ssh_key_copy_private_body), color = Colors.muted) },
             confirmButton = {
-                TextButton(
+                GlassTextButton(
                     onClick = {
                         confirmCopyPrivate = false
                         clipboardSetSensitiveWithAutoClear(context, privateKey)
-                        toast(context, context.getString(R.string.ssh_key_private_copied))
+                        toast(context, R.string.ssh_key_private_copied)
                     },
                 ) {
-                    Text(stringResource(R.string.ssh_key_copy_private), color = Colors.amber)
+                    Text(
+                        stringResource(R.string.ssh_key_copy_private),
+                        color = Colors.amber,
+                        fontWeight = FontWeight.SemiBold
+                    )
                 }
             },
             dismissButton = {
-                TextButton(onClick = { confirmCopyPrivate = false }) {
+                GlassTextButton(onClick = { confirmCopyPrivate = false }) {
                     Text(stringResource(R.string.action_cancel), color = Colors.muted)
                 }
             },
@@ -691,9 +704,8 @@ internal fun GenerateSshKeyDialog(
     var passphrase by remember { mutableStateOf("") }
     var generating by remember { mutableStateOf(false) }
 
-    AlertDialog(
+    RexAlertDialog(
         onDismissRequest = { if (!generating) onDismiss() },
-        containerColor = Colors.surface,
         title = { Text(stringResource(R.string.ssh_key_generate), color = Colors.ink) },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -713,7 +725,7 @@ internal fun GenerateSshKeyDialog(
             }
         },
         confirmButton = {
-            TextButton(
+            GlassTextButton(
                 enabled = !generating,
                 onClick = {
                     generating = true
@@ -725,7 +737,7 @@ internal fun GenerateSshKeyDialog(
                         }
                         generating = false
                         if (generated == null) {
-                            toast(context, context.getString(R.string.ssh_key_generate_failed))
+                            toast(context, R.string.ssh_key_generate_failed)
                             return@launch
                         }
                         val saved = SavedSshKey(
@@ -734,7 +746,7 @@ internal fun GenerateSshKeyDialog(
                             privateKey = generated.privateKey,
                             passphrase = secret,
                         )
-                        toast(context, context.getString(R.string.ssh_key_generated))
+                        toast(context, R.string.ssh_key_generated)
                         onGenerated(saved)
                     }
                 },
@@ -742,11 +754,12 @@ internal fun GenerateSshKeyDialog(
                 Text(
                     stringResource(if (generating) R.string.ssh_key_generating else R.string.ssh_key_generate_action),
                     color = Colors.accent,
+                    fontWeight = FontWeight.SemiBold,
                 )
             }
         },
         dismissButton = {
-            TextButton(enabled = !generating, onClick = onDismiss) {
+            GlassTextButton(enabled = !generating, onClick = onDismiss) {
                 Text(stringResource(R.string.action_cancel), color = Colors.muted)
             }
         },
@@ -848,9 +861,7 @@ private fun KeyMaterialCard(
         Column(
             Modifier
                 .fillMaxWidth()
-                .clip(RoundedCornerShape(Radius.card))
-                .background(Colors.surface)
-                .border(1.dp, Colors.line, RoundedCornerShape(Radius.card))
+                .glassCard()
                 .clickable(role = Role.Button, onClick = onOpen)
                 .padding(horizontal = 14.dp, vertical = 12.dp),
         ) {
@@ -870,10 +881,9 @@ private fun KeyMaterialCard(
             }
             body()
         }
-        DropdownMenu(
+        GlassDropdownMenu(
             expanded = expanded,
             onDismissRequest = onDismiss,
-            containerColor = Colors.surface,
         ) {
             menu()
         }

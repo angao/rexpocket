@@ -10,8 +10,6 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.imePadding
-import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
@@ -93,9 +91,9 @@ internal fun ServerPromptSheet(
         } else {
             prompt.items.filter { item ->
                 item.title.lowercase().contains(needle) ||
-                    item.subtitle?.lowercase()?.contains(needle) == true ||
-                    item.detail?.lowercase()?.contains(needle) == true ||
-                    item.id.lowercase().contains(needle)
+                        item.subtitle?.lowercase()?.contains(needle) == true ||
+                        item.detail?.lowercase()?.contains(needle) == true ||
+                        item.id.lowercase().contains(needle)
             }
         }
     }
@@ -111,8 +109,6 @@ internal fun ServerPromptSheet(
         Column(
             Modifier
                 .fillMaxWidth()
-                .navigationBarsPadding()
-                .imePadding()
                 .padding(horizontal = 16.dp)
                 .padding(bottom = 12.dp),
         ) {
@@ -145,6 +141,8 @@ internal fun ServerPromptSheet(
                     R.drawable.ic_close,
                     stringResource(R.string.action_cancel),
                     { finish(PromptReply.Cancelled) },
+                    plate = Colors.key,
+                    plateBorder = true,
                     tint = Colors.muted,
                     size = 36.dp,
                     iconSize = 18.dp,
@@ -168,8 +166,7 @@ internal fun ServerPromptSheet(
                 Modifier
                     .fillMaxWidth()
                     .heightIn(min = 48.dp)
-                    .clip(RoundedCornerShape(Radius.card))
-                    .background(Colors.surface)
+                    .glassCard(RoundedCornerShape(Radius.card))
                     .padding(horizontal = 14.dp, vertical = 6.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
@@ -223,6 +220,7 @@ internal fun ServerPromptSheet(
                         finish(PromptReply.Text(text))
                     }
                 }
+
                 PromptKind.Pick -> {
                     if (prompt.allowOther && text.trim().isNotEmpty()) {
                         val trimmed = text.trim()
@@ -256,8 +254,7 @@ internal fun ServerPromptSheet(
                             Column(
                                 Modifier
                                     .fillMaxWidth()
-                                    .clip(RoundedCornerShape(Radius.card))
-                                    .background(Colors.surface),
+                                    .glassCard(),
                             ) {
                                 filtered.forEachIndexed { index, item ->
                                     if (index > 0) {
@@ -305,8 +302,7 @@ private fun PromptSubmitCard(label: String, onClick: () -> Unit) {
         Modifier
             .fillMaxWidth()
             .heightIn(min = 48.dp)
-            .clip(RoundedCornerShape(Radius.card))
-            .background(Colors.surface)
+            .glassCard()
             .clickable(role = Role.Button, onClick = onClick)
             .padding(horizontal = 16.dp, vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically,

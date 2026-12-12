@@ -17,9 +17,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -97,9 +95,9 @@ internal fun HostDialog(
         if (parsed == null) null
         else existingHosts.firstOrNull { existing ->
             existing.id != initial?.id &&
-                sameHostLiteral(existing.host, parsed.host) &&
-                existing.port == parsed.port &&
-                existing.viaSsh == parsed.viaSsh
+                    sameHostLiteral(existing.host, parsed.host) &&
+                    existing.port == parsed.port &&
+                    existing.viaSsh == parsed.viaSsh
         }
     }
     var exampleIndex by remember { mutableIntStateOf(0) }
@@ -118,7 +116,7 @@ internal fun HostDialog(
     }
     val user = parsed?.sshUser?.takeIf { it.isNotBlank() } ?: sshUser.trim()
     val sameSshHost = initial != null && initial.viaSsh && parsed != null &&
-        sameHostLiteral(initial.host, parsed.host) && initial.port == parsed.port && initial.sshUser == user
+            sameHostLiteral(initial.host, parsed.host) && initial.port == parsed.port && initial.sshUser == user
     val pinned = if (sameSshHost) initial.sshHostKey else ""
     val selectedKey = sshKeys.firstOrNull { it.id == selectedKeyId }
     val hasKeyCredential = if (customInlineKey) privateKey.isNotBlank() else selectedKey != null
@@ -146,7 +144,7 @@ internal fun HostDialog(
         scope.launch {
             val key = readSshKeyFile(context, uri)
             if (key.isNullOrBlank()) {
-                toast(context, context.getString(R.string.ssh_key_unreadable))
+                toast(context, R.string.ssh_key_unreadable)
             } else {
                 privateKey = key
                 customInlineKey = true
@@ -155,9 +153,8 @@ internal fun HostDialog(
         }
     }
 
-    AlertDialog(
+    RexAlertDialog(
         onDismissRequest = onDismiss,
-        containerColor = Colors.surface,
         title = {
             Text(
                 if (initial == null) stringResource(R.string.action_add_host) else stringResource(R.string.action_edit_host),
@@ -165,7 +162,6 @@ internal fun HostDialog(
             )
         },
         text = {
-            ClearExpiredClipboardOnFocus()
             Column(
                 Modifier.heightIn(max = 460.dp).verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
@@ -199,7 +195,11 @@ internal fun HostDialog(
                 } else {
                     // Nothing was typed yet, or what was typed is not an address: say what can be.
                     if (address.isNotBlank()) {
-                        Text(stringResource(R.string.host_address_invalid), color = Colors.danger, fontSize = TextStyles.label)
+                        Text(
+                            stringResource(R.string.host_address_invalid),
+                            color = Colors.danger,
+                            fontSize = TextStyles.label
+                        )
                     }
                     Text(
                         stringResource(R.string.host_address_hint),
@@ -217,14 +217,14 @@ internal fun HostDialog(
                     Text(stringResource(R.string.ssh_address_hint), color = Colors.muted, fontSize = TextStyles.label)
                     Field(stringResource(R.string.ssh_user), sshUser) { sshUser = it }
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        TextButton(onClick = { useKey = false }) {
+                        GlassTextButton(onClick = { useKey = false }) {
                             Text(
                                 stringResource(R.string.ssh_auth_password),
                                 color = if (!useKey) Colors.accent else Colors.muted,
                                 fontWeight = if (!useKey) FontWeight.SemiBold else FontWeight.Normal,
                             )
                         }
-                        TextButton(onClick = { useKey = true }) {
+                        GlassTextButton(onClick = { useKey = true }) {
                             Text(
                                 stringResource(R.string.ssh_auth_key),
                                 color = if (useKey) Colors.accent else Colors.muted,
@@ -246,7 +246,7 @@ internal fun HostDialog(
                                                 Modifier
                                                     .fillMaxWidth()
                                                     .clip(RoundedCornerShape(Radius.chip))
-                                                    .background(if (active) Colors.key else Colors.bg)
+                                                    .background(if (active) Colors.keyOn else Colors.key)
                                                     .border(
                                                         1.dp,
                                                         if (active) Colors.accent else Colors.line,
@@ -293,7 +293,11 @@ internal fun HostDialog(
                                 }
                             }
                             if (selectedKeyId.isNotBlank() && selectedKey == null) {
-                                Text(stringResource(R.string.ssh_key_missing), color = Colors.amber, fontSize = TextStyles.label)
+                                Text(
+                                    stringResource(R.string.ssh_key_missing),
+                                    color = Colors.amber,
+                                    fontSize = TextStyles.label
+                                )
                             }
                             if (selectedKey != null) {
                                 val selectedSummary = keySummaries[selectedKey.id]
@@ -308,38 +312,50 @@ internal fun HostDialog(
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(4.dp),
                             ) {
-                                TextButton(onClick = { generateKeyOpen = true }) {
+                                GlassTextButton(onClick = { generateKeyOpen = true }) {
                                     Text(stringResource(R.string.ssh_key_generate), color = Colors.accent)
                                 }
                                 if (onManageSshKeys != null) {
-                                    TextButton(onClick = onManageSshKeys) {
+                                    GlassTextButton(onClick = onManageSshKeys) {
                                         Text(stringResource(R.string.ssh_key_manage), color = Colors.muted)
                                     }
                                 }
                             }
-                            TextButton(onClick = { customInlineKey = true }) {
+                            GlassTextButton(onClick = { customInlineKey = true }) {
                                 Text(stringResource(R.string.ssh_key_custom_inline), color = Colors.muted)
                             }
                         } else {
                             if (sshKeys.isNotEmpty() || selectedKeyId.isNotBlank()) {
-                                TextButton(onClick = { customInlineKey = false }) {
+                                GlassTextButton(onClick = { customInlineKey = false }) {
                                     Text(stringResource(R.string.ssh_keys_title), color = Colors.accent)
                                 }
                             } else {
-                                TextButton(onClick = { generateKeyOpen = true }) {
+                                GlassTextButton(onClick = { generateKeyOpen = true }) {
                                     Text(stringResource(R.string.ssh_key_generate), color = Colors.accent)
                                 }
                             }
-                            Field(stringResource(R.string.ssh_private_key), privateKey, password = true, singleLine = false, minLines = 3) { privateKey = it }
+                            Field(
+                                stringResource(R.string.ssh_private_key),
+                                privateKey,
+                                password = true,
+                                singleLine = false,
+                                minLines = 3
+                            ) { privateKey = it }
                             Row(verticalAlignment = Alignment.CenterVertically) {
-                                TextButton(onClick = { pickKey.launch(arrayOf("*/*")) }) {
+                                GlassTextButton(onClick = { pickKey.launch(arrayOf("*/*")) }) {
                                     Text(stringResource(R.string.ssh_key_file), color = Colors.accent)
                                 }
                                 if (privateKey.isNotBlank()) {
-                                    Text(stringResource(R.string.ssh_key_loaded), color = Colors.ok, fontSize = TextStyles.label)
+                                    Text(
+                                        stringResource(R.string.ssh_key_loaded),
+                                        color = Colors.ok,
+                                        fontSize = TextStyles.label
+                                    )
                                 }
                             }
-                            Field(stringResource(R.string.ssh_passphrase), passphrase, password = true) { passphrase = it }
+                            Field(stringResource(R.string.ssh_passphrase), passphrase, password = true) {
+                                passphrase = it
+                            }
                             val inlineSummary = rememberSshKeySummary(privateKey, passphrase, debounceMs = 250L)
                             if (!inlineSummary?.publicKey.isNullOrBlank()) {
                                 SshKeyMaterialCards(
@@ -362,10 +378,19 @@ internal fun HostDialog(
                         )
                     }
                     if (pinned.isNotBlank()) {
-                        Text(stringResource(R.string.ssh_host_key_trusted, pinned), color = Colors.muted, fontSize = TextStyles.label)
+                        Text(
+                            stringResource(R.string.ssh_host_key_trusted, pinned),
+                            color = Colors.muted,
+                            fontSize = TextStyles.label
+                        )
                     }
                 }
-                if (parsed != null && tailnetRoute(parsed.viaTailscale, tailscale.mode, tailscale.enabled) == TailnetRoute.NeedsBuiltInJoin) {
+                if (parsed != null && tailnetRoute(
+                        parsed.viaTailscale,
+                        tailscale.mode,
+                        tailscale.enabled
+                    ) == TailnetRoute.NeedsBuiltInJoin
+                ) {
                     Text(
                         stringResource(R.string.tailscale_need_join_host),
                         color = Colors.amber,
@@ -377,24 +402,40 @@ internal fun HostDialog(
                     )
                 }
                 if (parsed?.plaintext == true && !ssh) {
-                    Text(stringResource(R.string.field_plaintext_warning), color = Colors.amber, fontSize = TextStyles.label)
+                    Text(
+                        stringResource(R.string.field_plaintext_warning),
+                        color = Colors.amber,
+                        fontSize = TextStyles.label
+                    )
                 }
             }
         },
         confirmButton = {
             // Nothing to save until the address says where to connect and how to get in.
-            TextButton(
+            GlassTextButton(
                 enabled = canSave,
                 onClick = {
-                    val hostAddress = parsed ?: return@TextButton
+                    val hostAddress = parsed ?: return@GlassTextButton
                     savedHost(viaTailscale = hostAddress.viaTailscale)?.let(onSave)
                 },
-            ) { Text(stringResource(R.string.action_save), color = if (canSave) Colors.accent else Colors.muted) }
+            ) {
+                Text(
+                    stringResource(R.string.action_save),
+                    color = if (canSave) Colors.accent else Colors.muted,
+                    fontWeight = FontWeight.SemiBold
+                )
+            }
+        },
+        neutralButton = onDelete?.let {
+            {
+                GlassTextButton(onClick = { confirmDelete = true }) {
+                    Text(stringResource(R.string.action_delete), color = Colors.danger)
+                }
+            }
         },
         dismissButton = {
-            Row {
-                if (onDelete != null) TextButton(onClick = { confirmDelete = true }) { Text(stringResource(R.string.action_delete), color = Colors.danger) }
-                TextButton(onClick = onDismiss) { Text(stringResource(R.string.action_cancel), color = Colors.muted) }
+            GlassTextButton(onClick = onDismiss) {
+                Text(stringResource(R.string.action_cancel), color = Colors.muted)
             }
         },
     )
@@ -412,18 +453,29 @@ internal fun HostDialog(
         )
     }
     if (confirmDelete && onDelete != null && initial != null) {
-        AlertDialog(
+        RexAlertDialog(
             onDismissRequest = { confirmDelete = false },
-            containerColor = Colors.surface,
+            destructive = true,
+            alert = true,
             title = { Text(stringResource(R.string.confirm_delete_host, initial.label), color = Colors.ink) },
             text = { Text(stringResource(R.string.confirm_delete_host_body), color = Colors.muted) },
             confirmButton = {
-                TextButton(onClick = { confirmDelete = false; onDelete() }) {
-                    Text(stringResource(R.string.action_delete), color = Colors.danger)
+                GlassTextButton(onClick = { confirmDelete = false; onDelete() }) {
+                    Text(
+                        stringResource(R.string.action_delete),
+                        color = Colors.danger,
+                        fontWeight = FontWeight.SemiBold,
+                    )
                 }
             },
             dismissButton = {
-                TextButton(onClick = { confirmDelete = false }) { Text(stringResource(R.string.action_cancel), color = Colors.muted) }
+                GlassTextButton(onClick = { confirmDelete = false }) {
+                    Text(
+                        stringResource(R.string.action_cancel),
+                        color = Colors.ink,
+                        fontWeight = FontWeight.Medium,
+                    )
+                }
             },
         )
     }

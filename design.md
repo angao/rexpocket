@@ -11,39 +11,63 @@ where it is used.
 
 ## Material
 
-One anchor hue (an iOS action blue) on grouped paper, in the two appearances the phone has. No
-gradients, no glass, no glow. Surfaces are told apart by lightness, and a hairline is decoration,
-never a control edge. The terminal is the paper you sit on; the tile is the one dark mark.
+One anchor hue (sapphire action blue) on custom non-Material Apple iOS 26 Liquid Glass in both appearances, powered by Kyant0's `backdrop` engine (`io.github.kyant0:backdrop`, always enabled with no toggle): luminous sky-prism light glass and midnight-sapphire dark glass.
 
-| Token | Light | Dark | Job |
-| --- | --- | --- | --- |
-| `bg` | `#F2F2F7` | `#0A0A0B` | the page |
-| `surface` | `#FFFFFF` | `#161618` | a card, a sheet |
-| `raised` | `#FFFFFF` | `#242427` | a floating pill or circle: the home's controls, the dock, the pane bar |
-| `terminal` | `#FFFFFF` | `#0A0A0B` | the pane's own paper |
-| `key` | `#E9E9EF` | `#232326` | a key, the round top-bar controls |
-| `keyOn` | `#DCE7FB` | `#12345C` | an armed or open key |
-| `line` | `#D9D9DE` | `#2C2C2E` | hairline between rows |
-| `edge` | 6 % black | `#323236` | the rim of a floating control |
-| `shadow` | 25 % black | none | the shadow under a floating control; at night `raised` and `edge` do its job |
-| `ink` | `#1C1C1E` | `#F2F2F7` | titles, body, glyphs |
-| `muted` | `#63636A` | `#98989F` | labels, secondary detail |
-| `accent` | `#0A62E8` | `#0A84FF` | links, buttons, the live dot, a held pane |
-| `onAccent` | `#FFFFFF` | `#FFFFFF` | text on `accent` |
-| `ok` | `#137A3D` | `#30D158` | online, running, a direct path |
-| `amber` | `#9A6300` | `#FFD60A` | waiting, a relay, a warning |
-| `danger` | `#C7162B` | `#FF453A` | failure, removal, a Stop key |
-| `badge` | `#E9E9EF` | `#2C2C2E` | the terminal tile |
-| `badgeInk` | `#137A3D` | `#30D158` | the prompt on the tile |
-| `tile` | `#F2F0EB` | `#E9E7E2` | the plate behind a program's mark |
-| `tileInk` | `#1C1C1E` | `#1C1C1E` | a program's mark |
+### Liquid Glass rules & stratification
 
-Contrast, light then dark, on `surface`/`bg`: ink 17.0/15.3 and 15.9/18.9, muted 6.1/5.5 and
-6.6/6.9, accent 5.4/4.8 and 5.6/6.4, ok 5.4/4.9 and 8.4/9.9, amber 5.1/4.5 and 13.4/15.9, danger
-5.9/5.3 and 5.1/5.6. The tile's glyph is 4.5/6.9 on `badge`.
+Every surface belongs to one of three distinct optical layers — **never stack glass-on-glass** (e.g. a `liquidGlass` button inside an already-frosted dialog or modal sheet):
 
-The Material theme under the app carries the same colours, so the platform's own pieces - the press
-ripple, dialogs, menus - are drawn in them.
+1. **Floating chrome (`Modifier.liquidGlass` / `Modifier.floating`)** — top bar, round icon buttons, pane switcher bar, bottom dock, keyboard toolbar capsules, and host switcher pills:
+   - Real-time Kyant0 `drawBackdrop` with `vibrancy()`, Gaussian `blur(6.dp)`, and tight edge-band curved `lens(12.dp, 22.dp, depthEffect = true)` so text in the centre stays razor-sharp.
+   - **Full-capsule curvature**: horizontal floating bars (terminal top bar title, tab-grid top bar title, `PaneBar`, `KeyBar`, host switcher) always use `RoundedCornerShape(50)` so left/right ends match flanking circular `RoundButton`s.
+   - **360° continuous rim parity (no pinched corners)**: directional 45° highlights alone drop to zero at bottom-left and top-right, causing corners to look dented/indented in light mode and broken in dark mode.
+     - *Light*: cool quartz translucent tint (`0x74EDF2FA`) + 360° `HighlightStyle.Plain` inner bevel (`0.75.dp`) + continuous `0.5.dp` outer hairline (`0x180F172A`) + centered `InnerShadow` (`alpha = 0.25f`) + opaque `#0B1528` soft `Shadow` (`alpha = 0.11f`, `offsetY = 2.dp`). Never pass a pre-alpha shadow token into Kyant0 `Shadow` (which double-multiplies alpha into invisibility on white terminal paper).
+     - *Dark*: cool obsidian tint (`0x1EDCEBFF`) + continuous `0.5.dp` baseline rim (`0x18FFFFFF`) + subtle 45° `HighlightStyle.Default(alpha = 0.28f, falloff = 1.2f, width = 0.5.dp, blurRadius = 0.35.dp)` + **no white `InnerShadow`** (white inner glow creates chalky edges on dark surfaces) + `Color.Black` `Shadow` (`alpha = 0.42f`).
+   - **Native terminal bridge**: over live `TerminalView`, `TerminalBackdrop` replays `TerminalView`'s hardware-cached `RenderNode` directly into `drawBackdrop` without wrapping `AndroidView` in an offscreen Compose `GraphicsLayer`, keeping 120 Hz terminal output, native cursor styles, and 530 ms cursor blinking untouched.
+
+2. **Grouped & preview cards (`Modifier.glassCard`)** — Home cards, `SessionGridSheet` tab previews & `+ New tab`, Settings/ActionSheet `Group` cards, search capsules, and terminal/font preview cards:
+   - Full-screen scrollable canvases (`HomeScreen`, `SessionGridSheet`) record their atmospheric `ambientCanvas` once into a `LayerBackdrop` provided via `LocalCardBackdrop`, so cards render through Kyant0 `drawBackdrop` (`vibrancy()`, `12.dp` blur, `10.dp / 14.dp` bevel lens, `0.5.dp` continuous outer hairline, soft shadow). Inside `RexModalSheet` (where Android 12+ 32 dp cross-window blur is already active behind the sheet), `LocalCardBackdrop` is `null` so grouped cards stay genuinely translucent frosted glass over the blurred window without redundant opaque backdrop passes.
+   - Terminal and font preview cards pass a translucent `surfaceColor` (`themeColors.background` at `56–62%` dark / `72–78%` light) into `glassCard` instead of painting opaque rectangles. Active tab cards use a `1.25.dp` diagonal translucent accent rim and soft glow rather than a flat `2.dp` solid border.
+
+3. **Modal sheets & alert dialogs (`RexModalSheet`, `RexAlertDialog`)**:
+   - Raw edge-to-edge Compose `Dialog` windows (`usePlatformDefaultWidth = false`, `decorFitsSystemWindows = false`, transparent system bars with contrast enforcement disabled) over `32.dp` Android 12+ cross-window `FLAG_BLUR_BEHIND` — no Material `ModalBottomSheet` offsets, no black landscape status-bar strips, and no skeuomorphic top-half white gloss gradients (`sheen`).
+   - **Concentric corners**: outer radius equals inner inset plus inner element radius:
+     - `RexAlertDialog` (`alert = true`): `38.dp` corners (`14.dp` button inset + `24.dp` radius of `48.dp` capsule buttons); title and description inset an extra `8.dp` (`22.dp` total); `0.5.dp` optical rim (`0x26FFFFFF` dark / `0x14000000` light); spring entrance from `0.92 -> 1.0` (`dampingRatio = 0.72f`).
+     - `RexModalSheet`: `34.dp` corners (`14.dp` `ActionSheet` padding + `20.dp` `Radius.card`); `0.5.dp` optical rim; `0.5.dp` hairline row dividers.
+   - **Controls inside sheets & dialogs are borderless soft tonal fills** (never glass-on-glass):
+     - Dialog buttons (`GlassTextButton`): `48.dp` capsules with `0x1AFFFFFF` (dark) / `0x140F172A` (light) neutral fill; destructive actions keep the neutral soft fill with `Colors.danger` text; confirm actions use soft blue tint (`0x2E2E96FF` / `0x1A095EDB`) preserving high contrast for `Colors.accent` text.
+     - Sheet header Back/Close buttons, font step chips, cursor segmented tracks, `GlassSwitch`, and `GlassSlider` tracks omit white outer borders.
+   - **Tactile press motion**: floating circular buttons, dialog capsules, tab preview cards, and sheet chips use `Modifier.glassPressScale` (`0.94–0.97f` damped spring, `dampingRatio = 0.62f`) alongside `GlassPressIndication` instead of Material ripples.
+
+| Token        | Light          | Dark           | Job                                                                                                 |
+| ------------ | -------------- | -------------- | --------------------------------------------------------------------------------------------------- |
+| `bg`         | `#EAF0FA`      | `#070A12`      | the page base, layered with 3-point `ambientTop` / `ambientAccent` / cyan washes                    |
+| `surface`    | `#FFFFFF`      | `#131720`      | solid base tone for cards and rows                                                                  |
+| `cardGlass`      | 55 % `#FFFFFF` | 12 % `#FFFFFF` | crystal translucent card surface with Kyant0 backdrop / specular rim                                |
+| `glassFill`      | 45 % `#EDF2FA` | 12 % `#DCEBFF` | translucent tint over real-time Liquid Glass controls on API 31+                                    |
+| `glassFillSolid` | 94 % `#F4F7FC` | 93 % `#181E2B` | high-opacity frosted pill fallback on API 26–30 when `RenderEffect` blur is unavailable             |
+| `glassSheet`     | 61 % `#F4F8FF` | 58 % `#111726` | floating sheets and dialogs over 32 dp cross-window blur (`glassSheetOpaque` fallback)              |
+| `terminal`   | `#FFFFFF`      | `#090B10`      | the pane's own paper (`Auto` preset)                                                                |
+| `key`        | 8 % `#0F172A`  | 12 % `#FFFFFF` | translucent key plate and glass input well                                                          |
+| `keyOn`      | 16 % `#095EDB` | 30 % `#2E96FF` | an armed, latched, or selected glass plate                                                          |
+| `line`       | 10 % `#0F172A` | 13 % `#FFFFFF` | hairline between rows                                                                               |
+| `edge`       | 13 % `#0F172A` | 18 % `#FFFFFF` | rim fallback; floating controls use directional AGSL `Highlight` / bevel gradients                  |
+| `shadow`     | 17 % `#0B1528` | 65 % `#000000` | soft depth shadow under floating glass controls and dialogs                                         |
+| `ink`        | `#161922`      | `#F3F5FA`      | titles, body, glyphs                                                                                |
+| `muted`      | `#535B6E`      | `#9AA3B5`      | labels, secondary detail                                                                            |
+| `accent`     | `#095EDB`      | `#2E96FF`      | links, buttons, the live dot, a held pane                                                           |
+| `onAccent`   | `#FFFFFF`      | `#FFFFFF`      | text on `accent`                                                                                    |
+| `ok`         | `#137A3D`      | `#34D960`      | online, running, a direct path                                                                      |
+| `amber`      | `#945E00`      | `#FFD60A`      | waiting, a relay, a warning                                                                         |
+| `danger`     | `#C7162B`      | `#FF6961`      | failure, removal, a Stop key                                                                        |
+| `badge`      | `#E8ECF4`      | `#1E2432`      | the terminal tile                                                                                   |
+| `badgeInk`   | `#107238`      | `#34D960`      | the prompt on the tile                                                                              |
+| `tile`       | `#F2F0EB`      | `#ECEAE5`      | the plate behind a program's mark                                                                   |
+| `tileInk`    | `#1C1C1E`      | `#1C1C1E`      | a program's mark                                                                                    |
+
+Every ink and semantic token keeps WCAG AA+ contrast against `bg`, `surface`, and composited `cardGlass`/`glassFill` in both appearances (verified by `ThemeTest`).
+
+`RexTheme` provides `GlassPressIndication` and `LocalContentColor` directly without wrapping the app in `MaterialTheme`.
 
 ## Type
 
@@ -59,7 +83,7 @@ grid, one weight, one corner, so a back arrow, a chevron and a keyboard read as 
 is 24 dp in a 48 dp target, 20 dp on a key. The only drawn mark is the terminal tile's prompt,
 which has no symbol. Each icon control speaks its action; a toggle also speaks its state.
 
-The launcher icon is 袖里乾坤 from *Journey to the West*: a wide sleeve whose cuff holds a whole
+The launcher icon is 袖里乾坤 from _Journey to the West_: a wide sleeve whose cuff holds a whole
 world - a moonlit night over two ranges of hills - the way the phone carries a desk's sessions.
 It is an adaptive icon of three vector layers in `res/drawable`: a night-sky background, the sleeve,
 and a one-tint monochrome layer for themed icons. The cuff, the part that has to read, sits inside
@@ -102,7 +126,7 @@ centre line.
   dot, and a line that says what it is doing and how many sessions it has. The line folds the
   section, or reconnects a manually disconnected host; the vertical `more` opens its menu.
 - A session is a quiet group label under the host: its name in
-  `muted` subhead, a blue dot while something in it works, its tab count or *Cached*, then a
+  `muted` subhead, a blue dot while something in it works, its tab count or _Cached_, then a
   `add_circle` that makes a tab and the fold, a chevron that turns from down to right. A session
   whose tabs are not loaded opens (and loads) instead of folding.
 - Its tabs are one card of 64 dp rows: the 36 dp program tile of its focused pane - badged with a
@@ -187,8 +211,10 @@ The whole screen is the terminal's paper; nothing sits on a band of a second gre
 - The control is a state, in the menu: Release while this phone holds the pane, Take over once the
   desk does; the tile's dot says the same thing without a word. A release belongs to the pane and
   survives tab and session switches.
-- The phone has its own place in a session. Rex's active tab and focus are the desk's: the phone
-  never moves them, and does not follow them either. It holds only the pane it shows.
+- The phone has its own place in a session, remembered **per tab** (`windowId -> blockId`) as well as
+  per session. Rex's active tab and focus are the desk's: the phone never moves them, does not follow
+  them, and switching panes in one tab never resets another tab's remembered pane across view
+  refreshes or tab switches. It holds only the pane it shows.
 - Marks come from one set, the platform's: no font glyph stands in for an icon, and no two icons
   are drawn by hand to different weights.
 - Shells and panes without a reported program use the terminal tile in the current appearance.
@@ -204,10 +230,13 @@ The whole screen is the terminal's paper; nothing sits on a band of a second gre
   repeats what the line already says.
 - The appearance follows the phone by default. Settings → General → Design also offers Light
   and Dark. The terminal, the dock, the sheets and the system bars switch together.
-- One primary action per screen, in `accent`; a list row is one card; a sheet is grouped cards of
-  56 dp rows on the paper with a 24 dp top corner and a drag handle. A group's rows all have icons
-  or none do, and its hairlines start where its labels do. The current item carries a check.
-- Motion is the platform's: the sheets, the press ripple, and the fold's chevron turning.
+- One primary action per screen, in `accent`; a list row is one card; a sheet is grouped Kyant0 glass
+  cards of 56 dp rows on a 34 dp concentric floating sheet with a drag handle and 0.5 dp hairline
+  dividers starting where the labels do. A group's rows all have icons or none do. The current item
+  carries a check.
+- Motion follows Liquid Glass tactile physics: `GlassPressIndication` + `glassPressScale` spring
+  press feedback, damped overshoot dialog entrance (`0.92 -> 1.0`), swipe-to-dismiss sheets, and
+  chevron rotation.
 
 ## Not applicable (web-only gates)
 

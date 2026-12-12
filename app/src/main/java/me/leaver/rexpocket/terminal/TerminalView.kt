@@ -84,6 +84,8 @@ internal class TerminalView(context: Context) : View(context) {
 
     var onSessionChanged: ((previous: TerminalSession?) -> Unit)? = null
     var beforeTerminalGesture: (() -> Unit)? = null
+    /** Called only when the cached GPU grid RenderNode is re-recorded (never on cursor blink). */
+    var onGridRecorded: (() -> Unit)? = null
 
     var theme: TerminalTheme = TerminalTheme(0xFF000000.toInt(), 0xFFFFFFFF.toInt(), 0xFF3366FF.toInt(), 0xFFCCCCCC.toInt())
         set(value) {
@@ -270,10 +272,31 @@ internal class TerminalView(context: Context) : View(context) {
     private var gridCacheHeight = 0
     private var gridCachePaintVersion = -1
     private var paintVersion = 0
+    private var gridNotifyPosted = false
+    private val gridNotifyTick = Runnable {
+        gridNotifyPosted = false
+        onGridRecorded?.invoke()
+    }
+
+    private fun scheduleGridRecordedNotification() {
+        if (onGridRecorded == null || gridNotifyPosted) return
+        gridNotifyPosted = true
+        post(gridNotifyTick)
+    }
+
+    private fun discardGridDisplayList(notify: Boolean) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return
+        val node = gridNode ?: return
+        if (node.hasDisplayList()) {
+            node.discardDisplayList()
+            if (notify) scheduleGridRecordedNotification()
+        }
+    }
 
     private fun invalidateGridCache() {
         paintVersion++
         gridCacheFrame = null
+        discardGridDisplayList(notify = true)
     }
 
     /** What the pane drew last, for the moment a session is being replaced and has nothing yet. */
@@ -509,6 +532,13 @@ internal class TerminalView(context: Context) : View(context) {
     /** Most recent authoritative frame drawn by this view, for instant warm-switch previews. */
     fun snapshotFrame(): TerminalFrame? = session?.frame() ?: lastFrame
 
+    /** Replays the hardware-cached terminal cell grid into a Liquid Glass backdrop canvas. */
+    fun drawGridForBackdrop(canvas: Canvas) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q || !canvas.isHardwareAccelerated) return
+        val node = gridNode ?: return
+        if (node.hasDisplayList()) canvas.drawRenderNode(node)
+    }
+
     /** Clears per-pane visual, echo-prediction, and gesture state when reusing this view for a different pane. */
     fun resetForPaneSwitch(preview: TerminalFrame? = null) {
         session = null
@@ -559,6 +589,7 @@ internal class TerminalView(context: Context) : View(context) {
     override fun onDraw(canvas: Canvas) {
         val frame = currentFrame()
         if (frame == null) {
+            discardGridDisplayList(notify = true)
             canvas.drawColor(theme.background)
             resetCursorBlink()
             reportScrollState(false)
@@ -617,9 +648,11 @@ internal class TerminalView(context: Context) : View(context) {
                 gridCacheWidth = width
                 gridCacheHeight = height
                 gridCachePaintVersion = paintVersion
+                scheduleGridRecordedNotification()
             }
             canvas.drawRenderNode(node)
         } else {
+            discardGridDisplayList(notify = true)
             canvas.drawColor(frame.background)
             if (scale < 1f) {
                 canvas.save()
@@ -1250,10 +1283,12 @@ internal class TerminalView(context: Context) : View(context) {
 
     override fun onDetachedFromWindow() {
         removeCallbacks(predictionTick)
+        removeCallbacks(gridNotifyTick)
+        gridNotifyPosted = false
         resetCursorBlink()
         clearSelection()
         dropBitmaps()
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) gridNode?.discardDisplayList()
+        discardGridDisplayList(notify = false)
         gridCacheFrame = null
         scroller.abortAnimation()
         super.onDetachedFromWindow()

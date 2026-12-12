@@ -4,11 +4,14 @@ import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.indication
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -29,6 +32,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.remember
@@ -37,6 +41,10 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
@@ -88,199 +96,240 @@ internal fun SessionGridSheet(
         ),
     ) {
         SystemBarAppearance(Colors.isDark)
-        Column(
-            Modifier
-                .fillMaxSize()
-                .background(Colors.bg)
-                .statusBarsPadding()
-                .navigationBarsPadding(),
-        ) {
-            // Top bar: Close (X), current tab icon + title + session, More (...)
-            Row(
-                Modifier
-                    .fillMaxWidth()
-                    .height(64.dp)
-                    .padding(horizontal = 12.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                RoundButton(
-                    R.drawable.ic_close,
-                    stringResource(R.string.action_close),
-                    onDismiss,
-                    modifier = Modifier.floating(),
-                    size = 42.dp,
-                )
-                Spacer(Modifier.width(12.dp))
-                TabPaneIcons(activeTab, state, size = 34.dp, outline = Colors.bg)
-                Spacer(Modifier.width(10.dp))
-                Column(Modifier.weight(1f)) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        SingleLineLabel(
-                            activeTitle?.text.orEmpty(),
-                            color = Colors.ink,
-                            fontWeight = FontWeight.SemiBold,
-                            keepPathEnd = activeTitle?.fromDirectory == true,
-                            modifier = Modifier.weight(1f, fill = false),
-                        )
-                        if (activePath != null && activeTitle?.fromDirectory != true && activeTitle?.text?.contains(activePath) != true) {
-                            Spacer(Modifier.width(6.dp))
-                            SingleLineLabel(
-                                activePath,
+        ClearExpiredClipboardOnFocus()
+        val blurActive = rememberCrossWindowBlurEnabled()
+        ApplyWindowBlur(enabled = blurActive, blurRadius = 28.dp, fullScreen = true)
+        val sheetBase = if (blurActive) Colors.glassSheet else Colors.glassSheetOpaque
+        val opaqueGridBase = sheetBase.compositeOver(Colors.bg)
+        val canvasBackdrop = rememberGlassBackdrop(baseColor = opaqueGridBase)
+        val gridBackdrop = rememberGlassBackdrop(baseColor = opaqueGridBase)
+        Box(Modifier.fillMaxSize()) {
+            // Single nested backdrop: captures both atmospheric canvas and scrolling preview cards
+            // for floating top/bottom glass bars without double-painting ambientCanvas.
+            Box(Modifier.fillMaxSize().glassBackdropSource(gridBackdrop)) {
+                Box(Modifier.fillMaxSize().glassBackdropSource(canvasBackdrop).ambientCanvas(sheetBase))
+                CompositionLocalProvider(LocalCardBackdrop provides canvasBackdrop) {
+                    Box(
+                        Modifier
+                            .fillMaxSize()
+                            .statusBarsPadding()
+                            .navigationBarsPadding(),
+                    ) {
+                    // 2-column grid of tab preview cards + trailing "+ New tab" card.
+                    // Horizontal swipe switches between sessions with smooth GPU drag feedback.
+                    val entries: List<WindowInfo?> = view.windows + listOf(null)
+                    val rows = entries.chunked(2)
+                    val haptics = LocalHapticFeedback.current
+                    val swipeThresholdPx = with(LocalDensity.current) { 72.dp.toPx() }
+                    val maxDragVisualPx = with(LocalDensity.current) { 96.dp.toPx() }
+                    val currentSessions by rememberUpdatedState(state.sessions)
+                    val currentSessionId by rememberUpdatedState(state.activeSessionId)
+                    val currentOpenSession by rememberUpdatedState(onOpenSession)
+                    var dragTotal by remember { mutableFloatStateOf(0f) }
+                    val animatedDragOffset by animateFloatAsState(
+                        targetValue = (dragTotal * 0.45f).coerceIn(-maxDragVisualPx, maxDragVisualPx),
+                        animationSpec = spring(
+                            dampingRatio = Spring.DampingRatioNoBouncy,
+                            stiffness = Spring.StiffnessMedium
+                        ),
+                        label = "sessionGridDrag",
+                    )
+                    LazyColumn(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .pointerInput(swipeThresholdPx) {
+                                detectHorizontalDragGestures(
+                                    onDragStart = { dragTotal = 0f },
+                                    onDragCancel = { dragTotal = 0f },
+                                    onDragEnd = {
+                                        val list = currentSessions
+                                        if (list.size > 1 && kotlin.math.abs(dragTotal) >= swipeThresholdPx) {
+                                            val idx = list.indexOfFirst { it.id == currentSessionId }
+                                            if (idx >= 0) {
+                                                val next = if (dragTotal < 0f) idx + 1 else idx - 1
+                                                if (next in list.indices) {
+                                                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                    currentOpenSession(list[next].id)
+                                                }
+                                            }
+                                        }
+                                        dragTotal = 0f
+                                    },
+                                    onHorizontalDrag = { _, dragAmount ->
+                                        dragTotal += dragAmount
+                                    },
+                                )
+                            }
+                            .graphicsLayer { translationX = animatedDragOffset },
+                        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 76.dp, bottom = 116.dp),
+                        verticalArrangement = Arrangement.spacedBy(16.dp),
+                    ) {
+                        items(
+                            items = rows,
+                            key = { pair -> pair.joinToString("|") { it?.id ?: "__new__" } },
+                        ) { pair ->
+                            Row(
+                                Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            ) {
+                                for (item in pair) {
+                                    Box(Modifier.weight(1f)) {
+                                        if (item != null) {
+                                            TabPreviewCard(
+                                                view = view,
+                                                window = item,
+                                                state = state,
+                                                active = item.id == activeTab?.id,
+                                                themeColors = themeColors,
+                                                onClick = { onSelectTab(item.id) },
+                                                onLongClick = { onTabActions(item.id) },
+                                            )
+                                        } else {
+                                            NewTabGridCard(onClick = onNewTab)
+                                        }
+                                    }
+                                }
+                                if (pair.size == 1) {
+                                    Spacer(Modifier.weight(1f))
+                                }
+                            }
+                        }
+                    }
+                }
+                }
+            }
+
+            // Floating Liquid Glass top bar and bottom host switcher over the grid.
+            CompositionLocalProvider(LocalGlassBackdrop provides gridBackdrop) {
+                Row(
+                    Modifier
+                        .align(Alignment.TopCenter)
+                        .fillMaxWidth()
+                        .statusBarsPadding()
+                        .height(64.dp)
+                        .padding(horizontal = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    RoundButton(
+                        R.drawable.ic_close,
+                        stringResource(R.string.action_close),
+                        onDismiss,
+                        floating = true,
+                        size = 46.dp,
+                    )
+                    Spacer(Modifier.width(10.dp))
+                    Row(
+                        Modifier
+                            .weight(1f)
+                            .height(50.dp)
+                            .liquidGlass(shape = RoundedCornerShape(50), elevation = 6.dp)
+                            .padding(start = 10.dp, end = 16.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        TabPaneIcons(activeTab, state, size = 32.dp, outline = Colors.surface)
+                        Spacer(Modifier.width(10.dp))
+                        Column(Modifier.weight(1f)) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                SingleLineLabel(
+                                    activeTitle?.text.orEmpty(),
+                                    color = Colors.ink,
+                                    fontWeight = FontWeight.SemiBold,
+                                    keepPathEnd = activeTitle?.fromDirectory == true,
+                                    modifier = Modifier.weight(1f, fill = false),
+                                )
+                                if (activePath != null && activeTitle?.fromDirectory != true && activeTitle?.text?.contains(
+                                        activePath
+                                    ) != true
+                                ) {
+                                    Spacer(Modifier.width(6.dp))
+                                    SingleLineLabel(
+                                        activePath,
+                                        color = Colors.muted,
+                                        fontSize = TextStyles.subhead,
+                                        keepPathEnd = true,
+                                        modifier = Modifier.weight(1f, fill = false),
+                                    )
+                                }
+                            }
+                            Text(
+                                view.label,
                                 color = Colors.muted,
-                                fontSize = TextStyles.subhead,
-                                keepPathEnd = true,
-                                modifier = Modifier.weight(1f, fill = false),
+                                fontSize = TextStyles.label,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
                             )
                         }
                     }
+                    Spacer(Modifier.width(10.dp))
+                    RoundButton(
+                        R.drawable.ic_more,
+                        stringResource(R.string.action_more),
+                        onOpenActions,
+                        floating = true,
+                        size = 46.dp,
+                    )
+                }
+
+                Column(
+                    Modifier
+                        .align(Alignment.BottomCenter)
+                        .fillMaxWidth()
+                        .navigationBarsPadding()
+                        .padding(horizontal = 16.dp, vertical = 14.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                ) {
+                    val switcherInteraction = remember { MutableInteractionSource() }
+                    Row(
+                        Modifier
+                            .glassPressScale(switcherInteraction, pressedScale = 0.96f)
+                            .floating(RoundedCornerShape(50))
+                            .clickable(
+                                interactionSource = switcherInteraction,
+                                indication = LocalIndication.current,
+                                role = Role.Button,
+                                onClick = onOpenSessionsList,
+                            )
+                            .padding(horizontal = 16.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Glyph(R.drawable.ic_host, Colors.ink, size = 18.dp)
+                        Spacer(Modifier.width(8.dp))
+                        Text(
+                            hostLabel.ifBlank { stringResource(R.string.sessions) },
+                            color = Colors.ink,
+                            fontSize = TextStyles.subhead,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        Spacer(Modifier.width(6.dp))
+                        Glyph(R.drawable.ic_swap, Colors.muted, size = 16.dp)
+                    }
+                    Spacer(Modifier.height(8.dp))
                     Text(
                         view.label,
                         color = Colors.muted,
                         fontSize = TextStyles.label,
+                        fontWeight = FontWeight.Medium,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
-                }
-                Spacer(Modifier.width(8.dp))
-                RoundButton(
-                    R.drawable.ic_more,
-                    stringResource(R.string.action_more),
-                    onOpenActions,
-                    modifier = Modifier.floating(),
-                    size = 42.dp,
-                )
-            }
-
-            // 2-column grid of tab preview cards + trailing "+ New tab" card.
-            // Horizontal swipe switches between sessions with smooth GPU drag feedback.
-            val entries: List<WindowInfo?> = view.windows + listOf(null)
-            val rows = entries.chunked(2)
-            val haptics = LocalHapticFeedback.current
-            val swipeThresholdPx = with(LocalDensity.current) { 72.dp.toPx() }
-            val maxDragVisualPx = with(LocalDensity.current) { 96.dp.toPx() }
-            val currentSessions by rememberUpdatedState(state.sessions)
-            val currentSessionId by rememberUpdatedState(state.activeSessionId)
-            val currentOpenSession by rememberUpdatedState(onOpenSession)
-            var dragTotal by remember { mutableFloatStateOf(0f) }
-            val animatedDragOffset by animateFloatAsState(
-                targetValue = (dragTotal * 0.45f).coerceIn(-maxDragVisualPx, maxDragVisualPx),
-                animationSpec = spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = Spring.StiffnessMedium),
-                label = "sessionGridDrag",
-            )
-            LazyColumn(
-                modifier = Modifier
-                    .weight(1f)
-                    .fillMaxWidth()
-                    .pointerInput(swipeThresholdPx) {
-                        detectHorizontalDragGestures(
-                            onDragStart = { dragTotal = 0f },
-                            onDragCancel = { dragTotal = 0f },
-                            onDragEnd = {
-                                val list = currentSessions
-                                if (list.size > 1 && kotlin.math.abs(dragTotal) >= swipeThresholdPx) {
-                                    val idx = list.indexOfFirst { it.id == currentSessionId }
-                                    if (idx >= 0) {
-                                        val next = if (dragTotal < 0f) idx + 1 else idx - 1
-                                        if (next in list.indices) {
-                                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                            currentOpenSession(list[next].id)
-                                        }
-                                    }
-                                }
-                                dragTotal = 0f
-                            },
-                            onHorizontalDrag = { _, dragAmount ->
-                                dragTotal += dragAmount
-                            },
-                        )
-                    }
-                    .graphicsLayer { translationX = animatedDragOffset },
-                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
-                verticalArrangement = Arrangement.spacedBy(16.dp),
-            ) {
-                items(
-                    items = rows,
-                    key = { pair -> pair.joinToString("|") { it?.id ?: "__new__" } },
-                ) { pair ->
-                    Row(
-                        Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(12.dp),
-                    ) {
-                        for (item in pair) {
-                            Box(Modifier.weight(1f)) {
-                                if (item != null) {
-                                    TabPreviewCard(
-                                        view = view,
-                                        window = item,
-                                        state = state,
-                                        active = item.id == activeTab?.id,
-                                        themeColors = themeColors,
-                                        onClick = { onSelectTab(item.id) },
-                                        onLongClick = { onTabActions(item.id) },
-                                    )
-                                } else {
-                                    NewTabGridCard(onClick = onNewTab)
-                                }
+                    if (state.sessions.size > 1) {
+                        Spacer(Modifier.height(8.dp))
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            state.sessions.forEach { session ->
+                                val current = session.id == state.activeSessionId
+                                Box(
+                                    Modifier
+                                        .size(if (current) 8.dp else 6.dp)
+                                        .clip(CircleShape)
+                                        .background(if (current) Colors.ink else Colors.muted.copy(alpha = 0.45f))
+                                        .clickable { if (!current) onOpenSession(session.id) },
+                                )
                             }
-                        }
-                        if (pair.size == 1) {
-                            Spacer(Modifier.weight(1f))
-                        }
-                    }
-                }
-            }
-
-            // Bottom host pill, session label, and session page dots
-            Column(
-                Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 14.dp),
-                horizontalAlignment = Alignment.CenterHorizontally,
-            ) {
-                Row(
-                    Modifier
-                        .floating(RoundedCornerShape(50))
-                        .clickable(role = Role.Button, onClick = onOpenSessionsList)
-                        .padding(horizontal = 16.dp, vertical = 10.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Glyph(R.drawable.ic_host, Colors.ink, size = 18.dp)
-                    Spacer(Modifier.width(8.dp))
-                    Text(
-                        hostLabel.ifBlank { stringResource(R.string.sessions) },
-                        color = Colors.ink,
-                        fontSize = TextStyles.subhead,
-                        fontWeight = FontWeight.SemiBold,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                    Spacer(Modifier.width(6.dp))
-                    Glyph(R.drawable.ic_swap, Colors.muted, size = 16.dp)
-                }
-                Spacer(Modifier.height(8.dp))
-                Text(
-                    view.label,
-                    color = Colors.muted,
-                    fontSize = TextStyles.label,
-                    fontWeight = FontWeight.Medium,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                if (state.sessions.size > 1) {
-                    Spacer(Modifier.height(8.dp))
-                    Row(
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        state.sessions.forEach { session ->
-                            val current = session.id == state.activeSessionId
-                            Box(
-                                Modifier
-                                    .size(if (current) 8.dp else 6.dp)
-                                    .clip(CircleShape)
-                                    .background(if (current) Colors.ink else Colors.muted.copy(alpha = 0.45f))
-                                    .clickable { if (!current) onOpenSession(session.id) },
-                            )
                         }
                     }
                 }
@@ -306,27 +355,59 @@ private fun TabPreviewCard(
     val program = tabProgram(window, state)
     val activity = window.blocks.firstNotNullOfOrNull { state.blockStatus[it.id] }
     val busy = activity != null && (activity.state == "working" || activity.state == "blocked")
-    val borderColor = if (active) Colors.accent else Colors.line
-    val borderWidth = if (active) 2.dp else 1.dp
+    val dark = Colors.isDark
+    val interaction = remember { MutableInteractionSource() }
+    val cardShape = RoundedCornerShape(Radius.card)
+    val previewTint = terminalPreviewTint(themeColors.background, dark)
+    val activeRim = remember(dark, Colors.accent) {
+        Brush.linearGradient(
+            0.0f to Colors.accent.copy(alpha = 0.92f),
+            0.5f to Colors.accent.copy(alpha = 0.42f),
+            1.0f to Colors.accent.copy(alpha = 0.78f),
+        )
+    }
 
     Column(
         Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(Radius.card))
+            .glassPressScale(interaction, pressedScale = 0.97f)
             .combinedClickable(
+                interactionSource = interaction,
+                indication = null,
                 role = Role.Button,
                 onClick = onClick,
                 onLongClick = onLongClick,
             ),
     ) {
-        // Terminal-themed preview surface
+        // Translucent Kyant0 Liquid Glass preview surface tinted by the active terminal theme
         Column(
             Modifier
                 .fillMaxWidth()
                 .height(176.dp)
-                .clip(RoundedCornerShape(Radius.card))
-                .background(themeColors.background)
-                .border(borderWidth, borderColor, RoundedCornerShape(Radius.card))
+                .then(
+                    if (active) {
+                        Modifier.shadow(
+                            elevation = 10.dp,
+                            shape = cardShape,
+                            clip = false,
+                            ambientColor = Colors.accent.copy(alpha = 0.35f),
+                            spotColor = Colors.accent.copy(alpha = 0.35f),
+                        )
+                    } else {
+                        Modifier
+                    },
+                )
+                .glassCard(shape = cardShape, surfaceColor = previewTint)
+                .then(
+                    if (active) {
+                        Modifier
+                            .background(Colors.accent.copy(alpha = if (dark) 0.07f else 0.05f))
+                            .border(1.25.dp, activeRim, cardShape)
+                    } else {
+                        Modifier
+                    },
+                )
+                .indication(interaction, LocalIndication.current)
                 .padding(12.dp),
             verticalArrangement = Arrangement.SpaceBetween,
         ) {
@@ -443,14 +524,21 @@ private fun TabPreviewCard(
 
 @Composable
 private fun NewTabGridCard(onClick: () -> Unit) {
+    val dark = Colors.isDark
+    val interaction = remember { MutableInteractionSource() }
+    val fill = if (dark) Color(0x16DCEBFF) else Color(0x78FFFFFF)
     Column(
         Modifier
             .fillMaxWidth()
             .height(176.dp)
-            .clip(RoundedCornerShape(Radius.card))
-            .background(Colors.surface)
-            .border(1.dp, Colors.line, RoundedCornerShape(Radius.card))
-            .clickable(role = Role.Button, onClick = onClick),
+            .glassPressScale(interaction, pressedScale = 0.97f)
+            .glassCard(surfaceColor = fill)
+            .clickable(
+                interactionSource = interaction,
+                indication = LocalIndication.current,
+                role = Role.Button,
+                onClick = onClick,
+            ),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center,
     ) {

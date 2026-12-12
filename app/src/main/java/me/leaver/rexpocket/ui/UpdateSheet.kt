@@ -1,10 +1,9 @@
 package me.leaver.rexpocket.ui
 
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontWeight
 import me.leaver.rexpocket.R
 import me.leaver.rexpocket.update.UpdateState
 
@@ -31,9 +30,8 @@ internal fun UpdateOfferDialog(
     onConfirm: () -> Unit,
     onLater: () -> Unit,
 ) {
-    AlertDialog(
+    RexAlertDialog(
         onDismissRequest = onLater,
-        containerColor = Colors.surface,
         title = {
             Text(
                 stringResource(if (downloaded) R.string.update_ready_title else R.string.update_available_title, tag),
@@ -48,15 +46,16 @@ internal fun UpdateOfferDialog(
             )
         },
         confirmButton = {
-            TextButton(onClick = onConfirm) {
+            GlassTextButton(onClick = onConfirm) {
                 Text(
                     stringResource(if (downloaded) R.string.update_install else R.string.update_download),
                     color = Colors.accent,
+                    fontWeight = FontWeight.SemiBold,
                 )
             }
         },
         dismissButton = {
-            TextButton(onClick = onLater) { Text(stringResource(R.string.update_later), color = Colors.muted) }
+            GlassTextButton(onClick = onLater) { Text(stringResource(R.string.update_later), color = Colors.muted) }
         },
     )
 }

@@ -11,6 +11,7 @@ import android.os.Looper
 import android.os.PersistableBundle
 import android.os.SystemClock
 import android.widget.Toast
+import androidx.annotation.StringRes
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -32,8 +33,12 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
@@ -59,12 +64,51 @@ import me.leaver.rexpocket.core.Trouble
 
 // Shared UI primitives and platform helpers: buttons, fields, clipboard, links, and error text.
 
-/** The one action at the foot of a screen: full width, in the action colour, on the paper. */
+/** The one action at the foot of a screen: full width, in the action colour, with tactile glass sheen. */
 @Composable
 internal fun PrimaryButton(label: String, modifier: Modifier = Modifier, enabled: Boolean = true, onClick: () -> Unit) {
+    val shape = RoundedCornerShape(Radius.card)
     Box(
-        modifier.fillMaxWidth().height(52.dp).clip(RoundedCornerShape(Radius.card))
-            .background(if (enabled) Colors.accent else Colors.line)
+        modifier
+            .fillMaxWidth()
+            .height(52.dp)
+            .then(
+                if (enabled) {
+                    Modifier.shadow(
+                        elevation = if (Colors.isDark) 10.dp else 6.dp,
+                        shape = shape,
+                        clip = false,
+                        ambientColor = Colors.accent.copy(alpha = 0.45f),
+                        spotColor = Colors.accent.copy(alpha = 0.45f),
+                    )
+                } else {
+                    Modifier
+                },
+            )
+            .clip(shape)
+            .background(if (enabled) Colors.accent else Colors.key)
+            .then(
+                if (enabled) {
+                    Modifier
+                        .background(
+                            Brush.verticalGradient(
+                                0.0f to Color(0x36FFFFFF),
+                                0.48f to Color.Transparent,
+                                1.0f to Color(0x22000000),
+                            ),
+                        )
+                        .border(
+                            0.75.dp,
+                            Brush.verticalGradient(
+                                0.0f to Color(0x66FFFFFF),
+                                1.0f to Color(0x14FFFFFF),
+                            ),
+                            shape,
+                        )
+                } else {
+                    Modifier.border(0.75.dp, Colors.line, shape)
+                },
+            )
             .clickable(enabled = enabled, role = Role.Button, onClick = onClick),
         contentAlignment = Alignment.Center,
     ) {
@@ -90,7 +134,15 @@ internal fun Field(
     onChange: (String) -> Unit,
 ) {
     // With autoFocus the field opens focused with its text selected, so a rename can be typed over.
-    var field by remember { mutableStateOf(TextFieldValue(value, if (autoFocus) TextRange(0, value.length) else TextRange(value.length))) }
+    var field by remember {
+        mutableStateOf(
+            TextFieldValue(
+                value,
+                if (autoFocus) TextRange(0, value.length) else TextRange(value.length)
+            )
+        )
+    }
+    var focused by remember { mutableStateOf(false) }
     val focus = remember { FocusRequester() }
     val keyboard = LocalSoftwareKeyboardController.current
     if (autoFocus) {
@@ -103,10 +155,24 @@ internal fun Field(
     LaunchedEffect(value) {
         if (field.text != value) field = TextFieldValue(value, TextRange(value.length))
     }
+    val shape = RoundedCornerShape(Radius.chip)
     Column {
         Text(hint, color = Colors.muted, fontSize = TextStyles.label)
         // The placeholder is painted behind the field, which stays the thing that takes the tap.
-        Box(Modifier.fillMaxWidth().padding(top = 4.dp)) {
+        Box(
+            Modifier
+                .fillMaxWidth()
+                .padding(top = 6.dp)
+                .clip(shape)
+                .background(Colors.key)
+                .then(
+                    if (focused) {
+                        Modifier.border(1.25.dp, Colors.accent, shape)
+                    } else {
+                        Modifier.border(0.75.dp, glassCardRimBrush(), shape)
+                    },
+                ),
+        ) {
             if (placeholder != null && field.text.isEmpty()) {
                 Text(
                     placeholder,
@@ -128,9 +194,11 @@ internal fun Field(
                 minLines = minLines,
                 visualTransformation = if (password) PasswordVisualTransformation() else VisualTransformation.None,
                 keyboardOptions = KeyboardOptions(keyboardType = if (password) KeyboardType.Password else KeyboardType.Text),
-                modifier = Modifier.fillMaxWidth().border(1.dp, Colors.line, RoundedCornerShape(Radius.chip))
+                modifier = Modifier
+                    .fillMaxWidth()
                     .padding(horizontal = 12.dp, vertical = 12.dp)
-                    .focusRequester(focus),
+                    .focusRequester(focus)
+                    .onFocusChanged { focused = it.isFocused },
             )
         }
     }
@@ -291,4 +359,8 @@ internal fun shareText(context: Context, text: String) {
 
 internal fun toast(context: Context, text: String) {
     Toast.makeText(context, text, Toast.LENGTH_SHORT).show()
+}
+
+internal fun toast(context: Context, @StringRes resId: Int) {
+    Toast.makeText(context, resId, Toast.LENGTH_SHORT).show()
 }

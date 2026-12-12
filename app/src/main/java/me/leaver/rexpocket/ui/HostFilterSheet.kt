@@ -9,12 +9,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.toggleable
-import androidx.compose.material3.Checkbox
-import androidx.compose.material3.CheckboxDefaults
-import androidx.compose.material3.RadioButton
-import androidx.compose.material3.RadioButtonDefaults
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -27,11 +22,13 @@ import me.leaver.rexpocket.core.PocketState
 import me.leaver.rexpocket.data.SavedHost
 
 @Composable
-internal fun hostFilterLabel(mode: HostFilterMode): String = stringResource(when (mode) {
-    HostFilterMode.All -> R.string.host_filter_all
-    HostFilterMode.Online -> R.string.host_filter_online
-    HostFilterMode.Selected -> R.string.host_filter_selected
-})
+internal fun hostFilterLabel(mode: HostFilterMode): String = stringResource(
+    when (mode) {
+        HostFilterMode.All -> R.string.host_filter_all
+        HostFilterMode.Online -> R.string.host_filter_online
+        HostFilterMode.Selected -> R.string.host_filter_selected
+    }
+)
 
 @Composable
 internal fun HostFilterSheet(
@@ -51,11 +48,7 @@ internal fun HostFilterSheet(
                         .padding(horizontal = 16.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    RadioButton(
-                        selected = filter.mode == mode,
-                        onClick = null,
-                        colors = RadioButtonDefaults.colors(selectedColor = Colors.accent, unselectedColor = Colors.muted),
-                    )
+                    GlassSelectionCircle(selected = filter.mode == mode)
                     Spacer(Modifier.width(16.dp))
                     Text(hostFilterLabel(mode), color = Colors.ink, fontSize = TextStyles.subhead)
                 }
@@ -65,19 +58,14 @@ internal fun HostFilterSheet(
             hosts.forEach { host ->
                 Row(
                     Modifier.fillMaxWidth().heightIn(min = 64.dp)
-                        .toggleable(value = filter.isSelected(host.id), role = Role.Checkbox, onValueChange = { onToggle(host.id) })
+                        .toggleable(
+                            value = filter.isSelected(host.id),
+                            role = Role.Checkbox,
+                            onValueChange = { onToggle(host.id) })
                         .padding(horizontal = 16.dp, vertical = 10.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Checkbox(
-                        checked = filter.isSelected(host.id),
-                        onCheckedChange = null,
-                        colors = CheckboxDefaults.colors(
-                            checkedColor = Colors.accent,
-                            uncheckedColor = Colors.muted,
-                            checkmarkColor = Colors.onAccent,
-                        ),
-                    )
+                    GlassSelectionCircle(selected = filter.isSelected(host.id))
                     Spacer(Modifier.width(16.dp))
                     Column(Modifier.weight(1f)) {
                         Text(
@@ -105,7 +93,7 @@ internal fun HostFilterSheet(
             fontSize = TextStyles.label,
             modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
         )
-        TextButton(onClick = onDismiss, modifier = Modifier.fillMaxWidth()) {
+        GlassTextButton(onClick = onDismiss, modifier = Modifier.fillMaxWidth()) {
             Text(stringResource(R.string.action_close), color = Colors.accent)
         }
     }

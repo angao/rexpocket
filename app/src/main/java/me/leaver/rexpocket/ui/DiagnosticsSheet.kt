@@ -1,8 +1,10 @@
 package me.leaver.rexpocket.ui
 
 import android.content.Context
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.text.selection.SelectionContainer
@@ -86,7 +88,7 @@ internal fun DiagnosticsSheet(
             }
             SheetItem(stringResource(R.string.diagnostics_review), icon = R.drawable.ic_eye) {
                 buildReport(PREVIEW_CHARS) { text ->
-                    if (text == null) toast(context, context.getString(R.string.diagnostics_report_failed)) else onReview(text)
+                    if (text == null) toast(context, R.string.diagnostics_report_failed) else onReview(text)
                 }
             }
             SheetItem(stringResource(R.string.diagnostics_copy), icon = R.drawable.ic_copy) {
@@ -103,14 +105,18 @@ internal fun DiagnosticsSheet(
             if (running != null) {
                 SheetItem(stringResource(R.string.diagnostics_stop), icon = R.drawable.ic_close, keepOpen = true) {
                     stop()
-                    toast(context, context.getString(R.string.diagnostics_stopped))
+                    toast(context, R.string.diagnostics_stopped)
                 }
             } else {
-                SheetItem(stringResource(R.string.diagnostics_start), icon = R.drawable.ic_add_circle, keepOpen = true) {
+                SheetItem(
+                    stringResource(R.string.diagnostics_start),
+                    icon = R.drawable.ic_add_circle,
+                    keepOpen = true
+                ) {
                     Diagnostics.start(context)
                     capture = Diagnostics.capture(context)
                     onRecordingChanged(true)
-                    toast(context, context.getString(R.string.diagnostics_started))
+                    toast(context, R.string.diagnostics_started)
                 }
             }
         }
@@ -136,21 +142,24 @@ internal fun ReportPreviewSheet(
                 copyReport(context, buildReport)
             }
         }
-        Column(Modifier.padding(horizontal = 16.dp, vertical = 12.dp)) {
+        Column(Modifier.padding(top = 12.dp)) {
             Text(
                 stringResource(R.string.diagnostics_preview_hint),
                 color = Colors.muted,
                 fontSize = TextStyles.label,
                 lineHeight = labelLeading,
+                modifier = Modifier.padding(horizontal = 16.dp),
             )
             Spacer(Modifier.height(8.dp))
-            SelectionContainer {
-                Text(
-                    text,
-                    color = Colors.ink,
-                    fontFamily = FontFamily.Monospace,
-                    fontSize = TextStyles.label,
-                )
+            Box(Modifier.fillMaxWidth().glassCard().padding(14.dp)) {
+                SelectionContainer {
+                    Text(
+                        text,
+                        color = Colors.ink,
+                        fontFamily = FontFamily.Monospace,
+                        fontSize = TextStyles.label,
+                    )
+                }
             }
         }
     }

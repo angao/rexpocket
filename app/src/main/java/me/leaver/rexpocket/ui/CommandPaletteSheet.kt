@@ -10,8 +10,6 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.imePadding
-import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
@@ -82,10 +80,10 @@ internal fun CommandPaletteSheet(
         } else {
             commands.filter { cmd ->
                 cmd.label.lowercase().contains(needle) ||
-                    cmd.group.lowercase().contains(needle) ||
-                    cmd.subtitle?.lowercase()?.contains(needle) == true ||
-                    cmd.detail?.lowercase()?.contains(needle) == true ||
-                    cmd.keywords.lowercase().contains(needle)
+                        cmd.group.lowercase().contains(needle) ||
+                        cmd.subtitle?.lowercase()?.contains(needle) == true ||
+                        cmd.detail?.lowercase()?.contains(needle) == true ||
+                        cmd.keywords.lowercase().contains(needle)
             }
         }
     }
@@ -100,18 +98,15 @@ internal fun CommandPaletteSheet(
         Column(
             Modifier
                 .fillMaxWidth()
-                .navigationBarsPadding()
-                .imePadding()
                 .padding(horizontal = 16.dp)
                 .padding(bottom = 12.dp),
         ) {
-            // Search field pill matching Material 3 Settings search style
+            // Search field pill matching Liquid Glass Settings search style
             Row(
                 Modifier
                     .fillMaxWidth()
                     .height(48.dp)
-                    .clip(RoundedCornerShape(50))
-                    .background(Colors.surface)
+                    .glassCard(RoundedCornerShape(50))
                     .padding(start = 16.dp, end = 6.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
@@ -179,8 +174,7 @@ internal fun CommandPaletteSheet(
                         Column(
                             Modifier
                                 .fillMaxWidth()
-                                .clip(RoundedCornerShape(Radius.card))
-                                .background(Colors.surface),
+                                .glassCard(),
                         ) {
                             items.forEachIndexed { index, cmd ->
                                 if (index > 0) {

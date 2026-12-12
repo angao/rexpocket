@@ -3,6 +3,7 @@ package me.leaver.rexpocket.ui
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.awaitEachGesture
@@ -27,6 +28,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -38,14 +40,18 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
@@ -154,13 +160,64 @@ internal fun KeyBar(
 
         // Center scrollable key capsule: clear Android/PC labels and common terminal symbols.
         Box(Modifier.weight(1f).height(BAR_HEIGHT).floating(pill)) {
+            val fadeBackward = scroll.canScrollBackward
+            val fadeForward = scroll.canScrollForward
             Row(
-                Modifier.fillMaxSize().horizontalScroll(scroll).padding(horizontal = PILL_PAD),
+                Modifier
+                    .fillMaxSize()
+                    .graphicsLayer(
+                        compositingStrategy = if (fadeBackward || fadeForward) {
+                            CompositingStrategy.Offscreen
+                        } else {
+                            CompositingStrategy.Auto
+                        },
+                    )
+                    .drawWithCache {
+                        val fadePx = 24.dp.toPx()
+                        val leftBrush = Brush.horizontalGradient(
+                            colors = listOf(Color.Transparent, Color.Black),
+                            startX = 0f,
+                            endX = fadePx,
+                        )
+                        val rightBrush = Brush.horizontalGradient(
+                            colors = listOf(Color.Black, Color.Transparent),
+                            startX = (size.width - fadePx).coerceAtLeast(0f),
+                            endX = size.width,
+                        )
+                        onDrawWithContent {
+                            drawContent()
+                            val rtl = layoutDirection == LayoutDirection.Rtl
+                            val fadeLeft = if (rtl) fadeForward else fadeBackward
+                            val fadeRight = if (rtl) fadeBackward else fadeForward
+                            if (fadeLeft) {
+                                drawRect(
+                                    brush = leftBrush,
+                                    size = size.copy(width = fadePx),
+                                    blendMode = BlendMode.DstIn,
+                                )
+                            }
+                            if (fadeRight) {
+                                drawRect(
+                                    brush = rightBrush,
+                                    topLeft = Offset(size.width - fadePx, 0f),
+                                    size = size.copy(width = fadePx),
+                                    blendMode = BlendMode.DstIn,
+                                )
+                            }
+                        }
+                    }
+                    .horizontalScroll(scroll)
+                    .padding(horizontal = PILL_PAD),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 val key = Modifier.size(KEY_SIZE)
                 Key(stringResource(R.string.key_escape), key) { onKey(KeyPress("escape", 0), "") }
-                Key(stringResource(R.string.key_tab), key, icon = R.drawable.ic_tab_key) { onKey(KeyPress("tab", 0), "") }
+                Key(stringResource(R.string.key_tab), key, icon = R.drawable.ic_tab_key) {
+                    onKey(
+                        KeyPress("tab", 0),
+                        ""
+                    )
+                }
                 CtrlKey(mods[Mod.Ctrl], key, onTap = { onMod(Mod.Ctrl) }) { letter ->
                     onKey(KeyPress("key_$letter", letter.code, text = letter.toString()), "ctrl")
                 }
@@ -201,19 +258,6 @@ internal fun KeyBar(
                     icon = R.drawable.ic_attach_file,
                     color = if (attachReady) Colors.ink else Colors.muted,
                 ) { if (attachReady) onAttach() }
-            }
-            // The pill goes on under this fade, so the key half under it reads as more to swipe to.
-            if (scroll.canScrollForward) {
-                Box(
-                    Modifier.align(Alignment.CenterEnd).width(24.dp).fillMaxHeight()
-                        .background(Brush.horizontalGradient(listOf(Colors.clear, Colors.raised))),
-                )
-            }
-            if (scroll.canScrollBackward) {
-                Box(
-                    Modifier.align(Alignment.CenterStart).width(24.dp).fillMaxHeight()
-                        .background(Brush.horizontalGradient(listOf(Colors.raised, Colors.clear))),
-                )
             }
         }
 
@@ -270,10 +314,12 @@ internal fun ComposeInputBar(
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
             ) {
                 for (cmd in quickCommands) {
+                    val chipShape = RoundedCornerShape(Radius.chip)
                     Box(
                         Modifier
-                            .clip(RoundedCornerShape(Radius.chip))
+                            .clip(chipShape)
                             .background(Colors.key)
+                            .border(0.75.dp, Colors.glassCardBorderTop, chipShape)
                             .clickable(role = Role.Button) { onQuickCommand(cmd) }
                             .padding(horizontal = 10.dp, vertical = 5.dp),
                     ) {
@@ -323,6 +369,7 @@ internal fun ComposeInputBar(
                 spoken = stringResource(R.string.upload_attach),
                 onClick = onAttach,
                 plate = Colors.key,
+                plateBorder = true,
                 tint = if (attachReady) Colors.ink else Colors.muted,
                 size = 34.dp,
                 iconSize = 20.dp,
@@ -333,6 +380,7 @@ internal fun ComposeInputBar(
                 spoken = stringResource(R.string.compose_send),
                 onClick = onSend,
                 plate = if (canSend) Colors.accent else Colors.key,
+                plateBorder = !canSend,
                 tint = if (canSend) Colors.onAccent else Colors.muted,
                 size = 34.dp,
                 iconSize = 20.dp,
@@ -377,7 +425,12 @@ private fun ArrowStick(modifier: Modifier, onArrow: (String) -> Unit) {
     val edge = with(LocalDensity.current) { POPUP_EDGE.roundToPx() }
     val above = remember(edge) {
         object : PopupPositionProvider {
-            override fun calculatePosition(anchorBounds: IntRect, windowSize: IntSize, layoutDirection: LayoutDirection, popupContentSize: IntSize): IntOffset {
+            override fun calculatePosition(
+                anchorBounds: IntRect,
+                windowSize: IntSize,
+                layoutDirection: LayoutDirection,
+                popupContentSize: IntSize
+            ): IntOffset {
                 // Kept off the screen's edge, where the system's back gesture lives.
                 val x = (anchorBounds.center.x - popupContentSize.width / 2)
                     .coerceIn(edge, maxOf(edge, windowSize.width - popupContentSize.width - edge))
@@ -410,13 +463,15 @@ private fun ArrowStick(modifier: Modifier, onArrow: (String) -> Unit) {
                         var tapped = false
                         try {
                             while (true) {
-                                val change = awaitPointerEvent(PointerEventPass.Initial).changes.firstOrNull { it.id == down.id } ?: break
+                                val change =
+                                    awaitPointerEvent(PointerEventPass.Initial).changes.firstOrNull { it.id == down.id }
+                                        ?: break
                                 change.consume()
                                 if (!change.pressed) {
                                     // A press that never became a slide is a tap: it pins the pad,
                                     // or puts it away.
                                     val inside = change.position.x in 0f..size.width.toFloat() &&
-                                        change.position.y in 0f..size.height.toFloat()
+                                            change.position.y in 0f..size.height.toFloat()
                                     tapped = !steering && inside
                                     break
                                 }
@@ -463,13 +518,24 @@ private fun ArrowStick(modifier: Modifier, onArrow: (String) -> Unit) {
     ) {
         Glyph(R.drawable.ic_joystick, if (held || pinned) Colors.accent else Colors.ink, size = 24.dp)
         if (steering) {
-            Popup(popupPositionProvider = above, properties = PopupProperties(focusable = false, clippingEnabled = false)) {
-                StickFace(direction, knob, deadZone)
+            Popup(
+                popupPositionProvider = above,
+                properties = PopupProperties(focusable = false, clippingEnabled = false)
+            ) {
+                CompositionLocalProvider(LocalGlassBackdrop provides null) {
+                    Box(Modifier.padding(10.dp)) {
+                        StickFace(direction, knob, deadZone)
+                    }
+                }
             }
         } else if (pinned) {
             // Not focusable, so the phone keyboard stays up with it; it goes when the key is tapped.
             Popup(popupPositionProvider = above, properties = PopupProperties(focusable = false)) {
-                ArrowPad { code -> arrow(code) }
+                CompositionLocalProvider(LocalGlassBackdrop provides null) {
+                    Box(Modifier.padding(10.dp)) {
+                        ArrowPad { code -> arrow(code) }
+                    }
+                }
             }
         }
     }
@@ -479,7 +545,7 @@ private fun ArrowStick(modifier: Modifier, onArrow: (String) -> Unit) {
 @Composable
 private fun ArrowPad(onArrow: (String) -> Unit) {
     Column(
-        Modifier.floating(RoundedCornerShape(Radius.card)).padding(PAD_INSET),
+        Modifier.liquidGlass(shape = RoundedCornerShape(Radius.card), elevation = 8.dp).padding(PAD_INSET),
         verticalArrangement = Arrangement.spacedBy(PAD_GAP),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
@@ -565,13 +631,11 @@ internal fun stickRepeats(delta: Offset, deadZone: Float): Boolean = delta.getDi
 /** The stick seen from above: a ring, the quarter it points at in the action colour, and the knob. */
 @Composable
 private fun StickFace(direction: String?, knob: Offset, deadZone: Float) {
-    val ring = Colors.raised
     val edge = Colors.edge
     val lit = Colors.accent
     val ink = Colors.ink
-    Canvas(Modifier.size(STICK_FACE).floating()) {
+    Canvas(Modifier.size(STICK_FACE).liquidGlass(elevation = 8.dp)) {
         val r = size.minDimension / 2
-        drawCircle(ring, r)
         if (direction != null) {
             val start = when (direction) {
                 "arrow_right" -> -45f
@@ -590,7 +654,11 @@ private fun StickFace(direction: String?, knob: Offset, deadZone: Float) {
         val travel = if (distance > 0f) knob * (minOf(distance, rim) / rim * reach / distance) else Offset.Zero
         val repeating = direction != null && distance >= rim
         drawCircle(edge, reach, style = Stroke(width = 1.dp.toPx()))
-        drawCircle(if (repeating) lit else if (direction != null) lit.copy(alpha = 0.7f) else ink, r * 0.18f, center + travel)
+        drawCircle(
+            if (repeating) lit else if (direction != null) lit.copy(alpha = 0.7f) else ink,
+            r * 0.18f,
+            center + travel
+        )
     }
 }
 
@@ -702,7 +770,12 @@ private fun CtrlKey(latch: Latch, modifier: Modifier, onTap: () -> Unit, onChord
 
     val placement = remember(pad) {
         object : PopupPositionProvider {
-            override fun calculatePosition(anchorBounds: IntRect, windowSize: IntSize, layoutDirection: LayoutDirection, popupContentSize: IntSize): IntOffset {
+            override fun calculatePosition(
+                anchorBounds: IntRect,
+                windowSize: IntSize,
+                layoutDirection: LayoutDirection,
+                popupContentSize: IntSize
+            ): IntOffset {
                 val edge = pad.toInt()
                 val x = (anchorBounds.center.x - popupContentSize.width / 2)
                     .coerceIn(edge, maxOf(edge, windowSize.width - popupContentSize.width - edge))
@@ -787,25 +860,32 @@ private fun CtrlKey(latch: Latch, modifier: Modifier, onTap: () -> Unit, onChord
                 onDismissRequest = { dismiss() },
                 properties = PopupProperties(focusable = false, dismissOnClickOutside = true),
             ) {
-                Column(
-                    Modifier.width(CHORD_GRID_WIDTH).floating(RoundedCornerShape(Radius.card))
-                        .padding(CHORD_PAD)
-                        .semantics { contentDescription = chordsLabel },
-                    verticalArrangement = Arrangement.spacedBy(CHORD_GAP),
-                ) {
-                    for (row in 0 until 3) {
-                        Row(Modifier.fillMaxWidth().height(KEY_SIZE), horizontalArrangement = Arrangement.spacedBy(CHORD_GAP)) {
-                            for (col in 0 until 3) {
-                                val index = row * 3 + col
-                                val on = index == highlighted
-                                val name = chordLabel(CTRL_CHORDS[index])
-                                Box(
-                                    Modifier.weight(1f).fillMaxHeight().clip(RoundedCornerShape(Radius.chip))
-                                        .background(if (on) Colors.accent else Colors.key)
-                                        .clickable(role = Role.Button) { choose(index) },
-                                    contentAlignment = Alignment.Center,
-                                ) {
-                                    KeyText(name, if (on) Colors.onAccent else Colors.ink)
+                CompositionLocalProvider(LocalGlassBackdrop provides null) {
+                    // Elevation is 0 here so Popup bounds stay pixel-identical to hit() geometry.
+                    Column(
+                        Modifier.width(CHORD_GRID_WIDTH)
+                            .liquidGlass(shape = RoundedCornerShape(Radius.card), elevation = 0.dp)
+                            .padding(CHORD_PAD)
+                            .semantics { contentDescription = chordsLabel },
+                        verticalArrangement = Arrangement.spacedBy(CHORD_GAP),
+                    ) {
+                        for (row in 0 until 3) {
+                            Row(
+                                Modifier.fillMaxWidth().height(KEY_SIZE),
+                                horizontalArrangement = Arrangement.spacedBy(CHORD_GAP)
+                            ) {
+                                for (col in 0 until 3) {
+                                    val index = row * 3 + col
+                                    val on = index == highlighted
+                                    val name = chordLabel(CTRL_CHORDS[index])
+                                    Box(
+                                        Modifier.weight(1f).fillMaxHeight().clip(RoundedCornerShape(Radius.chip))
+                                            .background(if (on) Colors.accent else Colors.key)
+                                            .clickable(role = Role.Button) { choose(index) },
+                                        contentAlignment = Alignment.Center,
+                                    ) {
+                                        KeyText(name, if (on) Colors.onAccent else Colors.ink)
+                                    }
                                 }
                             }
                         }

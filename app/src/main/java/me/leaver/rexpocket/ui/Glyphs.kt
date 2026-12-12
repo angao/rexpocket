@@ -20,8 +20,8 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.Shape
@@ -58,19 +58,39 @@ internal fun RoundButton(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
     plate: Color? = null,
+    plateBorder: Boolean = false,
+    floating: Boolean = false,
     tint: Color = Colors.ink,
     size: Dp = 40.dp,
     iconSize: Dp = 22.dp,
     enabled: Boolean = true,
 ) {
+    val interaction = remember { MutableInteractionSource() }
     Box(
-        modifier.minimumInteractiveComponentSize().size(size).clip(CircleShape)
-            .then(if (plate != null) Modifier.background(plate) else Modifier)
-            .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
+        modifier
+            .minimumInteractiveComponentSize()
+            .clickable(
+                interactionSource = interaction,
+                indication = null,
+                enabled = enabled,
+                role = Role.Button,
+                onClick = onClick,
+            )
             .semantics { contentDescription = spoken },
         contentAlignment = Alignment.Center,
     ) {
-        Glyph(icon, tint, size = iconSize)
+        Box(
+            Modifier
+                .then(if (floating || plate != null) Modifier.glassPressScale(interaction, pressedScale = 0.94f) else Modifier)
+                .size(size)
+                .then(if (floating) Modifier.floating() else Modifier.clip(CircleShape))
+                .then(if (plate != null) Modifier.background(plate) else Modifier)
+                .then(if (plateBorder) Modifier.border(0.75.dp, glassCardRimBrush(), CircleShape) else Modifier)
+                .indication(interaction, LocalIndication.current),
+            contentAlignment = Alignment.Center,
+        ) {
+            Glyph(icon, tint, size = iconSize)
+        }
     }
 }
 
@@ -105,7 +125,8 @@ internal fun SidebarToggleButton(
                 .size(32.dp)
                 .clip(shape)
                 .background(Colors.key)
-                .border(1.dp, Colors.edge, shape)
+                .background(glassSheenBrush())
+                .border(0.75.dp, glassCardRimBrush(), shape)
                 .indication(interaction, LocalIndication.current),
             contentAlignment = Alignment.Center,
         ) {
@@ -119,14 +140,13 @@ internal fun SidebarToggleButton(
 }
 
 /**
- * The surface of a control that floats over content - a pill or a circle. A soft shadow in the day;
- * at night, where a shadow does not show, a lighter fill and a hairline edge do the same job.
+ * The Liquid Glass surface of a control that floats over content - a pill, dock, or circle.
+ * Uses real-time blurred & refracted backdrop sampling on API 33+ when a [LocalGlassBackdrop] is
+ * provided, with directional specular bevel rims and soft depth shadows in both light and dark modes.
  */
+@Composable
 internal fun Modifier.floating(shape: Shape = CircleShape): Modifier =
-    this.shadow(if (Colors.isDark) 0.dp else 6.dp, shape, clip = false, ambientColor = Colors.shadow, spotColor = Colors.shadow)
-        .clip(shape)
-        .background(Colors.raised)
-        .border(1.dp, Colors.edge, shape)
+    this.liquidGlass(shape = shape)
 
 /**
  * A terminal prompt on a rounded plate that follows the current appearance. The prompt is drawn
@@ -134,8 +154,19 @@ internal fun Modifier.floating(shape: Shape = CircleShape): Modifier =
  */
 @Composable
 internal fun TerminalTile(modifier: Modifier = Modifier, size: Dp = 36.dp) {
+    val shape = RoundedCornerShape(size * 0.27f)
     Box(
-        modifier.size(size).clip(RoundedCornerShape(size * 0.27f)).background(Colors.badge),
+        modifier
+            .size(size)
+            .clip(shape)
+            .background(Colors.badge)
+            .background(
+                Brush.verticalGradient(
+                    0.0f to if (Colors.isDark) Color(0x18FFFFFF) else Color(0x55FFFFFF),
+                    0.5f to Color.Transparent,
+                ),
+            )
+            .border(0.5.dp, if (Colors.isDark) Color(0x18FFFFFF) else Color(0x140F172A), shape),
         contentAlignment = Alignment.Center,
     ) {
         Canvas(Modifier.size(size * 0.5f)) {
@@ -148,7 +179,13 @@ internal fun TerminalTile(modifier: Modifier = Modifier, size: Dp = 36.dp) {
                 lineTo(w * 0.12f, h * 0.76f)
             }
             drawPath(chevron, Colors.badgeInk, style = Stroke(stroke, cap = StrokeCap.Round, join = StrokeJoin.Round))
-            drawLine(Colors.badgeInk, Offset(w * 0.54f, h * 0.78f), Offset(w * 0.9f, h * 0.78f), stroke, cap = StrokeCap.Round)
+            drawLine(
+                Colors.badgeInk,
+                Offset(w * 0.54f, h * 0.78f),
+                Offset(w * 0.9f, h * 0.78f),
+                stroke,
+                cap = StrokeCap.Round
+            )
         }
     }
 }
@@ -159,6 +196,9 @@ internal fun Dot(color: Color, size: Dp, modifier: Modifier = Modifier, ring: Co
     if (ring == null) {
         Box(modifier.size(size).clip(CircleShape).background(color))
     } else {
-        Box(modifier.size(size + 4.dp).clip(CircleShape).background(ring).padding(2.dp).clip(CircleShape).background(color))
+        Box(
+            modifier.size(size + 4.dp).clip(CircleShape).background(ring).padding(2.dp).clip(CircleShape)
+                .background(color)
+        )
     }
 }

@@ -27,11 +27,12 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -47,7 +48,8 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
-import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.graphics.compositeOver
+import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
@@ -109,7 +111,12 @@ private val StringSetSaver = Saver<Set<String>, List<String>>(
 )
 
 private val HostFilterSaver = Saver<HostFilter, List<String>>(
-    save = { listOf(it.mode.name, if (it.selectedHostIds == null) "all" else "selected") + it.selectedHostIds.orEmpty() },
+    save = {
+        listOf(
+            it.mode.name,
+            if (it.selectedHostIds == null) "all" else "selected"
+        ) + it.selectedHostIds.orEmpty()
+    },
     restore = {
         HostFilter(
             mode = HostFilterMode.entries.firstOrNull { mode -> mode.name == it.firstOrNull() } ?: HostFilterMode.All,
@@ -154,7 +161,7 @@ internal fun HomeScreen(
     var hostFilter by rememberSaveable(stateSaver = HostFilterSaver) { mutableStateOf(HostFilter()) }
     var collapsedHosts by rememberSaveable(stateSaver = StringSetSaver) { mutableStateOf(emptySet<String>()) }
     var collapsedSessions by rememberSaveable(stateSaver = StringSetSaver) { mutableStateOf(emptySet<String>()) }
-    val context = LocalContext.current
+    val resources = LocalResources.current
     val focus = remember { FocusRequester() }
     val keyboard = LocalSoftwareKeyboardController.current
     val closeSearch: () -> Unit = {
@@ -180,7 +187,8 @@ internal fun HomeScreen(
         // scrolling after an explicit open must not cancel that open.
         if (opening == null) {
             LaunchedEffect(listState, onBrowse) {
-                listState.interactionSource.interactions.filterIsInstance<DragInteraction.Start>().collect { onBrowse() }
+                listState.interactionSource.interactions.filterIsInstance<DragInteraction.Start>()
+                    .collect { onBrowse() }
             }
         }
         val q = query.trim().lowercase()
@@ -188,7 +196,7 @@ internal fun HomeScreen(
         val visibleHosts = remember(hosts, hostStates, hostFilter) {
             hosts.filter { hostFilter.includes(it.id, hostStates[it.id]?.phase) }
         }
-        val rows = remember(visibleHosts, hostStates, q, activeOnly) {
+        val rows = remember(visibleHosts, hostStates, q, activeOnly, resources) {
             visibleHosts.mapNotNull { host ->
                 val state = hostStates[host.id] ?: PocketState()
                 val live = state.phase == Phase.Live
@@ -201,12 +209,13 @@ internal fun HomeScreen(
                     if (activeOnly && !sessionActivity) return@mapNotNull null
                     val labelMatch = hostMatch || session.label.lowercase().contains(q)
                     // The eye keeps the tabs that are doing something; search then narrows by name.
-                    val activeTabs = if (activeOnly) tabs.filter { window -> window.blocks.any { state.activityOf(it) != null } } else tabs
+                    val activeTabs =
+                        if (activeOnly) tabs.filter { window -> window.blocks.any { state.activityOf(it) != null } } else tabs
                     val shownTabs = if (labelMatch || view == null) {
                         activeTabs
                     } else {
                         activeTabs.filter {
-                            resolveTabTitle(view, it, state) { n -> context.getString(R.string.tab_number, n) }
+                            resolveTabTitle(view, it, state) { n -> resources.getString(R.string.tab_number, n) }
                                 .text.lowercase().contains(q)
                         }
                     }
@@ -218,21 +227,31 @@ internal fun HomeScreen(
             }
         }
         val navBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
-        Column(Modifier.fillMaxSize().background(Colors.bg).statusBarsPadding().imePadding()) {
-            if (searchOpen) {
-                SearchBar(query = query, focus = focus, onQuery = { query = it }, onClose = closeSearch)
-            } else if (onCollapseSidebar != null) {
-                Row(
-                    Modifier.fillMaxWidth().padding(start = PAGE, end = 10.dp, top = 10.dp),
-                    horizontalArrangement = Arrangement.End,
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    SidebarToggleButton(collapsed = false, onClick = onCollapseSidebar)
+        val canvasBackdrop = rememberGlassBackdrop(baseColor = Colors.bg)
+        val listBackdrop = rememberGlassBackdrop(baseColor = Colors.bg)
+        Box(Modifier.fillMaxSize()) {
+            Box(Modifier.fillMaxSize().glassBackdropSource(listBackdrop)) {
+                Box(Modifier.fillMaxSize().glassBackdropSource(canvasBackdrop).ambientCanvas())
+                CompositionLocalProvider(LocalCardBackdrop provides canvasBackdrop) {
+                    Column(
+                        Modifier
+                            .fillMaxSize()
+                            .statusBarsPadding()
+                            .imePadding(),
+                    ) {
+                if (searchOpen) {
+                    SearchBar(query = query, focus = focus, onQuery = { query = it }, onClose = closeSearch)
+                } else if (onCollapseSidebar != null) {
+                    Row(
+                        Modifier.fillMaxWidth().padding(start = PAGE, end = 10.dp, top = 10.dp),
+                        horizontalArrangement = Arrangement.End,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        SidebarToggleButton(collapsed = false, onClick = onCollapseSidebar)
+                    }
                 }
-            }
-            Box(Modifier.weight(1f)) {
                 LazyColumn(
-                    Modifier.fillMaxSize(),
+                    Modifier.weight(1f).fillMaxWidth(),
                     state = listState,
                     contentPadding = PaddingValues(
                         start = PAGE,
@@ -260,22 +279,28 @@ internal fun HomeScreen(
                                     onToggle = {
                                         if (connected) {
                                             onBrowse()
-                                            collapsedHosts = if (hostExpanded) collapsedHosts + host.id else collapsedHosts - host.id
+                                            collapsedHosts =
+                                                if (hostExpanded) collapsedHosts + host.id else collapsedHosts - host.id
                                         } else {
                                             onConnect(host)
                                         }
                                     },
                                     onMenu = { onBrowse(); menuHost = host },
                                 )
-                                if (connected) HostStatus(state, tailnetPaths[host.id],
-                                    { onRetry(host.id) }, { onProbePath(host.id) }, { onDismissHostNotice(host.id, it) })
+                                if (connected) HostStatus(
+                                    state,
+                                    tailnetPaths[host.id],
+                                    { onRetry(host.id) },
+                                    { onProbePath(host.id) },
+                                    { onDismissHostNotice(host.id, it) })
                             }
                         }
                         if (hostExpanded) {
                             sessions.forEach { row ->
                                 val sessionKey = sessionRowKey(host.id, row.session.id)
                                 val sessionExpanded = sessionKey !in collapsedSessions || searchOpen
-                                val sessionOpening = opening?.takeIf { it.hostId == host.id && it.sessionId == row.session.id }
+                                val sessionOpening =
+                                    opening?.takeIf { it.hostId == host.id && it.sessionId == row.session.id }
                                 val openingThis = sessionOpening != null
                                 item(key = sessionKey) {
                                     Box(Modifier.animateItem()) {
@@ -289,7 +314,8 @@ internal fun HomeScreen(
                                                     onOpenSession(host, row.session.id)
                                                 } else {
                                                     onBrowse()
-                                                    collapsedSessions = if (sessionExpanded) collapsedSessions + sessionKey else collapsedSessions - sessionKey
+                                                    collapsedSessions =
+                                                        if (sessionExpanded) collapsedSessions + sessionKey else collapsedSessions - sessionKey
                                                 }
                                             },
                                             onNewTab = { onNewTab(host, row.session.id) },
@@ -330,12 +356,14 @@ internal fun HomeScreen(
                     if (rows.isEmpty()) {
                         item(key = "no-matching-hosts") {
                             NotFound(
-                                text = stringResource(when {
-                                    visibleHosts.isEmpty() && hostFilter.mode == HostFilterMode.Online -> R.string.host_filter_no_online
-                                    visibleHosts.isEmpty() && hostFilter.mode == HostFilterMode.Selected -> R.string.host_filter_no_selected
-                                    activeOnly -> R.string.no_activity
-                                    else -> R.string.search_none
-                                }),
+                                text = stringResource(
+                                    when {
+                                        visibleHosts.isEmpty() && hostFilter.mode == HostFilterMode.Online -> R.string.host_filter_no_online
+                                        visibleHosts.isEmpty() && hostFilter.mode == HostFilterMode.Selected -> R.string.host_filter_no_selected
+                                        activeOnly -> R.string.no_activity
+                                        else -> R.string.search_none
+                                    }
+                                ),
                                 onReset = {
                                     onBrowse()
                                     hostFilter = hostFilter.copy(mode = HostFilterMode.All)
@@ -354,14 +382,18 @@ internal fun HomeScreen(
                         }
                     }
                 }
-                if (!searchOpen) {
-                    val hasAnyActivity = remember(hostStates) {
-                        hostStates.values.any { st ->
-                            st.phase == Phase.Live && st.views.values.any { v ->
-                                v.windows.any { w -> w.blocks.any { st.activityOf(it) != null } }
-                            }
+                }
+            }
+            }
+            if (!searchOpen) {
+                val hasAnyActivity = remember(hostStates) {
+                    hostStates.values.any { st ->
+                        st.phase == Phase.Live && st.views.values.any { v ->
+                            v.windows.any { w -> w.blocks.any { st.activityOf(it) != null } }
                         }
                     }
+                }
+                CompositionLocalProvider(LocalGlassBackdrop provides listBackdrop) {
                     FloatingControls(
                         activeOnly = activeOnly,
                         hasAnyActivity = hasAnyActivity,
@@ -398,7 +430,11 @@ internal fun HomeScreen(
                     onEditHost(host)
                 }
                 if (host.id in hostStates) {
-                    SheetItem(stringResource(R.string.action_disconnect), Colors.danger, icon = R.drawable.ic_disconnect) {
+                    SheetItem(
+                        stringResource(R.string.action_disconnect),
+                        Colors.danger,
+                        icon = R.drawable.ic_disconnect
+                    ) {
                         onDisconnect(host.id)
                     }
                 }
@@ -459,7 +495,11 @@ private fun HostHeader(
             }
             Text(
                 (if (live) status.orEmpty() else stringResource(R.string.host_not_connected)) +
-                    if (sessionCount > 0) " · " + pluralStringResource(R.plurals.session_count, sessionCount, sessionCount) else "",
+                        if (sessionCount > 0) " · " + pluralStringResource(
+                            R.plurals.session_count,
+                            sessionCount,
+                            sessionCount
+                        ) else "",
                 color = Colors.muted,
                 fontSize = TextStyles.label,
                 maxLines = 1,
@@ -474,17 +514,34 @@ private fun HostHeader(
 
 /** The line under a connected host: why it is not live, and how the tailnet carries it. */
 @Composable
-private fun HostStatus(state: PocketState, path: TailnetPath?, onRetry: () -> Unit, onProbe: () -> Unit, onDismiss: (Long) -> Unit) {
+private fun HostStatus(
+    state: PocketState,
+    path: TailnetPath?,
+    onRetry: () -> Unit,
+    onProbe: () -> Unit,
+    onDismiss: (Long) -> Unit
+) {
     val problem = rememberSettledProblem(state.phase, state.problem.takeIf { state.phase != Phase.Live })
     if (problem != null) {
         Row(
-            Modifier.fillMaxWidth().heightIn(min = 40.dp).clip(RoundedCornerShape(Radius.chip)).clickable(onClick = onRetry)
+            Modifier.fillMaxWidth().heightIn(min = 40.dp).clip(RoundedCornerShape(Radius.chip))
+                .clickable(onClick = onRetry)
                 .padding(start = KEY_TEXT, end = 12.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Text(problemText(problem, state.endpointLabel), color = Colors.danger, fontSize = TextStyles.label, modifier = Modifier.weight(1f))
+            Text(
+                problemText(problem, state.endpointLabel),
+                color = Colors.danger,
+                fontSize = TextStyles.label,
+                modifier = Modifier.weight(1f)
+            )
             Spacer(Modifier.width(12.dp))
-            Text(stringResource(R.string.action_retry_now), color = Colors.accent, fontSize = TextStyles.label, fontWeight = FontWeight.Medium)
+            Text(
+                stringResource(R.string.action_retry_now),
+                color = Colors.accent,
+                fontSize = TextStyles.label,
+                fontWeight = FontWeight.Medium
+            )
         }
     }
     if (problem == null) state.notice?.let { notice ->
@@ -493,8 +550,10 @@ private fun HostStatus(state: PocketState, path: TailnetPath?, onRetry: () -> Un
                 .clickable { onDismiss(notice.id) }.padding(start = KEY_TEXT, end = 12.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Text(problemText(notice.problem, state.endpointLabel), color = Colors.danger,
-                fontSize = TextStyles.label, modifier = Modifier.weight(1f))
+            Text(
+                problemText(notice.problem, state.endpointLabel), color = Colors.danger,
+                fontSize = TextStyles.label, modifier = Modifier.weight(1f)
+            )
             Spacer(Modifier.width(12.dp))
             Text(stringResource(R.string.action_dismiss), color = Colors.accent, fontSize = TextStyles.label)
         }
@@ -505,8 +564,14 @@ private fun HostStatus(state: PocketState, path: TailnetPath?, onRetry: () -> Un
             is TailnetPath.Direct -> stringResource(R.string.tailnet_path_direct) + ms to Colors.ok
             is TailnetPath.PeerRelay -> stringResource(R.string.tailnet_path_peer_relay) + ms to Colors.amber
             is TailnetPath.Derp ->
-                stringResource(R.string.tailnet_path_derp, path.regionCode.ifBlank { path.regionId.toString() }) + ms to Colors.amber
-            is TailnetPath.Unreachable -> stringResource(R.string.tailnet_path_unreachable, path.reason) to Colors.danger
+                stringResource(
+                    R.string.tailnet_path_derp,
+                    path.regionCode.ifBlank { path.regionId.toString() }) + ms to Colors.amber
+
+            is TailnetPath.Unreachable -> stringResource(
+                R.string.tailnet_path_unreachable,
+                path.reason
+            ) to Colors.danger
         }
         Text(
             text,
@@ -539,7 +604,8 @@ private fun SessionHeader(
         else -> null
     }
     Row(
-        Modifier.fillMaxWidth().heightIn(min = 48.dp).clip(RoundedCornerShape(Radius.chip)).clickable(onClick = onToggle)
+        Modifier.fillMaxWidth().heightIn(min = 48.dp).clip(RoundedCornerShape(Radius.chip))
+            .clickable(onClick = onToggle)
             .padding(start = KEY_MARK),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -559,7 +625,12 @@ private fun SessionHeader(
             }
             if (detail != null) {
                 Spacer(Modifier.width(8.dp))
-                Text(detail, color = if (opening) Colors.accent else Colors.muted, fontSize = TextStyles.label, maxLines = 1)
+                Text(
+                    detail,
+                    color = if (opening) Colors.accent else Colors.muted,
+                    fontSize = TextStyles.label,
+                    maxLines = 1
+                )
             }
         }
         RoundButton(
@@ -585,7 +656,7 @@ private fun TabCard(
     open: Boolean,
     onOpen: (String) -> Unit,
 ) {
-    Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(Radius.card)).background(Colors.surface)) {
+    Column(Modifier.fillMaxWidth().glassCard()) {
         row.tabs.forEachIndexed { index, window ->
             if (index > 0) {
                 Box(Modifier.padding(start = KEY_TEXT).fillMaxWidth().height(1.dp).background(Colors.line))
@@ -630,62 +701,85 @@ private fun TabRow(
     // The working directory rides beside the title when it says something the title does not.
     val inlinePath = directory?.takeIf { !title.fromDirectory && !title.text.contains(it) }
     val secondaryText = buildList {
-        if (window.blocks.size > 1) add(pluralStringResource(R.plurals.pane_count, window.blocks.size, window.blocks.size))
+        if (window.blocks.size > 1) add(
+            pluralStringResource(
+                R.plurals.pane_count,
+                window.blocks.size,
+                window.blocks.size
+            )
+        )
         activity?.let { statusWord(it) }?.let { add(it) }
     }.joinToString(" · ")
 
-    Row(
-        Modifier.fillMaxWidth().heightIn(min = 60.dp)
+    Box(
+        Modifier.fillMaxWidth()
             .background(if (open) Colors.keyOn else Color.Transparent)
             .clickable(enabled = !opening, role = Role.Button, onClick = onOpen)
-            .semantics { if (open) stateDescription = selected }
-            .padding(start = KEY_MARK, end = 12.dp),
-        verticalAlignment = Alignment.CenterVertically,
+            .semantics { if (open) stateDescription = selected },
     ) {
-        Box {
-            val surface = if (open) Colors.keyOn else Colors.surface
-            TabPaneIcons(window, state, size = TILE, outline = surface)
-            if (busy) {
-                Dot(if (activity.state == "blocked") Colors.amber else Colors.accent, 8.dp,
-                    Modifier.align(Alignment.TopEnd).offset(4.dp, (-4).dp), ring = surface)
-            }
+        if (open) {
+            Box(
+                Modifier
+                    .align(Alignment.CenterStart)
+                    .padding(start = 4.dp)
+                    .size(width = 3.dp, height = 28.dp)
+                    .clip(CircleShape)
+                    .background(Colors.accent),
+            )
         }
-        Spacer(Modifier.width(KEY_TEXT - KEY_MARK - TILE))
-        Column(Modifier.weight(1f).padding(vertical = 10.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                SingleLineLabel(
-                    title.text,
-                    color = Colors.ink,
-                    fontWeight = FontWeight.Medium,
-                    keepPathEnd = title.fromDirectory,
-                    modifier = Modifier.weight(1f, fill = false),
-                )
-                if (inlinePath != null) {
-                    Spacer(Modifier.width(6.dp))
-                    SingleLineLabel(
-                        inlinePath,
-                        color = Colors.muted,
-                        fontSize = TextStyles.subhead,
-                        keepPathEnd = true,
-                        modifier = Modifier.weight(1f, fill = false),
+        Row(
+            Modifier.fillMaxWidth().heightIn(min = 60.dp)
+                .padding(start = KEY_MARK, end = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Box {
+                val cardBg = Colors.cardGlass.compositeOver(Colors.bg)
+                val surface = if (open) Colors.keyOn.compositeOver(cardBg) else cardBg
+                TabPaneIcons(window, state, size = TILE, outline = surface)
+                if (busy) {
+                    Dot(
+                        if (activity.state == "blocked") Colors.amber else Colors.accent, 8.dp,
+                        Modifier.align(Alignment.TopEnd).offset(4.dp, (-4).dp), ring = surface
                     )
                 }
             }
-            if (secondaryText.isNotEmpty()) {
-                Text(
-                    secondaryText,
-                    color = when {
-                        waiting -> Colors.amber
-                        busy -> Colors.accent
-                        else -> Colors.muted
-                    },
-                    fontSize = TextStyles.label,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
+            Spacer(Modifier.width(KEY_TEXT - KEY_MARK - TILE))
+            Column(Modifier.weight(1f).padding(vertical = 10.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    SingleLineLabel(
+                        title.text,
+                        color = Colors.ink,
+                        fontWeight = FontWeight.Medium,
+                        keepPathEnd = title.fromDirectory,
+                        modifier = Modifier.weight(1f, fill = false),
+                    )
+                    if (inlinePath != null) {
+                        Spacer(Modifier.width(6.dp))
+                        SingleLineLabel(
+                            inlinePath,
+                            color = Colors.muted,
+                            fontSize = TextStyles.subhead,
+                            keepPathEnd = true,
+                            modifier = Modifier.weight(1f, fill = false),
+                        )
+                    }
+                }
+                if (secondaryText.isNotEmpty()) {
+                    Text(
+                        secondaryText,
+                        color = when {
+                            waiting -> Colors.amber
+                            busy -> Colors.accent
+                            else -> Colors.muted
+                        },
+                        fontSize = TextStyles.label,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
             }
+            Glyph(R.drawable.ic_chevron_right, Colors.muted, size = 22.dp)
         }
-        Glyph(R.drawable.ic_chevron_right, Colors.muted, size = 22.dp)
     }
 }
 
@@ -696,7 +790,7 @@ private fun TabRow(
 @Composable
 private fun AddHostRow(onClick: () -> Unit) {
     Row(
-        Modifier.fillMaxWidth().heightIn(min = 56.dp).clip(RoundedCornerShape(Radius.card)).background(Colors.surface)
+        Modifier.fillMaxWidth().heightIn(min = 56.dp).glassCard()
             .clickable(role = Role.Button, onClick = onClick).padding(start = 16.dp, end = 16.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -714,13 +808,18 @@ private fun AddHostRow(onClick: () -> Unit) {
 @Composable
 private fun EmptyTabs(text: String, canOpen: Boolean, onOpen: () -> Unit) {
     Row(
-        Modifier.fillMaxWidth().heightIn(min = 56.dp).clip(RoundedCornerShape(Radius.card)).background(Colors.surface)
+        Modifier.fillMaxWidth().heightIn(min = 56.dp).glassCard()
             .clickable(enabled = canOpen, onClick = onOpen).padding(start = KEY_MARK, end = 16.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Text(text, color = Colors.muted, fontSize = TextStyles.subhead, modifier = Modifier.weight(1f))
         if (canOpen) {
-            Text(stringResource(R.string.session_tap_open), color = Colors.accent, fontSize = TextStyles.subhead, fontWeight = FontWeight.Medium)
+            Text(
+                stringResource(R.string.session_tap_open),
+                color = Colors.accent,
+                fontSize = TextStyles.subhead,
+                fontWeight = FontWeight.Medium
+            )
         }
     }
 }
@@ -732,7 +831,7 @@ private fun NotFound(text: String, onReset: () -> Unit) {
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
         Text(text, color = Colors.muted, fontSize = TextStyles.subhead, textAlign = TextAlign.Center)
-        TextButton(onClick = onReset) {
+        GlassTextButton(onClick = onReset) {
             Text(stringResource(R.string.host_filter_reset), color = Colors.accent)
         }
     }
@@ -763,7 +862,8 @@ private fun FloatingControls(
             R.drawable.ic_settings,
             stringResource(R.string.settings),
             onSettings,
-            modifier = Modifier.align(Alignment.BottomStart).floating(),
+            modifier = Modifier.align(Alignment.BottomStart),
+            floating = true,
             size = 56.dp,
             iconSize = 24.dp,
         )
@@ -799,7 +899,8 @@ private fun FloatingControls(
                     if (activeOnly) R.drawable.ic_eye_filled else R.drawable.ic_eye,
                     stringResource(R.string.action_show_active),
                     onEye,
-                    modifier = Modifier.floating().semantics { stateDescription = if (activeOnly) on else off },
+                    modifier = Modifier.semantics { stateDescription = if (activeOnly) on else off },
+                    floating = true,
                     tint = if (activeOnly) Colors.accent else Colors.ink,
                     plate = if (activeOnly) Colors.keyOn else null,
                     size = 56.dp,
@@ -809,8 +910,7 @@ private fun FloatingControls(
                     Dot(
                         Colors.accent,
                         8.dp,
-                        Modifier.align(Alignment.TopEnd).offset((-8).dp, 8.dp),
-                        ring = Colors.raised,
+                        Modifier.align(Alignment.TopEnd).offset((-10).dp, 10.dp),
                     )
                 }
             }
@@ -828,13 +928,18 @@ private fun SearchBar(
 ) {
     Row(
         Modifier.fillMaxWidth().padding(horizontal = PAGE, vertical = 8.dp).height(56.dp)
-            .clip(RoundedCornerShape(50)).background(Colors.surface).padding(horizontal = 4.dp),
+            .glassCard(RoundedCornerShape(50)).padding(horizontal = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         RoundButton(R.drawable.ic_back, stringResource(R.string.action_back), onClose, size = 48.dp)
         Box(Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
             if (query.isEmpty()) {
-                Text(stringResource(R.string.search_hint), color = Colors.muted, fontSize = TextStyles.body, maxLines = 1)
+                Text(
+                    stringResource(R.string.search_hint),
+                    color = Colors.muted,
+                    fontSize = TextStyles.body,
+                    maxLines = 1
+                )
             }
             BasicTextField(
                 value = query,
@@ -846,32 +951,54 @@ private fun SearchBar(
             )
         }
         if (query.isNotEmpty()) {
-            RoundButton(R.drawable.ic_close, stringResource(R.string.action_clear), { onQuery("") }, tint = Colors.muted, size = 48.dp)
+            RoundButton(
+                R.drawable.ic_close,
+                stringResource(R.string.action_clear),
+                { onQuery("") },
+                tint = Colors.muted,
+                size = 48.dp
+            )
         }
     }
 }
 
 @Composable
 private fun EmptyHome(onAdd: () -> Unit) {
-    Column(
-        Modifier.fillMaxSize().background(Colors.bg).statusBarsPadding().navigationBarsPadding().padding(horizontal = 32.dp),
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.Center,
-    ) {
-        Glyph(R.drawable.ic_host, Colors.muted, size = 48.dp)
-        Spacer(Modifier.height(16.dp))
-        Text(stringResource(R.string.home_no_hosts), color = Colors.ink, fontSize = TextStyles.display, fontWeight = FontWeight.SemiBold)
-        Spacer(Modifier.height(8.dp))
-        Text(
-            stringResource(R.string.home_no_hosts_body),
-            color = Colors.muted,
-            fontSize = TextStyles.label,
-            fontFamily = FontFamily.Monospace,
-            lineHeight = labelLeading,
-            textAlign = TextAlign.Center,
-        )
-        Spacer(Modifier.height(32.dp))
-        PrimaryButton(stringResource(R.string.action_add_host), onClick = onAdd)
+    val canvasBackdrop = rememberGlassBackdrop(baseColor = Colors.bg)
+    Box(Modifier.fillMaxSize()) {
+        Box(Modifier.fillMaxSize().glassBackdropSource(canvasBackdrop).ambientCanvas())
+        CompositionLocalProvider(LocalCardBackdrop provides canvasBackdrop) {
+            Column(
+                Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding().padding(horizontal = 32.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.Center,
+            ) {
+                Box(
+                    Modifier.size(80.dp).glassCard(RoundedCornerShape(24.dp)),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Glyph(R.drawable.ic_host, Colors.accent, size = 40.dp)
+                }
+                Spacer(Modifier.height(20.dp))
+                Text(
+                    stringResource(R.string.home_no_hosts),
+                    color = Colors.ink,
+                    fontSize = TextStyles.display,
+                    fontWeight = FontWeight.SemiBold
+                )
+                Spacer(Modifier.height(8.dp))
+                Text(
+                    stringResource(R.string.home_no_hosts_body),
+                    color = Colors.muted,
+                    fontSize = TextStyles.label,
+                    fontFamily = FontFamily.Monospace,
+                    lineHeight = labelLeading,
+                    textAlign = TextAlign.Center,
+                )
+                Spacer(Modifier.height(32.dp))
+                PrimaryButton(stringResource(R.string.action_add_host), onClick = onAdd)
+            }
+        }
     }
 }
 

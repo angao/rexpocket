@@ -3,9 +3,10 @@ package me.leaver.rexpocket.ui
 import android.graphics.Typeface
 import androidx.annotation.DrawableRes
 import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -25,10 +26,6 @@ import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
-import androidx.compose.material3.Slider
-import androidx.compose.material3.SliderDefaults
-import androidx.compose.material3.Switch
-import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -179,7 +176,12 @@ internal fun SettingsSheet(
                 val tailscaleLabel = stringResource(R.string.tailscale_title)
                 if (tailscaleLabel.lowercase().contains(query)) {
                     add {
-                        SheetItem(tailscaleLabel, icon = R.drawable.ic_tailnet, detail = tailscaleDetail, onClick = onTailscale)
+                        SheetItem(
+                            tailscaleLabel,
+                            icon = R.drawable.ic_tailnet,
+                            detail = tailscaleDetail,
+                            onClick = onTailscale
+                        )
                     }
                 }
                 val alertsLabel = stringResource(R.string.alerts_title)
@@ -396,7 +398,9 @@ internal fun SettingsSheet(
                                 SheetItem(
                                     label = host.label,
                                     icon = R.drawable.ic_host,
-                                    detail = if (st == null) stringResource(R.string.host_not_connected) else phaseText(st),
+                                    detail = if (st == null) stringResource(R.string.host_not_connected) else phaseText(
+                                        st
+                                    ),
                                     onClick = { onEditHost(host) },
                                 )
                             }
@@ -545,9 +549,13 @@ internal fun SettingsSheet(
                                 ),
                                 keepOpen = true,
                                 onClick = {
-                                    val next = if (channel == UpdateChannel.Preview) UpdateChannel.Stable else UpdateChannel.Preview
+                                    val next =
+                                        if (channel == UpdateChannel.Preview) UpdateChannel.Stable else UpdateChannel.Preview
                                     onChannel(next)
-                                    toast(context, if (next == UpdateChannel.Preview) switchedToPreview else switchedToStable)
+                                    toast(
+                                        context,
+                                        if (next == UpdateChannel.Preview) switchedToPreview else switchedToStable
+                                    )
                                 },
                             )
                             SheetItem(
@@ -590,9 +598,7 @@ internal fun SettingsSheet(
                 Modifier
                     .fillMaxWidth()
                     .height(48.dp)
-                    .clip(RoundedCornerShape(50))
-                    .background(Colors.surface)
-                    .border(1.dp, Colors.edge, RoundedCornerShape(50))
+                    .glassCard(RoundedCornerShape(50))
                     .padding(horizontal = 14.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
@@ -664,7 +670,12 @@ private fun CategoryNavRow(
                     .background(Colors.key)
                     .padding(horizontal = 8.dp, vertical = 2.dp),
             ) {
-                Text(count.toString(), color = Colors.muted, fontSize = TextStyles.label, fontWeight = FontWeight.Medium)
+                Text(
+                    count.toString(),
+                    color = Colors.muted,
+                    fontSize = TextStyles.label,
+                    fontWeight = FontWeight.Medium
+                )
             }
             Spacer(Modifier.width(6.dp))
         } else if (detail != null) {
@@ -695,18 +706,26 @@ private fun TerminalPreviewCard(
             blinkOn = !blinkOn
         }
     }
+    val previewShape = RoundedCornerShape(Radius.card)
+    val previewTint = terminalPreviewTint(termColors.background)
     Column(
         Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(Radius.card))
-            .background(termColors.background)
-            .border(1.dp, Colors.line, RoundedCornerShape(Radius.card))
+            .glassCard(shape = previewShape, surfaceColor = previewTint)
             .padding(horizontal = Space.l, vertical = 14.dp),
     ) {
         Text(
             buildAnnotatedString {
-                withStyle(SpanStyle(color = termColors.palette.getOrNull(6) ?: termColors.foreground.copy(alpha = 0.55f))) { append("~/rexpocket ") }
-                withStyle(SpanStyle(color = termColors.palette.getOrNull(5) ?: termColors.foreground)) { append("main ") }
+                withStyle(
+                    SpanStyle(
+                        color = termColors.palette.getOrNull(6) ?: termColors.foreground.copy(alpha = 0.55f)
+                    )
+                ) { append("~/rexpocket ") }
+                withStyle(
+                    SpanStyle(
+                        color = termColors.palette.getOrNull(5) ?: termColors.foreground
+                    )
+                ) { append("main ") }
                 withStyle(SpanStyle(color = termColors.palette.getOrNull(2) ?: Colors.ok)) { append("✓") }
             },
             fontFamily = family,
@@ -718,7 +737,12 @@ private fun TerminalPreviewCard(
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text(
                 buildAnnotatedString {
-                    withStyle(SpanStyle(color = termColors.palette.getOrNull(13) ?: termColors.cursor, fontWeight = FontWeight.SemiBold)) { append("$ ") }
+                    withStyle(
+                        SpanStyle(
+                            color = termColors.palette.getOrNull(13) ?: termColors.cursor,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    ) { append("$ ") }
                     withStyle(SpanStyle(color = termColors.foreground)) { append("git status") }
                 },
                 fontFamily = family,
@@ -740,6 +764,7 @@ private fun TerminalPreviewCard(
                                 .fillMaxHeight()
                                 .background(termColors.cursor),
                         )
+
                         TerminalCursorStyle.Underline -> Box(
                             Modifier
                                 .align(Alignment.BottomStart)
@@ -753,9 +778,23 @@ private fun TerminalPreviewCard(
         }
         Text(
             buildAnnotatedString {
-                withStyle(SpanStyle(color = termColors.palette.getOrNull(4) ?: termColors.foreground.copy(alpha = 0.55f))) { append("-> != === ") }
-                withStyle(SpanStyle(color = termColors.palette.getOrNull(3) ?: Colors.amber, fontWeight = FontWeight.Bold)) { append("bold ") }
-                withStyle(SpanStyle(color = termColors.palette.getOrNull(1) ?: termColors.cursor, fontStyle = FontStyle.Italic)) { append("italic") }
+                withStyle(
+                    SpanStyle(
+                        color = termColors.palette.getOrNull(4) ?: termColors.foreground.copy(alpha = 0.55f)
+                    )
+                ) { append("-> != === ") }
+                withStyle(
+                    SpanStyle(
+                        color = termColors.palette.getOrNull(3) ?: Colors.amber,
+                        fontWeight = FontWeight.Bold
+                    )
+                ) { append("bold ") }
+                withStyle(
+                    SpanStyle(
+                        color = termColors.palette.getOrNull(1) ?: termColors.cursor,
+                        fontStyle = FontStyle.Italic
+                    )
+                ) { append("italic") }
             },
             fontFamily = family,
             fontSize = fontSize,
@@ -797,30 +836,31 @@ internal fun FontSizeControl(
                 FontStepChip("A+") { onFontSizeSp(fontSizeSp + 1f) }
             }
         }
-        Slider(
+        GlassSlider(
             value = fontSizeSp,
             onValueChange = onFontSizeSp,
             valueRange = MIN_FONT_SIZE_SP..MAX_FONT_SIZE_SP,
             steps = (MAX_FONT_SIZE_SP - MIN_FONT_SIZE_SP).toInt() - 1,
-            colors = SliderDefaults.colors(
-                thumbColor = Colors.accent,
-                activeTrackColor = Colors.accent,
-                inactiveTrackColor = Colors.line,
-                activeTickColor = Colors.clear,
-                inactiveTickColor = Colors.clear,
-            ),
         )
     }
 }
 
 @Composable
 private fun FontStepChip(label: String, onClick: () -> Unit) {
+    val interaction = remember { MutableInteractionSource() }
+    val fill = if (Colors.isDark) Color(0x1AFFFFFF) else Color(0x120F172A)
     Box(
         Modifier
-            .clip(RoundedCornerShape(Radius.chip))
-            .background(Colors.key)
-            .clickable(role = Role.Button, onClick = onClick)
-            .padding(horizontal = 12.dp, vertical = 8.dp),
+            .glassPressScale(interaction, pressedScale = 0.94f)
+            .clip(CircleShape)
+            .background(fill)
+            .clickable(
+                interactionSource = interaction,
+                indication = LocalIndication.current,
+                role = Role.Button,
+                onClick = onClick,
+            )
+            .padding(horizontal = 12.dp, vertical = 7.dp),
         contentAlignment = Alignment.Center,
     ) {
         Text(label, color = Colors.ink, fontSize = TextStyles.label, fontWeight = FontWeight.Medium)
@@ -851,7 +891,7 @@ private fun CursorStyleRow(
         Row(
             Modifier
                 .clip(CircleShape)
-                .background(Colors.key)
+                .background(if (Colors.isDark) Color(0x16FFFFFF) else Color(0x100F172A))
                 .padding(3.dp)
                 .selectableGroup(),
             verticalAlignment = Alignment.CenterVertically,
@@ -890,12 +930,14 @@ private fun CursorShapeGlyph(style: TerminalCursorStyle, tint: Color) {
                 .clip(RoundedCornerShape(2.dp))
                 .background(tint),
         )
+
         TerminalCursorStyle.Bar -> Box(
             Modifier
                 .size(width = 2.dp, height = 14.dp)
                 .clip(RoundedCornerShape(1.dp))
                 .background(tint),
         )
+
         TerminalCursorStyle.Underline -> Box(
             Modifier.size(14.dp),
             contentAlignment = Alignment.BottomCenter,
@@ -945,18 +987,7 @@ private fun CursorToggleRow(
             }
         }
         Spacer(Modifier.width(12.dp))
-        Switch(
-            checked = checked,
-            onCheckedChange = null,
-            colors = SwitchDefaults.colors(
-                checkedThumbColor = Colors.onAccent,
-                checkedTrackColor = Colors.accent,
-                checkedBorderColor = Colors.clear,
-                uncheckedThumbColor = Colors.muted,
-                uncheckedTrackColor = Colors.key,
-                uncheckedBorderColor = Colors.line,
-            ),
-        )
+        GlassSwitch(checked = checked)
     }
 }
 

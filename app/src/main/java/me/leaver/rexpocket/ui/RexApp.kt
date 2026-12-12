@@ -41,6 +41,7 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -57,6 +58,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.PointerIcon
 import androidx.compose.ui.input.pointer.pointerHoverIcon
@@ -72,9 +74,7 @@ import androidx.lifecycle.compose.LifecycleStartEffect
 import me.leaver.rexpocket.R
 import me.leaver.rexpocket.core.Trouble
 import me.leaver.rexpocket.data.SavedHost
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import me.leaver.rexpocket.update.InstallResult
@@ -136,15 +136,19 @@ fun RexPocketApp(model: RexViewModel) {
     var recording by remember { mutableStateOf(Diagnostics.capture(context) != null) }
     var reportPreview by remember { mutableStateOf<String?>(null) }
     val askNotifications = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
-        if (granted) model.setAlerts(true) else toast(context, context.getString(R.string.alerts_blocked))
+        if (granted) model.setAlerts(true) else toast(context, R.string.alerts_blocked)
     }
     val toggleAlerts = {
         when {
             alerts -> model.setAlerts(false)
             Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
-                ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED ->
+                    ContextCompat.checkSelfPermission(
+                        context,
+                        Manifest.permission.POST_NOTIFICATIONS
+                    ) != PackageManager.PERMISSION_GRANTED ->
                 askNotifications.launch(Manifest.permission.POST_NOTIFICATIONS)
-            !Alerts.allowed(context) -> toast(context, context.getString(R.string.alerts_blocked))
+
+            !Alerts.allowed(context) -> toast(context, R.string.alerts_blocked)
             else -> model.setAlerts(true)
         }
     }
@@ -158,7 +162,7 @@ fun RexPocketApp(model: RexViewModel) {
     // was downloaded, or ask again. Nothing here runs on its own.
     val install = {
         if (model.installUpdate() == InstallResult.NeedsPermission) {
-            toast(context, context.getString(R.string.update_allow_install))
+            toast(context, R.string.update_allow_install)
         }
     }
     val updateTapped: (UpdateState) -> Unit = { state ->
@@ -182,7 +186,7 @@ fun RexPocketApp(model: RexViewModel) {
         openLink(context, authUrl, copied = R.string.tailscale_login_copied)
     }
     RexTheme(designMode, terminalThemePreset) {
-        Box(Modifier.fillMaxSize().background(Colors.bg)) {
+        Box(Modifier.fillMaxSize().ambientCanvas()) {
             val window = windowSize()
             // A tablet or a desk window keeps the list beside the pane: a session or a tab is
             // switched without leaving the terminal it was showing. With nothing open, the pane
@@ -242,46 +246,48 @@ fun RexPocketApp(model: RexViewModel) {
                     val previous = lastTarget
                     if (target != null) lastTarget = target
                     val switched = previous != null && target != null &&
-                        previous.hostId == target.hostId &&
-                        previous.sessionId == target.sessionId &&
-                        previous.blockId != target.blockId
+                            previous.hostId == target.hostId &&
+                            previous.sessionId == target.sessionId &&
+                            previous.blockId != target.blockId
                     if (!switched) return@LaunchedEffect
                     paneHint = true
                     delay(PANE_HINT_MS)
                     paneHint = false
                 }
-                key(terminalHostId) { TermScreen(
-                    epoch = epoch,
-                    sidebarCollapsed = sidebarCollapsed,
-                    onToggleSidebar = if (embedded) model::toggleSidebar else null,
-                    hostLabel = hostLabel,
-                    paneHint = paneHint,
-                    keyBarWithKeyboard = keyBar,
-                    keyBarShift = keyBarShift,
-                    keyBarAlt = keyBarAlt,
-                    state = termPocket,
-                    fontSizeSp = fontSizeSp,
-                    terminalTypeface = terminalTypeface,
-                    cjkFallbackTypeface = terminalCjkTypeface,
-                    cursorSettings = terminalCursor,
-                    quickCommands = quickCommands,
-                    onManageQuickCommands = { quickCommandsOpen = true },
-                    onFont = model::setFontSizeSp,
-                    onBack = { model.showHome(epoch) },
-                    onOpenSession = { model.openSession(epoch, it) },
-                    watchPane = { model.watchPane(epoch, target, it) },
-                    onRetry = { terminalHostId?.let(model::retryNow) },
-                    onDismissNotice = { model.dismissNotice(epoch, it) },
-                    onInput = { model.writeTerminalInput(epoch, target, it) },
-                    onAct = { model.act(epoch, target, it) },
-                    upload = upload,
-                    onAttach = { model.attachUpload(epoch, target, it) },
-                    onCancelUpload = { model.cancelUpload(epoch, target) },
-                    onDismissUpload = { model.dismissUpload(epoch, target) },
-                    onRetryUpload = { model.retryUpload(epoch, target) },
-                    onOpenSettings = { settingsOpen = true },
-                    rttMs = { model.smoothedRttMs(terminalHostId) },
-                ) }
+                key(terminalHostId) {
+                    TermScreen(
+                        epoch = epoch,
+                        sidebarCollapsed = sidebarCollapsed,
+                        onToggleSidebar = if (embedded) model::toggleSidebar else null,
+                        hostLabel = hostLabel,
+                        paneHint = paneHint,
+                        keyBarWithKeyboard = keyBar,
+                        keyBarShift = keyBarShift,
+                        keyBarAlt = keyBarAlt,
+                        state = termPocket,
+                        fontSizeSp = fontSizeSp,
+                        terminalTypeface = terminalTypeface,
+                        cjkFallbackTypeface = terminalCjkTypeface,
+                        cursorSettings = terminalCursor,
+                        quickCommands = quickCommands,
+                        onManageQuickCommands = { quickCommandsOpen = true },
+                        onFont = model::setFontSizeSp,
+                        onBack = { model.showHome(epoch) },
+                        onOpenSession = { model.openSession(epoch, it) },
+                        watchPane = { model.watchPane(epoch, target, it) },
+                        onRetry = { terminalHostId?.let(model::retryNow) },
+                        onDismissNotice = { model.dismissNotice(epoch, it) },
+                        onInput = { model.writeTerminalInput(epoch, target, it) },
+                        onAct = { model.act(epoch, target, it) },
+                        upload = upload,
+                        onAttach = { model.attachUpload(epoch, target, it) },
+                        onCancelUpload = { model.cancelUpload(epoch, target) },
+                        onDismissUpload = { model.dismissUpload(epoch, target) },
+                        onRetryUpload = { model.retryUpload(epoch, target) },
+                        onOpenSettings = { settingsOpen = true },
+                        rttMs = { model.smoothedRttMs(terminalHostId) },
+                    )
+                }
             }
             when (layoutFor(window, hasHosts = hosts.isNotEmpty(), terminalOpen = route == Route.Term)) {
                 WindowLayout.ListDetail -> BoxWithConstraints(Modifier.fillMaxSize()) {
@@ -397,12 +403,14 @@ fun RexPocketApp(model: RexViewModel) {
                         )
                     }
                 }
+
                 WindowLayout.CappedColumn -> BoxWithConstraints(
                     Modifier.fillMaxSize(),
                     contentAlignment = Alignment.TopCenter,
                 ) {
                     Box(Modifier.width(minOf(maxWidth, COLUMN_MAX)).fillMaxHeight()) { home(false, null) }
                 }
+
                 WindowLayout.OneColumn -> AnimatedContent(
                     targetState = route,
                     transitionSpec = {
@@ -473,7 +481,11 @@ fun RexPocketApp(model: RexViewModel) {
                 onSaveSshKey = model::saveSshKey,
                 onManageSshKeys = { sshKeysOpen = true },
                 onDismiss = { creatingHost = false; editingHost = null },
-                onDelete = editingHost?.let { host -> { model.deleteHost(host.id); creatingHost = false; editingHost = null } },
+                onDelete = editingHost?.let { host ->
+                    {
+                        model.deleteHost(host.id); creatingHost = false; editingHost = null
+                    }
+                },
                 onSave = {
                     model.saveHost(it)
                     creatingHost = false
@@ -564,7 +576,11 @@ fun RexPocketApp(model: RexViewModel) {
             )
         }
         reportPreview?.let { text ->
-            ReportPreviewSheet(text = text, onDismiss = { reportPreview = null }, buildReport = model::buildDiagnosticReport)
+            ReportPreviewSheet(
+                text = text,
+                onDismiss = { reportPreview = null },
+                buildReport = model::buildDiagnosticReport
+            )
         }
         if (tailscaleOpen) {
             TailscaleDialog(
@@ -659,10 +675,10 @@ private fun SidebarResizeHandle(
     val resizeIcon = remember(context) {
         PointerIcon(AndroidPointerIcon.getSystemIcon(context, AndroidPointerIcon.TYPE_HORIZONTAL_DOUBLE_ARROW))
     }
-    val pillWidth by animateDpAsState(if (dragging) 4.dp else 3.dp, tween(120), label = "pillW")
-    val pillHeight by animateDpAsState(if (dragging) 44.dp else 32.dp, tween(120), label = "pillH")
+    val pillWidth by animateDpAsState(if (dragging) 5.dp else 3.dp, tween(120), label = "pillW")
+    val pillHeight by animateDpAsState(if (dragging) 48.dp else 34.dp, tween(120), label = "pillH")
     val pillColor by animateColorAsState(
-        if (dragging) Colors.accent else Colors.muted.copy(alpha = 0.35f),
+        if (dragging) Colors.accent else if (Colors.isDark) Color(0x47FFFFFF) else Colors.muted.copy(alpha = 0.38f),
         tween(120),
         label = "pillColor",
     )
@@ -694,9 +710,11 @@ private fun SidebarResizeHandle(
                                     },
                                     onHorizontalDrag = { change, dragAmount ->
                                         change.consume()
-                                        val signedPx = if (layoutDirection == LayoutDirection.Rtl) -dragAmount else dragAmount
+                                        val signedPx =
+                                            if (layoutDirection == LayoutDirection.Rtl) -dragAmount else dragAmount
                                         val deltaDp = (signedPx / density.density).dp
-                                        trackedWidth = resolvedSidebarWidth(windowWidthState.value, trackedWidth + deltaDp)
+                                        trackedWidth =
+                                            resolvedSidebarWidth(windowWidthState.value, trackedWidth + deltaDp)
                                         onDragState.value(trackedWidth)
                                     },
                                 )
@@ -733,12 +751,17 @@ private fun SidebarResizeHandle(
 @Composable
 private fun NoPaneOpen() {
     Column(
-        Modifier.fillMaxSize().background(Colors.terminal).statusBarsPadding().padding(horizontal = 32.dp),
+        Modifier.fillMaxSize().ambientCanvas(Colors.terminal).statusBarsPadding().padding(horizontal = 32.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center,
     ) {
-        Glyph(R.drawable.ic_sessions, Colors.muted, size = 44.dp)
-        Spacer(Modifier.height(16.dp))
+        Box(
+            Modifier.size(76.dp).glassCard(RoundedCornerShape(22.dp)),
+            contentAlignment = Alignment.Center,
+        ) {
+            Glyph(R.drawable.ic_sessions, Colors.muted, size = 36.dp)
+        }
+        Spacer(Modifier.height(20.dp))
         Text(
             stringResource(R.string.pane_none_title),
             color = Colors.ink,
@@ -771,9 +794,8 @@ private fun SshHostKeyDialog(
     onTrust: (String) -> Unit,
     onCancel: () -> Unit,
 ) {
-    AlertDialog(
+    RexAlertDialog(
         onDismissRequest = onCancel,
-        containerColor = Colors.surface,
         title = { Text(stringResource(R.string.ssh_host_key_title, host.label), color = Colors.ink) },
         text = {
             Text(
@@ -785,12 +807,16 @@ private fun SshHostKeyDialog(
             )
         },
         confirmButton = {
-            TextButton(onClick = { onTrust(fingerprint) }) {
-                Text(stringResource(R.string.action_trust), color = if (changed) Colors.danger else Colors.accent, fontWeight = FontWeight.SemiBold)
+            GlassTextButton(onClick = { onTrust(fingerprint) }) {
+                Text(
+                    stringResource(R.string.action_trust),
+                    color = if (changed) Colors.danger else Colors.accent,
+                    fontWeight = FontWeight.SemiBold
+                )
             }
         },
         dismissButton = {
-            TextButton(onClick = onCancel) { Text(stringResource(R.string.action_cancel), color = Colors.muted) }
+            GlassTextButton(onClick = onCancel) { Text(stringResource(R.string.action_cancel), color = Colors.muted) }
         },
     )
 }

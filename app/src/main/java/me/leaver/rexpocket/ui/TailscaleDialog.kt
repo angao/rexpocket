@@ -7,9 +7,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -55,9 +53,8 @@ internal fun TailscaleDialog(
     var hostname by remember { mutableStateOf(initial.hostname) }
     val state = tailnetState(status)
     val builtInJoined = initial.mode == TailscaleMode.BuiltIn && initial.enabled
-    AlertDialog(
+    RexAlertDialog(
         onDismissRequest = onDismiss,
-        containerColor = Colors.surface,
         title = { Text(stringResource(R.string.tailscale_title), color = Colors.ink) },
         text = {
             Column(
@@ -65,14 +62,14 @@ internal fun TailscaleDialog(
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    TextButton(onClick = { mode = TailscaleMode.BuiltIn }) {
+                    GlassTextButton(onClick = { mode = TailscaleMode.BuiltIn }) {
                         Text(
                             stringResource(R.string.tailscale_mode_built_in),
                             color = if (mode == TailscaleMode.BuiltIn) Colors.accent else Colors.muted,
                             fontWeight = if (mode == TailscaleMode.BuiltIn) FontWeight.SemiBold else FontWeight.Normal,
                         )
                     }
-                    TextButton(onClick = { mode = TailscaleMode.External }) {
+                    GlassTextButton(onClick = { mode = TailscaleMode.External }) {
                         Text(
                             stringResource(R.string.tailscale_mode_external),
                             color = if (mode == TailscaleMode.External) Colors.accent else Colors.muted,
@@ -100,37 +97,65 @@ internal fun TailscaleDialog(
                             fontSize = TextStyles.label,
                             fontFamily = FontFamily.Monospace,
                             modifier = Modifier.combinedClickable(
-                                onClick = { openLink(context, status.authUrl, copied = R.string.tailscale_login_copied) },
+                                onClick = {
+                                    openLink(
+                                        context,
+                                        status.authUrl,
+                                        copied = R.string.tailscale_login_copied
+                                    )
+                                },
                                 onLongClick = {
                                     clipboardSet(context, status.authUrl)
-                                    toast(context, context.getString(R.string.tailscale_login_copied))
+                                    toast(context, R.string.tailscale_login_copied)
                                 },
                             ),
                         )
-                        Text(stringResource(R.string.tailscale_login_hint), color = Colors.muted, fontSize = TextStyles.label, lineHeight = labelLeading)
+                        Text(
+                            stringResource(R.string.tailscale_login_hint),
+                            color = Colors.muted,
+                            fontSize = TextStyles.label,
+                            lineHeight = labelLeading
+                        )
                     }
-                    Text(stringResource(R.string.tailscale_hint), color = Colors.muted, fontSize = TextStyles.label, lineHeight = labelLeading)
+                    Text(
+                        stringResource(R.string.tailscale_hint),
+                        color = Colors.muted,
+                        fontSize = TextStyles.label,
+                        lineHeight = labelLeading
+                    )
                 } else {
-                    Text(stringResource(R.string.tailscale_external_hint), color = Colors.muted, fontSize = TextStyles.label, lineHeight = labelLeading)
+                    Text(
+                        stringResource(R.string.tailscale_external_hint),
+                        color = Colors.muted,
+                        fontSize = TextStyles.label,
+                        lineHeight = labelLeading
+                    )
                 }
             }
         },
         confirmButton = {
-            TextButton(onClick = { if (mode == TailscaleMode.BuiltIn) onJoin(hostname) else onUseExternal() }) {
+            GlassTextButton(onClick = { if (mode == TailscaleMode.BuiltIn) onJoin(hostname) else onUseExternal() }) {
                 Text(
                     stringResource(
                         if (mode == TailscaleMode.BuiltIn && !builtInJoined) R.string.tailscale_join else R.string.action_save,
                     ),
                     color = Colors.accent,
+                    fontWeight = FontWeight.SemiBold,
                 )
             }
         },
-        dismissButton = {
-            Row {
-                if (mode == TailscaleMode.BuiltIn && builtInJoined) {
-                    TextButton(onClick = onLeave) { Text(stringResource(R.string.tailscale_leave), color = Colors.danger) }
+        neutralButton = if (mode == TailscaleMode.BuiltIn && builtInJoined) {
+            {
+                GlassTextButton(onClick = onLeave) {
+                    Text(stringResource(R.string.tailscale_leave), color = Colors.danger)
                 }
-                TextButton(onClick = onDismiss) { Text(stringResource(R.string.action_cancel), color = Colors.muted) }
+            }
+        } else {
+            null
+        },
+        dismissButton = {
+            GlassTextButton(onClick = onDismiss) {
+                Text(stringResource(R.string.action_cancel), color = Colors.muted)
             }
         },
     )

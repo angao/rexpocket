@@ -10,8 +10,6 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.selection.toggleable
-import androidx.compose.material3.Switch
-import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -89,18 +87,7 @@ internal fun QuickCommandsSheet(
                     )
                 }
                 Spacer(Modifier.width(Space.m))
-                Switch(
-                    checked = submit,
-                    onCheckedChange = null,
-                    colors = SwitchDefaults.colors(
-                        checkedThumbColor = Colors.onAccent,
-                        checkedTrackColor = Colors.accent,
-                        checkedBorderColor = Colors.clear,
-                        uncheckedThumbColor = Colors.muted,
-                        uncheckedTrackColor = Colors.key,
-                        uncheckedBorderColor = Colors.line,
-                    ),
-                )
+                GlassSwitch(checked = submit)
             }
             Spacer(Modifier.height(Space.l))
             PrimaryButton(

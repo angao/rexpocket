@@ -1,6 +1,7 @@
 package me.leaver.rexpocket.ui
 
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.toArgb
 import me.leaver.rexpocket.R
@@ -74,9 +75,21 @@ class ThemeTest {
                 assertEquals("$preset (dark=$dark) palette size", 16, colors.palette.size)
                 assertNotNull("$preset (dark=$dark) cursorText", colors.cursorText)
                 assertNotNull("$preset (dark=$dark) selectionForeground", colors.selectionForeground)
-                assertNotEquals("$preset (dark=$dark) cursorText contrasts with cursor", colors.cursor, colors.cursorText)
-                assertNotEquals("$preset (dark=$dark) selectionForeground contrasts with selection", colors.selection, colors.selectionForeground)
-                assertNotEquals("$preset (dark=$dark) bright white does not vanish into background", colors.background, colors.palette[15])
+                assertNotEquals(
+                    "$preset (dark=$dark) cursorText contrasts with cursor",
+                    colors.cursor,
+                    colors.cursorText
+                )
+                assertNotEquals(
+                    "$preset (dark=$dark) selectionForeground contrasts with selection",
+                    colors.selection,
+                    colors.selectionForeground
+                )
+                assertNotEquals(
+                    "$preset (dark=$dark) bright white does not vanish into background",
+                    colors.background,
+                    colors.palette[15]
+                )
                 assertTrue(
                     "$preset (dark=$dark) ANSI bright white contrasts with ANSI black for TUI bars",
                     contrastRatio(colors.palette[15], colors.palette[0]) >= 4.5f,
@@ -113,5 +126,56 @@ class ThemeTest {
         assertEquals(Color(0xFF9ECE6A), tokyo.palette[2])
         assertEquals(Color(0xFF7AA2F7), tokyo.palette[4])
         assertEquals(Color(0xFFBB9AF7), tokyo.palette[5])
+    }
+
+    @Test
+    fun `liquid glass light and dark palettes preserve accessible contrast on all glass surfaces`() {
+        val prevDark = Colors.isDark
+        val prevPreset = Colors.terminalPreset
+        try {
+            for (dark in listOf(false, true)) {
+                Colors.use(dark = dark, preset = TerminalThemePreset.Auto)
+                val glassCard = Colors.cardGlass.compositeOver(Colors.bg)
+                val glassPill = Colors.glassFill.compositeOver(Colors.bg)
+                val glassPillSolid = Colors.glassFillSolid.compositeOver(Colors.bg)
+                val glassSheet = Colors.glassSheet.compositeOver(Colors.bg)
+                val glassSheetOpaque = Colors.glassSheetOpaque.compositeOver(Colors.bg)
+                for (surface in listOf(
+                    Colors.bg,
+                    Colors.surface,
+                    glassCard,
+                    glassPill,
+                    glassPillSolid,
+                    glassSheet,
+                    glassSheetOpaque,
+                )) {
+                    assertTrue("dark=$dark ink contrast >= 12", contrastRatio(Colors.ink, surface) >= 12.0f)
+                    assertTrue("dark=$dark muted contrast >= 4.5", contrastRatio(Colors.muted, surface) >= 4.5f)
+                    assertTrue("dark=$dark accent contrast >= 4.5", contrastRatio(Colors.accent, surface) >= 4.5f)
+                    assertTrue("dark=$dark ok contrast >= 4.5", contrastRatio(Colors.ok, surface) >= 4.5f)
+                    assertTrue("dark=$dark amber contrast >= 4.5", contrastRatio(Colors.amber, surface) >= 4.5f)
+                    assertTrue("dark=$dark danger contrast >= 4.5", contrastRatio(Colors.danger, surface) >= 4.5f)
+                }
+                assertTrue("dark=$dark badgeInk contrast >= 4.5", contrastRatio(Colors.badgeInk, Colors.badge) >= 4.5f)
+                assertTrue("dark=$dark glassFill is translucent", Colors.glassFill.alpha in 0.10f..0.55f)
+                assertTrue("dark=$dark glassFillSolid is high-opacity fallback", Colors.glassFillSolid.alpha >= 0.90f)
+                assertTrue("dark=$dark glassSheet is translucent", Colors.glassSheet.alpha in 0.55f..0.85f)
+                assertTrue("dark=$dark glassSheetOpaque is high-opacity fallback", Colors.glassSheetOpaque.alpha >= 0.90f)
+                assertTrue(
+                    "dark=$dark glassSpecTop brighter than mid",
+                    Colors.glassSpecTop.alpha > Colors.glassSpecMid.alpha
+                )
+                for (preset in TerminalThemePreset.entries) {
+                    val term = preset.colors(dark)
+                    val previewSurface = terminalPreviewTint(term.background, dark).compositeOver(glassSheet)
+                    assertTrue(
+                        "$preset (dark=$dark) preview foreground contrast >= 4.5",
+                        contrastRatio(term.foreground, previewSurface) >= 4.5f,
+                    )
+                }
+            }
+        } finally {
+            Colors.use(dark = prevDark, preset = prevPreset)
+        }
     }
 }

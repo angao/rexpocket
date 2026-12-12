@@ -3,16 +3,17 @@ package me.leaver.rexpocket.ui
 import android.app.Activity
 import android.content.Context
 import android.content.ContextWrapper
+import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.isSystemInDarkTheme
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.darkColorScheme
-import androidx.compose.material3.lightColorScheme
+import androidx.compose.material3.LocalContentColor
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.unit.TextUnit
@@ -26,20 +27,29 @@ import me.leaver.rexpocket.data.TerminalThemePreset
 import me.leaver.rexpocket.terminal.TerminalTheme
 
 /**
- * The app's one design system, in the two appearances the phone has: light grouped paper and the
- * near-black the reference terminal uses at night. Blue marks actions, and green marks the
- * terminal prompt in both appearances.
+ * The app's one design system, in the two appearances the device has: luminous frosted light glass
+ * and deep obsidian-slate dark glass. Blue marks actions, and green marks the terminal prompt in
+ * both appearances.
  *
- * Contrast, measured against [Colors.surface] and [Colors.bg], light then dark: ink 17.0/15.3 and
- * 15.9/18.9, muted 6.1/5.5 and 6.6/6.9, accent 5.4/4.8 and 5.6/6.4, ok 5.4/4.9 and 8.4/9.9, amber
- * 5.1/4.5 and 13.4/15.9, danger 5.9/5.3 and 5.1/5.6. Text on [Colors.accent] is [Colors.onAccent];
- * the terminal glyph on [Colors.badge] is [Colors.badgeInk] at 4.5/6.9.
+ * Every surface token preserves WCAG AA+ legibility for primary ink, muted labels, and accents
+ * while layering subtle cool atmospheric depth and specular bevel rims across both themes.
  */
 private data class Palette(
     val dark: Boolean,
     val bg: Color,
+    val ambientTop: Color,
+    val ambientAccent: Color,
     val surface: Color,
-    val raised: Color,
+    val cardGlass: Color,
+    val glassFill: Color,
+    val glassFillSolid: Color,
+    val glassSheet: Color,
+    val glassSheetOpaque: Color,
+    val glassSpecTop: Color,
+    val glassSpecMid: Color,
+    val glassSpecBottom: Color,
+    val glassCardBorderTop: Color,
+    val glassCardBorderBottom: Color,
     val terminal: Color,
     val key: Color,
     val keyOn: Color,
@@ -62,52 +72,74 @@ private data class Palette(
 
 private val Light = Palette(
     dark = false,
-    bg = Color(0xFFF2F2F7),
+    bg = Color(0xFFEAF0FA),
+    ambientTop = Color(0xFFB5D2FF),
+    ambientAccent = Color(0xFFD6C6FF),
     surface = Color(0xFFFFFFFF),
-    raised = Color(0xFFFFFFFF),
+    cardGlass = Color(0x8CFFFFFF),
+    glassFill = Color(0x74EDF2FA),
+    glassFillSolid = Color(0xF0F4F7FC),
+    glassSheet = Color(0x9CF4F8FF),
+    glassSheetOpaque = Color(0xF2F4F7FC),
+    glassSpecTop = Color(0xFFFFFFFF),
+    glassSpecMid = Color(0x66FFFFFF),
+    glassSpecBottom = Color(0xA6FFFFFF),
+    glassCardBorderTop = Color(0xF2FFFFFF),
+    glassCardBorderBottom = Color(0x240F172A),
     terminal = Color(0xFFFFFFFF),
-    key = Color(0xFFE9E9EF),
-    keyOn = Color(0xFFDCE7FB),
-    line = Color(0xFFD9D9DE),
-    edge = Color(0x0F000000),
-    shadow = Color(0x40000000),
-    ink = Color(0xFF1C1C1E),
-    muted = Color(0xFF63636A),
-    accent = Color(0xFF0A62E8),
+    key = Color(0x140F172A),
+    keyOn = Color(0x28095EDB),
+    line = Color(0x1A0F172A),
+    edge = Color(0x210F172A),
+    shadow = Color(0x2B0B1528),
+    ink = Color(0xFF161922),
+    muted = Color(0xFF535B6E),
+    accent = Color(0xFF095EDB),
     onAccent = Color(0xFFFFFFFF),
     ok = Color(0xFF137A3D),
-    amber = Color(0xFF9A6300),
+    amber = Color(0xFF945E00),
     danger = Color(0xFFC7162B),
-    badge = Color(0xFFE9E9EF),
-    badgeInk = Color(0xFF137A3D),
+    badge = Color(0xFFE8ECF4),
+    badgeInk = Color(0xFF107238),
     tile = Color(0xFFF2F0EB),
     tileInk = Color(0xFF1C1C1E),
-    scrim = Color(0x40000000),
+    scrim = Color(0x300B1220),
 )
 
 private val Dark = Palette(
     dark = true,
-    bg = Color(0xFF0A0A0B),
-    surface = Color(0xFF161618),
-    raised = Color(0xFF242427),
-    terminal = Color(0xFF0A0A0B),
-    key = Color(0xFF232326),
-    keyOn = Color(0xFF12345C),
-    line = Color(0xFF2C2C2E),
-    edge = Color(0xFF323236),
-    shadow = Color(0x00000000),
-    ink = Color(0xFFF2F2F7),
-    muted = Color(0xFF98989F),
-    accent = Color(0xFF0A84FF),
+    bg = Color(0xFF070A12),
+    ambientTop = Color(0xFF1F3E78),
+    ambientAccent = Color(0xFF2B1E5C),
+    surface = Color(0xFF131720),
+    cardGlass = Color(0x1EFFFFFF),
+    glassFill = Color(0x1EDCEBFF),
+    glassFillSolid = Color(0xEE181E2B),
+    glassSheet = Color(0x94111726),
+    glassSheetOpaque = Color(0xF210141F),
+    glassSpecTop = Color(0x47FFFFFF),
+    glassSpecMid = Color(0x10FFFFFF),
+    glassSpecBottom = Color(0x22FFFFFF),
+    glassCardBorderTop = Color(0x24FFFFFF),
+    glassCardBorderBottom = Color(0x0CFFFFFF),
+    terminal = Color(0xFF090B10),
+    key = Color(0x1EFFFFFF),
+    keyOn = Color(0x4D2E96FF),
+    line = Color(0x21FFFFFF),
+    edge = Color(0x2EFFFFFF),
+    shadow = Color(0xA6000000),
+    ink = Color(0xFFF3F5FA),
+    muted = Color(0xFF9AA3B5),
+    accent = Color(0xFF2E96FF),
     onAccent = Color(0xFFFFFFFF),
-    ok = Color(0xFF30D158),
+    ok = Color(0xFF34D960),
     amber = Color(0xFFFFD60A),
-    danger = Color(0xFFFF453A),
-    badge = Color(0xFF2C2C2E),
-    badgeInk = Color(0xFF30D158),
-    tile = Color(0xFFE9E7E2),
+    danger = Color(0xFFFF6961),
+    badge = Color(0xFF1E2432),
+    badgeInk = Color(0xFF34D960),
+    tile = Color(0xFFECEAE5),
     tileInk = Color(0xFF1C1C1E),
-    scrim = Color(0x99000000),
+    scrim = Color(0x4704070E),
 )
 
 /**
@@ -120,14 +152,44 @@ object Colors {
     /** The page. */
     val bg: Color get() = palette.bg
 
-    /** A card, a sheet, a row: the surface that holds content. */
+    /** Soft top-left ambient tint painted over [bg] to give translucent glass subtle depth. */
+    val ambientTop: Color get() = palette.ambientTop
+
+    /** Secondary counter-ambient wash painted near the lower corner of full pages. */
+    val ambientAccent: Color get() = palette.ambientAccent
+
+    /** Solid base tone for a card, a sheet, or a row. */
     val surface: Color get() = palette.surface
 
-    /**
-     * A control that floats over the content: the home's pills, the terminal's dock and pane bar.
-     * White in the day; at night one step lighter than a card, because a shadow does not show there.
-     */
-    val raised: Color get() = palette.raised
+    /** Translucent frosted glass fill for grouped cards and sections. */
+    val cardGlass: Color get() = palette.cardGlass
+
+    /** Translucent tint layered over a real-time blurred Liquid Glass backdrop. */
+    val glassFill: Color get() = palette.glassFill
+
+    /** Higher-opacity glass tint when real-time backdrop blur is unavailable. */
+    val glassFillSolid: Color get() = palette.glassFillSolid
+
+    /** Translucent glass container for sheets and dialogs when system window blur is active. */
+    val glassSheet: Color get() = palette.glassSheet
+
+    /** High-opacity glass sheet fallback when system window blur is disabled or unsupported. */
+    val glassSheetOpaque: Color get() = palette.glassSheetOpaque
+
+    /** Top specular highlight of a floating Liquid Glass bevel. */
+    val glassSpecTop: Color get() = palette.glassSpecTop
+
+    /** Mid-edge sheen of a floating Liquid Glass bevel. */
+    val glassSpecMid: Color get() = palette.glassSpecMid
+
+    /** Bottom edge of a floating Liquid Glass bevel. */
+    val glassSpecBottom: Color get() = palette.glassSpecBottom
+
+    /** Subtle top specular edge of a static frosted card. */
+    val glassCardBorderTop: Color get() = palette.glassCardBorderTop
+
+    /** Subtle bottom edge of a static frosted card. */
+    val glassCardBorderBottom: Color get() = palette.glassCardBorderBottom
 
     /** The pane's own paper: white in the day, the page at night. */
     val terminal: Color get() = palette.terminal
@@ -141,10 +203,10 @@ object Colors {
     /** Hairlines and inactive edges. Decoration only, never a control boundary. */
     val line: Color get() = palette.line
 
-    /** The rim of a floating control: barely there in the day, the only edge at night. */
+    /** Rim fallback for controls that do not use directional glass specular borders. */
     val edge: Color get() = palette.edge
 
-    /** The shadow under a floating control; none at night. */
+    /** Soft depth shadow under floating glass controls and dialogs in both appearances. */
     val shadow: Color get() = palette.shadow
 
     /** Titles and body text. */
@@ -204,9 +266,8 @@ object Colors {
 }
 
 /**
- * Applies the selected appearance and keeps the system bars in step with it. The
- * Material theme under it carries the same colours, so the platform's own pieces - the ripple on a
- * press, a dialog, a menu - look like the rest of the app.
+ * Applies the selected Liquid Glass appearance, keeps system bar icons in step, and installs
+ * [GlassPressIndication] in place of Material's ink ripple.
  */
 @Composable
 fun RexTheme(
@@ -220,24 +281,13 @@ fun RexTheme(
         DesignMode.Dark -> true
     }
     val p = if (dark) Dark else Light
-    val scheme = if (dark) {
-        darkColorScheme(
-            primary = p.accent, onPrimary = p.onAccent, background = p.bg, onBackground = p.ink,
-            surface = p.surface, onSurface = p.ink, onSurfaceVariant = p.muted, outline = p.line,
-            outlineVariant = p.line, surfaceContainer = p.raised, surfaceContainerHigh = p.raised,
-            surfaceContainerHighest = p.key, error = p.danger, scrim = p.scrim,
-        )
-    } else {
-        lightColorScheme(
-            primary = p.accent, onPrimary = p.onAccent, background = p.bg, onBackground = p.ink,
-            surface = p.surface, onSurface = p.ink, onSurfaceVariant = p.muted, outline = p.line,
-            outlineVariant = p.line, surfaceContainer = p.raised, surfaceContainerHigh = p.raised,
-            surfaceContainerHighest = p.key, error = p.danger, scrim = p.scrim,
-        )
-    }
     SideEffect { Colors.use(dark, themePreset) }
     SystemBarAppearance(dark)
-    MaterialTheme(colorScheme = scheme, content = content)
+    CompositionLocalProvider(
+        LocalIndication provides GlassPressIndication,
+        LocalContentColor provides p.ink,
+        content = content,
+    )
 }
 
 @Composable
@@ -316,6 +366,21 @@ internal val TerminalThemePreset.mark: Int
         TerminalThemePreset.Dracula -> R.drawable.ic_moon_stars
     }
 
+/**
+ * Translucent glass tint for terminal preview cards. Keeps a luminous frost when the terminal paper
+ * matches the app appearance, and raises opacity for cross-polarity combinations (such as a light
+ * terminal theme over a dark glass sheet) so foreground terminal text stays WCAG AA+ legible.
+ */
+internal fun terminalPreviewTint(background: Color, appDark: Boolean = Colors.isDark): Color {
+    val bgLight = background.luminance() > 0.5f
+    val alpha = when {
+        appDark && !bgLight -> 0.62f
+        !appDark && bgLight -> 0.78f
+        else -> 0.90f
+    }
+    return background.copy(alpha = alpha)
+}
+
 internal fun TerminalThemePreset.colors(dark: Boolean): TerminalThemeColors = when (this) {
     TerminalThemePreset.Auto -> TerminalThemeColors(
         background = if (dark) Dark.terminal else Light.terminal,
@@ -326,6 +391,7 @@ internal fun TerminalThemePreset.colors(dark: Boolean): TerminalThemeColors = wh
         selectionForeground = if (dark) Dark.ink else Light.ink,
         palette = if (dark) DARK_SYSTEM_PALETTE else LIGHT_SYSTEM_PALETTE,
     )
+
     TerminalThemePreset.MerinoLight -> TerminalThemeColors(
         background = Color(0xFFFAF9F6),
         foreground = Color(0xFF1C1C1E),
@@ -335,6 +401,7 @@ internal fun TerminalThemePreset.colors(dark: Boolean): TerminalThemeColors = wh
         selectionForeground = Color(0xFF1C1C1E),
         palette = MERINO_LIGHT_PALETTE,
     )
+
     TerminalThemePreset.SlateDark -> TerminalThemeColors(
         background = Color(0xFF0D1117),
         foreground = Color(0xFFE6EDF3),
@@ -344,6 +411,7 @@ internal fun TerminalThemePreset.colors(dark: Boolean): TerminalThemeColors = wh
         selectionForeground = Color(0xFFE6EDF3),
         palette = SLATE_DARK_PALETTE,
     )
+
     TerminalThemePreset.PureBlack -> TerminalThemeColors(
         background = Color(0xFF000000),
         foreground = Color(0xFFF2F2F7),
@@ -353,6 +421,7 @@ internal fun TerminalThemePreset.colors(dark: Boolean): TerminalThemeColors = wh
         selectionForeground = Color(0xFFF2F2F7),
         palette = DARK_SYSTEM_PALETTE,
     )
+
     TerminalThemePreset.SolarizedLight -> TerminalThemeColors(
         background = Color(0xFFFDF6E3),
         foreground = Color(0xFF073642),
@@ -362,6 +431,7 @@ internal fun TerminalThemePreset.colors(dark: Boolean): TerminalThemeColors = wh
         selectionForeground = Color(0xFF073642),
         palette = SOLARIZED_LIGHT_PALETTE,
     )
+
     TerminalThemePreset.TokyoNight -> TerminalThemeColors(
         background = Color(0xFF1A1B26),
         foreground = Color(0xFFC0CAF5),
@@ -371,6 +441,7 @@ internal fun TerminalThemePreset.colors(dark: Boolean): TerminalThemeColors = wh
         selectionForeground = Color(0xFFC0CAF5),
         palette = TOKYO_NIGHT_PALETTE,
     )
+
     TerminalThemePreset.Dracula -> TerminalThemeColors(
         background = Color(0xFF212121),
         foreground = Color(0xFFF8F8F2),
