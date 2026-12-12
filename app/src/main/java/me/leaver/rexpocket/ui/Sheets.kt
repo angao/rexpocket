@@ -1,18 +1,22 @@
 package me.leaver.rexpocket.ui
 
 import android.os.Build
+import androidx.annotation.DrawableRes
 import androidx.compose.animation.ContentTransform
+import androidx.compose.animation.SizeTransform
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.AnimationVector1D
+import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
-import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -58,12 +62,15 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.SubcomposeLayout
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
@@ -76,6 +83,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import kotlin.math.roundToInt
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import me.leaver.rexpocket.R
 import me.leaver.rexpocket.core.PocketState
@@ -351,7 +359,11 @@ internal fun ActionSheet(
             if (scrollState.value != 0) scrollState.scrollTo(0)
         }
         Column(
-            Modifier.fillMaxWidth().verticalScroll(scrollState).padding(horizontal = 14.dp)
+            Modifier
+                .fillMaxWidth()
+                .smoothSheetHeight()
+                .verticalScroll(scrollState)
+                .padding(horizontal = 14.dp)
                 .padding(bottom = 14.dp),
         ) {
             if (title != null) {
@@ -362,41 +374,232 @@ internal fun ActionSheet(
     }
 }
 
-/** Shared horizontal glide + fade transition for sub-pages inside a modal sheet. */
-internal fun sheetPageTransition(forward: Boolean): ContentTransform {
-    val enter = slideInHorizontally(
-        animationSpec = tween(170, easing = FastOutSlowInEasing),
-        initialOffsetX = { if (forward) (it * 0.08f).toInt() else -(it * 0.08f).toInt() },
-    ) + fadeIn(tween(170, easing = FastOutSlowInEasing))
-    val exit = slideOutHorizontally(
-        animationSpec = tween(120, easing = FastOutSlowInEasing),
-        targetOffsetX = { if (forward) -(it * 0.05f).toInt() else (it * 0.05f).toInt() },
-    ) + fadeOut(tween(120, easing = FastOutSlowInEasing))
-    return enter togetherWith exit
+private val SheetEaseOut = CubicBezierEasing(0.22f, 1f, 0.36f, 1f)
+private const val SHEET_RESIZE_MS = 380
+
+private class SheetHeightState {
+    var anim: Animatable<Float, AnimationVector1D>? = null
+    var lastMaxHeight: Int = -1
+    var lastTargetHeight: Int = -1
+    var job: Job? = null
 }
 
-/** Multi-page sheet header: optional back button on the left, centred title, close button on the right. */
+/**
+ * Smoothly animates [ActionSheet]'s viewport-clamped height across sub-page and editor transitions
+ * in the layout phase (zero per-frame recomposition), while tracking window/IME height changes 1:1
+ * without lag.
+ */
+@Composable
+private fun Modifier.smoothSheetHeight(): Modifier {
+    val scope = rememberCoroutineScope()
+    val state = remember { SheetHeightState() }
+    return this
+        .clipToBounds()
+        .layout { measurable, constraints ->
+            val placeable = measurable.measure(constraints)
+            val target = placeable.height
+            val maxH = constraints.maxHeight
+            val anim = state.anim
+            if (anim == null || maxH != state.lastMaxHeight) {
+                state.job?.cancel()
+                state.job = null
+                state.anim = Animatable(target.toFloat())
+                state.lastMaxHeight = maxH
+                state.lastTargetHeight = target
+                layout(placeable.width, target) {
+                    placeable.placeRelative(0, 0)
+                }
+            } else {
+                if (target != state.lastTargetHeight) {
+                    state.lastTargetHeight = target
+                    state.job?.cancel()
+                    state.job = scope.launch {
+                        anim.animateTo(
+                            targetValue = target.toFloat(),
+                            animationSpec = tween(SHEET_RESIZE_MS, easing = SheetEaseOut),
+                        )
+                    }
+                }
+                val current = anim.value.roundToInt().coerceIn(constraints.minHeight, maxH)
+                layout(placeable.width, current) {
+                    placeable.placeRelative(0, 0)
+                }
+            }
+        }
+}
+
+/**
+ * Shared horizontal glide + fade transition for sub-pages and inline editors inside [ActionSheet].
+ *
+ * Uses an instant [SizeTransform] inside the scroll container so [smoothSheetHeight] animates the
+ * actual viewport-clamped sheet height instead of racing across unbounded scrollable content.
+ */
+internal fun sheetPageTransition(forward: Boolean): ContentTransform {
+    val enter = slideInHorizontally(
+        animationSpec = tween(360, easing = SheetEaseOut),
+        initialOffsetX = { if (forward) (it * 0.16f).toInt() else -(it * 0.16f).toInt() },
+    ) + fadeIn(tween(300, delayMillis = 60, easing = SheetEaseOut))
+    val exit = slideOutHorizontally(
+        animationSpec = tween(240, easing = FastOutSlowInEasing),
+        targetOffsetX = { if (forward) -(it * 0.08f).toInt() else (it * 0.08f).toInt() },
+    ) + fadeOut(tween(180, easing = FastOutSlowInEasing))
+    return ContentTransform(
+        targetContentEnter = enter,
+        initialContentExit = exit,
+        sizeTransform = SizeTransform(clip = false) { _, _ -> snap() },
+    )
+}
+
+/**
+ * Circular iOS 26 Liquid Glass navigation orb for modal sheet headers (Back, Close, Cancel).
+ * Renders a luminous translucent glass sphere with 45° directional Fresnel bevel lighting,
+ * internal catchlight sheen, airy elevation shadow, and spring press physics without stacking
+ * a second real-time backdrop blur layer over the already-blurred sheet window.
+ */
+@Composable
+internal fun SheetGlassCircleButton(
+    @DrawableRes icon: Int,
+    spoken: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    tint: Color = Colors.ink,
+    enabled: Boolean = true,
+    prominent: Boolean = false,
+) {
+    val dark = Colors.isDark
+    val interaction = remember { MutableInteractionSource() }
+    val glassFill = if (dark) Color(0x22DCEBFF) else Color(0xDEFFFFFF)
+    val bg by animateColorAsState(
+        targetValue = if (prominent) Colors.accentFill else glassFill,
+        animationSpec = tween(160),
+        label = "sheetGlassOrbBg",
+    )
+    val iconTint by animateColorAsState(
+        targetValue = when {
+            prominent -> Colors.onAccent
+            enabled -> tint
+            else -> Colors.muted.copy(alpha = 0.65f)
+        },
+        animationSpec = tween(160),
+        label = "sheetGlassOrbTint",
+    )
+    val sheen = remember(dark, prominent) {
+        when {
+            prominent -> Brush.linearGradient(
+                0.0f to Color(0x2EFFFFFF),
+                0.52f to Color.Transparent,
+                start = Offset.Zero,
+                end = Offset.Infinite,
+            )
+
+            dark -> Brush.linearGradient(
+                0.0f to Color(0x24FFFFFF),
+                0.48f to Color.Transparent,
+                1.0f to Color(0x10FFFFFF),
+                start = Offset.Zero,
+                end = Offset.Infinite,
+            )
+
+            else -> Brush.linearGradient(
+                0.0f to Color(0x40FFFFFF),
+                0.50f to Color.Transparent,
+                1.0f to Color(0x0A0F172A),
+                start = Offset.Zero,
+                end = Offset.Infinite,
+            )
+        }
+    }
+    val rim = remember(dark, prominent) {
+        when {
+            prominent -> Brush.linearGradient(
+                0.0f to Color(0x4CFFFFFF),
+                0.50f to Color.Transparent,
+                1.0f to Color(0x1CFFFFFF),
+                start = Offset.Zero,
+                end = Offset.Infinite,
+            )
+
+            dark -> Brush.linearGradient(
+                0.0f to Color(0x54FFFFFF),
+                0.46f to Color(0x12FFFFFF),
+                1.0f to Color(0x2CFFFFFF),
+                start = Offset.Zero,
+                end = Offset.Infinite,
+            )
+
+            else -> Brush.linearGradient(
+                0.0f to Color(0xFFFFFFFF),
+                0.46f to Color(0x160F172A),
+                1.0f to Color(0xA6FFFFFF),
+                start = Offset.Zero,
+                end = Offset.Infinite,
+            )
+        }
+    }
+    val shadowColor = when {
+        prominent -> Colors.accent.copy(alpha = if (dark) 0.45f else 0.30f)
+        dark -> Color(0x99000000)
+        else -> Colors.shadow
+    }
+    val shadowElevation = when {
+        prominent -> if (dark) 10.dp else 8.dp
+        dark -> 10.dp
+        else -> 8.dp
+    }
+    Box(
+        modifier
+            .size(48.dp)
+            .clickable(
+                interactionSource = interaction,
+                indication = null,
+                enabled = enabled,
+                role = Role.Button,
+                onClick = onClick,
+            )
+            .semantics { contentDescription = spoken },
+        contentAlignment = Alignment.Center,
+    ) {
+        Box(
+            Modifier
+                .then(if (enabled) Modifier.glassPressScale(interaction, pressedScale = 0.92f) else Modifier)
+                .size(42.dp)
+                .shadow(
+                    elevation = shadowElevation,
+                    shape = CircleShape,
+                    clip = false,
+                    ambientColor = shadowColor,
+                    spotColor = shadowColor,
+                )
+                .clip(CircleShape)
+                .background(bg)
+                .background(sheen)
+                .border(0.75.dp, rim, CircleShape)
+                .indication(interaction, LocalIndication.current),
+            contentAlignment = Alignment.Center,
+        ) {
+            Glyph(icon, iconTint, size = 20.dp)
+        }
+    }
+}
+
+/** Multi-page sheet header: optional Liquid Glass back orb on the left, centred title, close orb on the right. */
 @Composable
 internal fun SheetHeader(
     title: String,
     onClose: () -> Unit,
     onBack: (() -> Unit)? = null,
 ) {
-    val headerPlate = Colors.key
     Box(
         Modifier
             .fillMaxWidth()
-            .height(48.dp)
-            .padding(horizontal = 4.dp),
+            .height(52.dp)
+            .padding(horizontal = 2.dp),
     ) {
         if (onBack != null) {
-            RoundButton(
-                R.drawable.ic_back,
-                stringResource(R.string.action_back),
-                onBack,
-                plate = headerPlate,
-                size = 36.dp,
-                iconSize = 20.dp,
+            SheetGlassCircleButton(
+                icon = R.drawable.ic_back,
+                spoken = stringResource(R.string.action_back),
+                onClick = onBack,
                 modifier = Modifier.align(Alignment.CenterStart),
             )
         }
@@ -409,23 +612,20 @@ internal fun SheetHeader(
             overflow = TextOverflow.Ellipsis,
             modifier = Modifier
                 .align(Alignment.Center)
-                .padding(horizontal = 44.dp),
+                .padding(horizontal = 56.dp),
         )
-        RoundButton(
-            R.drawable.ic_close,
-            stringResource(R.string.action_close),
-            onClose,
-            plate = headerPlate,
-            size = 36.dp,
-            iconSize = 20.dp,
+        SheetGlassCircleButton(
+            icon = R.drawable.ic_close,
+            spoken = stringResource(R.string.action_close),
+            onClick = onClose,
             modifier = Modifier.align(Alignment.CenterEnd),
         )
     }
 }
 
 /**
- * iOS 26 form sheet navigation bar: circular glass `×` cancel button on the left, centered title,
- * and circular `✓` confirm button on the right (solid sapphire when ready, muted glass when disabled).
+ * iOS 26 form sheet navigation bar: circular Liquid Glass `×` cancel orb on the left, centered title,
+ * and circular `✓` confirm orb on the right (solid luminous sapphire when ready, glass orb when disabled).
  */
 @Composable
 internal fun SheetActionHeader(
@@ -435,51 +635,18 @@ internal fun SheetActionHeader(
     onConfirm: () -> Unit,
     confirmLabel: String = stringResource(R.string.action_save),
 ) {
-    val dark = Colors.isDark
-    val cancelInteraction = remember { MutableInteractionSource() }
-    val saveInteraction = remember { MutableInteractionSource() }
-    val saveBg by animateColorAsState(
-        targetValue = if (canConfirm) Colors.accentFill else Colors.key,
-        animationSpec = tween(160),
-        label = "sheetHeaderSaveBg",
-    )
-    val saveTint by animateColorAsState(
-        targetValue = if (canConfirm) Colors.onAccent else Colors.muted.copy(alpha = 0.65f),
-        animationSpec = tween(160),
-        label = "sheetHeaderSaveTint",
-    )
-    val cancelSpoken = stringResource(R.string.action_cancel)
     Box(
         Modifier
             .fillMaxWidth()
             .height(52.dp)
             .padding(horizontal = 2.dp),
     ) {
-        Box(
-            Modifier
-                .align(Alignment.CenterStart)
-                .size(48.dp)
-                .clickable(
-                    interactionSource = cancelInteraction,
-                    indication = null,
-                    role = Role.Button,
-                    onClick = onCancel,
-                )
-                .semantics { contentDescription = cancelSpoken },
-            contentAlignment = Alignment.Center,
-        ) {
-            Box(
-                Modifier
-                    .glassPressScale(cancelInteraction, pressedScale = 0.92f)
-                    .size(44.dp)
-                    .clip(CircleShape)
-                    .background(Colors.key)
-                    .indication(cancelInteraction, LocalIndication.current),
-                contentAlignment = Alignment.Center,
-            ) {
-                Glyph(R.drawable.ic_close, Colors.ink, size = 22.dp)
-            }
-        }
+        SheetGlassCircleButton(
+            icon = R.drawable.ic_close,
+            spoken = stringResource(R.string.action_cancel),
+            onClick = onCancel,
+            modifier = Modifier.align(Alignment.CenterStart),
+        )
 
         Text(
             title,
@@ -493,57 +660,14 @@ internal fun SheetActionHeader(
                 .padding(horizontal = 56.dp),
         )
 
-        Box(
-            Modifier
-                .align(Alignment.CenterEnd)
-                .size(48.dp)
-                .clickable(
-                    interactionSource = saveInteraction,
-                    indication = null,
-                    enabled = canConfirm,
-                    role = Role.Button,
-                    onClick = onConfirm,
-                )
-                .semantics { contentDescription = confirmLabel },
-            contentAlignment = Alignment.Center,
-        ) {
-            Box(
-                Modifier
-                    .then(if (canConfirm) Modifier.glassPressScale(saveInteraction, pressedScale = 0.92f) else Modifier)
-                    .size(44.dp)
-                    .then(
-                        if (canConfirm) {
-                            Modifier.shadow(
-                                elevation = if (dark) 10.dp else 8.dp,
-                                shape = CircleShape,
-                                clip = false,
-                                ambientColor = Colors.accent.copy(alpha = if (dark) 0.45f else 0.30f),
-                                spotColor = Colors.accent.copy(alpha = if (dark) 0.45f else 0.30f),
-                            )
-                        } else {
-                            Modifier
-                        },
-                    )
-                    .clip(CircleShape)
-                    .background(saveBg)
-                    .then(
-                        if (canConfirm) {
-                            Modifier.background(
-                                Brush.verticalGradient(
-                                    0.0f to Color(0x18FFFFFF),
-                                    0.5f to Color.Transparent,
-                                ),
-                            )
-                        } else {
-                            Modifier
-                        },
-                    )
-                    .indication(saveInteraction, LocalIndication.current),
-                contentAlignment = Alignment.Center,
-            ) {
-                Glyph(R.drawable.ic_check, saveTint, size = 22.dp)
-            }
-        }
+        SheetGlassCircleButton(
+            icon = R.drawable.ic_check,
+            spoken = confirmLabel,
+            onClick = onConfirm,
+            enabled = canConfirm,
+            prominent = canConfirm,
+            modifier = Modifier.align(Alignment.CenterEnd),
+        )
     }
 }
 

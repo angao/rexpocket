@@ -139,14 +139,10 @@ internal fun ServerPromptSheet(
                         )
                     }
                 }
-                RoundButton(
-                    R.drawable.ic_close,
-                    stringResource(R.string.action_cancel),
-                    { finish(PromptReply.Cancelled) },
-                    plate = Colors.key,
-                    tint = Colors.muted,
-                    size = 36.dp,
-                    iconSize = 18.dp,
+                SheetGlassCircleButton(
+                    icon = R.drawable.ic_close,
+                    spoken = stringResource(R.string.action_cancel),
+                    onClick = { finish(PromptReply.Cancelled) },
                 )
             }
 
