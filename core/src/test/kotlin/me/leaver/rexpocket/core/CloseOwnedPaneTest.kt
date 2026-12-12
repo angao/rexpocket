@@ -1117,6 +1117,160 @@ class CloseOwnedPaneTest {
             }
         }
     }
+
+    @Test
+    fun cancellingCloseBlockWhenClosedStreamFinishesKeepsControlLiveAndStaysInTab(): Unit = runBlocking {
+        FakeRexForClose(
+            sendBlockClosedEvent = true,
+            holdCloseReply = true,
+            initialWindows = mapOf(
+                "session:1" to listOf(
+                    "win:1" to listOf("block:1"),
+                    "win:2" to listOf("block:2", "block:3"),
+                ),
+            ),
+        ).use { rex ->
+            val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+            val session = PocketSession(rex.endpoint)
+            try {
+                session.start(scope)
+                withTimeout(5_000) { session.awaitReady() }
+
+                // Phone focuses and watches block:3 in win:2 while desktop remains on win:1.
+                session.focusBlock("block:3")
+                val watchClosed = scope.launch(Dispatchers.Default) {
+                    session.watchPane("block:3").collect { }
+                }
+                withTimeout(5_000) {
+                    while (rex.ownerOf("block:3") != "client:test" || !rex.hasOpenDataStream() ||
+                        !session.state.value.owning) delay(20)
+                }
+
+                // Launch closeBlock like TerminalCoordinator.launchAction, then cancel it as soon
+                // as the 4000 data-stream close finishes watchPane (matching finishStream -> retire).
+                val closeAction = scope.launch { session.closeBlock("block:3") }
+                withTimeout(5_000) { watchClosed.join() }
+                closeAction.cancelAndJoin()
+
+                val next = withTimeout(5_000) {
+                    session.state.first { it.view?.allBlocks()?.none { b -> b.id == "block:3" } == true }
+                }
+                assertEquals("control connection must stay live without reconnecting", 1, rex.controlConnectionCount.get())
+                assertEquals(Phase.Live, next.phase)
+                assertEquals("closing a split pane must stay in win:2", "win:2", next.view?.activeWindowId)
+                assertEquals("remaining sibling block:2 should take focus", "block:2", next.view?.focusedBlock()?.id)
+            } finally {
+                session.stop()
+                scope.cancel()
+            }
+        }
+    }
+
+    @Test
+    fun bootstrapAfterReconnectKeepsTabWhenShownSplitPaneClosedWhileOffline(): Unit = runBlocking {
+        FakeRexForClose(
+            sendBlockClosedEvent = false,
+            initialWindows = mapOf(
+                "session:1" to listOf(
+                    "win:1" to listOf("block:1"),
+                    "win:2" to listOf("block:2", "block:3"),
+                ),
+            ),
+        ).use { rex ->
+            val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+            val session = PocketSession(rex.endpoint)
+            try {
+                session.start(scope)
+                withTimeout(5_000) { session.awaitReady() }
+
+                session.focusBlock("block:3")
+                assertEquals("win:2", session.state.value.view?.activeWindowId)
+
+                // Simulate block:3 closing right before a reconnect so bootstrap sees block:3 gone.
+                session.closeBlock("block:3")
+                session.reconnectNow()
+
+                val next = withTimeout(5_000) {
+                    session.state.first {
+                        rex.controlConnectionCount.get() >= 2 &&
+                            it.phase == Phase.Live &&
+                            it.view?.allBlocks()?.none { b -> b.id == "block:3" } == true
+                    }
+                }
+                assertEquals("reconnect bootstrap must stay in win:2 via previousViews", "win:2", next.view?.activeWindowId)
+                assertEquals("reconnect bootstrap must fall back to sibling block:2", "block:2", next.view?.focusedBlock()?.id)
+            } finally {
+                session.stop()
+                scope.cancel()
+            }
+        }
+    }
+
+    @Test
+    fun switchingPaneInOneTabKeepsOtherTabsRememberedPanesAcrossViewRefreshes(): Unit = runBlocking {
+        FakeRexForClose(
+            sendBlockClosedEvent = true,
+            initialWindows = mapOf(
+                "session:1" to listOf(
+                    "win:1" to listOf("block:1a", "block:1b"),
+                    "win:2" to listOf("block:2a", "block:2b"),
+                ),
+            ),
+        ).use { rex ->
+            val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+            val session = PocketSession(rex.endpoint)
+            try {
+                session.start(scope)
+                withTimeout(5_000) { session.awaitReady() }
+
+                // Tab 1 starts on desktop's block:1a; user switches Tab 1 to block:1b.
+                session.focusBlock("block:1b")
+                assertEquals("block:1b", session.state.value.view?.windows?.first { it.id == "win:1" }?.focusedBlockId)
+
+                // User switches to Tab 2, switches Tab 2 to block:2b, and watches it (which claims
+                // ownership and triggers Rex's `session_view_changed` -> `session.view` refresh
+                // carrying desktop's focus block:1a / block:2a).
+                session.focusWindow("win:2")
+                session.focusBlock("block:2b")
+                val revBeforeWatch = session.state.value.view!!.revision
+                val watchJob = scope.launch {
+                    session.watchPane("block:2b").collect {}
+                }
+                val refreshed = withTimeout(5_000) {
+                    session.state.first { it.owning && (it.view?.revision ?: 0L) > revBeforeWatch }
+                }
+                watchJob.cancelAndJoin()
+
+                // Tab 1 MUST still point to block:1b, not snap back to desktop's block:1a.
+                assertEquals(
+                    "switching panes in win:2 must not reset win:1's pane",
+                    "block:1b",
+                    refreshed.view?.windows?.first { it.id == "win:1" }?.focusedBlockId,
+                )
+                assertEquals(
+                    "win:2 stays on block:2b",
+                    "block:2b",
+                    refreshed.view?.windows?.first { it.id == "win:2" }?.focusedBlockId,
+                )
+
+                // Switching back to Tab 1 via focusWindow lands directly on block:1b and keeps Tab 2 on block:2b.
+                session.focusWindow("win:1")
+                assertEquals("win:1", session.state.value.view?.activeWindowId)
+                assertEquals("block:1b", session.state.value.view?.focusedBlock()?.id)
+                assertEquals("block:2b", session.state.value.view?.windows?.first { it.id == "win:2" }?.focusedBlockId)
+
+                // Reopening Tab 2 from Home via openSession(windowId = "win:2") with stale session-wide
+                // rememberedBlock = "block:1b" must still land on win:2's remembered block:2b and keep win:1 on block:1b.
+                session.openSession("session:1", rememberedBlock = "block:1b", windowId = "win:2")
+                assertEquals("win:2", session.state.value.view?.activeWindowId)
+                assertEquals("block:2b", session.state.value.view?.focusedBlock()?.id)
+                assertEquals("block:1b", session.state.value.view?.windows?.first { it.id == "win:1" }?.focusedBlockId)
+            } finally {
+                session.stop()
+                scope.cancel()
+            }
+        }
+    }
 }
 
 private class FakeRexForClose(
@@ -1133,6 +1287,7 @@ private class FakeRexForClose(
     private val sequencedAttachEvents: Boolean = false,
     private val holdViewForSession: String? = null,
     private val holdLayoutReply: Boolean = false,
+    private val holdCloseReply: Boolean = false,
     private val holdOwnReply: Boolean = false,
     /** Sends the owner changes at once, but holds the reply until the test releases it. */
     private val holdOwnReplyAfterOwnerEvent: Boolean = false,
@@ -1587,7 +1742,9 @@ private class FakeRexForClose(
                     dataSockets.forEach { it.close(4000, "block closed") }
                     dataSockets.clear()
                 }
-                webSocket.send(response(id, JSONObject()))
+                if (!holdCloseReply) {
+                    webSocket.send(response(id, JSONObject()))
+                }
                 if (removed && sendBlockClosedEvent) {
                     webSocket.send(sessionEvent(sid, "block_closed", JSONObject().put("block_id", blockId)))
                 }

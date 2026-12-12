@@ -136,16 +136,24 @@ data class SessionView(
     )
 
     /**
-     * This view as the phone shows it, on its own [place] - the pane it chose - rather than on the
-     * tab and pane Rex has active, which is the desktop's: Rex keeps one active tab per session for
-     * every client. Kept while the pane exists; once it closes, Rex's choice is used again.
+     * This view as the phone shows it, on its own [place] - the pane it chose - and each tab's
+     * remembered pane in [windowPlaces], rather than on the tab and pane Rex has active, which is
+     * the desktop's: Rex keeps one active tab per session for every client. Kept while each pane
+     * exists; once a pane closes, Rex's choice is used again.
      */
-    fun placedAt(place: String?): SessionView {
-        if (place == null) return this
-        val window = windows.firstOrNull { w -> w.blocks.any { it.id == place } } ?: return this
+    fun placedAt(place: String?, windowPlaces: Map<String, String> = emptyMap()): SessionView {
+        val activeWindow = place?.let { id -> windows.firstOrNull { w -> w.blocks.any { it.id == id } } }
+        if (activeWindow == null && windowPlaces.isEmpty()) return this
         return copy(
-            activeWindowId = window.id,
-            windows = windows.map { if (it.id == window.id) it.copy(focusedBlockId = place) else it },
+            activeWindowId = activeWindow?.id ?: activeWindowId,
+            windows = windows.map { window ->
+                val focused = when {
+                    activeWindow != null && window.id == activeWindow.id -> place
+                    else -> windowPlaces[window.id]?.takeIf { id -> window.blocks.any { it.id == id } }
+                }
+                if (focused != null && focused != window.focusedBlockId) window.copy(focusedBlockId = focused)
+                else window
+            },
         )
     }
 
