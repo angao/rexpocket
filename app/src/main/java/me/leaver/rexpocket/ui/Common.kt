@@ -12,16 +12,26 @@ import android.os.PersistableBundle
 import android.os.SystemClock
 import android.widget.Toast
 import androidx.annotation.StringRes
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -40,6 +50,7 @@ import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.LocalWindowInfo
@@ -48,10 +59,12 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.input.VisualTransformation
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.core.net.toUri
 import java.security.MessageDigest
@@ -67,49 +80,57 @@ import me.leaver.rexpocket.core.Trouble
 /** The one action at the foot of a screen: full width, in the action colour, with tactile glass sheen. */
 @Composable
 internal fun PrimaryButton(label: String, modifier: Modifier = Modifier, enabled: Boolean = true, onClick: () -> Unit) {
-    val shape = RoundedCornerShape(Radius.card)
+    val shape = RoundedCornerShape(50)
+    val interaction = remember { MutableInteractionSource() }
     Box(
         modifier
             .fillMaxWidth()
+            .then(if (enabled) Modifier.glassPressScale(interaction, pressedScale = 0.96f) else Modifier)
             .height(52.dp)
             .then(
                 if (enabled) {
                     Modifier.shadow(
-                        elevation = if (Colors.isDark) 10.dp else 6.dp,
+                        elevation = if (Colors.isDark) 12.dp else 10.dp,
                         shape = shape,
                         clip = false,
-                        ambientColor = Colors.accent.copy(alpha = 0.45f),
-                        spotColor = Colors.accent.copy(alpha = 0.45f),
+                        ambientColor = Colors.accent.copy(alpha = if (Colors.isDark) 0.45f else 0.30f),
+                        spotColor = Colors.accent.copy(alpha = if (Colors.isDark) 0.45f else 0.30f),
                     )
                 } else {
                     Modifier
                 },
             )
             .clip(shape)
-            .background(if (enabled) Colors.accent else Colors.key)
+            .background(if (enabled) Colors.accentFill else Colors.key)
             .then(
                 if (enabled) {
                     Modifier
                         .background(
                             Brush.verticalGradient(
-                                0.0f to Color(0x36FFFFFF),
-                                0.48f to Color.Transparent,
-                                1.0f to Color(0x22000000),
+                                0.0f to Color(0x18FFFFFF),
+                                0.45f to Color.Transparent,
+                                1.0f to Color.Transparent,
                             ),
                         )
                         .border(
-                            0.75.dp,
+                            0.5.dp,
                             Brush.verticalGradient(
-                                0.0f to Color(0x66FFFFFF),
-                                1.0f to Color(0x14FFFFFF),
+                                0.0f to Color(0x4DFFFFFF),
+                                1.0f to Color(0x0DFFFFFF),
                             ),
                             shape,
                         )
                 } else {
-                    Modifier.border(0.75.dp, Colors.line, shape)
+                    Modifier
                 },
             )
-            .clickable(enabled = enabled, role = Role.Button, onClick = onClick),
+            .clickable(
+                interactionSource = interaction,
+                indication = LocalIndication.current,
+                enabled = enabled,
+                role = Role.Button,
+                onClick = onClick,
+            ),
         contentAlignment = Alignment.Center,
     ) {
         Text(
@@ -121,9 +142,16 @@ internal fun PrimaryButton(label: String, modifier: Modifier = Modifier, enabled
     }
 }
 
+/**
+ * Unified Liquid Glass input field:
+ * - Single-line uses a full-capsule (`RoundedCornerShape(50)`); multiline uses `Radius.card`.
+ * - Inside [RexAlertDialog] ([LocalInAlertDialog]): renders as a recessed soft tonal well (`48 dp`)
+ *   with subtle animated focus border so controls never stack glass-on-glass.
+ * - On sheets: renders as a luminous frosted `glassCard` capsule (`52 dp`) matching [HostDialog].
+ */
 @Composable
 internal fun Field(
-    hint: String,
+    hint: String? = null,
     value: String,
     autoFocus: Boolean = false,
     password: Boolean = false,
@@ -131,6 +159,10 @@ internal fun Field(
     minLines: Int = 1,
     /** What an empty field says inside the box, so it is clear what belongs in it. */
     placeholder: String? = null,
+    leading: (@Composable () -> Unit)? = null,
+    clearable: Boolean = false,
+    imeAction: ImeAction = ImeAction.Default,
+    onDone: (() -> Unit)? = null,
     onChange: (String) -> Unit,
 ) {
     // With autoFocus the field opens focused with its text selected, so a rename can be typed over.
@@ -138,8 +170,8 @@ internal fun Field(
         mutableStateOf(
             TextFieldValue(
                 value,
-                if (autoFocus) TextRange(0, value.length) else TextRange(value.length)
-            )
+                if (autoFocus) TextRange(0, value.length) else TextRange(value.length),
+            ),
         )
     }
     var focused by remember { mutableStateOf(false) }
@@ -155,51 +187,117 @@ internal fun Field(
     LaunchedEffect(value) {
         if (field.text != value) field = TextFieldValue(value, TextRange(value.length))
     }
-    val shape = RoundedCornerShape(Radius.chip)
-    Column {
-        Text(hint, color = Colors.muted, fontSize = TextStyles.label)
-        // The placeholder is painted behind the field, which stays the thing that takes the tap.
-        Box(
+    val inDialog = LocalInAlertDialog.current
+    val shape = if (singleLine) RoundedCornerShape(50) else RoundedCornerShape(Radius.card)
+    val focusBorder by animateColorAsState(
+        targetValue = if (focused) {
+            Colors.accent.copy(alpha = 0.72f)
+        } else if (inDialog) {
+            Colors.edge
+        } else {
+            Color.Transparent
+        },
+        animationSpec = tween(140),
+        label = "fieldBorder",
+    )
+    val showClear = clearable && singleLine && field.text.isNotEmpty()
+    Column(Modifier.fillMaxWidth()) {
+        if (!hint.isNullOrBlank()) {
+            if (inDialog) {
+                Text(
+                    hint,
+                    color = Colors.muted,
+                    fontSize = TextStyles.label,
+                    modifier = Modifier.padding(start = 12.dp, end = 12.dp, bottom = 6.dp),
+                )
+            } else {
+                SectionHeading(hint)
+            }
+        }
+        val surfaceModifier = if (inDialog) {
+            Modifier
+                .clip(shape)
+                .background(Colors.dialogWell)
+                .border(if (focused) 1.dp else 0.5.dp, focusBorder, shape)
+        } else {
+            Modifier
+                .glassCard(shape = shape)
+                .then(
+                    if (focusBorder.alpha > 0.001f) Modifier.border(1.dp, focusBorder, shape) else Modifier,
+                )
+        }
+        Row(
             Modifier
                 .fillMaxWidth()
-                .padding(top = 6.dp)
-                .clip(shape)
-                .background(Colors.key)
-                .then(
-                    if (focused) {
-                        Modifier.border(1.25.dp, Colors.accent, shape)
-                    } else {
-                        Modifier.border(0.75.dp, glassCardRimBrush(), shape)
-                    },
+                .heightIn(min = if (inDialog) 48.dp else 52.dp)
+                .then(surfaceModifier)
+                .pointerInput(Unit) {
+                    detectTapGestures {
+                        focus.requestFocus()
+                        keyboard?.show()
+                    }
+                }
+                .padding(
+                    start = if (leading != null) 10.dp else 18.dp,
+                    end = if (showClear) 2.dp else 18.dp,
+                    top = if (singleLine) 0.dp else 14.dp,
+                    bottom = if (singleLine) 0.dp else 14.dp,
                 ),
+            verticalAlignment = if (singleLine) Alignment.CenterVertically else Alignment.Top,
         ) {
-            if (placeholder != null && field.text.isEmpty()) {
-                Text(
-                    placeholder,
-                    color = Colors.muted,
-                    fontSize = TextStyles.body,
-                    maxLines = 1,
-                    modifier = Modifier.padding(horizontal = 13.dp, vertical = 13.dp),
+            if (leading != null) {
+                leading()
+                Spacer(Modifier.width(8.dp))
+            }
+            Box(Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
+                if (placeholder != null && field.text.isEmpty()) {
+                    Text(
+                        placeholder,
+                        color = Colors.muted,
+                        fontSize = TextStyles.body,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                BasicTextField(
+                    value = field,
+                    onValueChange = {
+                        field = it
+                        onChange(it.text)
+                    },
+                    textStyle = TextStyle(color = Colors.ink, fontSize = TextStyles.body),
+                    cursorBrush = SolidColor(Colors.accent),
+                    singleLine = singleLine,
+                    minLines = minLines,
+                    visualTransformation = if (password) PasswordVisualTransformation() else VisualTransformation.None,
+                    keyboardOptions = KeyboardOptions(
+                        keyboardType = if (password) KeyboardType.Password else KeyboardType.Text,
+                        imeAction = imeAction,
+                    ),
+                    keyboardActions = if (onDone != null) {
+                        KeyboardActions(onDone = { onDone() })
+                    } else {
+                        KeyboardActions.Default
+                    },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .focusRequester(focus)
+                        .onFocusChanged { focused = it.isFocused },
                 )
             }
-            BasicTextField(
-                value = field,
-                onValueChange = {
-                    field = it
-                    onChange(it.text)
-                },
-                textStyle = TextStyle(color = Colors.ink, fontSize = TextStyles.body),
-                cursorBrush = SolidColor(Colors.accent),
-                singleLine = singleLine,
-                minLines = minLines,
-                visualTransformation = if (password) PasswordVisualTransformation() else VisualTransformation.None,
-                keyboardOptions = KeyboardOptions(keyboardType = if (password) KeyboardType.Password else KeyboardType.Text),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 12.dp, vertical = 12.dp)
-                    .focusRequester(focus)
-                    .onFocusChanged { focused = it.isFocused },
-            )
+            if (showClear) {
+                RoundButton(
+                    icon = R.drawable.ic_close,
+                    spoken = stringResource(R.string.action_clear),
+                    onClick = {
+                        field = TextFieldValue("")
+                        onChange("")
+                    },
+                    tint = Colors.muted,
+                    size = 32.dp,
+                    iconSize = 16.dp,
+                )
+            }
         }
     }
 }

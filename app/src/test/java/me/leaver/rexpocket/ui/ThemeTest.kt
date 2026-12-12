@@ -139,7 +139,10 @@ class ThemeTest {
                 val glassPill = Colors.glassFill.compositeOver(Colors.bg)
                 val glassPillSolid = Colors.glassFillSolid.compositeOver(Colors.bg)
                 val glassSheet = Colors.glassSheet.compositeOver(Colors.bg)
+                val glassAlert = Colors.glassAlert.compositeOver(Colors.bg)
                 val glassSheetOpaque = Colors.glassSheetOpaque.compositeOver(Colors.bg)
+                val sheetCard = Colors.sheetCard.compositeOver(glassSheet)
+                val dialogWell = Colors.dialogWell.compositeOver(glassAlert)
                 for (surface in listOf(
                     Colors.bg,
                     Colors.surface,
@@ -147,7 +150,10 @@ class ThemeTest {
                     glassPill,
                     glassPillSolid,
                     glassSheet,
+                    glassAlert,
                     glassSheetOpaque,
+                    sheetCard,
+                    dialogWell,
                 )) {
                     assertTrue("dark=$dark ink contrast >= 12", contrastRatio(Colors.ink, surface) >= 12.0f)
                     assertTrue("dark=$dark muted contrast >= 4.5", contrastRatio(Colors.muted, surface) >= 4.5f)
@@ -157,14 +163,22 @@ class ThemeTest {
                     assertTrue("dark=$dark danger contrast >= 4.5", contrastRatio(Colors.danger, surface) >= 4.5f)
                 }
                 assertTrue("dark=$dark badgeInk contrast >= 4.5", contrastRatio(Colors.badgeInk, Colors.badge) >= 4.5f)
+                assertTrue("dark=$dark onAccent on accentFill >= 4.5", contrastRatio(Colors.onAccent, Colors.accentFill) >= 4.5f)
+                assertTrue("dark=$dark onAccent on dangerFill >= 4.5", contrastRatio(Colors.onAccent, Colors.dangerFill) >= 4.5f)
+                val buttonCatchlight = Color(0x18FFFFFF)
+                assertTrue(
+                    "dark=$dark onAccent on accentFill catchlight >= 4.5",
+                    contrastRatio(Colors.onAccent, buttonCatchlight.compositeOver(Colors.accentFill)) >= 4.5f,
+                )
+                assertTrue(
+                    "dark=$dark onAccent on dangerFill catchlight >= 4.5",
+                    contrastRatio(Colors.onAccent, buttonCatchlight.compositeOver(Colors.dangerFill)) >= 4.5f,
+                )
                 assertTrue("dark=$dark glassFill is translucent", Colors.glassFill.alpha in 0.10f..0.55f)
                 assertTrue("dark=$dark glassFillSolid is high-opacity fallback", Colors.glassFillSolid.alpha >= 0.90f)
                 assertTrue("dark=$dark glassSheet is translucent", Colors.glassSheet.alpha in 0.55f..0.85f)
+                assertTrue("dark=$dark glassAlert is translucent", Colors.glassAlert.alpha in 0.55f..0.85f)
                 assertTrue("dark=$dark glassSheetOpaque is high-opacity fallback", Colors.glassSheetOpaque.alpha >= 0.90f)
-                assertTrue(
-                    "dark=$dark glassSpecTop brighter than mid",
-                    Colors.glassSpecTop.alpha > Colors.glassSpecMid.alpha
-                )
                 for (preset in TerminalThemePreset.entries) {
                     val term = preset.colors(dark)
                     val previewSurface = terminalPreviewTint(term.background, dark).compositeOver(glassSheet)
@@ -177,5 +191,73 @@ class ThemeTest {
         } finally {
             Colors.use(dark = prevDark, preset = prevPreset)
         }
+    }
+
+    @Test
+    fun `computePopoverPlacement flips upward above IME and respects RTL and safe insets`() {
+        // Anchor sits right above a 400 px keyboard on a 1000 px screen: menu must flip upward.
+        val aboveIme = PopoverPlacement.compute(
+            anchorLeft = 40f,
+            anchorTop = 480f,
+            anchorRight = 140f,
+            anchorBottom = 528f,
+            menuWidth = 180,
+            menuHeight = 260,
+            rootWidth = 400,
+            rootHeight = 1000,
+            safeLeft = 12,
+            safeTop = 48,
+            safeRightInset = 12,
+            safeBottomInset = 412,
+            alignStart = true,
+            isRtl = false,
+        )
+        assertTrue(aboveIme.opensUp)
+        assertTrue(aboveIme.alignLeft)
+        assertEquals(40, aboveIme.x)
+        assertEquals(528 - 260, aboveIme.y)
+
+        // Short menu with plenty of room below opens downward without flipping.
+        val shortMenu = PopoverPlacement.compute(
+            anchorLeft = 200f,
+            anchorTop = 700f,
+            anchorRight = 360f,
+            anchorBottom = 748f,
+            menuWidth = 180,
+            menuHeight = 100,
+            rootWidth = 400,
+            rootHeight = 1000,
+            safeLeft = 12,
+            safeTop = 48,
+            safeRightInset = 12,
+            safeBottomInset = 48,
+            alignStart = false,
+            isRtl = false,
+        )
+        assertEquals(false, shortMenu.opensUp)
+        assertEquals(false, shortMenu.alignLeft)
+        assertEquals(360 - 180, shortMenu.x)
+        assertEquals(700, shortMenu.y)
+
+        // RTL TopStart aligns right edge to anchor.right.
+        val rtlStart = PopoverPlacement.compute(
+            anchorLeft = 260f,
+            anchorTop = 200f,
+            anchorRight = 360f,
+            anchorBottom = 248f,
+            menuWidth = 180,
+            menuHeight = 120,
+            rootWidth = 400,
+            rootHeight = 1000,
+            safeLeft = 12,
+            safeTop = 48,
+            safeRightInset = 12,
+            safeBottomInset = 48,
+            alignStart = true,
+            isRtl = true,
+        )
+        assertEquals(false, rtlStart.alignLeft)
+        assertEquals(360 - 180, rtlStart.x)
+        assertEquals(200, rtlStart.y)
     }
 }

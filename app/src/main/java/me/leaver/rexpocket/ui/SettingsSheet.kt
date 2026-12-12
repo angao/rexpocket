@@ -3,6 +3,15 @@ package me.leaver.rexpocket.ui
 import android.graphics.Typeface
 import androidx.annotation.DrawableRes
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -61,6 +70,7 @@ import me.leaver.rexpocket.R
 import me.leaver.rexpocket.core.PocketState
 import me.leaver.rexpocket.core.TailscaleMode
 import me.leaver.rexpocket.core.UpdateChannel
+import me.leaver.rexpocket.data.AppLanguage
 import me.leaver.rexpocket.data.DEFAULT_FONT_SIZE_SP
 import me.leaver.rexpocket.data.DesignMode
 import me.leaver.rexpocket.data.FontCatalog
@@ -83,6 +93,7 @@ private const val SOURCE_URL = "https://github.com/leizhiyuan/rexpocket"
 private enum class SettingsPage {
     Root,
     General,
+    Language,
     RemoteHosts,
     Appearance,
     Themes,
@@ -106,6 +117,8 @@ internal fun SettingsSheet(
     onTailscale: () -> Unit,
     alerts: Boolean,
     onAlerts: () -> Unit,
+    appLanguage: AppLanguage,
+    onAppLanguage: (AppLanguage) -> Unit,
     designMode: DesignMode,
     onDesignMode: (DesignMode) -> Unit,
     terminalThemePreset: TerminalThemePreset,
@@ -137,7 +150,8 @@ internal fun SettingsSheet(
     var page by remember { mutableStateOf(SettingsPage.Root) }
     var search by remember { mutableStateOf("") }
 
-    BackHandler(enabled = page != SettingsPage.Root) { page = SettingsPage.Root }
+    val parentPage = if (page == SettingsPage.Language) SettingsPage.General else SettingsPage.Root
+    BackHandler(enabled = page != SettingsPage.Root) { page = parentPage }
 
     val builtIn = tailscale.mode == TailscaleMode.BuiltIn
     val joined = builtIn && tailscale.enabled && tailscaleStatus.backendState == "Running"
@@ -154,6 +168,7 @@ internal fun SettingsSheet(
     val pageTitle = when (page) {
         SettingsPage.Root -> stringResource(R.string.settings)
         SettingsPage.General -> stringResource(R.string.settings_group_general)
+        SettingsPage.Language -> stringResource(R.string.settings_language)
         SettingsPage.RemoteHosts -> stringResource(R.string.settings_remote_hosts)
         SettingsPage.Appearance -> stringResource(R.string.settings_design)
         SettingsPage.Themes -> stringResource(R.string.settings_themes)
@@ -162,10 +177,10 @@ internal fun SettingsSheet(
         SettingsPage.About -> stringResource(R.string.settings_group_about)
     }
 
-    ActionSheet(onDismiss = onDismiss) {
+    ActionSheet(onDismiss = onDismiss, imeAware = true) {
         SheetHeader(
             title = pageTitle,
-            onBack = if (page != SettingsPage.Root) ({ page = SettingsPage.Root }) else null,
+            onBack = if (page != SettingsPage.Root) ({ page = parentPage }) else null,
             onClose = { close {} },
         )
 
@@ -193,6 +208,18 @@ internal fun SettingsSheet(
                             detail = stringResource(if (alerts) R.string.alerts_on else R.string.alerts_off),
                             keepOpen = true,
                             onClick = onAlerts,
+                        )
+                    }
+                }
+                val languageLabel = stringResource(R.string.settings_language)
+                val languageTerms = listOf(languageLabel, "language", "语言", "語言", "english", "中文")
+                if (languageTerms.any { it.lowercase().contains(query) }) {
+                    add {
+                        CategoryNavRow(
+                            label = languageLabel,
+                            icon = R.drawable.ic_host_globe,
+                            detail = appLanguageLabel(appLanguage),
+                            onClick = { page = SettingsPage.Language; search = "" },
                         )
                     }
                 }
@@ -307,7 +334,25 @@ internal fun SettingsSheet(
                 Group { matches.forEach { it() } }
             }
         } else {
-            when (page) {
+            AnimatedContent(
+                targetState = page,
+                transitionSpec = {
+                    val forward = targetState != SettingsPage.Root &&
+                        !(initialState == SettingsPage.Language && targetState == SettingsPage.General)
+                    val enter = slideInHorizontally(
+                        animationSpec = tween(170, easing = FastOutSlowInEasing),
+                        initialOffsetX = { if (forward) (it * 0.08f).toInt() else -(it * 0.08f).toInt() },
+                    ) + fadeIn(tween(170, easing = FastOutSlowInEasing))
+                    val exit = slideOutHorizontally(
+                        animationSpec = tween(120, easing = FastOutSlowInEasing),
+                        targetOffsetX = { if (forward) -(it * 0.05f).toInt() else (it * 0.05f).toInt() },
+                    ) + fadeOut(tween(120, easing = FastOutSlowInEasing))
+                    enter togetherWith exit
+                },
+                label = "settingsPage",
+            ) { currentPage ->
+                Column(Modifier.fillMaxWidth()) {
+            when (currentPage) {
                 SettingsPage.Root -> {
                     Group {
                         CategoryNavRow(
@@ -388,6 +433,27 @@ internal fun SettingsSheet(
                             onClick = onAlerts,
                         )
                     }
+                    Group {
+                        CategoryNavRow(
+                            label = stringResource(R.string.settings_language),
+                            icon = R.drawable.ic_host_globe,
+                            detail = appLanguageLabel(appLanguage),
+                            onClick = { page = SettingsPage.Language },
+                        )
+                    }
+                }
+
+                SettingsPage.Language -> {
+                    Group(icons = false, selectable = true) {
+                        for (option in AppLanguage.entries) {
+                            SheetItem(
+                                label = appLanguageLabel(option),
+                                marked = option == appLanguage,
+                                keepOpen = true,
+                                onClick = { onAppLanguage(option) },
+                            )
+                        }
+                    }
                 }
 
                 SettingsPage.RemoteHosts -> {
@@ -397,7 +463,7 @@ internal fun SettingsSheet(
                                 val st = hostStates[host.id]
                                 SheetItem(
                                     label = host.label,
-                                    icon = R.drawable.ic_host,
+                                    icon = host.icon.drawableRes,
                                     detail = if (st == null) stringResource(R.string.host_not_connected) else phaseText(
                                         st
                                     ),
@@ -587,6 +653,8 @@ internal fun SettingsSheet(
                             lineHeight = labelLeading,
                         )
                     }
+                }
+            }
                 }
             }
         }
@@ -848,12 +916,11 @@ internal fun FontSizeControl(
 @Composable
 private fun FontStepChip(label: String, onClick: () -> Unit) {
     val interaction = remember { MutableInteractionSource() }
-    val fill = if (Colors.isDark) Color(0x1AFFFFFF) else Color(0x120F172A)
     Box(
         Modifier
             .glassPressScale(interaction, pressedScale = 0.94f)
             .clip(CircleShape)
-            .background(fill)
+            .background(Colors.key)
             .clickable(
                 interactionSource = interaction,
                 indication = LocalIndication.current,
@@ -891,7 +958,7 @@ private fun CursorStyleRow(
         Row(
             Modifier
                 .clip(CircleShape)
-                .background(if (Colors.isDark) Color(0x16FFFFFF) else Color(0x100F172A))
+                .background(Colors.key)
                 .padding(3.dp)
                 .selectableGroup(),
             verticalAlignment = Alignment.CenterVertically,
@@ -900,14 +967,27 @@ private fun CursorStyleRow(
             for (option in TerminalCursorStyle.entries) {
                 val active = option == selected
                 val description = stringResource(option.label)
-                val tint = if (active) Colors.onAccent else Colors.muted
+                val optionInteraction = remember(option) { MutableInteractionSource() }
+                val bg by animateColorAsState(
+                    targetValue = if (active) Colors.accentFill else Colors.clear,
+                    animationSpec = tween(150),
+                    label = "cursorSegmentBg",
+                )
+                val tint by animateColorAsState(
+                    targetValue = if (active) Colors.onAccent else Colors.muted,
+                    animationSpec = tween(150),
+                    label = "cursorSegmentTint",
+                )
                 Box(
                     Modifier
+                        .glassPressScale(optionInteraction, pressedScale = 0.93f)
                         .size(width = 48.dp, height = 36.dp)
                         .clip(CircleShape)
-                        .background(if (active) Colors.accent else Colors.clear)
+                        .background(bg)
                         .selectable(
                             selected = active,
+                            interactionSource = optionInteraction,
+                            indication = LocalIndication.current,
                             role = Role.RadioButton,
                             onClick = { onSelect(option) },
                         )
@@ -997,6 +1077,14 @@ private val TerminalCursorStyle.label: Int
         TerminalCursorStyle.Bar -> R.string.cursor_style_bar
         TerminalCursorStyle.Underline -> R.string.cursor_style_underline
     }
+
+@Composable
+private fun appLanguageLabel(language: AppLanguage): String = when (language) {
+    AppLanguage.System -> stringResource(R.string.design_system)
+    AppLanguage.English -> "English"
+    AppLanguage.SimplifiedChinese -> "简体中文"
+    AppLanguage.TraditionalChinese -> "繁體中文"
+}
 
 private val DesignMode.label: Int
     get() = when (this) {

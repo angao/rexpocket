@@ -1,14 +1,17 @@
 package me.leaver.rexpocket.ui
 
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -289,13 +292,13 @@ internal fun ComposeInputBar(
     attachReady: Boolean,
     onAttach: () -> Unit,
     onSend: () -> Unit,
+    focusRequester: FocusRequester = remember { FocusRequester() },
     quickCommands: List<QuickCommand> = emptyList(),
     onQuickCommand: (QuickCommand) -> Unit = {},
 ) {
-    val focus = remember { FocusRequester() }
     val canSend = text.isNotBlank()
     LaunchedEffect(Unit) {
-        focus.requestFocus()
+        focusRequester.requestFocus()
     }
     Column(
         Modifier
@@ -315,12 +318,17 @@ internal fun ComposeInputBar(
             ) {
                 for (cmd in quickCommands) {
                     val chipShape = RoundedCornerShape(Radius.chip)
+                    val chipInteraction = remember(cmd.id) { MutableInteractionSource() }
                     Box(
                         Modifier
+                            .glassPressScale(chipInteraction, pressedScale = 0.95f)
                             .clip(chipShape)
                             .background(Colors.key)
-                            .border(0.75.dp, Colors.glassCardBorderTop, chipShape)
-                            .clickable(role = Role.Button) { onQuickCommand(cmd) }
+                            .clickable(
+                                interactionSource = chipInteraction,
+                                indication = LocalIndication.current,
+                                role = Role.Button,
+                            ) { onQuickCommand(cmd) }
                             .padding(horizontal = 10.dp, vertical = 5.dp),
                     ) {
                         Text(
@@ -355,7 +363,7 @@ internal fun ComposeInputBar(
                 textStyle = TextStyle(color = Colors.ink, fontSize = TextStyles.body),
                 cursorBrush = SolidColor(Colors.accent),
                 maxLines = 4,
-                modifier = Modifier.fillMaxWidth().focusRequester(focus),
+                modifier = Modifier.fillMaxWidth().focusRequester(focusRequester),
             )
         }
         Spacer(Modifier.height(6.dp))
@@ -369,7 +377,6 @@ internal fun ComposeInputBar(
                 spoken = stringResource(R.string.upload_attach),
                 onClick = onAttach,
                 plate = Colors.key,
-                plateBorder = true,
                 tint = if (attachReady) Colors.ink else Colors.muted,
                 size = 34.dp,
                 iconSize = 20.dp,
@@ -379,8 +386,7 @@ internal fun ComposeInputBar(
                 icon = R.drawable.ic_arrow_up,
                 spoken = stringResource(R.string.compose_send),
                 onClick = onSend,
-                plate = if (canSend) Colors.accent else Colors.key,
-                plateBorder = !canSend,
+                plate = if (canSend) Colors.accentFill else Colors.key,
                 tint = if (canSend) Colors.onAccent else Colors.muted,
                 size = 34.dp,
                 iconSize = 20.dp,
@@ -568,8 +574,18 @@ private fun PadKey(code: String, icon: Int, name: Int, onArrow: (String) -> Unit
     val arrow by rememberUpdatedState(onArrow)
     val haptics = LocalHapticFeedback.current
     val label = stringResource(name)
+    val pressScale by animateFloatAsState(
+        targetValue = if (pressed) 0.92f else 1f,
+        animationSpec = spring(dampingRatio = 0.65f, stiffness = 480f),
+        label = "padKeyScale",
+    )
     Box(
-        Modifier.size(PAD_KEY).clip(RoundedCornerShape(Radius.chip))
+        Modifier
+            .graphicsLayer {
+                scaleX = pressScale
+                scaleY = pressScale
+            }
+            .size(PAD_KEY).clip(RoundedCornerShape(Radius.chip))
             .background(if (pressed) Colors.keyOn else Colors.key)
             .semantics { contentDescription = label; role = Role.Button; onClick { arrow(code); true } }
             .pointerInput(code) {
@@ -717,7 +733,7 @@ private fun modInk(latch: Latch): Color = when (latch) {
 }
 
 private fun modPlate(latch: Latch): Color = when (latch) {
-    Latch.Locked -> Colors.accent
+    Latch.Locked -> Colors.accentFill
     Latch.Once -> Colors.keyOn
     Latch.Off -> Colors.clear
 }
@@ -787,11 +803,16 @@ private fun CtrlKey(latch: Latch, modifier: Modifier, onTap: () -> Unit, onChord
         }
     }
 
+    val pressScale by animateFloatAsState(
+        targetValue = if (pressed && !open) 0.93f else 1f,
+        animationSpec = spring(dampingRatio = 0.65f, stiffness = 480f),
+        label = "ctrlKeyScale",
+    )
+
     Box(
-        modifier.height(KEY_SIZE)
+        modifier
+            .height(KEY_SIZE)
             .onGloballyPositioned { anchor = it.boundsInWindow() }
-            .clip(RoundedCornerShape(Radius.chip))
-            .background(if (pressed || open) Colors.keyOn else modPlate(latch))
             .semantics {
                 contentDescription = label
                 stateDescription = state
@@ -849,11 +870,23 @@ private fun CtrlKey(latch: Latch, modifier: Modifier, onTap: () -> Unit, onChord
                         if (moved) dismiss()
                     }
                 }
-            }
-            .padding(horizontal = KEY_PAD),
+            },
         contentAlignment = Alignment.Center,
+        propagateMinConstraints = true,
     ) {
-        KeyText(label, modInk(latch))
+        Box(
+            Modifier
+                .graphicsLayer {
+                    scaleX = pressScale
+                    scaleY = pressScale
+                }
+                .clip(RoundedCornerShape(Radius.chip))
+                .background(if (pressed || open) Colors.keyOn else modPlate(latch))
+                .padding(horizontal = KEY_PAD),
+            contentAlignment = Alignment.Center,
+        ) {
+            KeyText(label, modInk(latch))
+        }
         if (open) {
             Popup(
                 popupPositionProvider = placement,
@@ -880,7 +913,7 @@ private fun CtrlKey(latch: Latch, modifier: Modifier, onTap: () -> Unit, onChord
                                     val name = chordLabel(CTRL_CHORDS[index])
                                     Box(
                                         Modifier.weight(1f).fillMaxHeight().clip(RoundedCornerShape(Radius.chip))
-                                            .background(if (on) Colors.accent else Colors.key)
+                                            .background(if (on) Colors.accentFill else Colors.key)
                                             .clickable(role = Role.Button) { choose(index) },
                                         contentAlignment = Alignment.Center,
                                     ) {
@@ -919,10 +952,19 @@ internal fun Key(
     onLongClick: (() -> Unit)? = null,
     onClick: () -> Unit,
 ) {
+    val interaction = remember { MutableInteractionSource() }
     Box(
-        modifier.height(KEY_SIZE).clip(RoundedCornerShape(Radius.chip))
+        modifier
+            .glassPressScale(interaction, pressedScale = 0.93f)
+            .height(KEY_SIZE).clip(RoundedCornerShape(Radius.chip))
             .background(plate)
-            .combinedClickable(role = Role.Button, onLongClick = onLongClick, onClick = onClick)
+            .combinedClickable(
+                interactionSource = interaction,
+                indication = LocalIndication.current,
+                role = Role.Button,
+                onLongClick = onLongClick,
+                onClick = onClick,
+            )
             .then(if (icon != null) Modifier.semantics { contentDescription = label } else Modifier)
             .padding(horizontal = KEY_PAD),
         contentAlignment = Alignment.Center,

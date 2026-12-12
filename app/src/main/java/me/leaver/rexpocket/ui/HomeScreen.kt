@@ -2,11 +2,14 @@ package me.leaver.rexpocket.ui
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.DragInteraction
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -25,6 +28,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
@@ -61,6 +65,7 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.flow.filterIsInstance
 import me.leaver.rexpocket.R
@@ -134,6 +139,8 @@ internal fun HomeScreen(
     detail: Boolean = false,
     /** Collapses the sidebar when shown beside an open terminal pane; null otherwise. */
     onCollapseSidebar: (() -> Unit)? = null,
+    /** Caps list and floating-control width while keeping the atmospheric canvas edge-to-edge. */
+    contentMaxWidth: Dp = Dp.Unspecified,
     tailnetPaths: Map<String, TailnetPath>,
     opening: Opening?,
     cachedSessions: (String) -> List<ListedSession>,
@@ -180,7 +187,7 @@ internal fun HomeScreen(
     BackHandler(enabled = searchOpen, onBack = closeSearch)
 
     if (hosts.isEmpty()) {
-        EmptyHome(onAdd = onAddHost)
+        EmptyHome(onAdd = onAddHost, contentMaxWidth = contentMaxWidth)
     } else {
         val listState = rememberLazyListState()
         // A user's drag supersedes automatic restore. Restoring the list position or
@@ -229,7 +236,17 @@ internal fun HomeScreen(
         val navBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
         val canvasBackdrop = rememberGlassBackdrop(baseColor = Colors.bg)
         val listBackdrop = rememberGlassBackdrop(baseColor = Colors.bg)
-        Box(Modifier.fillMaxSize()) {
+        BoxWithConstraints(Modifier.fillMaxSize()) {
+            val sideInset = if (contentMaxWidth != Dp.Unspecified && maxWidth > contentMaxWidth) {
+                (maxWidth - contentMaxWidth) / 2 + PAGE
+            } else {
+                PAGE
+            }
+            val barWidthModifier = if (contentMaxWidth != Dp.Unspecified) {
+                Modifier.widthIn(max = contentMaxWidth)
+            } else {
+                Modifier
+            }
             Box(Modifier.fillMaxSize().glassBackdropSource(listBackdrop)) {
                 Box(Modifier.fillMaxSize().glassBackdropSource(canvasBackdrop).ambientCanvas())
                 CompositionLocalProvider(LocalCardBackdrop provides canvasBackdrop) {
@@ -238,9 +255,16 @@ internal fun HomeScreen(
                             .fillMaxSize()
                             .statusBarsPadding()
                             .imePadding(),
+                        horizontalAlignment = Alignment.CenterHorizontally,
                     ) {
                 if (searchOpen) {
-                    SearchBar(query = query, focus = focus, onQuery = { query = it }, onClose = closeSearch)
+                    SearchBar(
+                        query = query,
+                        focus = focus,
+                        onQuery = { query = it },
+                        onClose = closeSearch,
+                        modifier = barWidthModifier,
+                    )
                 } else if (onCollapseSidebar != null) {
                     Row(
                         Modifier.fillMaxWidth().padding(start = PAGE, end = 10.dp, top = 10.dp),
@@ -254,8 +278,8 @@ internal fun HomeScreen(
                     Modifier.weight(1f).fillMaxWidth(),
                     state = listState,
                     contentPadding = PaddingValues(
-                        start = PAGE,
-                        end = PAGE,
+                        start = sideInset,
+                        end = sideInset,
                         top = if (searchOpen || onCollapseSidebar != null) 0.dp else 8.dp,
                         // Clear of the floating controls, so the last tab can be scrolled above them.
                         bottom = if (searchOpen) 16.dp else navBottom + 104.dp,
@@ -402,7 +426,7 @@ internal fun HomeScreen(
                         onSettings = { onBrowse(); onOpenSettings() },
                         onEye = { onBrowse(); activeOnly = !activeOnly },
                         onSearch = { onBrowse(); searchOpen = true },
-                        modifier = Modifier.align(Alignment.BottomCenter),
+                        modifier = barWidthModifier.align(Alignment.BottomCenter),
                     )
                 }
             }
@@ -475,7 +499,7 @@ private fun HostHeader(
             .padding(start = KEY_MARK),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Glyph(R.drawable.ic_host, if (live) Colors.ink else Colors.muted, size = 24.dp)
+        Glyph(host.icon.drawableRes, if (live) Colors.ink else Colors.muted, size = 24.dp)
         Spacer(Modifier.width(KEY_TEXT - KEY_MARK - 24.dp))
         Column(Modifier.weight(1f).padding(vertical = 10.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -659,7 +683,7 @@ private fun TabCard(
     Column(Modifier.fillMaxWidth().glassCard()) {
         row.tabs.forEachIndexed { index, window ->
             if (index > 0) {
-                Box(Modifier.padding(start = KEY_TEXT).fillMaxWidth().height(1.dp).background(Colors.line))
+                Box(Modifier.padding(start = KEY_TEXT).fillMaxWidth().height(0.5.dp).background(Colors.line))
             }
             val activity = window.blocks.firstNotNullOfOrNull { state.activityOf(it) }
             val focusedBlockId = window.focusedBlock()?.id
@@ -789,9 +813,20 @@ private fun TabRow(
  */
 @Composable
 private fun AddHostRow(onClick: () -> Unit) {
+    val interaction = remember { MutableInteractionSource() }
     Row(
-        Modifier.fillMaxWidth().heightIn(min = 56.dp).glassCard()
-            .clickable(role = Role.Button, onClick = onClick).padding(start = 16.dp, end = 16.dp),
+        Modifier
+            .fillMaxWidth()
+            .glassPressScale(interaction, pressedScale = 0.98f)
+            .heightIn(min = 56.dp)
+            .glassCard()
+            .clickable(
+                interactionSource = interaction,
+                indication = LocalIndication.current,
+                role = Role.Button,
+                onClick = onClick,
+            )
+            .padding(start = 16.dp, end = 16.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Glyph(R.drawable.ic_add, Colors.accent, size = 24.dp)
@@ -925,9 +960,10 @@ private fun SearchBar(
     focus: FocusRequester,
     onQuery: (String) -> Unit,
     onClose: () -> Unit,
+    modifier: Modifier = Modifier,
 ) {
     Row(
-        Modifier.fillMaxWidth().padding(horizontal = PAGE, vertical = 8.dp).height(56.dp)
+        modifier.fillMaxWidth().padding(horizontal = PAGE, vertical = 8.dp).height(56.dp)
             .glassCard(RoundedCornerShape(50)).padding(horizontal = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -963,13 +999,18 @@ private fun SearchBar(
 }
 
 @Composable
-private fun EmptyHome(onAdd: () -> Unit) {
+private fun EmptyHome(onAdd: () -> Unit, contentMaxWidth: Dp = Dp.Unspecified) {
     val canvasBackdrop = rememberGlassBackdrop(baseColor = Colors.bg)
-    Box(Modifier.fillMaxSize()) {
+    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
         Box(Modifier.fillMaxSize().glassBackdropSource(canvasBackdrop).ambientCanvas())
         CompositionLocalProvider(LocalCardBackdrop provides canvasBackdrop) {
             Column(
-                Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding().padding(horizontal = 32.dp),
+                Modifier
+                    .then(if (contentMaxWidth != Dp.Unspecified) Modifier.widthIn(max = contentMaxWidth) else Modifier)
+                    .fillMaxSize()
+                    .statusBarsPadding()
+                    .navigationBarsPadding()
+                    .padding(horizontal = 32.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.Center,
             ) {

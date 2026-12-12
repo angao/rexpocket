@@ -16,12 +16,11 @@
     <string name="host_transport_plain">明文</string>
     <string name="host_transport_tls">TLS</string>
     <string name="host_transport_ssh">SSH</string>
-    <string name="ssh_address_hint">通过这台机器的 SSH 服务连接 Rex，不需要开放 Rex 端口。地址填 ssh://host[:port]，用户名和登录方式填在下面。</string>
     <string name="ssh_user">用户名</string>
     <string name="ssh_user_required">登录需要用户名。</string>
     <string name="ssh_auth_password">密码</string>
     <string name="ssh_auth_key">私钥</string>
-    <string name="ssh_password">密码（使用 Tailscale SSH 时留空）</string>
+    <string name="ssh_password_placeholder">Tailscale SSH 可留空</string>
     <string name="ssh_private_key">私钥（OpenSSH 或 PEM）</string>
     <string name="ssh_passphrase">私钥口令（有的话）</string>
     <string name="ssh_key_file">选择私钥文件</string>
@@ -63,7 +62,6 @@
     <string name="ssh_key_protected">有口令</string>
     <string name="ssh_key_used_by_count">%1$d 台主机</string>
     <string name="ssh_key_used_by_one">1 台主机</string>
-    <string name="ssh_key_custom_inline">手动粘贴或导入私钥</string>
     <string name="ssh_key_missing">原本使用的密钥已删除，请重新选择或生成。</string>
     <string name="ssh_key_manage">管理密钥</string>
     <string name="ssh_identity_required">登录需要密码或私钥。</string>
@@ -79,12 +77,20 @@
     <string name="action_cancel">取消</string>
     <string name="field_name">名称</string>
     <string name="field_alias">别名</string>
+    <string name="host_icon_choose">选择主机图标</string>
+    <string name="host_icon_globe">地球</string>
+    <string name="host_icon_cloud">云端</string>
+    <string name="host_icon_server">服务器</string>
+    <string name="host_icon_macbook">MacBook</string>
+    <string name="host_icon_mac_mini">Mac mini</string>
+    <string name="host_icon_mac_studio">Mac Studio</string>
+    <string name="host_icon_desktop">桌面电脑</string>
     <string name="field_name_optional">可留空，默认用地址</string>
     <string name="field_address">地址</string>
     <string name="field_address_placeholder">192.168.1.10</string>
     <string name="field_plaintext_warning">明文模式下，任何能连上端口的人都有完整权限。</string>
     <string name="host_address_invalid">这个地址不可用。可以填主机、主机:端口，或完整 URL。</string>
-    <string name="host_address_hint">填电脑的 IP，或它在网络/ tailnet 上的名字：192.168.1.10、mac.local、mac.tail1234.ts.net。要经那台机器的 SSH 连 Rex，就填 ssh://user@host。</string>
+    <string name="host_address_hint">支持 IP、域名、Tailscale 地址，或 ssh://user@host</string>
 
     <string name="tailscale_title">Tailscale</string>
     <string name="tailscale_mode_built_in">内置节点</string>
@@ -203,6 +209,7 @@
     <string name="settings_source">GitHub 源码</string>
     <string name="settings_group_connection">连接</string>
     <string name="settings_group_general">通用</string>
+    <string name="settings_language">语言</string>
     <string name="settings_design">外观</string>
     <string name="design_system">跟随系统</string>
     <string name="design_light">浅色</string>

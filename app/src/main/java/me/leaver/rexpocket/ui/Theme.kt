@@ -41,15 +41,13 @@ private data class Palette(
     val ambientAccent: Color,
     val surface: Color,
     val cardGlass: Color,
+    val sheetCard: Color,
     val glassFill: Color,
     val glassFillSolid: Color,
     val glassSheet: Color,
+    val glassAlert: Color,
     val glassSheetOpaque: Color,
-    val glassSpecTop: Color,
-    val glassSpecMid: Color,
-    val glassSpecBottom: Color,
-    val glassCardBorderTop: Color,
-    val glassCardBorderBottom: Color,
+    val dialogWell: Color,
     val terminal: Color,
     val key: Color,
     val keyOn: Color,
@@ -59,10 +57,12 @@ private data class Palette(
     val ink: Color,
     val muted: Color,
     val accent: Color,
+    val accentFill: Color,
     val onAccent: Color,
     val ok: Color,
     val amber: Color,
     val danger: Color,
+    val dangerFill: Color,
     val badge: Color,
     val badgeInk: Color,
     val tile: Color,
@@ -72,38 +72,38 @@ private data class Palette(
 
 private val Light = Palette(
     dark = false,
-    bg = Color(0xFFEAF0FA),
-    ambientTop = Color(0xFFB5D2FF),
-    ambientAccent = Color(0xFFD6C6FF),
+    bg = Color(0xFFEDF2FA),
+    ambientTop = Color(0xFFBCD6FF),
+    ambientAccent = Color(0xFFD8CAFF),
     surface = Color(0xFFFFFFFF),
-    cardGlass = Color(0x8CFFFFFF),
-    glassFill = Color(0x74EDF2FA),
-    glassFillSolid = Color(0xF0F4F7FC),
-    glassSheet = Color(0x9CF4F8FF),
-    glassSheetOpaque = Color(0xF2F4F7FC),
-    glassSpecTop = Color(0xFFFFFFFF),
-    glassSpecMid = Color(0x66FFFFFF),
-    glassSpecBottom = Color(0xA6FFFFFF),
-    glassCardBorderTop = Color(0xF2FFFFFF),
-    glassCardBorderBottom = Color(0x240F172A),
+    cardGlass = Color(0x78FFFFFF),
+    sheetCard = Color(0xC2FFFFFF),
+    glassFill = Color(0x40FFFFFF),
+    glassFillSolid = Color(0xEEF7FAFF),
+    glassSheet = Color(0xB0F6F9FF),
+    glassAlert = Color(0xC2F7FAFF),
+    glassSheetOpaque = Color(0xF4F7FAFF),
+    dialogWell = Color(0x0E0F172A),
     terminal = Color(0xFFFFFFFF),
-    key = Color(0x140F172A),
-    keyOn = Color(0x28095EDB),
-    line = Color(0x1A0F172A),
-    edge = Color(0x210F172A),
-    shadow = Color(0x2B0B1528),
-    ink = Color(0xFF161922),
-    muted = Color(0xFF535B6E),
+    key = Color(0x120F172A),
+    keyOn = Color(0x24095EDB),
+    line = Color(0x140F172A),
+    edge = Color(0x160F172A),
+    shadow = Color(0x240E1B33),
+    ink = Color(0xFF151923),
+    muted = Color(0xFF525B70),
     accent = Color(0xFF095EDB),
+    accentFill = Color(0xFF095EDB),
     onAccent = Color(0xFFFFFFFF),
     ok = Color(0xFF137A3D),
     amber = Color(0xFF945E00),
     danger = Color(0xFFC7162B),
-    badge = Color(0xFFE8ECF4),
+    dangerFill = Color(0xFFC7162B),
+    badge = Color(0xFFE9EEF7),
     badgeInk = Color(0xFF107238),
-    tile = Color(0xFFF2F0EB),
-    tileInk = Color(0xFF1C1C1E),
-    scrim = Color(0x300B1220),
+    tile = Color(0xFFF4F6FA),
+    tileInk = Color(0xFF161922),
+    scrim = Color(0x280B1426),
 )
 
 private val Dark = Palette(
@@ -112,34 +112,34 @@ private val Dark = Palette(
     ambientTop = Color(0xFF1F3E78),
     ambientAccent = Color(0xFF2B1E5C),
     surface = Color(0xFF131720),
-    cardGlass = Color(0x1EFFFFFF),
-    glassFill = Color(0x1EDCEBFF),
-    glassFillSolid = Color(0xEE181E2B),
-    glassSheet = Color(0x94111726),
-    glassSheetOpaque = Color(0xF210141F),
-    glassSpecTop = Color(0x47FFFFFF),
-    glassSpecMid = Color(0x10FFFFFF),
-    glassSpecBottom = Color(0x22FFFFFF),
-    glassCardBorderTop = Color(0x24FFFFFF),
-    glassCardBorderBottom = Color(0x0CFFFFFF),
+    cardGlass = Color(0x18FFFFFF),
+    sheetCard = Color(0x14FFFFFF),
+    glassFill = Color(0x1CDCEBFF),
+    glassFillSolid = Color(0xEE161C29),
+    glassSheet = Color(0x9E101624),
+    glassAlert = Color(0x9E101624),
+    glassSheetOpaque = Color(0xF4101522),
+    dialogWell = Color(0x18FFFFFF),
     terminal = Color(0xFF090B10),
-    key = Color(0x1EFFFFFF),
+    key = Color(0x16FFFFFF),
     keyOn = Color(0x4D2E96FF),
-    line = Color(0x21FFFFFF),
-    edge = Color(0x2EFFFFFF),
-    shadow = Color(0xA6000000),
+    line = Color(0x14FFFFFF),
+    edge = Color(0x18FFFFFF),
+    shadow = Color(0xB3000000),
     ink = Color(0xFFF3F5FA),
     muted = Color(0xFF9AA3B5),
     accent = Color(0xFF2E96FF),
+    accentFill = Color(0xFF0A62E2),
     onAccent = Color(0xFFFFFFFF),
     ok = Color(0xFF34D960),
     amber = Color(0xFFFFD60A),
     danger = Color(0xFFFF6961),
+    dangerFill = Color(0xFFD12438),
     badge = Color(0xFF1E2432),
     badgeInk = Color(0xFF34D960),
-    tile = Color(0xFFECEAE5),
-    tileInk = Color(0xFF1C1C1E),
-    scrim = Color(0x4704070E),
+    tile = Color(0xFFF0F2F7),
+    tileInk = Color(0xFF161922),
+    scrim = Color(0x4204070E),
 )
 
 /**
@@ -164,32 +164,26 @@ object Colors {
     /** Translucent frosted glass fill for grouped cards and sections. */
     val cardGlass: Color get() = palette.cardGlass
 
+    /** Frosted card fill inside already-frosted sheets where backdrop blur is omitted. */
+    val sheetCard: Color get() = palette.sheetCard
+
     /** Translucent tint layered over a real-time blurred Liquid Glass backdrop. */
     val glassFill: Color get() = palette.glassFill
 
     /** Higher-opacity glass tint when real-time backdrop blur is unavailable. */
     val glassFillSolid: Color get() = palette.glassFillSolid
 
-    /** Translucent glass container for sheets and dialogs when system window blur is active. */
+    /** Translucent glass container for sheets when system window blur is active. */
     val glassSheet: Color get() = palette.glassSheet
+
+    /** Translucent glass container for compact alert dialogs when system window blur is active. */
+    val glassAlert: Color get() = palette.glassAlert
 
     /** High-opacity glass sheet fallback when system window blur is disabled or unsupported. */
     val glassSheetOpaque: Color get() = palette.glassSheetOpaque
 
-    /** Top specular highlight of a floating Liquid Glass bevel. */
-    val glassSpecTop: Color get() = palette.glassSpecTop
-
-    /** Mid-edge sheen of a floating Liquid Glass bevel. */
-    val glassSpecMid: Color get() = palette.glassSpecMid
-
-    /** Bottom edge of a floating Liquid Glass bevel. */
-    val glassSpecBottom: Color get() = palette.glassSpecBottom
-
-    /** Subtle top specular edge of a static frosted card. */
-    val glassCardBorderTop: Color get() = palette.glassCardBorderTop
-
-    /** Subtle bottom edge of a static frosted card. */
-    val glassCardBorderBottom: Color get() = palette.glassCardBorderBottom
+    /** Recessed tonal input well inside compact alert dialogs. */
+    val dialogWell: Color get() = palette.dialogWell
 
     /** The pane's own paper: white in the day, the page at night. */
     val terminal: Color get() = palette.terminal
@@ -218,7 +212,10 @@ object Colors {
     /** The one action colour: links, buttons, the live tab. */
     val accent: Color get() = palette.accent
 
-    /** Text and icons drawn on [accent]. */
+    /** Solid filled primary-action surface carrying [onAccent] ink at WCAG AA+ contrast. */
+    val accentFill: Color get() = palette.accentFill
+
+    /** Text and icons drawn on [accentFill] and [dangerFill]. */
     val onAccent: Color get() = palette.onAccent
 
     /** Running, online, joined, a direct path. */
@@ -229,6 +226,9 @@ object Colors {
 
     /** Something failed, or an action that removes. */
     val danger: Color get() = palette.danger
+
+    /** Solid filled destructive-action surface carrying [onAccent] ink at WCAG AA+ contrast. */
+    val dangerFill: Color get() = palette.dangerFill
 
     /** The tile behind a terminal glyph. */
     val badge: Color get() = palette.badge
@@ -303,7 +303,7 @@ internal fun SystemBarAppearance(dark: Boolean) {
     }
 }
 
-private tailrec fun Context.findActivity(): Activity? = when (this) {
+internal tailrec fun Context.findActivity(): Activity? = when (this) {
     is Activity -> this
     is ContextWrapper -> baseContext.findActivity()
     else -> null

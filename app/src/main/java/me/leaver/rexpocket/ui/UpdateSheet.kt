@@ -3,7 +3,6 @@ package me.leaver.rexpocket.ui
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.text.font.FontWeight
 import me.leaver.rexpocket.R
 import me.leaver.rexpocket.update.UpdateState
 
@@ -47,15 +46,11 @@ internal fun UpdateOfferDialog(
         },
         confirmButton = {
             GlassTextButton(onClick = onConfirm) {
-                Text(
-                    stringResource(if (downloaded) R.string.update_install else R.string.update_download),
-                    color = Colors.accent,
-                    fontWeight = FontWeight.SemiBold,
-                )
+                Text(stringResource(if (downloaded) R.string.update_install else R.string.update_download))
             }
         },
         dismissButton = {
-            GlassTextButton(onClick = onLater) { Text(stringResource(R.string.update_later), color = Colors.muted) }
+            GlassTextButton(onClick = onLater) { Text(stringResource(R.string.update_later)) }
         },
     )
 }

@@ -2,6 +2,7 @@ package me.leaver.rexpocket.ui
 
 import me.leaver.rexpocket.core.HostAddressParser
 import me.leaver.rexpocket.core.SshKeySummary
+import me.leaver.rexpocket.data.HostIcon
 import me.leaver.rexpocket.data.SavedHost
 import me.leaver.rexpocket.data.SavedSshKey
 import org.junit.Assert.assertEquals
@@ -170,5 +171,37 @@ class HostDialogTest {
             passphraseValid = false,
         )
         assertEquals("RSA · Passphrase", sshKeyMetaLabel(locked, protectedLabel = "Passphrase"))
+    }
+
+    @Test
+    fun hostIconFromNameResolvesKnownIconsAndDefaultsToDesktop() {
+        for (icon in HostIcon.entries) {
+            assertEquals(icon, HostIcon.fromName(icon.name))
+            assertEquals(icon, HostIcon.fromName(icon.name.lowercase()))
+        }
+        assertEquals(HostIcon.Desktop, HostIcon.fromName(""))
+        assertEquals(HostIcon.Desktop, HostIcon.fromName(null))
+        assertEquals(HostIcon.Desktop, HostIcon.fromName("unknown"))
+
+        val parsed = HostAddressParser.parse("studio.local:7297")!!
+        val created = asSavedHost(
+            initial = null,
+            label = "Studio",
+            parsed = parsed,
+            viaTailscale = false,
+            icon = HostIcon.MacStudio,
+        )
+        assertEquals(HostIcon.MacStudio, created.icon)
+
+        val edited = asSavedHost(
+            initial = created,
+            label = "Studio Pro",
+            parsed = parsed,
+            viaTailscale = false,
+            icon = HostIcon.MacMini,
+        )
+        assertEquals(created.id, edited.id)
+        assertEquals("Studio Pro", edited.label)
+        assertEquals(HostIcon.MacMini, edited.icon)
     }
 }

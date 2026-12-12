@@ -58,12 +58,11 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.window.Dialog
-import androidx.compose.ui.window.DialogProperties
 import me.leaver.rexpocket.R
 import me.leaver.rexpocket.core.PocketState
 import me.leaver.rexpocket.core.SessionView
 import me.leaver.rexpocket.core.WindowInfo
+import me.leaver.rexpocket.data.HostIcon
 
 /**
  * Full-screen Material 3 multitasking tab switcher inspired by Rex iOS:
@@ -75,6 +74,7 @@ internal fun SessionGridSheet(
     state: PocketState,
     view: SessionView,
     hostLabel: String,
+    hostIcon: HostIcon = HostIcon.Desktop,
     onDismiss: () -> Unit,
     onSelectTab: (String) -> Unit,
     onTabActions: (String) -> Unit,
@@ -88,17 +88,7 @@ internal fun SessionGridSheet(
     val activePath = state.workingDirectory?.displayPath
     val themeColors = Colors.terminalPreset.colors(Colors.isDark)
 
-    Dialog(
-        onDismissRequest = onDismiss,
-        properties = DialogProperties(
-            usePlatformDefaultWidth = false,
-            decorFitsSystemWindows = false,
-        ),
-    ) {
-        SystemBarAppearance(Colors.isDark)
-        ClearExpiredClipboardOnFocus()
-        val blurActive = rememberCrossWindowBlurEnabled()
-        ApplyWindowBlur(enabled = blurActive, blurRadius = 28.dp, fullScreen = true)
+    val gridBody: @Composable (Boolean) -> Unit = { blurActive ->
         val sheetBase = if (blurActive) Colors.glassSheet else Colors.glassSheetOpaque
         val opaqueGridBase = sheetBase.compositeOver(Colors.bg)
         val canvasBackdrop = rememberGlassBackdrop(baseColor = opaqueGridBase)
@@ -222,11 +212,16 @@ internal fun SessionGridSheet(
                         Modifier
                             .weight(1f)
                             .height(50.dp)
-                            .liquidGlass(shape = RoundedCornerShape(50), elevation = 6.dp)
+                            .liquidGlass(shape = RoundedCornerShape(50), elevation = 14.dp)
                             .padding(start = 10.dp, end = 16.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        TabPaneIcons(activeTab, state, size = 32.dp, outline = Colors.surface)
+                        TabPaneIcons(
+                            activeTab,
+                            state,
+                            size = 32.dp,
+                            outline = Colors.glassFillSolid,
+                        )
                         Spacer(Modifier.width(10.dp))
                         Column(Modifier.weight(1f)) {
                             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -292,7 +287,7 @@ internal fun SessionGridSheet(
                             .padding(horizontal = 16.dp, vertical = 10.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        Glyph(R.drawable.ic_host, Colors.ink, size = 18.dp)
+                        Glyph(hostIcon.drawableRes, Colors.ink, size = 18.dp)
                         Spacer(Modifier.width(8.dp))
                         Text(
                             hostLabel.ifBlank { stringResource(R.string.sessions) },
@@ -334,6 +329,14 @@ internal fun SessionGridSheet(
                     }
                 }
             }
+        }
+    }
+    val hostedBlur = LocalModalWindowBlur.current
+    if (hostedBlur != null) {
+        gridBody(hostedBlur)
+    } else {
+        RexModalWindow(onDismissRequest = onDismiss, blurRadius = 28.dp) {
+            gridBody(LocalModalWindowBlur.current == true)
         }
     }
 }
@@ -524,15 +527,13 @@ private fun TabPreviewCard(
 
 @Composable
 private fun NewTabGridCard(onClick: () -> Unit) {
-    val dark = Colors.isDark
     val interaction = remember { MutableInteractionSource() }
-    val fill = if (dark) Color(0x16DCEBFF) else Color(0x78FFFFFF)
     Column(
         Modifier
             .fillMaxWidth()
             .height(176.dp)
             .glassPressScale(interaction, pressedScale = 0.97f)
-            .glassCard(surfaceColor = fill)
+            .glassCard(surfaceColor = Colors.cardGlass)
             .clickable(
                 interactionSource = interaction,
                 indication = LocalIndication.current,

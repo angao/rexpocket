@@ -1,8 +1,10 @@
 package me.leaver.rexpocket.ui
 
 import androidx.annotation.DrawableRes
+import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -46,7 +48,7 @@ import me.leaver.rexpocket.core.PromptReply
 import me.leaver.rexpocket.core.ServerPrompt
 
 /**
- * Material 3 bottom sheet for Rex `rex.ui.input` and `rex.ui.pick` prompts
+ * Liquid Glass bottom sheet for Rex `rex.ui.input` and `rex.ui.pick` prompts
  * (`client_prompt_requested`), such as Leaf's document browser, agent selector,
  * reader font picker, and voice picker.
  */
@@ -105,7 +107,7 @@ internal fun ServerPromptSheet(
         ).joinToString(" · ").takeIf { it.isNotEmpty() }
     }
 
-    RexModalSheet(onDismissRequest = { finish(PromptReply.Cancelled) }) {
+    RexModalSheet(onDismissRequest = { finish(PromptReply.Cancelled) }, imeAware = true) {
         Column(
             Modifier
                 .fillMaxWidth()
@@ -142,7 +144,6 @@ internal fun ServerPromptSheet(
                     stringResource(R.string.action_cancel),
                     { finish(PromptReply.Cancelled) },
                     plate = Colors.key,
-                    plateBorder = true,
                     tint = Colors.muted,
                     size = 36.dp,
                     iconSize = 18.dp,
@@ -165,9 +166,9 @@ internal fun ServerPromptSheet(
             Row(
                 Modifier
                     .fillMaxWidth()
-                    .heightIn(min = 48.dp)
-                    .glassCard(RoundedCornerShape(Radius.card))
-                    .padding(horizontal = 14.dp, vertical = 6.dp),
+                    .height(48.dp)
+                    .glassCard(RoundedCornerShape(50))
+                    .padding(start = 16.dp, end = if (text.isNotEmpty()) 6.dp else 16.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Glyph(
@@ -232,6 +233,7 @@ internal fun ServerPromptSheet(
                     }
                     Column(
                         Modifier
+                            .weight(1f, fill = false)
                             .fillMaxWidth()
                             .heightIn(max = 380.dp)
                             .verticalScroll(rememberScrollState()),
@@ -262,7 +264,7 @@ internal fun ServerPromptSheet(
                                             Modifier
                                                 .padding(start = 52.dp)
                                                 .fillMaxWidth()
-                                                .height(1.dp)
+                                                .height(0.5.dp)
                                                 .background(Colors.line),
                                         )
                                     }
@@ -298,13 +300,20 @@ internal fun ServerPromptSheet(
 
 @Composable
 private fun PromptSubmitCard(label: String, onClick: () -> Unit) {
+    val interaction = remember { MutableInteractionSource() }
     Row(
         Modifier
             .fillMaxWidth()
-            .heightIn(min = 48.dp)
-            .glassCard()
-            .clickable(role = Role.Button, onClick = onClick)
-            .padding(horizontal = 16.dp, vertical = 12.dp),
+            .glassPressScale(interaction, pressedScale = 0.98f)
+            .heightIn(min = 50.dp)
+            .glassCard(RoundedCornerShape(50))
+            .clickable(
+                interactionSource = interaction,
+                indication = LocalIndication.current,
+                role = Role.Button,
+                onClick = onClick,
+            )
+            .padding(horizontal = 18.dp, vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Glyph(R.drawable.ic_return, Colors.accent, size = 20.dp)
@@ -337,11 +346,7 @@ private fun PromptItemRow(
         verticalAlignment = Alignment.CenterVertically,
     ) {
         if (multiple) {
-            Glyph(
-                R.drawable.ic_check,
-                if (checked) Colors.accent else Colors.line,
-                size = 20.dp,
-            )
+            GlassSelectionCircle(selected = checked)
         } else {
             Glyph(promptIconRes(item.icon), Colors.muted, size = 20.dp)
         }

@@ -2,7 +2,6 @@ package me.leaver.rexpocket.ui
 
 import android.graphics.Typeface
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -90,7 +89,7 @@ internal fun FontSettingsDialog(
             )
         }
 
-        Group(label = stringResource(R.string.terminal_font_section_custom), icons = false) {
+        Group(label = stringResource(R.string.terminal_font_section_custom)) {
             Row(
                 Modifier.fillMaxWidth().heightIn(min = 56.dp)
                     .clickable(enabled = enabled, role = Role.Button, onClick = onImport)
@@ -98,8 +97,8 @@ internal fun FontSettingsDialog(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 val color = if (enabled) Colors.accent else Colors.muted
-                Glyph(R.drawable.ic_add, tint = color, size = 20.dp)
-                Spacer(Modifier.width(Space.m))
+                Glyph(R.drawable.ic_add, tint = color, size = 24.dp)
+                Spacer(Modifier.width(Space.l))
                 Text(
                     stringResource(if (state.importing) R.string.terminal_font_importing else R.string.terminal_font_import),
                     color = color,
@@ -107,19 +106,23 @@ internal fun FontSettingsDialog(
                     fontWeight = FontWeight.Medium,
                 )
             }
-            for (font in state.imported) {
-                FontRow(
-                    title = font.name,
-                    detail = stringResource(R.string.terminal_font_imported),
-                    selected = state.selected == font.id,
-                    enabled = enabled,
-                    onRemove = { onRemove(font.id) },
-                    onSelect = { onSelect(font.id) },
-                )
+        }
+        if (state.imported.isNotEmpty()) {
+            Group(icons = false, selectable = true) {
+                for (font in state.imported) {
+                    FontRow(
+                        title = font.name,
+                        detail = stringResource(R.string.terminal_font_imported),
+                        selected = state.selected == font.id,
+                        enabled = enabled,
+                        onRemove = { onRemove(font.id) },
+                        onSelect = { onSelect(font.id) },
+                    )
+                }
             }
         }
 
-        Group(label = stringResource(R.string.terminal_font_section_catalog), icons = false) {
+        Group(label = stringResource(R.string.terminal_font_section_catalog), icons = false, selectable = true) {
             FontRow(
                 title = stringResource(R.string.terminal_font_system),
                 detail = stringResource(R.string.terminal_font_system_detail),

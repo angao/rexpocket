@@ -40,7 +40,7 @@ internal fun HostFilterSheet(
     onDismiss: () -> Unit,
 ) {
     ActionSheet(onDismiss = onDismiss, title = stringResource(R.string.host_filter_title)) {
-        Group(icons = false) {
+        Group(icons = false, selectable = true) {
             HostFilterMode.entries.forEach { mode ->
                 Row(
                     Modifier.fillMaxWidth().heightIn(min = 56.dp)
@@ -93,8 +93,5 @@ internal fun HostFilterSheet(
             fontSize = TextStyles.label,
             modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
         )
-        GlassTextButton(onClick = onDismiss, modifier = Modifier.fillMaxWidth()) {
-            Text(stringResource(R.string.action_close), color = Colors.accent)
-        }
     }
 }

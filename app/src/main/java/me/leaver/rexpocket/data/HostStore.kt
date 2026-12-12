@@ -7,6 +7,22 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.util.UUID
 
+/** Visual icon for a saved host, shown in the home list, settings, and session switcher. */
+enum class HostIcon {
+    Globe,
+    Cloud,
+    Server,
+    MacBook,
+    MacMini,
+    MacStudio,
+    Desktop;
+
+    companion object {
+        fun fromName(name: String?): HostIcon =
+            entries.firstOrNull { it.name.equals(name, ignoreCase = true) } ?: Desktop
+    }
+}
+
 data class SavedHost(
     val id: String,
     val label: String,
@@ -24,6 +40,7 @@ data class SavedHost(
     val sshPassphrase: String = "",
     /** The `SHA256:...` the person confirmed, empty until the first connection asks. */
     val sshHostKey: String = "",
+    val icon: HostIcon = HostIcon.Desktop,
 ) {
     val viaSsh: Boolean get() = sshUser.isNotBlank()
 }
@@ -134,6 +151,7 @@ class HostStore(context: Context) {
                         sshPrivateKey = openField("sshPrivateKey"),
                         sshPassphrase = openField("sshPassphrase"),
                         sshHostKey = o.optString("sshHostKey", ""),
+                        icon = HostIcon.fromName(o.optString("icon", "")),
                     ),
                 )
             }
@@ -495,7 +513,8 @@ class HostStore(context: Context) {
                     .put("sshKeyId", h.sshKeyId)
                     .put("sshPrivateKey", sealField(h.sshPrivateKey, "sshPrivateKey"))
                     .put("sshPassphrase", sealField(h.sshPassphrase, "sshPassphrase"))
-                    .put("sshHostKey", h.sshHostKey),
+                    .put("sshHostKey", h.sshHostKey)
+                    .put("icon", h.icon.name),
             )
         }
         unopenedHostFields.clear()

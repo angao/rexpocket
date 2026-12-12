@@ -67,6 +67,7 @@ import me.leaver.rexpocket.core.Trouble
 import me.leaver.rexpocket.core.UpdateChannel
 import me.leaver.rexpocket.core.tailnetRoute
 import me.leaver.rexpocket.core.toProblem
+import me.leaver.rexpocket.data.AppLocales
 import me.leaver.rexpocket.data.DesignMode
 import me.leaver.rexpocket.data.HostStore
 import me.leaver.rexpocket.data.QuickCommand
@@ -205,11 +206,13 @@ class RexViewModel(app: Application) : AndroidViewModel(app) {
     private fun updateWatchNotification() {
         if (!foreground || !Alerts.enabled.value) return
         val label = connections.values.joinToString(", ") { it.target.label }
-        if (label == watchLabel) return
+        val localeTag = AppLocales.wrap(getApplication()).resources.configuration.locales.toLanguageTags()
+        val key = "$localeTag|$label"
+        if (key == watchLabel) return
         try {
             if (label.isEmpty()) Alerts.unwatch(getApplication())
             else Alerts.watch(getApplication(), label)
-            watchLabel = label
+            watchLabel = key
         } catch (e: Exception) {
             watchLabel = null
             Diagnostics.event(CONN_TAG, "watch service start failed: ${e.message}")
@@ -703,7 +706,8 @@ class RexViewModel(app: Application) : AndroidViewModel(app) {
         val view = st.views.values.firstOrNull { v -> v.allBlocks().any { it.id == block } } ?: return null
         val info = view.allBlocks().first { it.id == block }
         val name = paneTitle(info, record, st.programs[block])
-        val state = statusWordRes(record)?.let { app.getString(it) } ?: app.getString(R.string.alerts_failed)
+        val localized = AppLocales.wrap(app)
+        val state = statusWordRes(record)?.let { localized.getString(it) } ?: localized.getString(R.string.alerts_failed)
         val text = record.msg?.takeIf { it.isNotBlank() }?.let { "$state: $it" } ?: state
         return Alert(AlertTarget(target.id, view.sessionId, block), "$name · ${view.label}", text, target.label)
     }

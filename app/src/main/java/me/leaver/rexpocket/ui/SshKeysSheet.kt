@@ -5,6 +5,14 @@ import android.net.Uri
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -86,38 +94,58 @@ internal fun SshKeysSheet(
         is SshKeysRoute.Detail -> detailKey?.label ?: stringResource(R.string.ssh_keys_title)
     }
 
-    ActionSheet(onDismiss = onDismiss) {
+    ActionSheet(onDismiss = onDismiss, imeAware = true) {
         SheetHeader(
             title = headerTitle,
             onBack = if (route != SshKeysRoute.List) ({ route = SshKeysRoute.List }) else null,
             onClose = { close {} },
         )
 
-        when (route) {
-            SshKeysRoute.List -> SshKeysListContent(
-                keys = keys,
-                hosts = hosts,
-                onGenerate = { generateOpen = true },
-                onImport = { route = SshKeysRoute.Import },
-                onOpen = { route = SshKeysRoute.Detail(it.id) },
-                onRequestDelete = { confirmDelete = it },
-            )
-
-            SshKeysRoute.Import -> SshKeyImportContent(
-                onImported = { saved ->
-                    onSave(saved)
-                    route = SshKeysRoute.Detail(saved.id)
-                },
-            )
-
-            is SshKeysRoute.Detail -> {
-                if (detailKey != null) {
-                    SshKeyDetailContent(
-                        savedKey = detailKey,
-                        usedBy = hosts.filter { it.sshKeyId == detailKey.id },
-                        onSave = onSave,
-                        onRequestDelete = { confirmDelete = detailKey },
+        AnimatedContent(
+            targetState = route,
+            transitionSpec = {
+                val forward = targetState != SshKeysRoute.List
+                val enter = slideInHorizontally(
+                    animationSpec = tween(170, easing = FastOutSlowInEasing),
+                    initialOffsetX = { if (forward) (it * 0.08f).toInt() else -(it * 0.08f).toInt() },
+                ) + fadeIn(tween(170, easing = FastOutSlowInEasing))
+                val exit = slideOutHorizontally(
+                    animationSpec = tween(120, easing = FastOutSlowInEasing),
+                    targetOffsetX = { if (forward) -(it * 0.05f).toInt() else (it * 0.05f).toInt() },
+                ) + fadeOut(tween(120, easing = FastOutSlowInEasing))
+                enter togetherWith exit
+            },
+            label = "sshKeysRoute",
+        ) { currentRoute ->
+            Column(Modifier.fillMaxWidth()) {
+                when (currentRoute) {
+                    SshKeysRoute.List -> SshKeysListContent(
+                        keys = keys,
+                        hosts = hosts,
+                        onGenerate = { generateOpen = true },
+                        onImport = { route = SshKeysRoute.Import },
+                        onOpen = { route = SshKeysRoute.Detail(it.id) },
+                        onRequestDelete = { confirmDelete = it },
                     )
+
+                    SshKeysRoute.Import -> SshKeyImportContent(
+                        onImported = { saved ->
+                            onSave(saved)
+                            route = SshKeysRoute.Detail(saved.id)
+                        },
+                    )
+
+                    is SshKeysRoute.Detail -> {
+                        val shownKey = keys.firstOrNull { it.id == currentRoute.keyId }
+                        if (shownKey != null) {
+                            SshKeyDetailContent(
+                                savedKey = shownKey,
+                                usedBy = hosts.filter { it.sshKeyId == shownKey.id },
+                                onSave = onSave,
+                                onRequestDelete = { confirmDelete = shownKey },
+                            )
+                        }
+                    }
                 }
             }
         }
@@ -140,7 +168,6 @@ internal fun SshKeysSheet(
         RexAlertDialog(
             onDismissRequest = { confirmDelete = null },
             destructive = true,
-            alert = true,
             title = { Text(stringResource(R.string.ssh_key_delete_title, deleting.label), color = Colors.ink) },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -167,20 +194,12 @@ internal fun SshKeysSheet(
                         }
                     },
                 ) {
-                    Text(
-                        stringResource(R.string.action_delete),
-                        color = Colors.danger,
-                        fontWeight = FontWeight.SemiBold,
-                    )
+                    Text(stringResource(R.string.action_delete))
                 }
             },
             dismissButton = {
                 GlassTextButton(onClick = { confirmDelete = null }) {
-                    Text(
-                        stringResource(R.string.action_cancel),
-                        color = Colors.ink,
-                        fontWeight = FontWeight.Medium,
-                    )
+                    Text(stringResource(R.string.action_cancel))
                 }
             },
         )
@@ -196,40 +215,20 @@ private fun SheetScope.SshKeysListContent(
     onOpen: (SavedSshKey) -> Unit,
     onRequestDelete: (SavedSshKey) -> Unit,
 ) {
-    Group(icons = false) {
-        Row(
-            Modifier
-                .fillMaxWidth()
-                .heightIn(min = 56.dp)
-                .clickable(role = Role.Button, onClick = onGenerate)
-                .padding(horizontal = Space.l),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Glyph(R.drawable.ic_add, tint = Colors.accent, size = 20.dp)
-            Spacer(Modifier.width(Space.m))
-            Text(
-                stringResource(R.string.ssh_key_generate),
-                color = Colors.accent,
-                fontSize = TextStyles.body,
-                fontWeight = FontWeight.Medium,
-            )
-        }
-        Row(
-            Modifier
-                .fillMaxWidth()
-                .heightIn(min = 56.dp)
-                .clickable(role = Role.Button, onClick = onImport)
-                .padding(horizontal = Space.l),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Glyph(R.drawable.ic_attach_file, tint = Colors.muted, size = 20.dp)
-            Spacer(Modifier.width(Space.m))
-            Text(
-                stringResource(R.string.ssh_key_import),
-                color = Colors.ink,
-                fontSize = TextStyles.body,
-            )
-        }
+    Group {
+        SheetItem(
+            label = stringResource(R.string.ssh_key_generate),
+            color = Colors.accent,
+            icon = R.drawable.ic_add,
+            keepOpen = true,
+            onClick = onGenerate,
+        )
+        SheetItem(
+            label = stringResource(R.string.ssh_key_import),
+            icon = R.drawable.ic_attach_file,
+            keepOpen = true,
+            onClick = onImport,
+        )
     }
     if (keys.isNotEmpty()) {
         val protectedLabel = stringResource(R.string.ssh_key_protected)
@@ -486,6 +485,8 @@ private fun SheetScope.SshKeyDetailContent(
         val effectiveLabel = label.trim().ifBlank { savedKey.label }
         RexAlertDialog(
             onDismissRequest = { if (!regenerating) confirmRegenerate = false },
+            destructive = true,
+            imeAware = true,
             title = { Text(stringResource(R.string.ssh_key_regenerate_title, effectiveLabel), color = Colors.ink) },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -537,16 +538,12 @@ private fun SheetScope.SshKeyDetailContent(
                         }
                     },
                 ) {
-                    Text(
-                        stringResource(if (regenerating) R.string.ssh_key_generating else R.string.ssh_key_regenerate),
-                        color = Colors.accent,
-                        fontWeight = FontWeight.SemiBold,
-                    )
+                    Text(stringResource(if (regenerating) R.string.ssh_key_generating else R.string.ssh_key_regenerate))
                 }
             },
             dismissButton = {
                 GlassTextButton(enabled = !regenerating, onClick = { confirmRegenerate = false }) {
-                    Text(stringResource(R.string.action_cancel), color = Colors.muted)
+                    Text(stringResource(R.string.action_cancel))
                 }
             },
         )
@@ -554,9 +551,9 @@ private fun SheetScope.SshKeyDetailContent(
 }
 
 /**
- * Interactive public-key and private-key cards shared between the key library detail sheet and the
- * host editor. Tapping either card opens a copy menu; copying the private key requires explicit
- * confirmation and uses Android's sensitive-clipboard flag with automatic clearing.
+ * Interactive public-key and private-key cards for the key library detail sheet. Tapping either
+ * card opens a copy menu; copying the private key requires explicit confirmation and uses
+ * Android's sensitive-clipboard flag with automatic clearing.
  */
 @Composable
 internal fun SshKeyMaterialCards(
@@ -664,6 +661,7 @@ internal fun SshKeyMaterialCards(
     if (confirmCopyPrivate) {
         RexAlertDialog(
             onDismissRequest = { confirmCopyPrivate = false },
+            destructive = true,
             title = { Text(stringResource(R.string.ssh_key_copy_private_title), color = Colors.ink) },
             text = { Text(stringResource(R.string.ssh_key_copy_private_body), color = Colors.muted) },
             confirmButton = {
@@ -674,16 +672,12 @@ internal fun SshKeyMaterialCards(
                         toast(context, R.string.ssh_key_private_copied)
                     },
                 ) {
-                    Text(
-                        stringResource(R.string.ssh_key_copy_private),
-                        color = Colors.amber,
-                        fontWeight = FontWeight.SemiBold
-                    )
+                    Text(stringResource(R.string.ssh_key_copy_private))
                 }
             },
             dismissButton = {
                 GlassTextButton(onClick = { confirmCopyPrivate = false }) {
-                    Text(stringResource(R.string.action_cancel), color = Colors.muted)
+                    Text(stringResource(R.string.action_cancel))
                 }
             },
         )
@@ -706,6 +700,7 @@ internal fun GenerateSshKeyDialog(
 
     RexAlertDialog(
         onDismissRequest = { if (!generating) onDismiss() },
+        imeAware = true,
         title = { Text(stringResource(R.string.ssh_key_generate), color = Colors.ink) },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -751,16 +746,12 @@ internal fun GenerateSshKeyDialog(
                     }
                 },
             ) {
-                Text(
-                    stringResource(if (generating) R.string.ssh_key_generating else R.string.ssh_key_generate_action),
-                    color = Colors.accent,
-                    fontWeight = FontWeight.SemiBold,
-                )
+                Text(stringResource(if (generating) R.string.ssh_key_generating else R.string.ssh_key_generate_action))
             }
         },
         dismissButton = {
             GlassTextButton(enabled = !generating, onClick = onDismiss) {
-                Text(stringResource(R.string.action_cancel), color = Colors.muted)
+                Text(stringResource(R.string.action_cancel))
             }
         },
     )

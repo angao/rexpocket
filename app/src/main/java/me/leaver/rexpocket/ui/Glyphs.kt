@@ -1,6 +1,7 @@
 package me.leaver.rexpocket.ui
 
 import androidx.annotation.DrawableRes
+import androidx.annotation.StringRes
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.background
@@ -36,10 +37,37 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import me.leaver.rexpocket.R
+import me.leaver.rexpocket.data.HostIcon
 
 // The marks and the round controls that carry them. Icons are Material Symbols Rounded, the
 // platform's own set, as vector drawables in res/drawable: one grid, one weight, one corner, so a
 // back arrow, a chevron and a keyboard read as one family at every size.
+
+/** Drawable resource for each selectable [HostIcon]. */
+@get:DrawableRes
+internal val HostIcon.drawableRes: Int
+    get() = when (this) {
+        HostIcon.Globe -> R.drawable.ic_host_globe
+        HostIcon.Cloud -> R.drawable.ic_host_cloud
+        HostIcon.Server -> R.drawable.ic_host_server
+        HostIcon.MacBook -> R.drawable.ic_host_macbook
+        HostIcon.MacMini -> R.drawable.ic_host_mac_mini
+        HostIcon.MacStudio -> R.drawable.ic_host_mac_studio
+        HostIcon.Desktop -> R.drawable.ic_host
+    }
+
+/** Display label resource for each selectable [HostIcon]. */
+@get:StringRes
+internal val HostIcon.labelRes: Int
+    get() = when (this) {
+        HostIcon.Globe -> R.string.host_icon_globe
+        HostIcon.Cloud -> R.string.host_icon_cloud
+        HostIcon.Server -> R.string.host_icon_server
+        HostIcon.MacBook -> R.string.host_icon_macbook
+        HostIcon.MacMini -> R.string.host_icon_mac_mini
+        HostIcon.MacStudio -> R.string.host_icon_mac_studio
+        HostIcon.Desktop -> R.string.host_icon_desktop
+    }
 
 /** One icon, tinted; the control around it says what it does. */
 @Composable
@@ -58,7 +86,6 @@ internal fun RoundButton(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
     plate: Color? = null,
-    plateBorder: Boolean = false,
     floating: Boolean = false,
     tint: Color = Colors.ink,
     size: Dp = 40.dp,
@@ -81,11 +108,10 @@ internal fun RoundButton(
     ) {
         Box(
             Modifier
-                .then(if (floating || plate != null) Modifier.glassPressScale(interaction, pressedScale = 0.94f) else Modifier)
+                .then(if (floating || plate != null) Modifier.glassPressScale(interaction, pressedScale = 0.93f) else Modifier)
                 .size(size)
                 .then(if (floating) Modifier.floating() else Modifier.clip(CircleShape))
                 .then(if (plate != null) Modifier.background(plate) else Modifier)
-                .then(if (plateBorder) Modifier.border(0.75.dp, glassCardRimBrush(), CircleShape) else Modifier)
                 .indication(interaction, LocalIndication.current),
             contentAlignment = Alignment.Center,
         ) {
@@ -95,9 +121,9 @@ internal fun RoundButton(
 }
 
 /**
- * Compact, tonal sidebar toggle shared between the expanded sidebar header and the collapsed
- * terminal top bar: a 32 dp rounded square inside a 44 dp touch slot so it stays quiet and
- * unobtrusive without shrinking the tap target.
+ * Sidebar toggle shared between the expanded sidebar header and the collapsed terminal top bar:
+ * floating circular Liquid Glass in the top bar (matching the flanking More button), and a quiet
+ * borderless circular tonal button inside the sidebar header.
  */
 @Composable
 internal fun SidebarToggleButton(
@@ -106,36 +132,27 @@ internal fun SidebarToggleButton(
     modifier: Modifier = Modifier,
 ) {
     val spoken = stringResource(if (collapsed) R.string.action_show_sidebar else R.string.action_hide_sidebar)
-    val shape = RoundedCornerShape(9.dp)
-    val interaction = remember { MutableInteractionSource() }
-    Box(
-        modifier
-            .size(44.dp)
-            .clickable(
-                interactionSource = interaction,
-                indication = null,
-                role = Role.Button,
-                onClick = onClick,
-            )
-            .semantics { contentDescription = spoken },
-        contentAlignment = Alignment.Center,
-    ) {
-        Box(
-            Modifier
-                .size(32.dp)
-                .clip(shape)
-                .background(Colors.key)
-                .background(glassSheenBrush())
-                .border(0.75.dp, glassCardRimBrush(), shape)
-                .indication(interaction, LocalIndication.current),
-            contentAlignment = Alignment.Center,
-        ) {
-            Glyph(
-                if (collapsed) R.drawable.ic_sidebar_open else R.drawable.ic_sidebar_close,
-                Colors.muted,
-                size = 18.dp,
-            )
-        }
+    if (collapsed) {
+        RoundButton(
+            icon = R.drawable.ic_sidebar_open,
+            spoken = spoken,
+            onClick = onClick,
+            modifier = modifier,
+            floating = true,
+            size = 46.dp,
+            iconSize = 20.dp,
+        )
+    } else {
+        RoundButton(
+            icon = R.drawable.ic_sidebar_close,
+            spoken = spoken,
+            onClick = onClick,
+            modifier = modifier,
+            plate = Colors.key,
+            tint = Colors.muted,
+            size = 36.dp,
+            iconSize = 18.dp,
+        )
     }
 }
 
@@ -162,11 +179,11 @@ internal fun TerminalTile(modifier: Modifier = Modifier, size: Dp = 36.dp) {
             .background(Colors.badge)
             .background(
                 Brush.verticalGradient(
-                    0.0f to if (Colors.isDark) Color(0x18FFFFFF) else Color(0x55FFFFFF),
+                    0.0f to if (Colors.isDark) Color(0x18FFFFFF) else Color(0x40FFFFFF),
                     0.5f to Color.Transparent,
                 ),
             )
-            .border(0.5.dp, if (Colors.isDark) Color(0x18FFFFFF) else Color(0x140F172A), shape),
+            .border(0.5.dp, if (Colors.isDark) Color(0x14FFFFFF) else Color(0x120F172A), shape),
         contentAlignment = Alignment.Center,
     ) {
         Canvas(Modifier.size(size * 0.5f)) {

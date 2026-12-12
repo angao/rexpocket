@@ -43,6 +43,7 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -73,6 +74,8 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.LifecycleStartEffect
 import me.leaver.rexpocket.R
 import me.leaver.rexpocket.core.Trouble
+import me.leaver.rexpocket.data.AppLocales
+import me.leaver.rexpocket.data.HostIcon
 import me.leaver.rexpocket.data.SavedHost
 import androidx.compose.material3.Text
 import androidx.compose.ui.res.stringResource
@@ -193,11 +196,12 @@ fun RexPocketApp(model: RexViewModel) {
             // side says so and waits for a pick.
             // Keep the list's saveable state while a compact window shows only the terminal.
             val homeState = rememberSaveableStateHolder()
-            val home: @Composable (Boolean, (() -> Unit)?) -> Unit = { detail, onCollapseSidebar ->
+            val home: @Composable (Boolean, (() -> Unit)?, Dp) -> Unit = { detail, onCollapseSidebar, contentMaxWidth ->
                 homeState.SaveableStateProvider("home") {
                     HomeScreen(
                         detail = detail,
                         onCollapseSidebar = onCollapseSidebar,
+                        contentMaxWidth = contentMaxWidth,
                         hosts = hosts,
                         selectedHostId = selectedHostId,
                         hostStates = hostStates,
@@ -238,7 +242,9 @@ fun RexPocketApp(model: RexViewModel) {
                 // Keep TermScreen mounted across pane/tab/session switches on the same host so
                 // TerminalImeView stays attached and the soft keyboard never closes mid-switch.
                 // Per-pane streams and state still restart cleanly via epoch/sessionId/blockId.
-                val hostLabel = hosts.firstOrNull { it.id == terminalHostId }?.label
+                val activeHost = hosts.firstOrNull { it.id == terminalHostId }
+                val hostLabel = activeHost?.label
+                val hostIcon = activeHost?.icon ?: HostIcon.Desktop
                 // A pane switch inside a split shows where the pane sits for a moment.
                 var paneHint by remember { mutableStateOf(false) }
                 var lastTarget by remember { mutableStateOf<TerminalTarget?>(null) }
@@ -260,6 +266,7 @@ fun RexPocketApp(model: RexViewModel) {
                         sidebarCollapsed = sidebarCollapsed,
                         onToggleSidebar = if (embedded) model::toggleSidebar else null,
                         hostLabel = hostLabel,
+                        hostIcon = hostIcon,
                         paneHint = paneHint,
                         keyBarWithKeyboard = keyBar,
                         keyBarShift = keyBarShift,
@@ -359,7 +366,7 @@ fun RexPocketApp(model: RexViewModel) {
                                         .fillMaxHeight()
                                         .graphicsLayer { alpha = 0.5f + 0.5f * clampedFraction },
                                 ) {
-                                    home(open, if (open) model::toggleSidebar else null)
+                                    home(open, if (open) model::toggleSidebar else null, Dp.Unspecified)
                                 }
                                 Box(
                                     Modifier
@@ -404,12 +411,7 @@ fun RexPocketApp(model: RexViewModel) {
                     }
                 }
 
-                WindowLayout.CappedColumn -> BoxWithConstraints(
-                    Modifier.fillMaxSize(),
-                    contentAlignment = Alignment.TopCenter,
-                ) {
-                    Box(Modifier.width(minOf(maxWidth, COLUMN_MAX)).fillMaxHeight()) { home(false, null) }
-                }
+                WindowLayout.CappedColumn -> home(false, null, COLUMN_MAX)
 
                 WindowLayout.OneColumn -> AnimatedContent(
                     targetState = route,
@@ -427,7 +429,7 @@ fun RexPocketApp(model: RexViewModel) {
                     },
                     label = "routeSwitch",
                 ) { targetRoute ->
-                    if (targetRoute == Route.Term) term(false) else home(false, null)
+                    if (targetRoute == Route.Term) term(false) else home(false, null, Dp.Unspecified)
                 }
             }
         }
@@ -508,6 +510,7 @@ fun RexPocketApp(model: RexViewModel) {
             )
         }
         if (settingsOpen) {
+            val appLanguage = remember(settingsOpen) { AppLocales.current(context) }
             SettingsSheet(
                 hosts = hosts,
                 hostStates = hostStates,
@@ -534,6 +537,15 @@ fun RexPocketApp(model: RexViewModel) {
                 },
                 alerts = alerts,
                 onAlerts = toggleAlerts,
+                appLanguage = appLanguage,
+                onAppLanguage = { language ->
+                    if (language != appLanguage) {
+                        settingsOpen = false
+                        if (AppLocales.apply(context, language)) {
+                            context.findActivity()?.recreate()
+                        }
+                    }
+                },
                 designMode = designMode,
                 onDesignMode = model::setDesignMode,
                 terminalThemePreset = terminalThemePreset,
@@ -750,35 +762,41 @@ private fun SidebarResizeHandle(
  */
 @Composable
 private fun NoPaneOpen() {
-    Column(
-        Modifier.fillMaxSize().ambientCanvas(Colors.terminal).statusBarsPadding().padding(horizontal = 32.dp),
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.Center,
-    ) {
-        Box(
-            Modifier.size(76.dp).glassCard(RoundedCornerShape(22.dp)),
-            contentAlignment = Alignment.Center,
-        ) {
-            Glyph(R.drawable.ic_sessions, Colors.muted, size = 36.dp)
+    val canvasBackdrop = rememberGlassBackdrop(baseColor = Colors.bg)
+    Box(Modifier.fillMaxSize()) {
+        Box(Modifier.fillMaxSize().glassBackdropSource(canvasBackdrop).ambientCanvas(Colors.bg))
+        CompositionLocalProvider(LocalCardBackdrop provides canvasBackdrop) {
+            Column(
+                Modifier.fillMaxSize().statusBarsPadding().padding(horizontal = 32.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.Center,
+            ) {
+                Box(
+                    Modifier.size(76.dp).glassCard(RoundedCornerShape(22.dp)),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Glyph(R.drawable.ic_sessions, Colors.muted, size = 36.dp)
+                }
+                Spacer(Modifier.height(20.dp))
+                Text(
+                    stringResource(R.string.pane_none_title),
+                    color = Colors.ink,
+                    fontSize = TextStyles.title,
+                    fontWeight = FontWeight.SemiBold,
+                    textAlign = TextAlign.Center,
+                    modifier = Modifier.widthIn(max = 360.dp),
+                )
+                Spacer(Modifier.height(8.dp))
+                Text(
+                    stringResource(R.string.pane_none_body),
+                    color = Colors.muted,
+                    fontSize = TextStyles.label,
+                    lineHeight = labelLeading,
+                    textAlign = TextAlign.Center,
+                    modifier = Modifier.widthIn(max = 360.dp),
+                )
+            }
         }
-        Spacer(Modifier.height(20.dp))
-        Text(
-            stringResource(R.string.pane_none_title),
-            color = Colors.ink,
-            fontSize = TextStyles.title,
-            fontWeight = FontWeight.SemiBold,
-            textAlign = TextAlign.Center,
-            modifier = Modifier.widthIn(max = 360.dp),
-        )
-        Spacer(Modifier.height(8.dp))
-        Text(
-            stringResource(R.string.pane_none_body),
-            color = Colors.muted,
-            fontSize = TextStyles.label,
-            lineHeight = labelLeading,
-            textAlign = TextAlign.Center,
-            modifier = Modifier.widthIn(max = 360.dp),
-        )
     }
 }
 
@@ -796,6 +814,7 @@ private fun SshHostKeyDialog(
 ) {
     RexAlertDialog(
         onDismissRequest = onCancel,
+        destructive = changed,
         title = { Text(stringResource(R.string.ssh_host_key_title, host.label), color = Colors.ink) },
         text = {
             Text(
@@ -808,15 +827,11 @@ private fun SshHostKeyDialog(
         },
         confirmButton = {
             GlassTextButton(onClick = { onTrust(fingerprint) }) {
-                Text(
-                    stringResource(R.string.action_trust),
-                    color = if (changed) Colors.danger else Colors.accent,
-                    fontWeight = FontWeight.SemiBold
-                )
+                Text(stringResource(R.string.action_trust))
             }
         },
         dismissButton = {
-            GlassTextButton(onClick = onCancel) { Text(stringResource(R.string.action_cancel), color = Colors.muted) }
+            GlassTextButton(onClick = onCancel) { Text(stringResource(R.string.action_cancel)) }
         },
     )
 }

@@ -2,18 +2,22 @@ package me.leaver.rexpocket.ui
 
 import android.os.Build
 import android.view.WindowManager
+import androidx.activity.compose.BackHandler
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.IndicationNodeFactory
+import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.indication
 import androidx.compose.foundation.interaction.InteractionSource
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.PressInteraction
@@ -22,24 +26,34 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.displayCutoutPadding
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBars
+import androidx.compose.foundation.layout.systemBars
 import androidx.compose.foundation.layout.systemBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.LocalTextStyle
 import androidx.compose.runtime.Composable
@@ -52,6 +66,7 @@ import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
@@ -62,9 +77,12 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.GraphicsLayerScope
+import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.drawscope.ContentDrawScope
@@ -72,12 +90,15 @@ import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
 import androidx.compose.ui.graphics.drawscope.withTransform
 import androidx.compose.ui.graphics.nativeCanvas
+import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.layout.LayoutCoordinates
+import androidx.compose.ui.layout.boundsInRoot
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.node.DelegatableNode
 import androidx.compose.ui.node.DrawModifierNode
-import androidx.compose.ui.node.invalidateDraw
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
@@ -90,13 +111,13 @@ import androidx.compose.ui.semantics.setProgress
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.DpOffset
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.window.DialogWindowProvider
@@ -114,7 +135,6 @@ import com.kyant.backdrop.effects.lens
 import com.kyant.backdrop.effects.vibrancy
 import com.kyant.backdrop.highlight.Highlight
 import com.kyant.backdrop.highlight.HighlightStyle
-import com.kyant.backdrop.shadow.InnerShadow
 import com.kyant.backdrop.shadow.Shadow
 import kotlin.math.roundToInt
 import kotlinx.coroutines.launch
@@ -126,7 +146,7 @@ import me.leaver.rexpocket.terminal.TerminalView
  * engine (`io.github.kyant0:backdrop`):
  * - API 33+ (Android 13+): real-time `drawBackdrop` pipeline with Apple `vibrancy()`, Gaussian
  *   `blur()`, physical SDF curved-glass `lens()` refraction + RGB chromatic aberration, AGSL
- *   angle-lit `Highlight`, `InnerShadow`, and soft outer `Shadow`.
+ *   angle-lit `Highlight`, and soft outer `Shadow`.
  * - Pure Compose screens (Home, Tab Grid) use `rememberLayerBackdrop` + `Modifier.layerBackdrop`.
  * - Live native [TerminalView] uses [TerminalBackdrop], which replays [TerminalView]'s existing
  *   hardware `RenderNode` directly into Kyant0's `drawBackdrop` without wrapping `AndroidView` in
@@ -134,10 +154,9 @@ import me.leaver.rexpocket.terminal.TerminalView
  * - Sheets and dialogs use Android 12+ cross-window `FLAG_BLUR_BEHIND` with edge-to-edge windows.
  */
 
-private val GLASS_BLUR_RADIUS = 6.dp
-private val GLASS_REFRACT_HEIGHT = 12.dp
-private val GLASS_REFRACT_AMOUNT = 22.dp
-private val GLASS_CARD_BORDER = 0.65.dp
+private val GLASS_BLUR_RADIUS = 4.5.dp
+private val GLASS_REFRACT_HEIGHT = 14.dp
+private val GLASS_REFRACT_AMOUNT = 26.dp
 
 /** Subtle gel-like spring press scale (inspired by Apple iOS 26 tactile glass controls). */
 @Composable
@@ -148,7 +167,7 @@ internal fun Modifier.glassPressScale(
     val pressed by interactionSource.collectIsPressedAsState()
     val scale by animateFloatAsState(
         targetValue = if (pressed) pressedScale else 1f,
-        animationSpec = spring(dampingRatio = 0.62f, stiffness = Spring.StiffnessMediumLow),
+        animationSpec = spring(dampingRatio = 0.65f, stiffness = 480f),
         label = "glassPressScale",
     )
     return this.graphicsLayer {
@@ -157,7 +176,7 @@ internal fun Modifier.glassPressScale(
     }
 }
 
-/** Subtle Apple-style translucent press highlight replacing Material's expanding ink ripple. */
+/** Subtle Apple-style animated translucent press highlight replacing Material's expanding ink ripple. */
 internal object GlassPressIndication : IndicationNodeFactory {
     override fun create(interactionSource: InteractionSource): DelegatableNode =
         GlassPressNode(interactionSource)
@@ -169,28 +188,41 @@ internal object GlassPressIndication : IndicationNodeFactory {
 private class GlassPressNode(
     private val interactionSource: InteractionSource,
 ) : Modifier.Node(), DrawModifierNode {
-    private var pressed = false
+    private var pressAlpha = Animatable(0f)
 
     override fun onAttach() {
         coroutineScope.launch {
+            var animJob: kotlinx.coroutines.Job? = null
             interactionSource.interactions.collect { interaction ->
-                val next = when (interaction) {
-                    is PressInteraction.Press -> true
-                    is PressInteraction.Release, is PressInteraction.Cancel -> false
-                    else -> pressed
-                }
-                if (next != pressed) {
-                    pressed = next
-                    invalidateDraw()
+                when (interaction) {
+                    is PressInteraction.Press -> {
+                        animJob?.cancel()
+                        animJob = launch {
+                            pressAlpha.animateTo(1f, tween(durationMillis = 70))
+                        }
+                    }
+                    is PressInteraction.Release, is PressInteraction.Cancel -> {
+                        animJob?.cancel()
+                        animJob = launch {
+                            pressAlpha.animateTo(0f, tween(durationMillis = 200))
+                        }
+                    }
                 }
             }
         }
     }
 
+    override fun onDetach() {
+        pressAlpha = Animatable(0f)
+    }
+
     override fun ContentDrawScope.draw() {
         drawContent()
-        if (pressed) {
-            drawRect(if (Colors.isDark) Color(0x1EFFFFFF) else Color(0x140F172A))
+        val a = pressAlpha.value
+        if (a > 0.001f) {
+            val base = if (Colors.isDark) Color.White else Color(0xFF0F172A)
+            val peak = if (Colors.isDark) 0.10f else 0.075f
+            drawRect(base.copy(alpha = peak * a))
         }
     }
 }
@@ -200,6 +232,35 @@ internal val LocalGlassBackdrop = compositionLocalOf<Backdrop?> { null }
 
 /** Optional Kyant0 [Backdrop] sampled by grouped glass cards (e.g. atmospheric Home canvas). */
 internal val LocalCardBackdrop = compositionLocalOf<Backdrop?> { null }
+
+/**
+ * In-window overlay registry hosted by [RexModalSheet] so floating popovers ([GlassDropdownMenu])
+ * render inside the same Compose window over the sheet's live [LayerBackdrop] — unlocking real-time
+ * Kyant0 blur, curved-edge refraction, chromatic dispersion, and smooth spring open/close morphs.
+ */
+@Stable
+internal class SheetOverlayState {
+    internal class Entry(val id: Any, content: @Composable () -> Unit) {
+        var content by mutableStateOf(content)
+    }
+
+    val entries = mutableStateListOf<Entry>()
+
+    fun put(id: Any, content: @Composable () -> Unit) {
+        val existing = entries.firstOrNull { it.id == id }
+        if (existing != null) {
+            existing.content = content
+        } else {
+            entries.add(Entry(id, content))
+        }
+    }
+
+    fun remove(id: Any) {
+        entries.removeAll { it.id == id }
+    }
+}
+
+internal val LocalSheetOverlay = compositionLocalOf<SheetOverlayState?> { null }
 
 /**
  * Allocates a Kyant0 [LayerBackdrop] that pre-fills [baseColor] before recording the Compose
@@ -270,39 +331,31 @@ internal fun rememberTerminalBackdrop(baseColor: Color): TerminalBackdrop {
     return backdrop
 }
 
-/** Diagonal dual-specular glass bevel border: crisp top-left catchlight + subtle bottom-right counter-glow. */
-internal fun glassRimBrush(): Brush = Brush.linearGradient(
-    0.0f to Colors.glassSpecTop,
-    0.42f to Colors.glassSpecMid,
-    0.65f to Colors.glassSpecMid,
-    1.0f to Colors.glassSpecBottom,
-)
-
-/** Subtle directional specular border shared by frosted cards, tiles, and preview frames. */
-internal fun glassCardRimBrush(): Brush = Brush.verticalGradient(
-    0.0f to Colors.glassCardBorderTop,
-    0.35f to Colors.glassCardBorderBottom,
-    1.0f to Colors.glassCardBorderBottom,
-)
-
-/** Subtle internal top-to-bottom glass surface sheen so even static surfaces feel dimensional. */
-internal fun glassSheenBrush(dark: Boolean = Colors.isDark): Brush = Brush.verticalGradient(
-    0.0f to if (dark) Color(0x26E6F0FF) else Color(0x6BFFFFFF),
-    0.34f to Color.Transparent,
-    0.76f to Color.Transparent,
+/** Directional optical rim shared by modal sheets and alert dialogs. */
+internal fun glassSheetRimBrush(dark: Boolean = Colors.isDark): Brush = Brush.linearGradient(
+    0.0f to if (dark) Color(0x2EFFFFFF) else Color(0xB3FFFFFF),
+    0.45f to if (dark) Color(0x0CFFFFFF) else Color(0x100F172A),
     1.0f to if (dark) Color(0x18FFFFFF) else Color(0x140F172A),
+)
+
+/** Subtle internal top-to-bottom glass surface sheen for static fallback surfaces. */
+internal fun glassSheenBrush(dark: Boolean = Colors.isDark): Brush = Brush.verticalGradient(
+    0.0f to if (dark) Color(0x1CE6F0FF) else Color(0x33FFFFFF),
+    0.34f to Color.Transparent,
+    0.78f to Color.Transparent,
+    1.0f to if (dark) Color(0x10FFFFFF) else Color(0x080F172A),
 )
 
 /**
  * Floating Apple iOS 26 Liquid Glass surface powered by Kyant0's [drawBackdrop]:
- * - Real-time `vibrancy()`, Gaussian `blur()`, SDF curved-glass `lens()` with chromatic
- *   aberration, directional AGSL `Highlight`, `InnerShadow`, and soft outer `Shadow`.
- * - Falls back smoothly on API < 31 with translucent tinted glass and specular highlights.
+ * - Real-time `vibrancy()`, optical `blur()`, SDF curved-glass `lens()` with chromatic
+ *   aberration, directional AGSL Fresnel `Highlight`, and wide soft outer `Shadow`.
+ * - Falls back smoothly on API < 31 with crisp frosted glass and subtle specular rim.
  */
 @Composable
 internal fun Modifier.liquidGlass(
     shape: Shape = CircleShape,
-    elevation: Dp = if (Colors.isDark) 12.dp else 8.dp,
+    elevation: Dp = 16.dp,
     blurRadius: Dp = GLASS_BLUR_RADIUS,
     refractionHeight: Dp = GLASS_REFRACT_HEIGHT,
     refractionAmount: Dp = GLASS_REFRACT_AMOUNT,
@@ -313,14 +366,14 @@ internal fun Modifier.liquidGlass(
     if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) {
         // API 26–30 lacks RenderEffect blur: render a crisp high-opacity frosted pill so unblurred
         // content underneath never clashes with floating labels or icons.
-        val fill = surfaceColor ?: Colors.glassFillSolid
-        val rim = remember(dark) { glassRimBrush() }
+        val fill = surfaceColor?.takeIf { it.alpha >= 0.90f } ?: Colors.glassFillSolid
+        val rim = remember(dark) { glassSheetRimBrush(dark) }
         val sheen = remember(dark) { glassSheenBrush(dark) }
         return this
             .then(
                 if (elevation > 0.dp) {
                     Modifier.shadow(
-                        elevation = if (dark) elevation else maxOf(elevation, 8.dp),
+                        elevation = maxOf(elevation, 10.dp),
                         shape = shape,
                         clip = false,
                         ambientColor = Colors.shadow,
@@ -333,22 +386,28 @@ internal fun Modifier.liquidGlass(
             .clip(shape)
             .background(fill)
             .background(sheen)
-            .border(0.75.dp, rim, shape)
+            .border(0.5.dp, rim, shape)
     }
+    val liveBackdrop = LocalGlassBackdrop.current
     val fallbackBg = Colors.bg
     val fallbackBackdrop = rememberCanvasBackdrop { drawRect(fallbackBg) }
-    val backdrop = LocalGlassBackdrop.current ?: fallbackBackdrop
-    val tint = surfaceColor ?: Colors.glassFill
-    val shadowAlpha = if (dark) 0.42f else 0.11f
-    val shadowColor = if (dark) Color.Black else Color(0xFF0B1528)
+    val backdrop = liveBackdrop ?: fallbackBackdrop
+    val tint = surfaceColor ?: if (liveBackdrop != null) Colors.glassFill else Colors.glassFillSolid
+    val shadowAlpha = if (dark) 0.48f else 0.11f
+    val shadowColor = if (dark) Color.Black else Color(0xFF0E1B33)
     val highlightStyle: HighlightStyle = if (dark) {
         HighlightStyle.Default(
-            color = Color.White.copy(alpha = 0.28f),
+            color = Color.White.copy(alpha = 0.42f),
             angle = 45f,
-            falloff = 1.2f,
+            falloff = 1.6f,
         )
     } else {
-        HighlightStyle.Plain(color = Color.White.copy(alpha = 0.80f))
+        HighlightStyle.Default(
+            color = Color.White.copy(alpha = 0.85f),
+            blendMode = BlendMode.SrcOver,
+            angle = 45f,
+            falloff = 1.6f,
+        )
     }
 
     return this
@@ -367,17 +426,17 @@ internal fun Modifier.liquidGlass(
             },
             highlight = {
                 Highlight(
-                    width = if (dark) 0.5.dp else 0.75.dp,
+                    width = 0.6.dp,
                     blurRadius = 0.35.dp,
-                    alpha = if (dark) 0.40f else 0.85f,
+                    alpha = if (dark) 0.85f else 0.72f,
                     style = highlightStyle,
                 )
             },
             shadow = {
                 if (elevation > 0.dp) {
                     Shadow(
-                        radius = if (dark) elevation else maxOf(elevation, 10.dp),
-                        offset = DpOffset(0.dp, if (dark) elevation * 0.3f else 2.dp),
+                        radius = maxOf(elevation, if (dark) 18.dp else 16.dp),
+                        offset = DpOffset(0.dp, if (dark) 5.dp else 4.dp),
                         color = shadowColor,
                         alpha = shadowAlpha,
                     )
@@ -385,31 +444,22 @@ internal fun Modifier.liquidGlass(
                     null
                 }
             },
-            innerShadow = {
-                if (dark) null
-                else InnerShadow(
-                    radius = 3.dp,
-                    offset = DpOffset(0.dp, 0.dp),
-                    color = Color.White,
-                    alpha = 0.25f,
-                )
-            },
+            innerShadow = { null },
             onDrawSurface = {
                 drawRect(tint)
             },
         )
         .clip(shape)
-        .border(0.5.dp, if (dark) Color(0x18FFFFFF) else Color(0x180F172A), shape)
+        .border(0.5.dp, if (dark) Color(0x0DFFFFFF) else Color(0x100F172A), shape)
 }
 
 /**
  * Translucent Liquid Glass card surface for grouped lists, settings sections, search bars, and tiles:
  * - When [LocalCardBackdrop] is present (e.g. Home screen over atmospheric canvas): uses Kyant0's
- *   real `drawBackdrop` with `vibrancy()`, soft blur, subtle curved-edge bevel refraction, AGSL
- *   directional specular highlight, and inner top glow.
- * - Inside modal sheets (where cross-window blur is already active behind the sheet): renders
- *   crystal-clear translucent glass frost with directional sheen and specular rim so the blurred
- *   background glows cleanly through every section.
+ *   real `drawBackdrop` with `vibrancy()`, soft blur, curved-edge bevel refraction, directional
+ *   Fresnel specular highlight, and wide airy shadow.
+ * - Inside modal sheets (where cross-window blur is already active behind the sheet): renders a
+ *   clean luminous frosted card with a whisper-thin hairline so grouped rows sit crisply on glass.
  */
 @Composable
 internal fun Modifier.glassCard(
@@ -420,73 +470,64 @@ internal fun Modifier.glassCard(
     val tint = surfaceColor ?: Colors.cardGlass
     val cardBackdrop = LocalCardBackdrop.current
     if (cardBackdrop != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-        val shadowColor = if (dark) Color.Black else Color(0xFF0B1528)
+        val shadowColor = if (dark) Color.Black else Color(0xFF0E1B33)
         return this
             .drawBackdrop(
                 backdrop = cardBackdrop,
                 shape = { shape },
                 effects = {
                     vibrancy()
-                    blur(12.dp.toPx())
+                    blur(14.dp.toPx())
                     lens(
                         refractionHeight = 10.dp.toPx(),
-                        refractionAmount = 14.dp.toPx(),
+                        refractionAmount = 16.dp.toPx(),
                         depthEffect = false,
                         chromaticAberration = false,
                     )
                 },
                 highlight = {
                     Highlight(
-                        width = if (dark) 0.5.dp else 0.7.dp,
+                        width = 0.5.dp,
                         blurRadius = 0.35.dp,
-                        alpha = if (dark) 0.34f else 0.70f,
+                        alpha = if (dark) 0.72f else 0.55f,
                         style = if (dark) {
                             HighlightStyle.Default(
-                                color = Color.White.copy(alpha = 0.26f),
+                                color = Color.White.copy(alpha = 0.34f),
                                 angle = 45f,
-                                falloff = 1.2f,
+                                falloff = 1.8f,
                             )
                         } else {
-                            HighlightStyle.Plain(color = Color.White.copy(alpha = 0.75f))
+                            HighlightStyle.Default(
+                                color = Color.White.copy(alpha = 0.80f),
+                                blendMode = BlendMode.SrcOver,
+                                angle = 45f,
+                                falloff = 1.8f,
+                            )
                         },
                     )
                 },
                 shadow = {
                     Shadow(
-                        radius = if (dark) 10.dp else 12.dp,
-                        offset = DpOffset(0.dp, if (dark) 3.dp else 3.dp),
+                        radius = 16.dp,
+                        offset = DpOffset(0.dp, 4.dp),
                         color = shadowColor,
-                        alpha = if (dark) 0.26f else 0.09f,
+                        alpha = if (dark) 0.32f else 0.065f,
                     )
                 },
-                innerShadow = {
-                    if (dark) null
-                    else InnerShadow(
-                        radius = 3.dp,
-                        offset = DpOffset(0.dp, 0.dp),
-                        color = Color.White,
-                        alpha = 0.20f,
-                    )
-                },
+                innerShadow = { null },
                 onDrawSurface = {
                     drawRect(tint)
                 },
             )
             .clip(shape)
-            .border(0.5.dp, if (dark) Color(0x14FFFFFF) else Color(0x140F172A), shape)
+            .border(0.5.dp, if (dark) Color(0x0AFFFFFF) else Color(0x0D0F172A), shape)
     }
-    val border = remember(dark) { glassCardRimBrush() }
-    val sheen = remember(dark) {
-        Brush.verticalGradient(
-            0.0f to if (dark) Color(0x0DE6F0FF) else Color(0x52FFFFFF),
-            0.34f to Color.Transparent,
-        )
-    }
+    val sheetCardFill = surfaceColor ?: Colors.sheetCard
+    val borderColor = if (dark) Color(0x0DFFFFFF) else Color(0x0E0F172A)
     return this
         .clip(shape)
-        .background(tint)
-        .background(sheen)
-        .border(if (dark) 0.6.dp else GLASS_CARD_BORDER, border, shape)
+        .background(sheetCardFill)
+        .border(0.5.dp, borderColor, shape)
 }
 
 /**
@@ -571,6 +612,7 @@ internal fun ApplyWindowBlur(
     blurRadius: Dp = 24.dp,
     fullScreen: Boolean = false,
     dimAmount: Float? = null,
+    imeAware: Boolean = false,
 ) {
     val view = LocalView.current
     val density = LocalDensity.current
@@ -597,6 +639,21 @@ internal fun ApplyWindowBlur(
             WindowCompat.setDecorFitsSystemWindows(window, false)
             val params = window.attributes
             var changed = false
+            val softInputMode = if (imeAware) {
+                @Suppress("DEPRECATION")
+                WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE
+            } else {
+                WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_HIDDEN or
+                    WindowManager.LayoutParams.SOFT_INPUT_ADJUST_NOTHING
+            }
+            if (params.softInputMode != softInputMode) {
+                params.softInputMode = softInputMode
+                changed = true
+            }
+            if (params.windowAnimations != 0) {
+                params.windowAnimations = 0
+                changed = true
+            }
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
                 if (params.fitInsetsTypes != 0) {
                     params.fitInsetsTypes = 0
@@ -639,14 +696,15 @@ internal fun GlassSwitch(
     checked: Boolean,
     modifier: Modifier = Modifier,
 ) {
+    val offTrack = if (Colors.isDark) Color(0x24FFFFFF) else Color(0x1F0F172A)
     val trackColor by animateColorAsState(
-        targetValue = if (checked) Colors.ok else Colors.key,
+        targetValue = if (checked) Colors.ok else offTrack,
         animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
         label = "glassSwitchTrack",
     )
     val thumbOffset by animateDpAsState(
         targetValue = if (checked) 20.dp else 0.dp,
-        animationSpec = spring(dampingRatio = 0.72f, stiffness = Spring.StiffnessMedium),
+        animationSpec = spring(dampingRatio = 0.70f, stiffness = Spring.StiffnessMedium),
         label = "glassSwitchThumb",
     )
     Box(
@@ -662,11 +720,11 @@ internal fun GlassSwitch(
                 .offset { IntOffset(thumbOffset.roundToPx(), 0) }
                 .size(26.dp)
                 .shadow(
-                    4.dp,
-                    CircleShape,
+                    elevation = 4.dp,
+                    shape = CircleShape,
                     clip = false,
-                    ambientColor = Color(0x40000000),
-                    spotColor = Color(0x40000000)
+                    ambientColor = Colors.shadow,
+                    spotColor = Colors.shadow,
                 )
                 .clip(CircleShape)
                 .background(Color.White),
@@ -688,10 +746,21 @@ internal fun GlassSlider(
     val coercedValue = value.coerceIn(valueRange.start, valueRange.endInclusive)
     val fraction = ((coercedValue - valueRange.start) / span).coerceIn(0f, 1f)
     var trackWidthPx by remember { mutableIntStateOf(0) }
+    var dragging by remember { mutableStateOf(false) }
     val thumbSize = 26.dp
     val density = LocalDensity.current
     val thumbPx = with(density) { thumbSize.toPx() }
     val isRtl = LocalLayoutDirection.current == LayoutDirection.Rtl
+    val thumbScaleX by animateFloatAsState(
+        targetValue = if (dragging) 1.18f else 1f,
+        animationSpec = spring(dampingRatio = 0.65f, stiffness = 480f),
+        label = "glassSliderThumbX",
+    )
+    val thumbScaleY by animateFloatAsState(
+        targetValue = if (dragging) 1.08f else 1f,
+        animationSpec = spring(dampingRatio = 0.65f, stiffness = 480f),
+        label = "glassSliderThumbY",
+    )
 
     fun snapValue(raw: Float): Float {
         val clamped = raw.coerceIn(valueRange.start, valueRange.endInclusive)
@@ -712,7 +781,7 @@ internal fun GlassSlider(
     Box(
         modifier
             .fillMaxWidth()
-            .height(40.dp)
+            .heightIn(min = 48.dp)
             .semantics(mergeDescendants = true) {
                 progressBarRangeInfo = ProgressBarRangeInfo(coercedValue, valueRange, steps)
                 setProgress { target ->
@@ -730,9 +799,17 @@ internal fun GlassSlider(
                 detectTapGestures { offset -> currentOnChange(valueForX(offset.x)) }
             }
             .pointerInput(valueRange, steps, isRtl) {
-                detectHorizontalDragGestures { change, _ ->
-                    change.consume()
-                    currentOnChange(valueForX(change.position.x))
+                try {
+                    detectHorizontalDragGestures(
+                        onDragStart = { dragging = true },
+                        onDragEnd = { dragging = false },
+                        onDragCancel = { dragging = false },
+                    ) { change, _ ->
+                        change.consume()
+                        currentOnChange(valueForX(change.position.x))
+                    }
+                } finally {
+                    dragging = false
                 }
             },
         contentAlignment = Alignment.CenterStart,
@@ -743,7 +820,7 @@ internal fun GlassSlider(
                 .fillMaxWidth()
                 .height(6.dp)
                 .clip(CircleShape)
-                .background(Colors.key),
+                .background(if (Colors.isDark) Color(0x22FFFFFF) else Color(0x1C0F172A)),
             contentAlignment = Alignment.CenterStart,
         ) {
             Box(
@@ -754,16 +831,26 @@ internal fun GlassSlider(
                     .background(Colors.accent),
             )
         }
-        // Glossy glass thumb
+        // Luminous tactile liquid thumb
         val offsetPx = ((trackWidthPx - thumbPx).coerceAtLeast(0f) * fraction).roundToInt()
         Box(
             Modifier
                 .offset { IntOffset(offsetPx, 0) }
+                .graphicsLayer {
+                    scaleX = thumbScaleX
+                    scaleY = thumbScaleY
+                }
                 .size(thumbSize)
-                .shadow(6.dp, CircleShape, clip = false, ambientColor = Colors.shadow, spotColor = Colors.shadow)
+                .shadow(
+                    elevation = if (dragging) 10.dp else 6.dp,
+                    shape = CircleShape,
+                    clip = false,
+                    ambientColor = Colors.shadow,
+                    spotColor = Colors.shadow,
+                )
                 .clip(CircleShape)
                 .background(Color.White)
-                .border(0.75.dp, Color(0x40000000), CircleShape),
+                .border(0.5.dp, if (Colors.isDark) Color(0x20FFFFFF) else Color(0x140F172A), CircleShape),
         )
     }
 }
@@ -775,7 +862,7 @@ internal fun GlassSelectionCircle(
     modifier: Modifier = Modifier,
 ) {
     val bg by animateColorAsState(
-        targetValue = if (selected) Colors.accent else Colors.clear,
+        targetValue = if (selected) Colors.accentFill else Colors.clear,
         animationSpec = spring(stiffness = Spring.StiffnessMedium),
         label = "glassCheckBg",
     )
@@ -797,29 +884,323 @@ internal fun GlassSelectionCircle(
     }
 }
 
-/** Apple-style floating glass popover menu replacing Material DropdownMenu. */
+/**
+ * Apple iOS 26 floating Liquid Glass popover menu replacing Material DropdownMenu.
+ * - Inside [RexModalSheet]: renders in-window over the sheet's live [LayerBackdrop] with real-time
+ *   Kyant0 blur, curved-edge lens refraction, chromatic dispersion, and a bouncy liquid droplet
+ *   bloom/contract animation anchored directly to the trigger control.
+ * - Outside sheets: falls back cleanly to a Compose [Popup] with frosted glass styling.
+ */
 @Composable
 internal fun GlassDropdownMenu(
     expanded: Boolean,
     onDismissRequest: () -> Unit,
+    alignment: Alignment = Alignment.TopEnd,
+    minWidth: Dp = 164.dp,
+    maxWidth: Dp = 248.dp,
     content: @Composable ColumnScope.() -> Unit,
 ) {
+    val overlay = LocalSheetOverlay.current
+    val currentOnDismiss by rememberUpdatedState(onDismissRequest)
+    val currentContent by rememberUpdatedState(content)
+    val currentAlignment by rememberUpdatedState(alignment)
+    val currentMinWidth by rememberUpdatedState(minWidth)
+    val currentMaxWidth by rememberUpdatedState(maxWidth)
+    val currentExpanded by rememberUpdatedState(expanded)
+    var anchorRect by remember { mutableStateOf<Rect?>(null) }
+
+    // Capture the parent anchor Box's coordinates in the enclosing window root.
+    Box(
+        Modifier.onGloballyPositioned { coords ->
+            anchorRect = coords.parentLayoutCoordinates?.boundsInRoot()
+        },
+    )
+
+    if (overlay != null) {
+        val entryId = remember { Any() }
+        var mounted by remember { mutableStateOf(expanded) }
+        val scale = remember { Animatable(0.36f) }
+        val alpha = remember { Animatable(0f) }
+        val shiftY = remember { Animatable(-12f) }
+
+        LaunchedEffect(expanded) {
+            if (expanded) {
+                mounted = true
+                scale.snapTo(0.36f)
+                alpha.snapTo(0f)
+                shiftY.snapTo(-12f)
+                launch {
+                    scale.animateTo(
+                        targetValue = 1f,
+                        animationSpec = spring(dampingRatio = 0.72f, stiffness = 360f),
+                    )
+                }
+                launch {
+                    alpha.animateTo(1f, tween(durationMillis = 130))
+                }
+                launch {
+                    shiftY.animateTo(
+                        targetValue = 0f,
+                        animationSpec = spring(dampingRatio = 0.76f, stiffness = 380f),
+                    )
+                }
+            } else if (mounted) {
+                val j1 = launch { scale.animateTo(0.58f, tween(durationMillis = 130)) }
+                val j2 = launch { alpha.animateTo(0f, tween(durationMillis = 110)) }
+                val j3 = launch { shiftY.animateTo(-8f, tween(durationMillis = 130)) }
+                j1.join()
+                j2.join()
+                j3.join()
+                mounted = false
+            }
+        }
+
+        BackHandler(enabled = expanded) { currentOnDismiss() }
+
+        DisposableEffect(overlay, entryId, mounted) {
+            if (mounted) {
+                overlay.put(entryId) {
+                    LiveGlassPopoverOverlay(
+                        anchor = anchorRect,
+                        alignment = currentAlignment,
+                        minWidth = currentMinWidth,
+                        maxWidth = currentMaxWidth,
+                        interactive = currentExpanded,
+                        scale = { scale.value },
+                        alpha = { alpha.value },
+                        shiftYDp = { shiftY.value },
+                        onDismiss = { currentOnDismiss() },
+                        content = { currentContent() },
+                    )
+                }
+                onDispose { overlay.remove(entryId) }
+            } else {
+                onDispose {}
+            }
+        }
+        return
+    }
+
     if (!expanded) return
     Popup(
-        alignment = Alignment.TopEnd,
+        alignment = alignment,
         onDismissRequest = onDismissRequest,
         properties = PopupProperties(focusable = true, dismissOnClickOutside = true),
     ) {
+        val scale = remember { Animatable(0.42f) }
+        val alpha = remember { Animatable(0f) }
+        LaunchedEffect(Unit) {
+            launch { scale.animateTo(1f, spring(dampingRatio = 0.72f, stiffness = 360f)) }
+            launch { alpha.animateTo(1f, tween(durationMillis = 130)) }
+        }
+        val isRtl = LocalLayoutDirection.current == LayoutDirection.Rtl
+        val alignStart = alignment == Alignment.TopStart ||
+            alignment == Alignment.CenterStart ||
+            alignment == Alignment.BottomStart
+        val alignLeft = if (alignStart) !isRtl else isRtl
+        val origin = if (alignLeft) TransformOrigin(0f, 0f) else TransformOrigin(1f, 0f)
         CompositionLocalProvider(LocalGlassBackdrop provides null) {
-            // Outer inset gives the Popup window room to paint the soft shadow without clipping.
-            Box(Modifier.padding(14.dp)) {
+            Box(
+                Modifier
+                    .padding(14.dp)
+                    .graphicsLayer {
+                        scaleX = scale.value
+                        scaleY = scale.value
+                        this.alpha = alpha.value
+                        transformOrigin = origin
+                    },
+            ) {
                 Column(
                     Modifier
-                        .widthIn(min = 180.dp, max = 280.dp)
-                        .liquidGlass(shape = RoundedCornerShape(18.dp), elevation = 12.dp)
+                        .widthIn(min = minWidth, max = maxWidth)
+                        .liquidGlass(shape = RoundedCornerShape(22.dp), elevation = 18.dp)
                         .padding(vertical = 6.dp),
                     content = content,
                 )
+            }
+        }
+    }
+}
+
+internal data class PopoverPlacement(
+    val x: Int,
+    val y: Int,
+    val opensUp: Boolean,
+    val alignLeft: Boolean,
+) {
+    companion object {
+        fun compute(
+            anchorLeft: Float?,
+            anchorTop: Float?,
+            anchorRight: Float?,
+            anchorBottom: Float?,
+            menuWidth: Int,
+            menuHeight: Int,
+            rootWidth: Int,
+            rootHeight: Int,
+            safeLeft: Int,
+            safeTop: Int,
+            safeRightInset: Int,
+            safeBottomInset: Int,
+            alignStart: Boolean,
+            isRtl: Boolean,
+        ): PopoverPlacement {
+            val alignLeft = if (alignStart) !isRtl else isRtl
+            val maxRightX = maxOf(safeLeft, rootWidth - safeRightInset - menuWidth)
+            val maxBottom = (rootHeight - safeBottomInset).coerceAtLeast(safeTop)
+            val maxY = maxOf(safeTop, maxBottom - menuHeight)
+            if (anchorLeft == null || anchorTop == null || anchorRight == null || anchorBottom == null) {
+                return PopoverPlacement(x = safeLeft, y = safeTop, opensUp = false, alignLeft = alignLeft)
+            }
+            val rawX = if (alignLeft) anchorLeft.roundToInt() else (anchorRight - menuWidth).roundToInt()
+            val x = rawX.coerceIn(safeLeft, maxRightX)
+            val anchorTopPx = anchorTop.roundToInt()
+            val anchorBottomPx = anchorBottom.roundToInt()
+            val fitsBelow = anchorTopPx + menuHeight <= maxBottom
+            val opensUp = if (fitsBelow) {
+                false
+            } else {
+                val spaceBelow = maxBottom - anchorTopPx
+                val spaceAbove = anchorBottomPx - safeTop
+                spaceAbove >= spaceBelow
+            }
+            val rawY = if (opensUp) anchorBottomPx - menuHeight else anchorTopPx
+            val y = rawY.coerceIn(safeTop, maxY)
+            return PopoverPlacement(x = x, y = y, opensUp = opensUp, alignLeft = alignLeft)
+        }
+    }
+}
+
+@Composable
+private fun LiveGlassPopoverOverlay(
+    anchor: Rect?,
+    alignment: Alignment,
+    minWidth: Dp,
+    maxWidth: Dp,
+    interactive: Boolean,
+    scale: () -> Float,
+    alpha: () -> Float,
+    shiftYDp: () -> Float,
+    onDismiss: () -> Unit,
+    content: @Composable ColumnScope.() -> Unit,
+) {
+    val dark = Colors.isDark
+    val density = LocalDensity.current
+    val layoutDirection = LocalLayoutDirection.current
+    val dismissInteraction = remember { MutableInteractionSource() }
+    val marginPx = with(density) { 12.dp.roundToPx() }
+    val safeLeftPx = maxOf(
+        WindowInsets.systemBars.getLeft(density, layoutDirection),
+        WindowInsets.displayCutout.getLeft(density, layoutDirection),
+    ) + marginPx
+    val safeRightInsetPx = maxOf(
+        WindowInsets.systemBars.getRight(density, layoutDirection),
+        WindowInsets.displayCutout.getRight(density, layoutDirection),
+    ) + marginPx
+    val safeTopPx = maxOf(
+        WindowInsets.statusBars.getTop(density),
+        WindowInsets.displayCutout.getTop(density),
+    ) + marginPx
+    val safeBottomInsetPx = maxOf(
+        WindowInsets.navigationBars.getBottom(density),
+        WindowInsets.ime.getBottom(density),
+    ) + marginPx
+    val popoverTint = if (dark) Color(0x3D141C2E) else Color(0x52FFFFFF)
+    val menuShape = RoundedCornerShape(22.dp)
+    val alignStart = alignment == Alignment.TopStart ||
+        alignment == Alignment.CenterStart ||
+        alignment == Alignment.BottomStart
+    val isRtl = layoutDirection == LayoutDirection.Rtl
+
+    Box(
+        Modifier
+            .fillMaxSize()
+            .then(
+                if (interactive) {
+                    Modifier.clickable(
+                        interactionSource = dismissInteraction,
+                        indication = null,
+                        onClick = onDismiss,
+                    )
+                } else {
+                    // Consume all touches during exit so fading menu items cannot double-fire.
+                    Modifier.pointerInput(Unit) {
+                        awaitPointerEventScope {
+                            while (true) {
+                                awaitPointerEvent(PointerEventPass.Initial)
+                                    .changes
+                                    .forEach { it.consume() }
+                            }
+                        }
+                    }
+                },
+            ),
+    ) {
+        Layout(
+            content = {
+                Column(
+                    Modifier
+                        .widthIn(min = minWidth, max = maxWidth)
+                        .liquidGlass(
+                            shape = menuShape,
+                            elevation = if (dark) 22.dp else 20.dp,
+                            blurRadius = 10.dp,
+                            refractionHeight = 16.dp,
+                            refractionAmount = 32.dp,
+                            chromaticAberration = true,
+                            surfaceColor = popoverTint,
+                        )
+                        .clickable(
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = null,
+                            onClick = {},
+                        )
+                        .padding(vertical = 6.dp),
+                    content = content,
+                )
+            },
+            modifier = Modifier.fillMaxSize(),
+        ) { measurables, boxConstraints ->
+            val rootW = boxConstraints.maxWidth
+            val rootH = boxConstraints.maxHeight
+            val maxBottomPx = (rootH - safeBottomInsetPx).coerceAtLeast(safeTopPx)
+            val loose = boxConstraints.copy(
+                minWidth = 0,
+                minHeight = 0,
+                maxWidth = (rootW - safeLeftPx - safeRightInsetPx).coerceAtLeast(0),
+                maxHeight = (maxBottomPx - safeTopPx).coerceAtLeast(0),
+            )
+            val placeable = measurables.first().measure(loose)
+            val placement = PopoverPlacement.compute(
+                anchorLeft = anchor?.left,
+                anchorTop = anchor?.top,
+                anchorRight = anchor?.right,
+                anchorBottom = anchor?.bottom,
+                menuWidth = placeable.width,
+                menuHeight = placeable.height,
+                rootWidth = rootW,
+                rootHeight = rootH,
+                safeLeft = safeLeftPx,
+                safeTop = safeTopPx,
+                safeRightInset = safeRightInsetPx,
+                safeBottomInset = safeBottomInsetPx,
+                alignStart = alignStart,
+                isRtl = isRtl,
+            )
+            val origin = TransformOrigin(
+                pivotFractionX = if (placement.alignLeft) 0.12f else 0.88f,
+                pivotFractionY = if (placement.opensUp) 0.92f else 0.08f,
+            )
+            layout(rootW, rootH) {
+                placeable.placeWithLayer(placement.x, placement.y) {
+                    val s = scale()
+                    scaleX = s
+                    scaleY = s
+                    val dy = shiftYDp().dp.toPx()
+                    translationY = if (placement.opensUp) -dy else dy
+                    this.alpha = alpha()
+                    transformOrigin = origin
+                }
             }
         }
     }
@@ -835,7 +1216,7 @@ internal fun GlassDropdownItem(
     Row(
         Modifier
             .fillMaxWidth()
-            .heightIn(min = 44.dp)
+            .heightIn(min = 48.dp)
             .clickable(role = Role.Button, onClick = onClick)
             .padding(horizontal = 14.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -851,13 +1232,105 @@ internal fun GlassDropdownItem(
     }
 }
 
-private enum class DialogButtonRole { None, Dismiss, Confirm, Destructive, AlertDismiss, AlertConfirm, AlertDestructive }
+/** Native iOS 26 segmented capsule control shared across form sheets (HostDialog, TailscaleDialog). */
+@Composable
+internal fun <T> GlassSegmentedControl(
+    options: List<Pair<T, String>>,
+    selected: T,
+    onSelect: (T) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val dark = Colors.isDark
+    Row(
+        modifier
+            .clip(CircleShape)
+            .background(Colors.key)
+            .padding(horizontal = 2.dp)
+            .selectableGroup(),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        for ((value, title) in options) {
+            val active = selected == value
+            val interaction = remember(value) { MutableInteractionSource() }
+            val pillColor by animateColorAsState(
+                targetValue = if (active) {
+                    if (dark) Color(0x28FFFFFF) else Color.White
+                } else {
+                    Color.Transparent
+                },
+                animationSpec = tween(150),
+                label = "glassSegmentBg",
+            )
+            val textColor by animateColorAsState(
+                targetValue = if (active) Colors.ink else Colors.muted,
+                animationSpec = tween(150),
+                label = "glassSegmentText",
+            )
+            Box(
+                Modifier
+                    .weight(1f)
+                    .heightIn(min = 48.dp)
+                    .selectable(
+                        selected = active,
+                        interactionSource = interaction,
+                        indication = null,
+                        role = Role.RadioButton,
+                        onClick = { onSelect(value) },
+                    )
+                    .padding(horizontal = 2.dp, vertical = 4.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                Box(
+                    Modifier
+                        .fillMaxWidth()
+                        .glassPressScale(interaction, pressedScale = 0.96f)
+                        .heightIn(min = 40.dp)
+                        .then(
+                            if (active && !dark) {
+                                Modifier.shadow(
+                                    elevation = 4.dp,
+                                    shape = CircleShape,
+                                    clip = false,
+                                    ambientColor = Colors.shadow,
+                                    spotColor = Colors.shadow,
+                                )
+                            } else {
+                                Modifier
+                            },
+                        )
+                        .clip(CircleShape)
+                        .background(pillColor)
+                        .indication(interaction, LocalIndication.current)
+                        .padding(horizontal = 10.dp, vertical = 6.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    androidx.compose.material3.Text(
+                        title,
+                        color = textColor,
+                        fontSize = TextStyles.subhead,
+                        fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+        }
+    }
+}
+
+private enum class DialogButtonRole { None, Dismiss, Confirm, Destructive }
 
 private val LocalDialogButtonRole = compositionLocalOf { DialogButtonRole.None }
 
+/** True inside [RexAlertDialog] so shared [Field] switches to a recessed tonal capsule well. */
+internal val LocalInAlertDialog = compositionLocalOf { false }
+
 /**
- * Apple iOS 26 dialog capsule button: borderless soft tonal pill inside [RexAlertDialog] (avoiding
- * glass-on-glass double rims) with tactile spring press scale.
+ * Apple iOS 26 capsule button:
+ * - Inside [RexAlertDialog]: full-width `48.dp` concentric capsule — solid [Colors.accentFill]
+ *   (or [Colors.dangerFill] when destructive) with white [Colors.onAccent] ink for confirm,
+ *   muted translucent accent ghost when disabled, and quiet [Colors.key] tonal pill for dismiss.
+ * - Standalone (`DialogButtonRole.None`): tactile capsule action with damped spring press scale.
  */
 @Composable
 internal fun GlassTextButton(
@@ -872,9 +1345,16 @@ internal fun GlassTextButton(
     if (role == DialogButtonRole.None) {
         Box(
             modifier
-                .heightIn(min = 40.dp)
+                .then(if (enabled) Modifier.glassPressScale(interaction, pressedScale = 0.95f) else Modifier)
+                .heightIn(min = 48.dp)
                 .clip(shape)
-                .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
+                .clickable(
+                    interactionSource = interaction,
+                    indication = GlassPressIndication,
+                    enabled = enabled,
+                    role = Role.Button,
+                    onClick = onClick,
+                )
                 .padding(horizontal = 14.dp, vertical = 8.dp),
             contentAlignment = Alignment.Center,
         ) {
@@ -883,25 +1363,56 @@ internal fun GlassTextButton(
         return
     }
     val dark = Colors.isDark
-    val isAlertPill = role == DialogButtonRole.AlertDismiss ||
-        role == DialogButtonRole.AlertConfirm ||
-        role == DialogButtonRole.AlertDestructive
+    val isConfirm = role == DialogButtonRole.Confirm
+    val isDestructive = role == DialogButtonRole.Destructive
+    val isProminent = (isConfirm || isDestructive) && enabled
+    val accentBase = if (isDestructive) Colors.danger else Colors.accent
+    val solidFill = if (isDestructive) Colors.dangerFill else Colors.accentFill
     val pillFill = when {
-        !enabled -> Colors.key.copy(alpha = Colors.key.alpha * 0.45f)
-        role == DialogButtonRole.Confirm || role == DialogButtonRole.AlertConfirm ->
-            if (dark) Color(0x2E2E96FF) else Color(0x1A095EDB)
-        else ->
-            if (dark) Color(0x1AFFFFFF) else Color(0x140F172A)
+        isProminent -> solidFill
+        isConfirm || isDestructive -> accentBase.copy(alpha = if (dark) 0.16f else 0.11f)
+        !enabled -> Colors.key.copy(alpha = Colors.key.alpha * 0.55f)
+        else -> Colors.key
+    }
+    val contentTint = when {
+        isProminent -> Colors.onAccent
+        isConfirm || isDestructive -> accentBase.copy(alpha = if (dark) 0.48f else 0.45f)
+        !enabled -> Colors.muted.copy(alpha = 0.6f)
+        else -> Colors.ink
     }
     Box(
         modifier
-            .glassPressScale(interaction, pressedScale = 0.96f)
+            .then(if (enabled) Modifier.glassPressScale(interaction, pressedScale = 0.96f) else Modifier)
+            .fillMaxWidth()
+            .fillMaxHeight()
+            .heightIn(min = 48.dp)
             .then(
-                if (isAlertPill) Modifier.fillMaxWidth().height(48.dp)
-                else Modifier.heightIn(min = 44.dp).widthIn(min = 96.dp),
+                if (isProminent) {
+                    Modifier.shadow(
+                        elevation = if (dark) 10.dp else 8.dp,
+                        shape = shape,
+                        clip = false,
+                        ambientColor = accentBase.copy(alpha = if (dark) 0.42f else 0.28f),
+                        spotColor = accentBase.copy(alpha = if (dark) 0.42f else 0.28f),
+                    )
+                } else {
+                    Modifier
+                },
             )
             .clip(shape)
             .background(pillFill)
+            .then(
+                if (isProminent) {
+                    Modifier.background(
+                        Brush.verticalGradient(
+                            0.0f to Color(0x18FFFFFF),
+                            0.5f to Color.Transparent,
+                        ),
+                    )
+                } else {
+                    Modifier
+                },
+            )
             .clickable(
                 interactionSource = interaction,
                 indication = GlassPressIndication,
@@ -909,10 +1420,56 @@ internal fun GlassTextButton(
                 role = Role.Button,
                 onClick = onClick,
             )
-            .padding(horizontal = if (isAlertPill) 16.dp else 18.dp, vertical = 10.dp),
+            .padding(horizontal = 12.dp, vertical = 8.dp),
         contentAlignment = Alignment.Center,
     ) {
-        content()
+        CompositionLocalProvider(
+            LocalContentColor provides contentTint,
+            LocalTextStyle provides LocalTextStyle.current.copy(
+                color = contentTint,
+                fontWeight = if (isConfirm || isDestructive) FontWeight.SemiBold else FontWeight.Medium,
+                textAlign = TextAlign.Center,
+            ),
+        ) {
+            content()
+        }
+    }
+}
+
+/** Non-null inside an enclosing [RexModalWindow]; value is whether cross-window blur is active. */
+internal val LocalModalWindowBlur = compositionLocalOf<Boolean?> { null }
+
+/**
+ * Shared edge-to-edge full-screen [Dialog] host with cross-window blur, system-bar polarity sync,
+ * and clipboard expiry cleanup. Wrapping mutually exclusive sibling sheets/dialogs in one host
+ * avoids tearing down and recreating the blurred window between transitions (e.g. sheet -> alert).
+ */
+@Composable
+internal fun RexModalWindow(
+    onDismissRequest: () -> Unit,
+    blurRadius: Dp = 32.dp,
+    imeAware: Boolean = false,
+    content: @Composable () -> Unit,
+) {
+    Dialog(
+        onDismissRequest = onDismissRequest,
+        properties = DialogProperties(
+            usePlatformDefaultWidth = false,
+            decorFitsSystemWindows = false,
+        ),
+    ) {
+        SystemBarAppearance(Colors.isDark)
+        ClearExpiredClipboardOnFocus()
+        val blurActive = rememberCrossWindowBlurEnabled()
+        ApplyWindowBlur(
+            enabled = blurActive,
+            blurRadius = blurRadius,
+            fullScreen = true,
+            imeAware = imeAware,
+        )
+        CompositionLocalProvider(LocalModalWindowBlur provides blurActive) {
+            content()
+        }
     }
 }
 
@@ -921,22 +1478,20 @@ internal fun GlassTextButton(
  * - Edge-to-edge full-screen raw [Dialog] with 32 dp cross-window blur behind a light translucent
  *   scrim (no platform black dim or landscape status-bar strips).
  * - Concentric corners (`14 dp` inset + `24 dp` capsule radius = `38 dp`), razor-thin optical rim,
- *   gentle overshoot spring entrance (`0.92 -> 1.0`), and borderless soft tonal capsule buttons
- *   (no glass-on-glass double borders).
+ *   gentle overshoot spring entrance (`0.92 -> 1.0`), centered title and scrollable body, and
+ *   equal-width 50/50 `48 dp` full-capsule buttons (no glass-on-glass double borders).
  */
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun RexAlertDialog(
     onDismissRequest: () -> Unit,
     confirmButton: @Composable () -> Unit,
     dismissButton: (@Composable () -> Unit)? = null,
-    neutralButton: (@Composable () -> Unit)? = null,
     title: (@Composable () -> Unit)? = null,
     text: (@Composable () -> Unit)? = null,
     destructive: Boolean = false,
-    alert: Boolean = false,
+    imeAware: Boolean = false,
 ) {
-    val shape = RoundedCornerShape(if (alert) 38.dp else 32.dp)
+    val shape = RoundedCornerShape(38.dp)
     val scale = remember { Animatable(0.92f) }
     val alpha = remember { Animatable(0f) }
     val scrimInteraction = remember { MutableInteractionSource() }
@@ -950,24 +1505,10 @@ internal fun RexAlertDialog(
         }
     }
 
-    Dialog(
-        onDismissRequest = onDismissRequest,
-        properties = DialogProperties(
-            usePlatformDefaultWidth = false,
-            decorFitsSystemWindows = false,
-        ),
-    ) {
-        SystemBarAppearance(Colors.isDark)
-        ClearExpiredClipboardOnFocus()
-        val blurActive = rememberCrossWindowBlurEnabled()
-        ApplyWindowBlur(enabled = blurActive, blurRadius = 32.dp, fullScreen = true)
+    val alertBody: @Composable (Boolean) -> Unit = { blurActive ->
         val dark = Colors.isDark
-        val fill = if (blurActive) {
-            if (dark) Color(0x9E14171F) else Color(0xB8FFFFFF)
-        } else {
-            Colors.glassSheetOpaque
-        }
-        val rimColor = if (dark) Color(0x26FFFFFF) else Color(0x14000000)
+        val fill = if (blurActive) Colors.glassAlert else Colors.glassSheetOpaque
+        val rim = remember(dark) { glassSheetRimBrush(dark) }
         Box(
             Modifier
                 .fillMaxSize()
@@ -979,23 +1520,21 @@ internal fun RexAlertDialog(
                 )
                 .systemBarsPadding()
                 .displayCutoutPadding()
-                .imePadding()
+                .then(if (imeAware) Modifier.imePadding() else Modifier)
                 .padding(horizontal = 24.dp, vertical = 24.dp),
             contentAlignment = Alignment.Center,
         ) {
             Column(
                 Modifier
-                    .then(
-                        if (alert) Modifier.widthIn(min = 288.dp, max = 320.dp).fillMaxWidth()
-                        else Modifier.widthIn(min = 296.dp, max = 460.dp),
-                    )
+                    .widthIn(min = 288.dp, max = 340.dp)
+                    .fillMaxWidth()
                     .graphicsLayer {
                         scaleX = scale.value
                         scaleY = scale.value
                         this.alpha = alpha.value
                     }
                     .shadow(
-                        elevation = if (dark) 26.dp else 18.dp,
+                        elevation = if (dark) 26.dp else 20.dp,
                         shape = shape,
                         clip = false,
                         ambientColor = Colors.shadow,
@@ -1003,91 +1542,67 @@ internal fun RexAlertDialog(
                     )
                     .clip(shape)
                     .background(fill)
-                    .border(0.5.dp, rimColor, shape)
+                    .border(0.5.dp, rim, shape)
                     .clickable(
                         interactionSource = remember { MutableInteractionSource() },
                         indication = null,
                         onClick = {},
                     )
-                    .padding(
-                        start = if (alert) 14.dp else 22.dp,
-                        end = if (alert) 14.dp else 22.dp,
-                        top = 23.dp,
-                        bottom = if (alert) 14.dp else 18.dp,
-                    ),
-                horizontalAlignment = if (alert) Alignment.CenterHorizontally else Alignment.Start,
+                    .padding(start = 14.dp, end = 14.dp, top = 23.dp, bottom = 14.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
             ) {
                 if (title != null) {
                     CompositionLocalProvider(
                         LocalContentColor provides Colors.ink,
                         LocalTextStyle provides TextStyle(
                             color = Colors.ink,
-                            fontSize = if (alert) 17.sp else TextStyles.title,
+                            fontSize = TextStyles.body,
                             fontWeight = FontWeight.SemiBold,
-                            textAlign = if (alert) TextAlign.Center else TextAlign.Start,
+                            textAlign = TextAlign.Center,
                         ),
                     ) {
                         Box(
-                            Modifier.fillMaxWidth().padding(horizontal = if (alert) 8.dp else 0.dp),
-                            contentAlignment = if (alert) Alignment.Center else Alignment.CenterStart,
+                            Modifier.fillMaxWidth().padding(horizontal = 8.dp),
+                            contentAlignment = Alignment.Center,
                         ) { title() }
                     }
-                    Spacer(Modifier.height(if (alert) 8.dp else 10.dp))
+                    Spacer(Modifier.height(8.dp))
                 }
                 if (text != null) {
                     CompositionLocalProvider(
+                        LocalInAlertDialog provides true,
                         LocalContentColor provides Colors.muted,
                         LocalTextStyle provides TextStyle(
                             color = Colors.muted,
                             fontSize = TextStyles.subhead,
                             lineHeight = labelLeading,
-                            textAlign = if (alert) TextAlign.Center else TextAlign.Start,
+                            textAlign = TextAlign.Center,
                         ),
                     ) {
                         Box(
-                            Modifier.fillMaxWidth().padding(horizontal = if (alert) 8.dp else 0.dp),
-                            contentAlignment = if (alert) Alignment.Center else Alignment.CenterStart,
+                            Modifier
+                                .weight(1f, fill = false)
+                                .fillMaxWidth()
+                                .verticalScroll(rememberScrollState())
+                                .padding(horizontal = 8.dp),
+                            contentAlignment = Alignment.Center,
                         ) { text() }
                     }
-                    Spacer(Modifier.height(if (alert) 20.dp else 22.dp))
+                    Spacer(Modifier.height(20.dp))
                 }
-                if (alert) {
-                    Row(
-                        Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        if (dismissButton != null) {
-                            Box(Modifier.weight(1f)) {
-                                CompositionLocalProvider(LocalDialogButtonRole provides DialogButtonRole.AlertDismiss) {
-                                    dismissButton()
-                                }
-                            }
-                        }
-                        Box(Modifier.weight(1f)) {
-                            CompositionLocalProvider(
-                                LocalDialogButtonRole provides if (destructive) DialogButtonRole.AlertDestructive else DialogButtonRole.AlertConfirm,
-                            ) {
-                                confirmButton()
-                            }
-                        }
-                    }
-                } else {
-                    FlowRow(
-                        Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.End),
-                        verticalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        if (neutralButton != null) {
-                            CompositionLocalProvider(LocalDialogButtonRole provides DialogButtonRole.Dismiss) {
-                                neutralButton()
-                            }
-                        }
-                        if (dismissButton != null) {
+                Row(
+                    Modifier.fillMaxWidth().height(IntrinsicSize.Min),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    if (dismissButton != null) {
+                        Box(Modifier.weight(1f).fillMaxHeight()) {
                             CompositionLocalProvider(LocalDialogButtonRole provides DialogButtonRole.Dismiss) {
                                 dismissButton()
                             }
                         }
+                    }
+                    Box(Modifier.weight(1f).fillMaxHeight()) {
                         CompositionLocalProvider(
                             LocalDialogButtonRole provides if (destructive) DialogButtonRole.Destructive else DialogButtonRole.Confirm,
                         ) {
@@ -1096,6 +1611,14 @@ internal fun RexAlertDialog(
                     }
                 }
             }
+        }
+    }
+    val hostedBlur = LocalModalWindowBlur.current
+    if (hostedBlur != null) {
+        alertBody(hostedBlur)
+    } else {
+        RexModalWindow(onDismissRequest = onDismissRequest, blurRadius = 32.dp, imeAware = imeAware) {
+            alertBody(LocalModalWindowBlur.current == true)
         }
     }
 }

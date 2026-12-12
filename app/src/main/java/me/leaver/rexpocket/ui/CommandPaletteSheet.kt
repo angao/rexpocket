@@ -50,7 +50,7 @@ internal data class PaletteCommand(
 )
 
 /**
- * Material 3 command palette inspired by Rex iOS: instant search across terminal actions,
+ * Liquid Glass command palette inspired by Rex iOS: instant search across terminal actions,
  * tabs, panes, and sessions without leaving the active pane.
  */
 @Composable
@@ -94,6 +94,7 @@ internal fun CommandPaletteSheet(
             keyboard?.hide()
             onDismiss()
         },
+        imeAware = true,
     ) {
         Column(
             Modifier
@@ -107,7 +108,7 @@ internal fun CommandPaletteSheet(
                     .fillMaxWidth()
                     .height(48.dp)
                     .glassCard(RoundedCornerShape(50))
-                    .padding(start = 16.dp, end = 6.dp),
+                    .padding(start = 16.dp, end = if (query.isNotEmpty()) 6.dp else 16.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Glyph(R.drawable.ic_search, Colors.muted, size = 20.dp)
@@ -182,7 +183,7 @@ internal fun CommandPaletteSheet(
                                         Modifier
                                             .padding(start = 56.dp)
                                             .fillMaxWidth()
-                                            .height(1.dp)
+                                            .height(0.5.dp)
                                             .background(Colors.line),
                                     )
                                 }

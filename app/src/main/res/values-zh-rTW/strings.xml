@@ -16,12 +16,11 @@
     <string name="host_transport_plain">明文</string>
     <string name="host_transport_tls">TLS</string>
     <string name="host_transport_ssh">SSH</string>
-    <string name="ssh_address_hint">透過這台機器的 SSH 服務連線到 Rex，不需要開放 Rex 連接埠。位址填 ssh://host[:port]，使用者名稱和登入方式填在下面。</string>
     <string name="ssh_user">使用者名稱</string>
     <string name="ssh_user_required">登入需要使用者名稱。</string>
     <string name="ssh_auth_password">密碼</string>
     <string name="ssh_auth_key">私鑰</string>
-    <string name="ssh_password">密碼（使用 Tailscale SSH 時留空）</string>
+    <string name="ssh_password_placeholder">Tailscale SSH 可留空</string>
     <string name="ssh_private_key">私鑰（OpenSSH 或 PEM）</string>
     <string name="ssh_passphrase">私鑰密碼詞（如有）</string>
     <string name="ssh_key_file">選擇私鑰檔案</string>
@@ -63,7 +62,6 @@
     <string name="ssh_key_protected">有密碼詞</string>
     <string name="ssh_key_used_by_count">%1$d 台主機</string>
     <string name="ssh_key_used_by_one">1 台主機</string>
-    <string name="ssh_key_custom_inline">手動貼上或匯入私鑰</string>
     <string name="ssh_key_missing">原本使用的金鑰已刪除，請重新選擇或產生。</string>
     <string name="ssh_key_manage">管理金鑰</string>
     <string name="ssh_identity_required">登入需要密碼或私鑰。</string>
@@ -79,12 +77,20 @@
     <string name="action_cancel">取消</string>
     <string name="field_name">名稱</string>
     <string name="field_alias">別名</string>
+    <string name="host_icon_choose">選擇主機圖示</string>
+    <string name="host_icon_globe">地球</string>
+    <string name="host_icon_cloud">雲端</string>
+    <string name="host_icon_server">伺服器</string>
+    <string name="host_icon_macbook">MacBook</string>
+    <string name="host_icon_mac_mini">Mac mini</string>
+    <string name="host_icon_mac_studio">Mac Studio</string>
+    <string name="host_icon_desktop">桌上型電腦</string>
     <string name="field_name_optional">可留空，預設使用位址</string>
     <string name="field_address">位址</string>
     <string name="field_address_placeholder">192.168.1.10</string>
     <string name="field_plaintext_warning">明文模式下，任何能連上連接埠的人都擁有完整權限。</string>
     <string name="host_address_invalid">這個位址無法使用。可填主機、主機:連接埠，或完整 URL。</string>
-    <string name="host_address_hint">填電腦的 IP，或它在網路／tailnet 上的名稱：192.168.1.10、mac.local、mac.tail1234.ts.net。若要透過那台機器的 SSH 連線 Rex，請填 ssh://user@host。</string>
+    <string name="host_address_hint">支援 IP、網域、Tailscale 位址，或 ssh://user@host</string>
 
     <string name="tailscale_title">Tailscale</string>
     <string name="tailscale_mode_built_in">內建節點</string>
@@ -202,6 +208,7 @@
     <string name="settings_source">GitHub 原始碼</string>
     <string name="settings_group_connection">連線</string>
     <string name="settings_group_general">一般</string>
+    <string name="settings_language">語言</string>
     <string name="settings_design">外觀</string>
     <string name="design_system">跟隨系統</string>
     <string name="design_light">淺色</string>

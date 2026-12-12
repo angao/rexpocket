@@ -17,6 +17,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
@@ -58,8 +59,18 @@ internal fun ProgramTile(
             val fullBleed = art is PlateArt.Icon && art.fullBleed
             Box(
                 modifier.size(size).clip(shape)
-                    .then(if (fullBleed) Modifier else Modifier.background(Colors.tile))
-                    .border(1.dp, Colors.edge, shape),
+                    .then(
+                        if (fullBleed) Modifier
+                        else Modifier
+                            .background(Colors.tile)
+                            .background(
+                                Brush.verticalGradient(
+                                    0.0f to Color(0x40FFFFFF),
+                                    0.5f to Color.Transparent,
+                                ),
+                            ),
+                    )
+                    .border(0.5.dp, if (Colors.isDark) Color(0x14FFFFFF) else Color(0x120F172A), shape),
                 contentAlignment = Alignment.Center,
             ) {
                 when (art) {

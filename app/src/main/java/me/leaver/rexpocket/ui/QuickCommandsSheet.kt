@@ -43,11 +43,20 @@ internal fun QuickCommandsSheet(
         var command by remember(initial.id) { mutableStateOf(initial.command) }
         var submit by remember(initial.id) { mutableStateOf(initial.submit) }
         val isNew = commands.none { it.id == initial.id }
-        ActionSheet(
-            onDismiss = { editing = null },
-            title = stringResource(if (isNew) R.string.quick_command_add else R.string.quick_command_edit),
-        ) {
-            Spacer(Modifier.height(Space.s))
+        val canSave = command.isNotBlank()
+        ActionSheet(onDismiss = { editing = null }, imeAware = true) {
+            SheetActionHeader(
+                title = stringResource(if (isNew) R.string.quick_command_add else R.string.quick_command_edit),
+                canConfirm = canSave,
+                onCancel = { editing = null },
+                onConfirm = {
+                    val trimmedCommand = command.trimEnd('\r', '\n')
+                    val resolvedLabel = label.trim().ifEmpty { QuickCommand.defaultLabel(trimmedCommand) }
+                    onSave(QuickCommand(initial.id, resolvedLabel, trimmedCommand, submit))
+                    editing = null
+                },
+            )
+            Spacer(Modifier.height(Space.m))
             Field(
                 hint = stringResource(R.string.quick_command_label),
                 value = label,
@@ -64,109 +73,94 @@ internal fun QuickCommandsSheet(
                 placeholder = stringResource(R.string.quick_command_body_placeholder),
                 onChange = { command = it },
             )
-            Spacer(Modifier.height(Space.m))
-            Row(
-                Modifier
-                    .fillMaxWidth()
-                    .heightIn(min = 56.dp)
-                    .toggleable(value = submit, role = Role.Switch, onValueChange = { submit = it }),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Column(Modifier.weight(1f)) {
-                    Text(
-                        stringResource(R.string.quick_command_submit),
-                        color = Colors.ink,
-                        fontSize = TextStyles.body,
-                    )
-                    Spacer(Modifier.height(2.dp))
-                    Text(
-                        stringResource(R.string.quick_command_submit_hint),
-                        color = Colors.muted,
-                        fontSize = TextStyles.label,
-                        lineHeight = labelLeading,
-                    )
+            Spacer(Modifier.height(Space.xs))
+            Group(icons = false) {
+                Row(
+                    Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 56.dp)
+                        .toggleable(value = submit, role = Role.Switch, onValueChange = { submit = it })
+                        .padding(horizontal = Space.l, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(Modifier.weight(1f)) {
+                        Text(
+                            stringResource(R.string.quick_command_submit),
+                            color = Colors.ink,
+                            fontSize = TextStyles.body,
+                        )
+                        Spacer(Modifier.height(2.dp))
+                        Text(
+                            stringResource(R.string.quick_command_submit_hint),
+                            color = Colors.muted,
+                            fontSize = TextStyles.label,
+                            lineHeight = labelLeading,
+                        )
+                    }
+                    Spacer(Modifier.width(Space.m))
+                    GlassSwitch(checked = submit)
                 }
-                Spacer(Modifier.width(Space.m))
-                GlassSwitch(checked = submit)
             }
-            Spacer(Modifier.height(Space.l))
-            PrimaryButton(
-                label = stringResource(R.string.action_save),
-                enabled = command.isNotBlank(),
-            ) {
-                val trimmedCommand = command.trimEnd('\r', '\n')
-                val resolvedLabel = label.trim().ifEmpty { QuickCommand.defaultLabel(trimmedCommand) }
-                onSave(QuickCommand(initial.id, resolvedLabel, trimmedCommand, submit))
-                editing = null
-            }
-            Spacer(Modifier.height(Space.m))
+            Spacer(Modifier.height(6.dp))
         }
         return
     }
 
     ActionSheet(onDismiss = onDismiss, title = stringResource(R.string.quick_commands_title)) {
-        Group(icons = false) {
-            Row(
-                Modifier
-                    .fillMaxWidth()
-                    .heightIn(min = 56.dp)
-                    .clickable(role = Role.Button) {
-                        editing = QuickCommand(id = HostStore.newId(), label = "", command = "", submit = true)
-                    }
-                    .padding(horizontal = Space.l),
-                verticalAlignment = Alignment.CenterVertically,
+        Group {
+            SheetItem(
+                label = stringResource(R.string.quick_command_add),
+                color = Colors.accent,
+                icon = R.drawable.ic_add,
+                keepOpen = true,
             ) {
-                Glyph(R.drawable.ic_add, tint = Colors.accent, size = 20.dp)
-                Spacer(Modifier.width(Space.m))
-                Text(
-                    stringResource(R.string.quick_command_add),
-                    color = Colors.accent,
-                    fontSize = TextStyles.body,
-                    fontWeight = FontWeight.Medium,
-                )
-            }
-            for (cmd in commands) {
-                Row(
-                    Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Column(
-                        Modifier
-                            .weight(1f)
-                            .heightIn(min = 58.dp)
-                            .clickable(role = Role.Button) { editing = cmd }
-                            .padding(start = Space.l, end = Space.xs, top = 10.dp, bottom = 10.dp),
-                    ) {
-                        Text(
-                            cmd.label,
-                            color = Colors.ink,
-                            fontSize = TextStyles.body,
-                            fontWeight = FontWeight.Medium,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                        Spacer(Modifier.height(2.dp))
-                        Text(
-                            cmd.command.replace('\n', ' '),
-                            color = Colors.muted,
-                            fontSize = TextStyles.label,
-                            fontFamily = FontFamily.Monospace,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    }
-                    RoundButton(
-                        icon = R.drawable.ic_delete,
-                        spoken = stringResource(R.string.quick_command_delete, cmd.label),
-                        onClick = { onDelete(cmd.id) },
-                        tint = Colors.muted,
-                        iconSize = 18.dp,
-                        modifier = Modifier.padding(end = Space.xs),
-                    )
-                }
+                editing = QuickCommand(id = HostStore.newId(), label = "", command = "", submit = true)
             }
         }
-        if (commands.isEmpty()) {
+        if (commands.isNotEmpty()) {
+            Group(icons = false) {
+                for (cmd in commands) {
+                    Row(
+                        Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(
+                            Modifier
+                                .weight(1f)
+                                .heightIn(min = 58.dp)
+                                .clickable(role = Role.Button) { editing = cmd }
+                                .padding(start = Space.l, end = Space.xs, top = 10.dp, bottom = 10.dp),
+                        ) {
+                            Text(
+                                cmd.label,
+                                color = Colors.ink,
+                                fontSize = TextStyles.body,
+                                fontWeight = FontWeight.Medium,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            Spacer(Modifier.height(2.dp))
+                            Text(
+                                cmd.command.replace('\n', ' '),
+                                color = Colors.muted,
+                                fontSize = TextStyles.label,
+                                fontFamily = FontFamily.Monospace,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                        RoundButton(
+                            icon = R.drawable.ic_delete,
+                            spoken = stringResource(R.string.quick_command_delete, cmd.label),
+                            onClick = { onDelete(cmd.id) },
+                            tint = Colors.muted,
+                            iconSize = 18.dp,
+                            modifier = Modifier.padding(end = Space.xs),
+                        )
+                    }
+                }
+            }
+        } else {
             Text(
                 stringResource(R.string.quick_commands_empty),
                 color = Colors.muted,

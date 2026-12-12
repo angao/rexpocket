@@ -20,6 +20,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import me.leaver.rexpocket.MainActivity
 import me.leaver.rexpocket.R
 import me.leaver.rexpocket.core.AlertTokens
+import me.leaver.rexpocket.data.AppLocales
 
 // Background alerts: a quiet notification that keeps the app connected while it is away, and a
 // loud one when a program in a pane needs the person.
@@ -115,15 +116,26 @@ object Alerts {
     }
 
     internal fun channels(context: Context) {
+        val localized = AppLocales.wrap(context.applicationContext)
+        val manager = localized.getSystemService(NotificationManager::class.java) ?: return
+        manager.createNotificationChannel(
+            NotificationChannel(CHANNEL_WATCH, localized.getString(R.string.alerts_channel_watch), NotificationManager.IMPORTANCE_MIN)
+                .apply { description = localized.getString(R.string.alerts_channel_watch_body) },
+        )
+        manager.createNotificationChannel(
+            NotificationChannel(CHANNEL_ATTENTION, localized.getString(R.string.alerts_channel_attention), NotificationManager.IMPORTANCE_HIGH)
+                .apply { description = localized.getString(R.string.alerts_channel_attention_body) },
+        )
+    }
+
+    /** Updates localized names and descriptions for notification channels that already exist. */
+    internal fun refreshExistingChannels(context: Context) {
         val manager = context.getSystemService(NotificationManager::class.java) ?: return
-        manager.createNotificationChannel(
-            NotificationChannel(CHANNEL_WATCH, context.getString(R.string.alerts_channel_watch), NotificationManager.IMPORTANCE_MIN)
-                .apply { description = context.getString(R.string.alerts_channel_watch_body) },
-        )
-        manager.createNotificationChannel(
-            NotificationChannel(CHANNEL_ATTENTION, context.getString(R.string.alerts_channel_attention), NotificationManager.IMPORTANCE_HIGH)
-                .apply { description = context.getString(R.string.alerts_channel_attention_body) },
-        )
+        if (manager.getNotificationChannel(CHANNEL_WATCH) != null ||
+            manager.getNotificationChannel(CHANNEL_ATTENTION) != null
+        ) {
+            channels(context)
+        }
     }
 
     internal const val CHANNEL_WATCH = "watch"
@@ -140,6 +152,10 @@ object Alerts {
  * connection the screens already have does, and this only keeps it alive. It ends with the task.
  */
 class WatchService : Service() {
+    override fun attachBaseContext(newBase: Context) {
+        super.attachBaseContext(AppLocales.wrap(newBase))
+    }
+
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -148,7 +164,8 @@ class WatchService : Service() {
             stopSelf()
             return START_NOT_STICKY
         }
-        Alerts.channels(this)
+        val localized = AppLocales.wrap(applicationContext)
+        Alerts.channels(localized)
         val host = intent?.getStringExtra(Alerts.EXTRA_HOST).orEmpty()
         val stop = PendingIntent.getService(
             this, 0, Intent(this, WatchService::class.java).setAction(Alerts.ACTION_STOP), PendingIntent.FLAG_IMMUTABLE,
@@ -158,13 +175,13 @@ class WatchService : Service() {
         )
         val notification = NotificationCompat.Builder(this, Alerts.CHANNEL_WATCH)
             .setSmallIcon(R.drawable.ic_notifications)
-            .setContentTitle(getString(R.string.alerts_title))
-            .setContentText(getString(R.string.alerts_watching, host))
+            .setContentTitle(localized.getString(R.string.alerts_title))
+            .setContentText(localized.getString(R.string.alerts_watching, host))
             .setOngoing(true)
             .setSilent(true)
             .setPriority(NotificationCompat.PRIORITY_MIN)
             .setContentIntent(open)
-            .addAction(0, getString(R.string.alerts_stop), stop)
+            .addAction(0, localized.getString(R.string.alerts_stop), stop)
             .build()
         ServiceCompat.startForeground(this, WATCH_ID, notification, foregroundType())
         // Killed for memory, the connection is gone with the process; the app restarts it, not this.
