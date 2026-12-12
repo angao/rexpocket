@@ -36,7 +36,6 @@ internal fun tailnetState(status: TailscaleStatus): String = when (status.backen
     else -> status.text.ifBlank { status.backendState }
 }
 
-@OptIn(ExperimentalFoundationApi::class)
 @Composable
 internal fun TailscaleDialog(
     initial: TailscaleSettings,
@@ -47,107 +46,129 @@ internal fun TailscaleDialog(
     onUseExternal: () -> Unit,
     onLeave: () -> Unit,
 ) {
+    ActionSheet(onDismiss = onDismiss, imeAware = true) {
+        TailscaleEditor(
+            initial = initial,
+            status = status,
+            error = error,
+            onCancel = onDismiss,
+            onJoin = onJoin,
+            onUseExternal = onUseExternal,
+            onLeave = onLeave,
+        )
+    }
+}
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+internal fun SheetScope.TailscaleEditor(
+    initial: TailscaleSettings,
+    status: TailscaleStatus,
+    error: String?,
+    onCancel: () -> Unit,
+    onJoin: (String) -> Unit,
+    onUseExternal: () -> Unit,
+    onLeave: () -> Unit,
+) {
     val context = LocalContext.current
-    var mode by remember { mutableStateOf(initial.mode) }
-    var hostname by remember { mutableStateOf(initial.hostname) }
+    var mode by remember(initial.mode) { mutableStateOf(initial.mode) }
+    var hostname by remember(initial.hostname) { mutableStateOf(initial.hostname) }
     val state = tailnetState(status)
     val builtInJoined = initial.mode == TailscaleMode.BuiltIn && initial.enabled
     val confirmLabel = stringResource(
         if (mode == TailscaleMode.BuiltIn && !builtInJoined) R.string.tailscale_join else R.string.action_save,
     )
-    ActionSheet(onDismiss = onDismiss, imeAware = true) {
-        SheetActionHeader(
-            title = stringResource(R.string.tailscale_title),
-            canConfirm = true,
-            onCancel = onDismiss,
-            onConfirm = { if (mode == TailscaleMode.BuiltIn) onJoin(hostname) else onUseExternal() },
-            confirmLabel = confirmLabel,
-        )
+    SheetActionHeader(
+        title = stringResource(R.string.tailscale_title),
+        canConfirm = true,
+        onCancel = onCancel,
+        onConfirm = { if (mode == TailscaleMode.BuiltIn) onJoin(hostname) else onUseExternal() },
+        confirmLabel = confirmLabel,
+    )
 
-        Spacer(Modifier.height(12.dp))
-        GlassSegmentedControl(
-            options = listOf(
-                TailscaleMode.BuiltIn to stringResource(R.string.tailscale_mode_built_in),
-                TailscaleMode.External to stringResource(R.string.tailscale_mode_external),
-            ),
-            selected = mode,
-            onSelect = { mode = it },
-            modifier = Modifier.fillMaxWidth(),
-        )
+    Spacer(Modifier.height(12.dp))
+    GlassSegmentedControl(
+        options = listOf(
+            TailscaleMode.BuiltIn to stringResource(R.string.tailscale_mode_built_in),
+            TailscaleMode.External to stringResource(R.string.tailscale_mode_external),
+        ),
+        selected = mode,
+        onSelect = { mode = it },
+        modifier = Modifier.fillMaxWidth(),
+    )
 
-        Spacer(Modifier.height(16.dp))
-        if (mode == TailscaleMode.BuiltIn) {
-            Field(
-                hint = stringResource(R.string.tailscale_hostname),
-                value = hostname,
-                onChange = { hostname = it },
-            )
-            Column(
-                Modifier.padding(start = 16.dp, end = 16.dp, top = 10.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                if (builtInJoined) {
-                    Text(
-                        listOfNotNull(
-                            state.ifBlank { null },
-                            status.networkName.ifBlank { null },
-                        ).joinToString(" · ").ifBlank { stringResource(R.string.tailscale_state_starting) },
-                        color = if (status.backendState == "Running") Colors.accent else Colors.amber,
-                        fontSize = TextStyles.label,
-                    )
-                }
-                error?.let { Text(it, color = Colors.danger, fontSize = TextStyles.label) }
-                if (status.authUrl.isNotBlank()) {
-                    Text(
-                        status.authUrl,
-                        color = Colors.accent,
-                        fontSize = TextStyles.label,
-                        fontFamily = FontFamily.Monospace,
-                        modifier = Modifier.combinedClickable(
-                            onClick = {
-                                openLink(
-                                    context,
-                                    status.authUrl,
-                                    copied = R.string.tailscale_login_copied,
-                                )
-                            },
-                            onLongClick = {
-                                clipboardSet(context, status.authUrl)
-                                toast(context, R.string.tailscale_login_copied)
-                            },
-                        ),
-                    )
-                    Text(
-                        stringResource(R.string.tailscale_login_hint),
-                        color = Colors.muted,
-                        fontSize = TextStyles.label,
-                        lineHeight = labelLeading,
-                    )
-                }
+    Spacer(Modifier.height(16.dp))
+    if (mode == TailscaleMode.BuiltIn) {
+        Field(
+            hint = stringResource(R.string.tailscale_hostname),
+            value = hostname,
+            onChange = { hostname = it },
+        )
+        Column(
+            Modifier.padding(start = 16.dp, end = 16.dp, top = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            if (builtInJoined) {
                 Text(
-                    stringResource(R.string.tailscale_hint),
+                    listOfNotNull(
+                        state.ifBlank { null },
+                        status.networkName.ifBlank { null },
+                    ).joinToString(" · ").ifBlank { stringResource(R.string.tailscale_state_starting) },
+                    color = if (status.backendState == "Running") Colors.accent else Colors.amber,
+                    fontSize = TextStyles.label,
+                )
+            }
+            error?.let { Text(it, color = Colors.danger, fontSize = TextStyles.label) }
+            if (status.authUrl.isNotBlank()) {
+                Text(
+                    status.authUrl,
+                    color = Colors.accent,
+                    fontSize = TextStyles.label,
+                    fontFamily = FontFamily.Monospace,
+                    modifier = Modifier.combinedClickable(
+                        onClick = {
+                            openLink(
+                                context,
+                                status.authUrl,
+                                copied = R.string.tailscale_login_copied,
+                            )
+                        },
+                        onLongClick = {
+                            clipboardSet(context, status.authUrl)
+                            toast(context, R.string.tailscale_login_copied)
+                        },
+                    ),
+                )
+                Text(
+                    stringResource(R.string.tailscale_login_hint),
                     color = Colors.muted,
                     fontSize = TextStyles.label,
                     lineHeight = labelLeading,
                 )
             }
-            if (builtInJoined) {
-                Spacer(Modifier.height(20.dp))
-                SheetDangerCapsule(
-                    label = stringResource(R.string.tailscale_leave),
-                    icon = R.drawable.ic_close,
-                    onClick = onLeave,
-                )
-            }
-        } else {
             Text(
-                stringResource(R.string.tailscale_external_hint),
+                stringResource(R.string.tailscale_hint),
                 color = Colors.muted,
                 fontSize = TextStyles.label,
                 lineHeight = labelLeading,
-                modifier = Modifier.padding(horizontal = 16.dp),
             )
         }
-        Spacer(Modifier.height(6.dp))
+        if (builtInJoined) {
+            Spacer(Modifier.height(20.dp))
+            SheetDangerCapsule(
+                label = stringResource(R.string.tailscale_leave),
+                icon = R.drawable.ic_close,
+                onClick = onLeave,
+            )
+        }
+    } else {
+        Text(
+            stringResource(R.string.tailscale_external_hint),
+            color = Colors.muted,
+            fontSize = TextStyles.label,
+            lineHeight = labelLeading,
+            modifier = Modifier.padding(horizontal = 16.dp),
+        )
     }
+    Spacer(Modifier.height(6.dp))
 }

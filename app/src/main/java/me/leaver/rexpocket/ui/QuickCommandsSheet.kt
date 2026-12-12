@@ -35,6 +35,7 @@ import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -54,10 +55,15 @@ internal fun QuickCommandsSheet(
     onDelete: (String) -> Unit,
     onDismiss: () -> Unit,
 ) {
+    val keyboard = LocalSoftwareKeyboardController.current
     var editing by remember { mutableStateOf<QuickCommand?>(null) }
+    fun closeEditor() {
+        keyboard?.hide()
+        editing = null
+    }
 
     ActionSheet(onDismiss = onDismiss, imeAware = true, scrollKey = editing?.id) {
-        BackHandler(enabled = editing != null) { editing = null }
+        BackHandler(enabled = editing != null) { closeEditor() }
         AnimatedContent(
             targetState = editing,
             contentKey = { it != null },
@@ -69,10 +75,10 @@ internal fun QuickCommandsSheet(
                     QuickCommandsEditor(
                         initial = target,
                         isNew = commands.none { it.id == target.id },
-                        onCancel = { editing = null },
+                        onCancel = ::closeEditor,
                         onSave = { saved ->
                             onSave(saved)
-                            editing = null
+                            closeEditor()
                         },
                     )
                 } else {

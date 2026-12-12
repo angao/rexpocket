@@ -15,6 +15,7 @@ import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -38,7 +39,7 @@ import me.leaver.rexpocket.data.TerminalFontState
 import me.leaver.rexpocket.data.containsCjkFallback
 
 @Composable
-internal fun FontSettingsDialog(
+internal fun SheetScope.FontSettingsBody(
     state: TerminalFontState,
     typeface: Typeface,
     cjkFallbackTypeface: Typeface? = null,
@@ -47,121 +48,122 @@ internal fun FontSettingsDialog(
     onSelect: (String) -> Unit,
     onImport: () -> Unit,
     onRemove: (String) -> Unit,
-    onDismiss: () -> Unit,
+    onClearError: () -> Unit,
 ) {
+    DisposableEffect(Unit) {
+        onDispose { onClearError() }
+    }
     val enabled = !state.busy
-    ActionSheet(onDismiss = onDismiss, title = stringResource(R.string.terminal_font_title)) {
+    Spacer(Modifier.height(Space.s))
+    FontPreviewCard(typeface, cjkFallbackTypeface, fontSizeSp)
+    Group(icons = false) {
+        FontSizeControl(fontSizeSp = fontSizeSp, onFontSizeSp = onFontSizeSp)
+    }
+
+    val error = when (state.error) {
+        TerminalFontError.TooLarge -> R.string.terminal_font_import_size
+        TerminalFontError.Proportional -> R.string.terminal_font_import_proportional
+        TerminalFontError.Unreadable -> R.string.terminal_font_import_unreadable
+        TerminalFontError.DownloadFailed -> R.string.terminal_font_download_failed
+        TerminalFontError.RemoveFailed -> R.string.terminal_font_remove_failed
+        null -> null
+    }
+    if (error != null) {
+        Spacer(Modifier.height(Space.m))
+        Text(
+            stringResource(error),
+            color = Colors.danger,
+            fontSize = TextStyles.label,
+            lineHeight = labelLeading,
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(Radius.chip))
+                .background(Colors.danger.copy(alpha = 0.10f))
+                .padding(horizontal = Space.l, vertical = Space.m),
+        )
+    }
+    if (state.initializing) {
         Spacer(Modifier.height(Space.s))
-        FontPreviewCard(typeface, cjkFallbackTypeface, fontSizeSp)
-        Group(icons = false) {
-            FontSizeControl(fontSizeSp = fontSizeSp, onFontSizeSp = onFontSizeSp)
-        }
+        Text(
+            stringResource(R.string.terminal_font_loading),
+            color = Colors.muted,
+            fontSize = TextStyles.label,
+            modifier = Modifier.padding(horizontal = Space.l),
+        )
+    }
 
-        val error = when (state.error) {
-            TerminalFontError.TooLarge -> R.string.terminal_font_import_size
-            TerminalFontError.Proportional -> R.string.terminal_font_import_proportional
-            TerminalFontError.Unreadable -> R.string.terminal_font_import_unreadable
-            TerminalFontError.DownloadFailed -> R.string.terminal_font_download_failed
-            TerminalFontError.RemoveFailed -> R.string.terminal_font_remove_failed
-            null -> null
-        }
-        if (error != null) {
-            Spacer(Modifier.height(Space.m))
+    Group(label = stringResource(R.string.terminal_font_section_custom)) {
+        Row(
+            Modifier.fillMaxWidth().heightIn(min = 56.dp)
+                .clickable(enabled = enabled, role = Role.Button, onClick = onImport)
+                .padding(horizontal = Space.l),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            val color = if (enabled) Colors.accent else Colors.muted
+            Glyph(R.drawable.ic_add, tint = color, size = 24.dp)
+            Spacer(Modifier.width(Space.l))
             Text(
-                stringResource(error),
-                color = Colors.danger,
-                fontSize = TextStyles.label,
-                lineHeight = labelLeading,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(Radius.chip))
-                    .background(Colors.danger.copy(alpha = 0.10f))
-                    .padding(horizontal = Space.l, vertical = Space.m),
+                stringResource(if (state.importing) R.string.terminal_font_importing else R.string.terminal_font_import),
+                color = color,
+                fontSize = TextStyles.body,
+                fontWeight = FontWeight.Medium,
             )
         }
-        if (state.initializing) {
-            Spacer(Modifier.height(Space.s))
-            Text(
-                stringResource(R.string.terminal_font_loading),
-                color = Colors.muted,
-                fontSize = TextStyles.label,
-                modifier = Modifier.padding(horizontal = Space.l),
-            )
-        }
-
-        Group(label = stringResource(R.string.terminal_font_section_custom)) {
-            Row(
-                Modifier.fillMaxWidth().heightIn(min = 56.dp)
-                    .clickable(enabled = enabled, role = Role.Button, onClick = onImport)
-                    .padding(horizontal = Space.l),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                val color = if (enabled) Colors.accent else Colors.muted
-                Glyph(R.drawable.ic_add, tint = color, size = 24.dp)
-                Spacer(Modifier.width(Space.l))
-                Text(
-                    stringResource(if (state.importing) R.string.terminal_font_importing else R.string.terminal_font_import),
-                    color = color,
-                    fontSize = TextStyles.body,
-                    fontWeight = FontWeight.Medium,
-                )
-            }
-        }
-        if (state.imported.isNotEmpty()) {
-            Group(icons = false, selectable = true) {
-                for (font in state.imported) {
-                    FontRow(
-                        title = font.name,
-                        detail = stringResource(R.string.terminal_font_imported),
-                        selected = state.selected == font.id,
-                        enabled = enabled,
-                        onRemove = { onRemove(font.id) },
-                        onSelect = { onSelect(font.id) },
-                    )
-                }
-            }
-        }
-
-        Group(label = stringResource(R.string.terminal_font_section_catalog), icons = false, selectable = true) {
-            FontRow(
-                title = stringResource(R.string.terminal_font_system),
-                detail = stringResource(R.string.terminal_font_system_detail),
-                selected = state.selected == SYSTEM_FONT,
-                enabled = enabled,
-                onSelect = { onSelect(SYSTEM_FONT) },
-            )
-            for (font in FontCatalog.fonts) {
-                val downloaded = font.id in state.available
-                val detail = when {
-                    font.bundled -> stringResource(R.string.terminal_font_bundled)
-                    state.downloading == font.id -> stringResource(
-                        R.string.terminal_font_downloading,
-                        (state.progress * 100).toInt()
-                    )
-
-                    downloaded -> stringResource(R.string.terminal_font_saved)
-                    else -> stringResource(R.string.terminal_font_download, font.downloadMb)
-                }
+    }
+    if (state.imported.isNotEmpty()) {
+        Group(icons = false, selectable = true) {
+            for (font in state.imported) {
                 FontRow(
                     title = font.name,
-                    detail = detail,
+                    detail = stringResource(R.string.terminal_font_imported),
                     selected = state.selected == font.id,
                     enabled = enabled,
-                    removeLabel = R.string.terminal_font_delete_download,
-                    onRemove = if (downloaded) ({ onRemove(font.id) }) else null,
+                    onRemove = { onRemove(font.id) },
                     onSelect = { onSelect(font.id) },
                 )
             }
         }
-
-        Text(
-            stringResource(R.string.terminal_font_credit),
-            color = Colors.muted,
-            fontSize = TextStyles.label,
-            lineHeight = labelLeading,
-            modifier = Modifier.padding(horizontal = Space.l, vertical = Space.l),
-        )
     }
+
+    Group(label = stringResource(R.string.terminal_font_section_catalog), icons = false, selectable = true) {
+        FontRow(
+            title = stringResource(R.string.terminal_font_system),
+            detail = stringResource(R.string.terminal_font_system_detail),
+            selected = state.selected == SYSTEM_FONT,
+            enabled = enabled,
+            onSelect = { onSelect(SYSTEM_FONT) },
+        )
+        for (font in FontCatalog.fonts) {
+            val downloaded = font.id in state.available
+            val detail = when {
+                font.bundled -> stringResource(R.string.terminal_font_bundled)
+                state.downloading == font.id -> stringResource(
+                    R.string.terminal_font_downloading,
+                    (state.progress * 100).toInt()
+                )
+
+                downloaded -> stringResource(R.string.terminal_font_saved)
+                else -> stringResource(R.string.terminal_font_download, font.downloadMb)
+            }
+            FontRow(
+                title = font.name,
+                detail = detail,
+                selected = state.selected == font.id,
+                enabled = enabled,
+                removeLabel = R.string.terminal_font_delete_download,
+                onRemove = if (downloaded) ({ onRemove(font.id) }) else null,
+                onSelect = { onSelect(font.id) },
+            )
+        }
+    }
+
+    Text(
+        stringResource(R.string.terminal_font_credit),
+        color = Colors.muted,
+        fontSize = TextStyles.label,
+        lineHeight = labelLeading,
+        modifier = Modifier.padding(horizontal = Space.l, vertical = Space.l),
+    )
 }
 
 @Composable

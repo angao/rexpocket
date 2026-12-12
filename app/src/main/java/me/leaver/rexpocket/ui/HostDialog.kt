@@ -78,23 +78,53 @@ internal fun HostDialog(
     onSave: (SavedHost) -> Unit,
     onJoinTailnet: () -> Unit,
 ) {
+    ActionSheet(onDismiss = onDismiss, imeAware = true) {
+        HostEditor(
+            initial = initial,
+            tailscale = tailscale,
+            existingHosts = existingHosts,
+            sshKeys = sshKeys,
+            onSaveSshKey = onSaveSshKey,
+            onManageSshKeys = onManageSshKeys,
+            onCancel = onDismiss,
+            onDelete = onDelete,
+            onSave = onSave,
+            onJoinTailnet = onJoinTailnet,
+        )
+    }
+}
+
+@Composable
+internal fun SheetScope.HostEditor(
+    initial: SavedHost?,
+    tailscale: TailscaleSettings,
+    existingHosts: List<SavedHost> = emptyList(),
+    sshKeys: List<SavedSshKey> = emptyList(),
+    onSaveSshKey: (SavedSshKey) -> Unit = {},
+    onManageSshKeys: (() -> Unit)? = null,
+    onCancel: () -> Unit,
+    onDelete: (() -> Unit)?,
+    onSave: (SavedHost) -> Unit,
+    onJoinTailnet: () -> Unit,
+) {
     val focusManager = LocalFocusManager.current
     val keyboard = LocalSoftwareKeyboardController.current
-    var label by remember { mutableStateOf(initial?.label ?: "") }
-    var icon by remember { mutableStateOf(initial?.icon ?: HostIcon.Desktop) }
-    var iconPickerOpen by remember { mutableStateOf(false) }
-    var confirmDelete by remember { mutableStateOf(false) }
-    var generateKeyOpen by remember { mutableStateOf(false) }
-    var address by remember {
+    val draftKey = initial?.id
+    var label by remember(draftKey) { mutableStateOf(initial?.label ?: "") }
+    var icon by remember(draftKey) { mutableStateOf(initial?.icon ?: HostIcon.Desktop) }
+    var iconPickerOpen by remember(draftKey) { mutableStateOf(false) }
+    var confirmDelete by remember(draftKey) { mutableStateOf(false) }
+    var generateKeyOpen by remember(draftKey) { mutableStateOf(false) }
+    var address by remember(draftKey) {
         mutableStateOf(initial?.let(::formatHostAddress) ?: "")
     }
-    var sshUser by remember { mutableStateOf(initial?.sshUser.orEmpty()) }
-    var password by remember { mutableStateOf(initial?.sshPassword.orEmpty()) }
-    var selectedKeyId by remember { mutableStateOf(initial?.sshKeyId.orEmpty()) }
-    val legacyInlineKey = remember(initial) {
+    var sshUser by remember(draftKey) { mutableStateOf(initial?.sshUser.orEmpty()) }
+    var password by remember(draftKey) { mutableStateOf(initial?.sshPassword.orEmpty()) }
+    var selectedKeyId by remember(draftKey) { mutableStateOf(initial?.sshKeyId.orEmpty()) }
+    val legacyInlineKey = remember(draftKey) {
         initial?.takeIf { it.sshKeyId.isEmpty() && it.sshPrivateKey.isNotEmpty() }
     }
-    var useKey by remember {
+    var useKey by remember(draftKey) {
         mutableStateOf(!initial?.sshKeyId.isNullOrEmpty() || legacyInlineKey != null)
     }
     val parsed = remember(address) { HostAddressParser.parse(address) }
@@ -103,9 +133,9 @@ internal fun HostDialog(
         if (parsed == null) null
         else existingHosts.firstOrNull { existing ->
             existing.id != initial?.id &&
-                sameHostLiteral(existing.host, parsed.host) &&
-                existing.port == parsed.port &&
-                existing.viaSsh == parsed.viaSsh
+                    sameHostLiteral(existing.host, parsed.host) &&
+                    existing.port == parsed.port &&
+                    existing.viaSsh == parsed.viaSsh
         }
     }
     var exampleIndex by remember { mutableIntStateOf(0) }
@@ -124,7 +154,7 @@ internal fun HostDialog(
     }
     val user = parsed?.sshUser?.takeIf { it.isNotBlank() } ?: sshUser.trim()
     val sameSshHost = initial != null && initial.viaSsh && parsed != null &&
-        sameHostLiteral(initial.host, parsed.host) && initial.port == parsed.port && initial.sshUser == user
+            sameHostLiteral(initial.host, parsed.host) && initial.port == parsed.port && initial.sshUser == user
     val pinned = if (sameSshHost) initial.sshHostKey else ""
     val selectedKey = sshKeys.firstOrNull { it.id == selectedKeyId }
     val keepingLegacyInline = selectedKeyId.isEmpty() && legacyInlineKey != null
@@ -150,179 +180,211 @@ internal fun HostDialog(
         )
     }
 
-    ActionSheet(onDismiss = onDismiss, imeAware = true) {
-        SheetActionHeader(
-            title = if (initial == null) {
-                stringResource(R.string.action_add_host)
-            } else {
-                stringResource(R.string.action_edit_host)
-            },
-            canConfirm = canSave,
-            onCancel = onDismiss,
-            onConfirm = {
-                val hostAddress = parsed ?: return@SheetActionHeader
-                savedHost(viaTailscale = hostAddress.viaTailscale)?.let(onSave)
-            },
-        )
+    SheetActionHeader(
+        title = if (initial == null) {
+            stringResource(R.string.action_add_host)
+        } else {
+            stringResource(R.string.action_edit_host)
+        },
+        canConfirm = canSave,
+        onCancel = onCancel,
+        onConfirm = {
+            val hostAddress = parsed ?: return@SheetActionHeader
+            savedHost(viaTailscale = hostAddress.viaTailscale)?.let(onSave)
+        },
+    )
 
-        Text(
-            stringResource(R.string.host_address_hint),
-            color = Colors.muted,
-            fontSize = TextStyles.label,
-            lineHeight = labelLeading,
-            textAlign = TextAlign.Center,
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 4.dp),
+    Text(
+        stringResource(R.string.host_address_hint),
+        color = Colors.muted,
+        fontSize = TextStyles.label,
+        lineHeight = labelLeading,
+        textAlign = TextAlign.Center,
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp, vertical = 4.dp),
+    )
+
+    Spacer(Modifier.height(16.dp))
+    Field(
+        hint = stringResource(R.string.field_address),
+        value = address,
+        autoFocus = initial == null,
+        placeholder = if (initial == null) {
+            ADDRESS_EXAMPLES[exampleIndex]
+        } else {
+            stringResource(R.string.field_address_placeholder)
+        },
+        onChange = { address = it },
+    )
+
+    val hasAddressFooter = parsed != null ||
+            address.isNotBlank() ||
+            duplicateHost != null ||
+            (parsed?.plaintext == true && !ssh)
+    if (hasAddressFooter) {
+        Column(
+            Modifier.padding(start = 16.dp, end = 16.dp, top = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            if (parsed != null) {
+                Text(
+                    listOfNotNull(
+                        if (ssh && user.isNotBlank()) "$user@${parsed.host}:${parsed.port}" else "${parsed.host}:${parsed.port}",
+                        stringResource(
+                            if (ssh) R.string.host_transport_ssh
+                            else if (parsed.plaintext) R.string.host_transport_plain
+                            else R.string.host_transport_tls,
+                        ),
+                        when {
+                            !parsed.viaTailscale -> null
+                            tailscale.mode == TailscaleMode.External -> stringResource(R.string.tailscale_host_external)
+                            else -> stringResource(R.string.tailscale_title)
+                        },
+                    ).joinToString(" · "),
+                    color = Colors.muted,
+                    fontSize = TextStyles.label,
+                )
+            } else if (address.isNotBlank()) {
+                Text(
+                    stringResource(R.string.host_address_invalid),
+                    color = Colors.danger,
+                    fontSize = TextStyles.label,
+                )
+            }
+            if (duplicateHost != null) {
+                Text(
+                    stringResource(R.string.host_already_saved, duplicateHost.label),
+                    color = Colors.amber,
+                    fontSize = TextStyles.label,
+                )
+            }
+            if (parsed != null && tailnetRoute(
+                    parsed.viaTailscale,
+                    tailscale.mode,
+                    tailscale.enabled,
+                ) == TailnetRoute.NeedsBuiltInJoin
+            ) {
+                Text(
+                    stringResource(R.string.tailscale_need_join_host),
+                    color = Colors.amber,
+                    fontSize = TextStyles.label,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(6.dp))
+                        .clickable {
+                            savedHost(viaTailscale = true)?.let(onSave)
+                            onJoinTailnet()
+                        }
+                        .padding(vertical = 2.dp),
+                )
+            }
+            if (parsed?.plaintext == true && !ssh) {
+                Text(
+                    stringResource(R.string.field_plaintext_warning),
+                    color = Colors.amber,
+                    fontSize = TextStyles.label,
+                )
+            }
+        }
+    }
+
+    Spacer(Modifier.height(18.dp))
+    Field(
+        hint = stringResource(R.string.field_alias),
+        value = label,
+        placeholder = stringResource(R.string.field_name_optional),
+        leading = {
+            HostIconInlineSelector(
+                icon = icon,
+                expanded = iconPickerOpen,
+                onOpen = {
+                    focusManager.clearFocus()
+                    keyboard?.hide()
+                    iconPickerOpen = true
+                },
+                onDismiss = { iconPickerOpen = false },
+                onSelect = { picked ->
+                    icon = picked
+                    iconPickerOpen = false
+                },
+            )
+        },
+        onChange = { label = it },
+    )
+
+    if (ssh) {
+        Spacer(Modifier.height(20.dp))
+        GlassSegmentedControl(
+            options = listOf(
+                false to stringResource(R.string.ssh_auth_password),
+                true to stringResource(R.string.ssh_auth_key),
+            ),
+            selected = useKey,
+            onSelect = { useKey = it },
+            modifier = Modifier.fillMaxWidth(),
         )
 
         Spacer(Modifier.height(16.dp))
         Field(
-            hint = stringResource(R.string.field_address),
-            value = address,
-            autoFocus = initial == null,
-            placeholder = if (initial == null) {
-                ADDRESS_EXAMPLES[exampleIndex]
-            } else {
-                stringResource(R.string.field_address_placeholder)
-            },
-            onChange = { address = it },
+            hint = stringResource(R.string.ssh_user),
+            value = sshUser,
+            onChange = { sshUser = it },
         )
 
-        val hasAddressFooter = parsed != null ||
-            address.isNotBlank() ||
-            duplicateHost != null ||
-            (parsed?.plaintext == true && !ssh)
-        if (hasAddressFooter) {
-            Column(
-                Modifier.padding(start = 16.dp, end = 16.dp, top = 8.dp),
-                verticalArrangement = Arrangement.spacedBy(4.dp),
-            ) {
-                if (parsed != null) {
-                    Text(
-                        listOfNotNull(
-                            if (ssh && user.isNotBlank()) "$user@${parsed.host}:${parsed.port}" else "${parsed.host}:${parsed.port}",
-                            stringResource(
-                                if (ssh) R.string.host_transport_ssh
-                                else if (parsed.plaintext) R.string.host_transport_plain
-                                else R.string.host_transport_tls,
-                            ),
-                            when {
-                                !parsed.viaTailscale -> null
-                                tailscale.mode == TailscaleMode.External -> stringResource(R.string.tailscale_host_external)
-                                else -> stringResource(R.string.tailscale_title)
-                            },
-                        ).joinToString(" · "),
-                        color = Colors.muted,
-                        fontSize = TextStyles.label,
-                    )
-                } else if (address.isNotBlank()) {
-                    Text(
-                        stringResource(R.string.host_address_invalid),
-                        color = Colors.danger,
-                        fontSize = TextStyles.label,
-                    )
-                }
-                if (duplicateHost != null) {
-                    Text(
-                        stringResource(R.string.host_already_saved, duplicateHost.label),
-                        color = Colors.amber,
-                        fontSize = TextStyles.label,
-                    )
-                }
-                if (parsed != null && tailnetRoute(
-                        parsed.viaTailscale,
-                        tailscale.mode,
-                        tailscale.enabled,
-                    ) == TailnetRoute.NeedsBuiltInJoin
-                ) {
-                    Text(
-                        stringResource(R.string.tailscale_need_join_host),
-                        color = Colors.amber,
-                        fontSize = TextStyles.label,
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(6.dp))
-                            .clickable {
-                                savedHost(viaTailscale = true)?.let(onSave)
-                                onJoinTailnet()
-                            }
-                            .padding(vertical = 2.dp),
-                    )
-                }
-                if (parsed?.plaintext == true && !ssh) {
-                    Text(
-                        stringResource(R.string.field_plaintext_warning),
-                        color = Colors.amber,
-                        fontSize = TextStyles.label,
-                    )
-                }
-            }
-        }
-
-        Spacer(Modifier.height(18.dp))
-        Field(
-            hint = stringResource(R.string.field_alias),
-            value = label,
-            placeholder = stringResource(R.string.field_name_optional),
-            leading = {
-                HostIconInlineSelector(
-                    icon = icon,
-                    expanded = iconPickerOpen,
-                    onOpen = {
-                        focusManager.clearFocus()
-                        keyboard?.hide()
-                        iconPickerOpen = true
-                    },
-                    onDismiss = { iconPickerOpen = false },
-                    onSelect = { picked ->
-                        icon = picked
-                        iconPickerOpen = false
-                    },
-                )
-            },
-            onChange = { label = it },
-        )
-
-        if (ssh) {
-            Spacer(Modifier.height(20.dp))
-            GlassSegmentedControl(
-                options = listOf(
-                    false to stringResource(R.string.ssh_auth_password),
-                    true to stringResource(R.string.ssh_auth_key),
-                ),
-                selected = useKey,
-                onSelect = { useKey = it },
-                modifier = Modifier.fillMaxWidth(),
-            )
-
-            Spacer(Modifier.height(16.dp))
+        if (!useKey) {
+            Spacer(Modifier.height(14.dp))
             Field(
-                hint = stringResource(R.string.ssh_user),
-                value = sshUser,
-                onChange = { sshUser = it },
+                hint = stringResource(R.string.ssh_auth_password),
+                value = password,
+                password = true,
+                placeholder = stringResource(R.string.ssh_password_placeholder),
+                onChange = { password = it },
             )
-
-            if (!useKey) {
-                Spacer(Modifier.height(14.dp))
-                Field(
-                    hint = stringResource(R.string.ssh_auth_password),
-                    value = password,
-                    password = true,
-                    placeholder = stringResource(R.string.ssh_password_placeholder),
-                    onChange = { password = it },
-                )
-            } else {
-                val keySummaries = rememberSshKeySummaries(sshKeys)
-                val protectedLabel = stringResource(R.string.ssh_key_protected)
-                val hasSelectableKeys = legacyInlineKey != null || sshKeys.isNotEmpty()
-                if (hasSelectableKeys) {
-                    Group(
-                        label = stringResource(R.string.ssh_keys_title),
-                        icons = false,
-                        selectable = true,
-                    ) {
-                        if (legacyInlineKey != null) {
-                            val active = keepingLegacyInline
+        } else {
+            val keySummaries = rememberSshKeySummaries(sshKeys)
+            val protectedLabel = stringResource(R.string.ssh_key_protected)
+            val hasSelectableKeys = legacyInlineKey != null || sshKeys.isNotEmpty()
+            if (hasSelectableKeys) {
+                Group(
+                    label = stringResource(R.string.ssh_keys_title),
+                    icons = false,
+                    selectable = true,
+                ) {
+                    if (legacyInlineKey != null) {
+                        val active = keepingLegacyInline
+                        Row(
+                            Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 54.dp)
+                                .selectable(
+                                    selected = active,
+                                    role = Role.RadioButton,
+                                    onClick = { selectedKeyId = "" },
+                                )
+                                .padding(horizontal = 16.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                stringResource(R.string.ssh_key_loaded),
+                                color = Colors.ink,
+                                fontSize = TextStyles.body,
+                                fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
+                                modifier = Modifier.weight(1f),
+                            )
+                            if (active) {
+                                Spacer(Modifier.width(12.dp))
+                                Glyph(R.drawable.ic_check, Colors.accent, size = 20.dp)
+                            }
+                        }
+                    }
+                    for (key in sshKeys) {
+                        key(key.id) {
+                            val active = key.id == selectedKeyId
+                            val keySummary = keySummaries[key.id]
+                            val meta = sshKeyMetaLabel(
+                                summary = keySummary,
+                                protectedLabel = if (key.passphrase.isNotEmpty()) protectedLabel else null,
+                            )
                             Row(
                                 Modifier
                                     .fillMaxWidth()
@@ -330,135 +392,101 @@ internal fun HostDialog(
                                     .selectable(
                                         selected = active,
                                         role = Role.RadioButton,
-                                        onClick = { selectedKeyId = "" },
+                                        onClick = { selectedKeyId = key.id },
                                     )
                                     .padding(horizontal = 16.dp, vertical = 10.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
-                                Text(
-                                    stringResource(R.string.ssh_key_loaded),
-                                    color = Colors.ink,
-                                    fontSize = TextStyles.body,
-                                    fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
-                                    modifier = Modifier.weight(1f),
-                                )
+                                Column(Modifier.weight(1f)) {
+                                    Text(
+                                        key.label,
+                                        color = Colors.ink,
+                                        fontSize = TextStyles.body,
+                                        fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                    if (meta.isNotBlank()) {
+                                        Spacer(Modifier.height(2.dp))
+                                        Text(
+                                            meta,
+                                            color = Colors.muted,
+                                            fontSize = TextStyles.label,
+                                            fontFamily = FontFamily.Monospace,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    }
+                                }
                                 if (active) {
                                     Spacer(Modifier.width(12.dp))
                                     Glyph(R.drawable.ic_check, Colors.accent, size = 20.dp)
                                 }
                             }
                         }
-                        for (key in sshKeys) {
-                            key(key.id) {
-                                val active = key.id == selectedKeyId
-                                val keySummary = keySummaries[key.id]
-                                val meta = sshKeyMetaLabel(
-                                    summary = keySummary,
-                                    protectedLabel = if (key.passphrase.isNotEmpty()) protectedLabel else null,
-                                )
-                                Row(
-                                    Modifier
-                                        .fillMaxWidth()
-                                        .heightIn(min = 54.dp)
-                                        .selectable(
-                                            selected = active,
-                                            role = Role.RadioButton,
-                                            onClick = { selectedKeyId = key.id },
-                                        )
-                                        .padding(horizontal = 16.dp, vertical = 10.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                ) {
-                                    Column(Modifier.weight(1f)) {
-                                        Text(
-                                            key.label,
-                                            color = Colors.ink,
-                                            fontSize = TextStyles.body,
-                                            fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
-                                        )
-                                        if (meta.isNotBlank()) {
-                                            Spacer(Modifier.height(2.dp))
-                                            Text(
-                                                meta,
-                                                color = Colors.muted,
-                                                fontSize = TextStyles.label,
-                                                fontFamily = FontFamily.Monospace,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis,
-                                            )
-                                        }
-                                    }
-                                    if (active) {
-                                        Spacer(Modifier.width(12.dp))
-                                        Glyph(R.drawable.ic_check, Colors.accent, size = 20.dp)
-                                    }
-                                }
-                            }
-                        }
                     }
                 }
-                Group(label = if (hasSelectableKeys) null else stringResource(R.string.ssh_keys_title)) {
+            }
+            Group(label = if (hasSelectableKeys) null else stringResource(R.string.ssh_keys_title)) {
+                SheetItem(
+                    label = stringResource(R.string.ssh_key_generate),
+                    color = Colors.accent,
+                    icon = R.drawable.ic_add,
+                    keepOpen = true,
+                    onClick = { generateKeyOpen = true },
+                )
+                if (onManageSshKeys != null) {
                     SheetItem(
-                        label = stringResource(R.string.ssh_key_generate),
-                        color = Colors.accent,
-                        icon = R.drawable.ic_add,
+                        label = stringResource(R.string.ssh_key_manage),
+                        icon = R.drawable.ic_key,
                         keepOpen = true,
-                        onClick = { generateKeyOpen = true },
+                        onClick = onManageSshKeys,
                     )
-                    if (onManageSshKeys != null) {
-                        SheetItem(
-                            label = stringResource(R.string.ssh_key_manage),
-                            icon = R.drawable.ic_key,
-                            keepOpen = true,
-                            onClick = onManageSshKeys,
-                        )
-                    }
                 }
-                if (selectedKeyId.isNotBlank() && selectedKey == null) {
+            }
+            if (selectedKeyId.isNotBlank() && selectedKey == null) {
+                Text(
+                    stringResource(R.string.ssh_key_missing),
+                    color = Colors.amber,
+                    fontSize = TextStyles.label,
+                    modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 8.dp),
+                )
+            }
+        }
+
+        if (!identityReady || pinned.isNotBlank()) {
+            Column(
+                Modifier.padding(start = 16.dp, end = 16.dp, top = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                if (!identityReady) {
                     Text(
-                        stringResource(R.string.ssh_key_missing),
+                        stringResource(if (user.isBlank()) R.string.ssh_user_required else R.string.ssh_identity_required),
                         color = Colors.amber,
                         fontSize = TextStyles.label,
-                        modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 8.dp),
+                    )
+                }
+                if (pinned.isNotBlank()) {
+                    Text(
+                        stringResource(R.string.ssh_host_key_trusted, pinned),
+                        color = Colors.muted,
+                        fontSize = TextStyles.label,
                     )
                 }
             }
-
-            if (!identityReady || pinned.isNotBlank()) {
-                Column(
-                    Modifier.padding(start = 16.dp, end = 16.dp, top = 8.dp),
-                    verticalArrangement = Arrangement.spacedBy(4.dp),
-                ) {
-                    if (!identityReady) {
-                        Text(
-                            stringResource(if (user.isBlank()) R.string.ssh_user_required else R.string.ssh_identity_required),
-                            color = Colors.amber,
-                            fontSize = TextStyles.label,
-                        )
-                    }
-                    if (pinned.isNotBlank()) {
-                        Text(
-                            stringResource(R.string.ssh_host_key_trusted, pinned),
-                            color = Colors.muted,
-                            fontSize = TextStyles.label,
-                        )
-                    }
-                }
-            }
         }
-
-        if (onDelete != null) {
-            Spacer(Modifier.height(20.dp))
-            SheetDangerCapsule(
-                label = stringResource(R.string.action_delete),
-                icon = R.drawable.ic_delete,
-                onClick = { confirmDelete = true },
-            )
-        }
-
-        Spacer(Modifier.height(6.dp))
     }
+
+    if (onDelete != null) {
+        Spacer(Modifier.height(20.dp))
+        SheetDangerCapsule(
+            label = stringResource(R.string.action_delete),
+            icon = R.drawable.ic_delete,
+            onClick = { confirmDelete = true },
+        )
+    }
+
+    Spacer(Modifier.height(6.dp))
 
     if (generateKeyOpen) {
         GenerateSshKeyDialog(

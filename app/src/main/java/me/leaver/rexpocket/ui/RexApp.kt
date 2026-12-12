@@ -107,7 +107,6 @@ fun RexPocketApp(model: RexViewModel) {
     val terminalTypeface by model.terminalTypeface.collectAsState()
     val terminalCjkTypeface by model.terminalCjkTypeface.collectAsState()
     val terminalFont by model.terminalFont.collectAsState()
-    var fontSettingsOpen by rememberSaveable { mutableStateOf(false) }
     var sshKeysOpen by rememberSaveable { mutableStateOf(false) }
     val fontPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) model.importTerminalFont(uri)
@@ -134,9 +133,7 @@ fun RexPocketApp(model: RexViewModel) {
     var settingsOpen by remember { mutableStateOf(false) }
     var creatingHost by remember { mutableStateOf(false) }
     var editingHost by remember { mutableStateOf<SavedHost?>(null) }
-    var diagnosticsOpen by remember { mutableStateOf(false) }
     var recording by remember { mutableStateOf(Diagnostics.capture(context) != null) }
-    var reportPreview by remember { mutableStateOf<String?>(null) }
     val askNotifications = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
         if (granted) model.setAlerts(true) else toast(context, R.string.alerts_blocked)
     }
@@ -196,22 +193,16 @@ fun RexPocketApp(model: RexViewModel) {
                 sshKeys = sshKeys,
                 onSaveSshKey = model::saveSshKey,
                 onDeleteSshKey = model::deleteSshKey,
-                onAddHost = {
-                    dismissSettings()
-                    creatingHost = true
-                },
-                onEditHost = { host ->
-                    dismissSettings()
-                    editingHost = host
-                },
+                onManageSshKeys = { sshKeysOpen = true },
+                onSaveHost = model::saveHost,
+                onDeleteHost = model::deleteHost,
                 tailscale = tailscale,
                 tailscaleStatus = tailscaleStatus,
                 tailnetError = tailnetError,
                 onDismiss = dismissSettings,
-                onTailscale = {
-                    dismissSettings()
-                    tailscaleOpen = true
-                },
+                onJoinTailnet = model::joinTailnet,
+                onUseExternalTailscale = model::useExternalTailscale,
+                onLeaveTailnet = model::leaveTailnet,
                 alerts = alerts,
                 onAlerts = toggleAlerts,
                 appLanguage = appLanguage,
@@ -230,7 +221,12 @@ fun RexPocketApp(model: RexViewModel) {
                 fontSizeSp = fontSizeSp,
                 onFontSizeSp = model::setFontSizeSp,
                 terminalTypeface = terminalTypeface,
+                terminalCjkTypeface = terminalCjkTypeface,
                 terminalFont = terminalFont,
+                onSelectFont = model::selectTerminalFont,
+                onImportFont = { fontPicker.launch(arrayOf("*/*")) },
+                onRemoveFont = model::removeTerminalFont,
+                onClearFontError = model::clearTerminalFontError,
                 cursorSettings = terminalCursor,
                 onCursorSettings = model::setTerminalCursor,
                 keyBarShift = keyBarShift,
@@ -242,12 +238,9 @@ fun RexPocketApp(model: RexViewModel) {
                 quickCommands = quickCommands,
                 onSaveQuickCommand = model::saveQuickCommand,
                 onDeleteQuickCommand = model::deleteQuickCommand,
-                onFontSettings = { fontSettingsOpen = true },
                 recording = recording,
-                onDiagnostics = {
-                    dismissSettings()
-                    diagnosticsOpen = true
-                },
+                buildDiagnosticReport = model::buildDiagnosticReport,
+                onRecordingChanged = { recording = it },
                 update = update,
                 onUpdate = { updateTapped(update) },
                 channel = updateChannel,
@@ -523,21 +516,6 @@ fun RexPocketApp(model: RexViewModel) {
                 onLater = { offeredOnce = offeredOnce + offerKey },
             )
         }
-        if (fontSettingsOpen) {
-            FontSettingsDialog(
-                state = terminalFont,
-                typeface = terminalTypeface,
-                cjkFallbackTypeface = terminalCjkTypeface,
-                fontSizeSp = fontSizeSp,
-                onFontSizeSp = model::setFontSizeSp,
-                onSelect = model::selectTerminalFont,
-                onImport = { fontPicker.launch(arrayOf("*/*")) },
-                onRemove = model::removeTerminalFont,
-            ) {
-                fontSettingsOpen = false
-                model.clearTerminalFontError()
-            }
-        }
         if (creatingHost || editingHost != null) {
             HostDialog(
                 initial = editingHost,
@@ -575,21 +553,6 @@ fun RexPocketApp(model: RexViewModel) {
         }
         if (settingsOpen) {
             renderSettings { settingsOpen = false }
-        }
-        if (diagnosticsOpen) {
-            DiagnosticsSheet(
-                onDismiss = { diagnosticsOpen = false },
-                buildReport = model::buildDiagnosticReport,
-                onReview = { reportPreview = it },
-                onRecordingChanged = { recording = it },
-            )
-        }
-        reportPreview?.let { text ->
-            ReportPreviewSheet(
-                text = text,
-                onDismiss = { reportPreview = null },
-                buildReport = model::buildDiagnosticReport
-            )
         }
         if (tailscaleOpen) {
             TailscaleDialog(

@@ -43,6 +43,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -68,6 +69,7 @@ import me.leaver.rexpocket.data.AppLanguage
 import me.leaver.rexpocket.data.DEFAULT_FONT_SIZE_SP
 import me.leaver.rexpocket.data.DesignMode
 import me.leaver.rexpocket.data.FontCatalog
+import me.leaver.rexpocket.data.HostStore
 import me.leaver.rexpocket.data.MAX_FONT_SIZE_SP
 import me.leaver.rexpocket.data.MIN_FONT_SIZE_SP
 import me.leaver.rexpocket.data.QuickCommand
@@ -95,9 +97,18 @@ private enum class SettingsPage(val depth: Int) {
     Appearance(1),
     Themes(1),
     Terminal(1),
+    Font(2),
     Keyboard(1),
     QuickCommands(2),
+    Diagnostics(1),
+    DiagnosticsPreview(2),
     About(1),
+}
+
+private sealed interface SettingsEditor {
+    data class QuickCommandDraft(val command: QuickCommand) : SettingsEditor
+    data class HostDraft(val host: SavedHost?, val nonce: String = HostStore.newId()) : SettingsEditor
+    data object Tailscale : SettingsEditor
 }
 
 @Composable
@@ -107,13 +118,16 @@ internal fun SettingsSheet(
     sshKeys: List<SavedSshKey>,
     onSaveSshKey: (SavedSshKey) -> Unit,
     onDeleteSshKey: (String) -> Unit,
-    onAddHost: () -> Unit,
-    onEditHost: (SavedHost) -> Unit,
+    onManageSshKeys: () -> Unit,
+    onSaveHost: (SavedHost) -> Unit,
+    onDeleteHost: (String) -> Unit,
     tailscale: TailscaleSettings,
     tailscaleStatus: TailscaleStatus,
     tailnetError: String?,
     onDismiss: () -> Unit,
-    onTailscale: () -> Unit,
+    onJoinTailnet: (String) -> Unit,
+    onUseExternalTailscale: () -> Unit,
+    onLeaveTailnet: () -> Unit,
     alerts: Boolean,
     onAlerts: () -> Unit,
     appLanguage: AppLanguage,
@@ -125,7 +139,12 @@ internal fun SettingsSheet(
     fontSizeSp: Float,
     onFontSizeSp: (Float) -> Unit,
     terminalTypeface: Typeface,
+    terminalCjkTypeface: Typeface?,
     terminalFont: TerminalFontState,
+    onSelectFont: (String) -> Unit,
+    onImportFont: () -> Unit,
+    onRemoveFont: (String) -> Unit,
+    onClearFontError: () -> Unit,
     cursorSettings: TerminalCursorSettings,
     onCursorSettings: (TerminalCursorSettings) -> Unit,
     keyBarShift: Boolean,
@@ -138,29 +157,40 @@ internal fun SettingsSheet(
     quickCommands: List<QuickCommand>,
     onSaveQuickCommand: (QuickCommand) -> Unit,
     onDeleteQuickCommand: (String) -> Unit,
-    onFontSettings: () -> Unit,
     recording: Boolean,
-    onDiagnostics: () -> Unit,
+    buildDiagnosticReport: BuildReport,
+    onRecordingChanged: (Boolean) -> Unit,
     update: UpdateState,
     onUpdate: () -> Unit,
     channel: UpdateChannel,
     onChannel: (UpdateChannel) -> Unit,
 ) {
     val context = LocalContext.current
+    val keyboard = LocalSoftwareKeyboardController.current
     var page by remember { mutableStateOf(SettingsPage.Root) }
     var search by remember { mutableStateOf("") }
     var sshKeysRoute by remember { mutableStateOf<SshKeysRoute>(SshKeysRoute.List) }
+    var languageParent by remember { mutableStateOf(SettingsPage.General) }
+    var fontParent by remember { mutableStateOf(SettingsPage.Terminal) }
     var quickCommandsParent by remember { mutableStateOf(SettingsPage.Keyboard) }
-    var editingQuickCommand by remember { mutableStateOf<QuickCommand?>(null) }
+    var diagnosticsPreview by remember { mutableStateOf<String?>(null) }
+    var editor by remember { mutableStateOf<SettingsEditor?>(null) }
 
-    val goBack: (() -> Unit)? = when {
-        page == SettingsPage.QuickCommands && editingQuickCommand != null -> ({ editingQuickCommand = null })
+    fun closeEditor() {
+        keyboard?.hide()
+        editor = null
+    }
+
+    val browseGoBack: (() -> Unit)? = when {
         page == SettingsPage.SshKeys && sshKeysRoute != SshKeysRoute.List -> ({ sshKeysRoute = SshKeysRoute.List })
+        page == SettingsPage.DiagnosticsPreview -> ({ page = SettingsPage.Diagnostics })
         page == SettingsPage.QuickCommands -> ({ page = quickCommandsParent })
-        page == SettingsPage.Language -> ({ page = SettingsPage.General })
+        page == SettingsPage.Font -> ({ page = fontParent })
+        page == SettingsPage.Language -> ({ page = languageParent })
         page != SettingsPage.Root -> ({ page = SettingsPage.Root })
         else -> null
     }
+    val goBack: (() -> Unit)? = if (editor != null) ({ closeEditor() }) else browseGoBack
 
     val builtIn = tailscale.mode == TailscaleMode.BuiltIn
     val joined = builtIn && tailscale.enabled && tailscaleStatus.backendState == "Running"
@@ -174,6 +204,13 @@ internal fun SettingsSheet(
     val switchedToStable = stringResource(R.string.update_channel_switched_stable)
     val switchedToPreview = stringResource(R.string.update_channel_switched_preview)
 
+    val fontName = when (terminalFont.selected) {
+        SYSTEM_FONT -> stringResource(R.string.terminal_font_system)
+        else -> FontCatalog.find(terminalFont.selected)?.name
+            ?: terminalFont.imported.firstOrNull { it.id == terminalFont.selected }?.name
+            ?: stringResource(R.string.terminal_font_system)
+    }
+
     val pageTitle = when (page) {
         SettingsPage.Root -> stringResource(R.string.settings)
         SettingsPage.General -> stringResource(R.string.settings_group_general)
@@ -183,15 +220,18 @@ internal fun SettingsSheet(
         SettingsPage.Appearance -> stringResource(R.string.settings_design)
         SettingsPage.Themes -> stringResource(R.string.settings_themes)
         SettingsPage.Terminal -> stringResource(R.string.settings_group_terminal)
+        SettingsPage.Font -> stringResource(R.string.terminal_font_title)
         SettingsPage.Keyboard -> stringResource(R.string.settings_keyboard)
         SettingsPage.QuickCommands -> stringResource(R.string.quick_commands_title)
+        SettingsPage.Diagnostics -> stringResource(R.string.diagnostics)
+        SettingsPage.DiagnosticsPreview -> stringResource(R.string.diagnostics_review)
         SettingsPage.About -> stringResource(R.string.settings_group_about)
     }
 
     val browseContent: @Composable SheetScope.() -> Unit = {
         SheetHeader(
             title = pageTitle,
-            onBack = goBack,
+            onBack = browseGoBack,
             onClose = { close {} },
         )
 
@@ -202,11 +242,14 @@ internal fun SettingsSheet(
                 val tailscaleLabel = stringResource(R.string.tailscale_title)
                 if (tailscaleLabel.lowercase().contains(query)) {
                     add {
-                        SheetItem(
-                            tailscaleLabel,
+                        CategoryNavRow(
+                            label = tailscaleLabel,
                             icon = R.drawable.ic_tailnet,
                             detail = tailscaleDetail,
-                            onClick = onTailscale
+                            onClick = {
+                                search = ""
+                                editor = SettingsEditor.Tailscale
+                            },
                         )
                     }
                 }
@@ -230,7 +273,11 @@ internal fun SettingsSheet(
                             label = languageLabel,
                             icon = R.drawable.ic_host_globe,
                             detail = appLanguageLabel(appLanguage),
-                            onClick = { page = SettingsPage.Language; search = "" },
+                            onClick = {
+                                languageParent = SettingsPage.Root
+                                page = SettingsPage.Language
+                                search = ""
+                            },
                         )
                     }
                 }
@@ -258,7 +305,18 @@ internal fun SettingsSheet(
                 }
                 val fontLabel = stringResource(R.string.terminal_font_title)
                 if (fontLabel.lowercase().contains(query)) {
-                    add { SheetItem(fontLabel, icon = R.drawable.ic_settings, onClick = onFontSettings) }
+                    add {
+                        CategoryNavRow(
+                            label = fontLabel,
+                            icon = R.drawable.ic_settings,
+                            detail = fontName,
+                            onClick = {
+                                fontParent = SettingsPage.Root
+                                page = SettingsPage.Font
+                                search = ""
+                            },
+                        )
+                    }
                 }
                 val cursorLabel = stringResource(R.string.settings_cursor)
                 val cursorTerms = listOf(
@@ -298,7 +356,7 @@ internal fun SettingsSheet(
                             count = quickCommands.size.takeIf { it > 0 },
                             onClick = {
                                 quickCommandsParent = SettingsPage.Root
-                                editingQuickCommand = null
+                                editor = null
                                 page = SettingsPage.QuickCommands
                                 search = ""
                             },
@@ -308,11 +366,14 @@ internal fun SettingsSheet(
                 val diagLabel = stringResource(R.string.diagnostics)
                 if (diagLabel.lowercase().contains(query)) {
                     add {
-                        SheetItem(
-                            diagLabel,
+                        CategoryNavRow(
+                            label = diagLabel,
                             icon = R.drawable.ic_build,
                             detail = stringResource(if (recording) R.string.diagnostics_state_on else R.string.diagnostics_state_off),
-                            onClick = onDiagnostics,
+                            onClick = {
+                                page = SettingsPage.Diagnostics
+                                search = ""
+                            },
                         )
                     }
                 }
@@ -360,335 +421,373 @@ internal fun SettingsSheet(
                 label = "settingsPage",
             ) { currentPage ->
                 Column(Modifier.fillMaxWidth()) {
-            when (currentPage) {
-                SettingsPage.Root -> {
-                    Group {
-                        CategoryNavRow(
-                            label = stringResource(R.string.settings_group_general),
-                            icon = R.drawable.ic_settings,
-                            onClick = { page = SettingsPage.General },
-                        )
-                        CategoryNavRow(
-                            label = stringResource(R.string.settings_remote_hosts),
-                            icon = R.drawable.ic_host,
-                            count = hosts.size,
-                            onClick = { page = SettingsPage.RemoteHosts },
-                        )
-                        CategoryNavRow(
-                            label = stringResource(R.string.ssh_keys_title),
-                            icon = R.drawable.ic_key,
-                            count = sshKeys.size,
-                            onClick = {
-                                sshKeysRoute = SshKeysRoute.List
-                                page = SettingsPage.SshKeys
-                            },
-                        )
-                    }
-                    Group {
-                        CategoryNavRow(
-                            label = stringResource(R.string.settings_design),
-                            icon = R.drawable.ic_contrast,
-                            detail = stringResource(designMode.label),
-                            onClick = { page = SettingsPage.Appearance },
-                        )
-                        CategoryNavRow(
-                            label = stringResource(R.string.settings_themes),
-                            icon = R.drawable.ic_palette,
-                            detail = stringResource(terminalThemePreset.label),
-                            onClick = { page = SettingsPage.Themes },
-                        )
-                    }
-                    Group {
-                        CategoryNavRow(
-                            label = stringResource(R.string.settings_group_terminal),
-                            icon = R.drawable.ic_sessions,
-                            onClick = { page = SettingsPage.Terminal },
-                        )
-                        CategoryNavRow(
-                            label = stringResource(R.string.settings_keyboard),
-                            icon = R.drawable.ic_keyboard,
-                            onClick = { page = SettingsPage.Keyboard },
-                        )
-                    }
-                    Group {
-                        CategoryNavRow(
-                            label = stringResource(R.string.settings_developer),
-                            icon = R.drawable.ic_build,
-                            detail = stringResource(if (recording) R.string.diagnostics_state_on else R.string.diagnostics_state_off),
-                            onClick = onDiagnostics,
-                        )
-                    }
-                    Group {
-                        CategoryNavRow(
-                            label = stringResource(R.string.settings_group_about),
-                            icon = R.drawable.ic_info,
-                            detail = BuildConfig.VERSION_NAME,
-                            onClick = { page = SettingsPage.About },
-                        )
-                    }
-                }
+                    when (currentPage) {
+                        SettingsPage.Root -> {
+                            Group {
+                                CategoryNavRow(
+                                    label = stringResource(R.string.settings_group_general),
+                                    icon = R.drawable.ic_settings,
+                                    onClick = { page = SettingsPage.General },
+                                )
+                                CategoryNavRow(
+                                    label = stringResource(R.string.settings_remote_hosts),
+                                    icon = R.drawable.ic_host,
+                                    count = hosts.size,
+                                    onClick = { page = SettingsPage.RemoteHosts },
+                                )
+                                CategoryNavRow(
+                                    label = stringResource(R.string.ssh_keys_title),
+                                    icon = R.drawable.ic_key,
+                                    count = sshKeys.size,
+                                    onClick = {
+                                        sshKeysRoute = SshKeysRoute.List
+                                        page = SettingsPage.SshKeys
+                                    },
+                                )
+                            }
+                            Group {
+                                CategoryNavRow(
+                                    label = stringResource(R.string.settings_design),
+                                    icon = R.drawable.ic_contrast,
+                                    detail = stringResource(designMode.label),
+                                    onClick = { page = SettingsPage.Appearance },
+                                )
+                                CategoryNavRow(
+                                    label = stringResource(R.string.settings_themes),
+                                    icon = R.drawable.ic_palette,
+                                    detail = stringResource(terminalThemePreset.label),
+                                    onClick = { page = SettingsPage.Themes },
+                                )
+                            }
+                            Group {
+                                CategoryNavRow(
+                                    label = stringResource(R.string.settings_group_terminal),
+                                    icon = R.drawable.ic_sessions,
+                                    onClick = { page = SettingsPage.Terminal },
+                                )
+                                CategoryNavRow(
+                                    label = stringResource(R.string.settings_keyboard),
+                                    icon = R.drawable.ic_keyboard,
+                                    onClick = { page = SettingsPage.Keyboard },
+                                )
+                            }
+                            Group {
+                                CategoryNavRow(
+                                    label = stringResource(R.string.settings_developer),
+                                    icon = R.drawable.ic_build,
+                                    detail = stringResource(if (recording) R.string.diagnostics_state_on else R.string.diagnostics_state_off),
+                                    onClick = { page = SettingsPage.Diagnostics },
+                                )
+                            }
+                            Group {
+                                CategoryNavRow(
+                                    label = stringResource(R.string.settings_group_about),
+                                    icon = R.drawable.ic_info,
+                                    detail = BuildConfig.VERSION_NAME,
+                                    onClick = { page = SettingsPage.About },
+                                )
+                            }
+                        }
 
-                SettingsPage.General -> {
-                    Group(stringResource(R.string.settings_group_connection)) {
-                        SheetItem(
-                            label = stringResource(R.string.tailscale_title),
-                            icon = R.drawable.ic_tailnet,
-                            detail = tailscaleDetail,
-                            onClick = onTailscale,
-                        )
-                        SheetItem(
-                            label = stringResource(R.string.alerts_title),
-                            icon = R.drawable.ic_notifications,
-                            detail = stringResource(if (alerts) R.string.alerts_on else R.string.alerts_off),
-                            keepOpen = true,
-                            onClick = onAlerts,
-                        )
-                    }
-                    Group {
-                        CategoryNavRow(
-                            label = stringResource(R.string.settings_language),
-                            icon = R.drawable.ic_host_globe,
-                            detail = appLanguageLabel(appLanguage),
-                            onClick = { page = SettingsPage.Language },
-                        )
-                    }
-                }
+                        SettingsPage.General -> {
+                            Group(stringResource(R.string.settings_group_connection)) {
+                                CategoryNavRow(
+                                    label = stringResource(R.string.tailscale_title),
+                                    icon = R.drawable.ic_tailnet,
+                                    detail = tailscaleDetail,
+                                    onClick = { editor = SettingsEditor.Tailscale },
+                                )
+                                SheetItem(
+                                    label = stringResource(R.string.alerts_title),
+                                    icon = R.drawable.ic_notifications,
+                                    detail = stringResource(if (alerts) R.string.alerts_on else R.string.alerts_off),
+                                    keepOpen = true,
+                                    onClick = onAlerts,
+                                )
+                            }
+                            Group {
+                                CategoryNavRow(
+                                    label = stringResource(R.string.settings_language),
+                                    icon = R.drawable.ic_host_globe,
+                                    detail = appLanguageLabel(appLanguage),
+                                    onClick = {
+                                        languageParent = SettingsPage.General
+                                        page = SettingsPage.Language
+                                    },
+                                )
+                            }
+                        }
 
-                SettingsPage.Language -> {
-                    Group(icons = false, selectable = true) {
-                        for (option in AppLanguage.entries) {
-                            SheetItem(
-                                label = appLanguageLabel(option),
-                                marked = option == appLanguage,
-                                keepOpen = true,
-                                onClick = { onAppLanguage(option) },
+                        SettingsPage.Language -> {
+                            Group(icons = false, selectable = true) {
+                                for (option in AppLanguage.entries) {
+                                    SheetItem(
+                                        label = appLanguageLabel(option),
+                                        marked = option == appLanguage,
+                                        keepOpen = true,
+                                        onClick = { onAppLanguage(option) },
+                                    )
+                                }
+                            }
+                        }
+
+                        SettingsPage.RemoteHosts -> {
+                            if (hosts.isNotEmpty()) {
+                                Group(stringResource(R.string.settings_remote_hosts)) {
+                                    hosts.forEach { host ->
+                                        val st = hostStates[host.id]
+                                        SheetItem(
+                                            label = host.label,
+                                            icon = host.icon.drawableRes,
+                                            detail = if (st == null) stringResource(R.string.host_not_connected) else phaseText(
+                                                st
+                                            ),
+                                            keepOpen = true,
+                                            onClick = { editor = SettingsEditor.HostDraft(host) },
+                                        )
+                                    }
+                                }
+                            }
+                            Group {
+                                SheetItem(
+                                    label = stringResource(R.string.action_add_host),
+                                    color = Colors.accent,
+                                    icon = R.drawable.ic_add,
+                                    keepOpen = true,
+                                    onClick = { editor = SettingsEditor.HostDraft(null) },
+                                )
+                            }
+                        }
+
+                        SettingsPage.Appearance -> {
+                            Group(icons = false) {
+                                for (option in DesignMode.entries) {
+                                    SheetItem(
+                                        label = stringResource(option.label),
+                                        marked = option == designMode,
+                                        keepOpen = true,
+                                        onClick = { onDesignMode(option) },
+                                    )
+                                }
+                            }
+                        }
+
+                        SettingsPage.Themes -> {
+                            Group {
+                                for (preset in TerminalThemePreset.entries) {
+                                    SheetItem(
+                                        label = stringResource(preset.label),
+                                        marked = preset == terminalThemePreset,
+                                        keepOpen = true,
+                                        icon = preset.mark,
+                                        onClick = { onTerminalThemePreset(preset) },
+                                    )
+                                }
+                            }
+                        }
+
+                        SettingsPage.Terminal -> {
+                            Spacer(Modifier.height(Space.s))
+                            TerminalPreviewCard(
+                                typeface = terminalTypeface,
+                                fontSizeSp = fontSizeSp,
+                                cursorSettings = cursorSettings,
+                            )
+                            Group(stringResource(R.string.settings_typography), icons = false) {
+                                Row(
+                                    Modifier
+                                        .fillMaxWidth()
+                                        .heightIn(min = 56.dp)
+                                        .clickable(role = Role.Button) {
+                                            fontParent = SettingsPage.Terminal
+                                            page = SettingsPage.Font
+                                        }
+                                        .padding(horizontal = 16.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Text(
+                                        stringResource(R.string.terminal_font_title),
+                                        color = Colors.ink,
+                                        fontSize = TextStyles.body,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                    Spacer(Modifier.width(12.dp))
+                                    Text(
+                                        fontName,
+                                        color = Colors.muted,
+                                        fontSize = TextStyles.label,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        textAlign = TextAlign.End,
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                    Spacer(Modifier.width(6.dp))
+                                    Glyph(R.drawable.ic_chevron_right, Colors.muted, size = 20.dp)
+                                }
+                                FontSizeControl(fontSizeSp = fontSizeSp, onFontSizeSp = onFontSizeSp)
+                            }
+                            Group(stringResource(R.string.settings_cursor), icons = false) {
+                                CursorStyleRow(
+                                    selected = cursorSettings.style,
+                                    onSelect = { onCursorSettings(cursorSettings.copy(style = it)) },
+                                )
+                                CursorToggleRow(
+                                    label = stringResource(R.string.cursor_blink),
+                                    checked = cursorSettings.blink,
+                                    onCheckedChange = { onCursorSettings(cursorSettings.copy(blink = it)) },
+                                )
+                                CursorToggleRow(
+                                    label = stringResource(R.string.cursor_force_style),
+                                    subtitle = stringResource(R.string.cursor_force_style_hint),
+                                    checked = cursorSettings.forceStyle,
+                                    onCheckedChange = { onCursorSettings(cursorSettings.copy(forceStyle = it)) },
+                                )
+                            }
+                        }
+
+                        SettingsPage.Keyboard -> {
+                            Group {
+                                SheetItem(
+                                    label = stringResource(R.string.keybar_title),
+                                    icon = R.drawable.ic_keyboard,
+                                    detail = stringResource(if (keyBar) R.string.keybar_always else R.string.keybar_auto),
+                                    keepOpen = true,
+                                    onClick = { onKeyBar(!keyBar) },
+                                )
+                                SheetItem(
+                                    label = stringResource(R.string.keybar_shift),
+                                    icon = R.drawable.ic_shift,
+                                    detail = stringResource(if (keyBarShift) R.string.keybar_visible else R.string.keybar_hidden),
+                                    keepOpen = true,
+                                    onClick = { onKeyBarShift(!keyBarShift) },
+                                )
+                                SheetItem(
+                                    label = stringResource(R.string.keybar_alt),
+                                    icon = R.drawable.ic_keyboard,
+                                    detail = stringResource(if (keyBarAlt) R.string.keybar_visible else R.string.keybar_hidden),
+                                    keepOpen = true,
+                                    onClick = { onKeyBarAlt(!keyBarAlt) },
+                                )
+                                CategoryNavRow(
+                                    label = stringResource(R.string.quick_commands_title),
+                                    icon = R.drawable.ic_bolt,
+                                    count = quickCommands.size.takeIf { it > 0 },
+                                    onClick = {
+                                        quickCommandsParent = SettingsPage.Keyboard
+                                        editor = null
+                                        page = SettingsPage.QuickCommands
+                                    },
+                                )
+                            }
+                        }
+
+                        SettingsPage.Font -> {
+                            FontSettingsBody(
+                                state = terminalFont,
+                                typeface = terminalTypeface,
+                                cjkFallbackTypeface = terminalCjkTypeface,
+                                fontSizeSp = fontSizeSp,
+                                onFontSizeSp = onFontSizeSp,
+                                onSelect = onSelectFont,
+                                onImport = onImportFont,
+                                onRemove = onRemoveFont,
+                                onClearError = onClearFontError,
                             )
                         }
-                    }
-                }
 
-                SettingsPage.RemoteHosts -> {
-                    if (hosts.isNotEmpty()) {
-                        Group(stringResource(R.string.settings_remote_hosts)) {
-                            hosts.forEach { host ->
-                                val st = hostStates[host.id]
-                                SheetItem(
-                                    label = host.label,
-                                    icon = host.icon.drawableRes,
-                                    detail = if (st == null) stringResource(R.string.host_not_connected) else phaseText(
-                                        st
-                                    ),
-                                    onClick = { onEditHost(host) },
+                        SettingsPage.SshKeys -> {
+                            SshKeysBody(
+                                route = sshKeysRoute,
+                                onRouteChange = { sshKeysRoute = it },
+                                keys = sshKeys,
+                                hosts = hosts,
+                                onSave = onSaveSshKey,
+                                onDelete = onDeleteSshKey,
+                            )
+                        }
+
+                        SettingsPage.QuickCommands -> {
+                            QuickCommandsList(
+                                commands = quickCommands,
+                                onEdit = { editor = SettingsEditor.QuickCommandDraft(it) },
+                                onDelete = onDeleteQuickCommand,
+                            )
+                        }
+
+                        SettingsPage.Diagnostics -> {
+                            DiagnosticsBody(
+                                buildReport = buildDiagnosticReport,
+                                onReview = { text ->
+                                    if (page == SettingsPage.Diagnostics && editor == null) {
+                                        diagnosticsPreview = text
+                                        page = SettingsPage.DiagnosticsPreview
+                                    }
+                                },
+                                onRecordingChanged = onRecordingChanged,
+                            )
+                        }
+
+                        SettingsPage.DiagnosticsPreview -> {
+                            diagnosticsPreview?.let { text ->
+                                ReportPreviewBody(
+                                    text = text,
+                                    buildReport = buildDiagnosticReport,
+                                )
+                            }
+                        }
+
+                        SettingsPage.About -> {
+                            if (BuildConfig.SELF_UPDATE) {
+                                Group(stringResource(R.string.settings_group_version)) {
+                                    SheetItem(
+                                        label = stringResource(R.string.update_channel),
+                                        icon = R.drawable.ic_swap,
+                                        detail = stringResource(
+                                            if (channel == UpdateChannel.Preview) R.string.update_channel_preview else R.string.update_channel_stable,
+                                        ),
+                                        keepOpen = true,
+                                        onClick = {
+                                            val next =
+                                                if (channel == UpdateChannel.Preview) UpdateChannel.Stable else UpdateChannel.Preview
+                                            onChannel(next)
+                                            toast(
+                                                context,
+                                                if (next == UpdateChannel.Preview) switchedToPreview else switchedToStable
+                                            )
+                                        },
+                                    )
+                                    SheetItem(
+                                        label = stringResource(R.string.update_title),
+                                        icon = R.drawable.ic_arrow_down,
+                                        detail = updateDetail(update),
+                                        keepOpen = true,
+                                        onClick = onUpdate,
+                                    )
+                                }
+                            }
+                            Group {
+                                SheetItem(stringResource(R.string.settings_source), icon = R.drawable.ic_open_in_new) {
+                                    openLink(context, SOURCE_URL)
+                                }
+                            }
+                            Column(Modifier.padding(horizontal = 16.dp, vertical = 16.dp)) {
+                                Text(
+                                    "RexPocket ${BuildConfig.VERSION_NAME}",
+                                    color = Colors.muted,
+                                    fontSize = TextStyles.label,
+                                    fontWeight = FontWeight.Medium,
+                                )
+                                Spacer(Modifier.height(4.dp))
+                                Text(
+                                    stringResource(R.string.settings_credits),
+                                    color = Colors.muted,
+                                    fontSize = TextStyles.label,
+                                    lineHeight = labelLeading,
                                 )
                             }
                         }
                     }
-                    Group {
-                        SheetItem(
-                            label = stringResource(R.string.action_add_host),
-                            color = Colors.accent,
-                            icon = R.drawable.ic_add,
-                            onClick = onAddHost,
-                        )
-                    }
-                }
-
-                SettingsPage.Appearance -> {
-                    Group(icons = false) {
-                        for (option in DesignMode.entries) {
-                            SheetItem(
-                                label = stringResource(option.label),
-                                marked = option == designMode,
-                                keepOpen = true,
-                                onClick = { onDesignMode(option) },
-                            )
-                        }
-                    }
-                }
-
-                SettingsPage.Themes -> {
-                    Group {
-                        for (preset in TerminalThemePreset.entries) {
-                            SheetItem(
-                                label = stringResource(preset.label),
-                                marked = preset == terminalThemePreset,
-                                keepOpen = true,
-                                icon = preset.mark,
-                                onClick = { onTerminalThemePreset(preset) },
-                            )
-                        }
-                    }
-                }
-
-                SettingsPage.Terminal -> {
-                    val fontName = when (terminalFont.selected) {
-                        SYSTEM_FONT -> stringResource(R.string.terminal_font_system)
-                        else -> FontCatalog.find(terminalFont.selected)?.name
-                            ?: terminalFont.imported.firstOrNull { it.id == terminalFont.selected }?.name
-                            ?: stringResource(R.string.terminal_font_system)
-                    }
-                    Spacer(Modifier.height(Space.s))
-                    TerminalPreviewCard(
-                        typeface = terminalTypeface,
-                        fontSizeSp = fontSizeSp,
-                        cursorSettings = cursorSettings,
-                    )
-                    Group(stringResource(R.string.settings_typography), icons = false) {
-                        Row(
-                            Modifier
-                                .fillMaxWidth()
-                                .heightIn(min = 56.dp)
-                                .clickable(role = Role.Button) { close(onFontSettings) }
-                                .padding(horizontal = 16.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Text(
-                                stringResource(R.string.terminal_font_title),
-                                color = Colors.ink,
-                                fontSize = TextStyles.body,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                            Spacer(Modifier.width(12.dp))
-                            Text(
-                                fontName,
-                                color = Colors.muted,
-                                fontSize = TextStyles.label,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                textAlign = TextAlign.End,
-                                modifier = Modifier.weight(1f),
-                            )
-                            Spacer(Modifier.width(6.dp))
-                            Glyph(R.drawable.ic_chevron_right, Colors.muted, size = 20.dp)
-                        }
-                        FontSizeControl(fontSizeSp = fontSizeSp, onFontSizeSp = onFontSizeSp)
-                    }
-                    Group(stringResource(R.string.settings_cursor), icons = false) {
-                        CursorStyleRow(
-                            selected = cursorSettings.style,
-                            onSelect = { onCursorSettings(cursorSettings.copy(style = it)) },
-                        )
-                        CursorToggleRow(
-                            label = stringResource(R.string.cursor_blink),
-                            checked = cursorSettings.blink,
-                            onCheckedChange = { onCursorSettings(cursorSettings.copy(blink = it)) },
-                        )
-                        CursorToggleRow(
-                            label = stringResource(R.string.cursor_force_style),
-                            subtitle = stringResource(R.string.cursor_force_style_hint),
-                            checked = cursorSettings.forceStyle,
-                            onCheckedChange = { onCursorSettings(cursorSettings.copy(forceStyle = it)) },
-                        )
-                    }
-                }
-
-                SettingsPage.Keyboard -> {
-                    Group {
-                        SheetItem(
-                            label = stringResource(R.string.keybar_title),
-                            icon = R.drawable.ic_keyboard,
-                            detail = stringResource(if (keyBar) R.string.keybar_always else R.string.keybar_auto),
-                            keepOpen = true,
-                            onClick = { onKeyBar(!keyBar) },
-                        )
-                        SheetItem(
-                            label = stringResource(R.string.keybar_shift),
-                            icon = R.drawable.ic_shift,
-                            detail = stringResource(if (keyBarShift) R.string.keybar_visible else R.string.keybar_hidden),
-                            keepOpen = true,
-                            onClick = { onKeyBarShift(!keyBarShift) },
-                        )
-                        SheetItem(
-                            label = stringResource(R.string.keybar_alt),
-                            icon = R.drawable.ic_keyboard,
-                            detail = stringResource(if (keyBarAlt) R.string.keybar_visible else R.string.keybar_hidden),
-                            keepOpen = true,
-                            onClick = { onKeyBarAlt(!keyBarAlt) },
-                        )
-                        CategoryNavRow(
-                            label = stringResource(R.string.quick_commands_title),
-                            icon = R.drawable.ic_bolt,
-                            count = quickCommands.size.takeIf { it > 0 },
-                            onClick = {
-                                quickCommandsParent = SettingsPage.Keyboard
-                                editingQuickCommand = null
-                                page = SettingsPage.QuickCommands
-                            },
-                        )
-                    }
-                }
-
-                SettingsPage.SshKeys -> {
-                    SshKeysBody(
-                        route = sshKeysRoute,
-                        onRouteChange = { sshKeysRoute = it },
-                        keys = sshKeys,
-                        hosts = hosts,
-                        onSave = onSaveSshKey,
-                        onDelete = onDeleteSshKey,
-                    )
-                }
-
-                SettingsPage.QuickCommands -> {
-                    QuickCommandsList(
-                        commands = quickCommands,
-                        onEdit = { editingQuickCommand = it },
-                        onDelete = onDeleteQuickCommand,
-                    )
-                }
-
-                SettingsPage.About -> {
-                    if (BuildConfig.SELF_UPDATE) {
-                        Group(stringResource(R.string.settings_group_version)) {
-                            SheetItem(
-                                label = stringResource(R.string.update_channel),
-                                icon = R.drawable.ic_swap,
-                                detail = stringResource(
-                                    if (channel == UpdateChannel.Preview) R.string.update_channel_preview else R.string.update_channel_stable,
-                                ),
-                                keepOpen = true,
-                                onClick = {
-                                    val next =
-                                        if (channel == UpdateChannel.Preview) UpdateChannel.Stable else UpdateChannel.Preview
-                                    onChannel(next)
-                                    toast(
-                                        context,
-                                        if (next == UpdateChannel.Preview) switchedToPreview else switchedToStable
-                                    )
-                                },
-                            )
-                            SheetItem(
-                                label = stringResource(R.string.update_title),
-                                icon = R.drawable.ic_arrow_down,
-                                detail = updateDetail(update),
-                                keepOpen = true,
-                                onClick = onUpdate,
-                            )
-                        }
-                    }
-                    Group {
-                        SheetItem(stringResource(R.string.settings_source), icon = R.drawable.ic_open_in_new) {
-                            openLink(context, SOURCE_URL)
-                        }
-                    }
-                    Column(Modifier.padding(horizontal = 16.dp, vertical = 16.dp)) {
-                        Text(
-                            "RexPocket ${BuildConfig.VERSION_NAME}",
-                            color = Colors.muted,
-                            fontSize = TextStyles.label,
-                            fontWeight = FontWeight.Medium,
-                        )
-                        Spacer(Modifier.height(4.dp))
-                        Text(
-                            stringResource(R.string.settings_credits),
-                            color = Colors.muted,
-                            fontSize = TextStyles.label,
-                            lineHeight = labelLeading,
-                        )
-                    }
-                }
-            }
                 }
             }
         }
@@ -738,29 +837,71 @@ internal fun SettingsSheet(
         }
     }
 
-    val activeEditor = if (page == SettingsPage.QuickCommands) editingQuickCommand else null
-    val scrollKey = Triple(page, if (page == SettingsPage.SshKeys) sshKeysRoute else null, activeEditor?.id)
+    val scrollKey = Triple(page, if (page == SettingsPage.SshKeys) sshKeysRoute else null, editor)
     ActionSheet(onDismiss = onDismiss, imeAware = true, scrollKey = scrollKey) {
         BackHandler(enabled = goBack != null) { goBack?.invoke() }
         AnimatedContent(
-            targetState = activeEditor,
-            contentKey = { it != null },
+            targetState = editor,
+            contentKey = { it },
             transitionSpec = { sheetPageTransition(forward = targetState != null) },
-            label = "settingsQuickCommandEditor",
-        ) { editorTarget ->
+            label = "settingsEditor",
+        ) { activeEditor ->
             Column(Modifier.fillMaxWidth()) {
-                if (editorTarget != null) {
-                    QuickCommandsEditor(
-                        initial = editorTarget,
-                        isNew = quickCommands.none { it.id == editorTarget.id },
-                        onCancel = { editingQuickCommand = null },
+                when (activeEditor) {
+                    is SettingsEditor.QuickCommandDraft -> QuickCommandsEditor(
+                        initial = activeEditor.command,
+                        isNew = quickCommands.none { it.id == activeEditor.command.id },
+                        onCancel = ::closeEditor,
                         onSave = { saved ->
                             onSaveQuickCommand(saved)
-                            editingQuickCommand = null
+                            closeEditor()
                         },
                     )
-                } else {
-                    browseContent()
+
+                    is SettingsEditor.HostDraft -> HostEditor(
+                        initial = activeEditor.host,
+                        tailscale = tailscale,
+                        existingHosts = hosts,
+                        sshKeys = sshKeys,
+                        onSaveSshKey = onSaveSshKey,
+                        onManageSshKeys = onManageSshKeys,
+                        onCancel = ::closeEditor,
+                        onDelete = activeEditor.host?.let { target ->
+                            {
+                                onDeleteHost(target.id)
+                                closeEditor()
+                            }
+                        },
+                        onSave = { saved ->
+                            onSaveHost(saved)
+                            closeEditor()
+                        },
+                        onJoinTailnet = {
+                            keyboard?.hide()
+                            editor = SettingsEditor.Tailscale
+                        },
+                    )
+
+                    SettingsEditor.Tailscale -> TailscaleEditor(
+                        initial = tailscale,
+                        status = tailscaleStatus,
+                        error = tailnetError,
+                        onCancel = ::closeEditor,
+                        onJoin = { name ->
+                            onJoinTailnet(name)
+                            closeEditor()
+                        },
+                        onUseExternal = {
+                            onUseExternalTailscale()
+                            closeEditor()
+                        },
+                        onLeave = {
+                            onLeaveTailnet()
+                            closeEditor()
+                        },
+                    )
+
+                    null -> browseContent()
                 }
             }
         }

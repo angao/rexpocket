@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -38,14 +39,18 @@ internal typealias BuildReport = (limit: Int, use: (String?) -> Unit) -> Unit
  * phone the report can be read: [onReview] is given the text that will be sent.
  */
 @Composable
-internal fun DiagnosticsSheet(
-    onDismiss: () -> Unit,
+internal fun SheetScope.DiagnosticsBody(
     buildReport: BuildReport,
     onReview: (String) -> Unit,
     onRecordingChanged: (Boolean) -> Unit,
 ) {
     val context = LocalContext.current
     var capture by remember { mutableStateOf(Diagnostics.capture(context)) }
+    var buildingReview by remember { mutableStateOf(false) }
+    var active by remember { mutableStateOf(true) }
+    DisposableEffect(Unit) {
+        onDispose { active = false }
+    }
     // While a recording runs, the sheet keeps up with it: how long, and how much it has caught.
     LaunchedEffect(capture != null) {
         while (capture != null) {
@@ -59,110 +64,110 @@ internal fun DiagnosticsSheet(
         onRecordingChanged(false)
     }
 
-    ActionSheet(onDismiss = onDismiss, title = stringResource(R.string.diagnostics)) {
-        val running = capture
-        Column(Modifier.padding(horizontal = 16.dp, vertical = 12.dp)) {
-            Text(
-                if (running == null) {
-                    stringResource(R.string.diagnostics_what)
-                } else {
-                    stringResource(R.string.diagnostics_recording_what, elapsed(running), running.lines)
-                },
-                color = Colors.muted,
-                fontSize = TextStyles.label,
-                lineHeight = labelLeading,
-            )
-        }
-        Group(stringResource(R.string.diagnostics_group_report)) {
-            if (running != null) {
-                SheetItem(stringResource(R.string.diagnostics_stop_share), icon = R.drawable.ic_share) {
-                    stop()
-                    shareReport(context, buildReport)
-                }
+    val running = capture
+    Column(Modifier.padding(horizontal = 16.dp, vertical = 12.dp)) {
+        Text(
+            if (running == null) {
+                stringResource(R.string.diagnostics_what)
             } else {
-                // No recording needed for a problem that already happened: the journal has the
-                // last few hours, and this is the report of them.
-                SheetItem(stringResource(R.string.diagnostics_share), icon = R.drawable.ic_share) {
-                    shareReport(context, buildReport)
-                }
-            }
-            SheetItem(stringResource(R.string.diagnostics_review), icon = R.drawable.ic_eye) {
-                buildReport(PREVIEW_CHARS) { text ->
-                    if (text == null) toast(context, R.string.diagnostics_report_failed) else onReview(text)
-                }
-            }
-            SheetItem(stringResource(R.string.diagnostics_copy), icon = R.drawable.ic_copy) {
-                copyReport(context, buildReport)
-            }
-            // The report goes on the clipboard first, so it is already there when the issue page
-            // opens: pasting it is the only thing left to do.
-            SheetItem(stringResource(R.string.diagnostics_issue), icon = R.drawable.ic_open_in_new) {
-                copyReport(context, buildReport) { openLink(context, issueUrl()) }
-            }
-        }
-        Group(stringResource(R.string.diagnostics_group_recording)) {
-            // Both rows keep the sheet open: the person should see the recording begin and end.
-            if (running != null) {
-                SheetItem(stringResource(R.string.diagnostics_stop), icon = R.drawable.ic_close, keepOpen = true) {
-                    stop()
-                    toast(context, R.string.diagnostics_stopped)
-                }
-            } else {
-                SheetItem(
-                    stringResource(R.string.diagnostics_start),
-                    icon = R.drawable.ic_add_circle,
-                    keepOpen = true
-                ) {
-                    Diagnostics.start(context)
-                    capture = Diagnostics.capture(context)
-                    onRecordingChanged(true)
-                    toast(context, R.string.diagnostics_started)
-                }
-            }
-        }
-        Spacer(Modifier.height(8.dp))
+                stringResource(R.string.diagnostics_recording_what, elapsed(running), running.lines)
+            },
+            color = Colors.muted,
+            fontSize = TextStyles.label,
+            lineHeight = labelLeading,
+        )
     }
+    Group(stringResource(R.string.diagnostics_group_report)) {
+        if (running != null) {
+            SheetItem(stringResource(R.string.diagnostics_stop_share), icon = R.drawable.ic_share) {
+                stop()
+                shareReport(context, buildReport)
+            }
+        } else {
+            // No recording needed for a problem that already happened: the journal has the
+            // last few hours, and this is the report of them.
+            SheetItem(stringResource(R.string.diagnostics_share), icon = R.drawable.ic_share) {
+                shareReport(context, buildReport)
+            }
+        }
+        SheetItem(stringResource(R.string.diagnostics_review), icon = R.drawable.ic_eye, keepOpen = true) {
+            if (buildingReview) return@SheetItem
+            buildingReview = true
+            buildReport(PREVIEW_CHARS) { text ->
+                buildingReview = false
+                if (!active) return@buildReport
+                if (text == null) toast(context, R.string.diagnostics_report_failed) else onReview(text)
+            }
+        }
+        SheetItem(stringResource(R.string.diagnostics_copy), icon = R.drawable.ic_copy) {
+            copyReport(context, buildReport)
+        }
+        // The report goes on the clipboard first, so it is already there when the issue page
+        // opens: pasting it is the only thing left to do.
+        SheetItem(stringResource(R.string.diagnostics_issue), icon = R.drawable.ic_open_in_new) {
+            copyReport(context, buildReport) { openLink(context, issueUrl()) }
+        }
+    }
+    Group(stringResource(R.string.diagnostics_group_recording)) {
+        // Both rows keep the sheet open: the person should see the recording begin and end.
+        if (running != null) {
+            SheetItem(stringResource(R.string.diagnostics_stop), icon = R.drawable.ic_close, keepOpen = true) {
+                stop()
+                toast(context, R.string.diagnostics_stopped)
+            }
+        } else {
+            SheetItem(
+                stringResource(R.string.diagnostics_start),
+                icon = R.drawable.ic_add_circle,
+                keepOpen = true
+            ) {
+                Diagnostics.start(context)
+                capture = Diagnostics.capture(context)
+                onRecordingChanged(true)
+                toast(context, R.string.diagnostics_started)
+            }
+        }
+    }
+    Spacer(Modifier.height(8.dp))
 }
 
 /** The report as it will be sent, to read before it goes. */
 @Composable
-internal fun ReportPreviewSheet(
+internal fun SheetScope.ReportPreviewBody(
     text: String,
-    onDismiss: () -> Unit,
     buildReport: BuildReport,
 ) {
     val context = LocalContext.current
-    ActionSheet(onDismiss = onDismiss, title = stringResource(R.string.diagnostics_review)) {
-        // The actions come first: a long log would push them out of reach.
-        Group {
-            SheetItem(stringResource(R.string.diagnostics_share), icon = R.drawable.ic_share) {
-                shareReport(context, buildReport)
-            }
-            SheetItem(stringResource(R.string.diagnostics_copy), icon = R.drawable.ic_copy) {
-                copyReport(context, buildReport)
-            }
+    // The actions come first: a long log would push them out of reach.
+    Group {
+        SheetItem(stringResource(R.string.diagnostics_share), icon = R.drawable.ic_share) {
+            shareReport(context, buildReport)
         }
-        Column(Modifier.padding(top = 12.dp)) {
-            Text(
-                stringResource(R.string.diagnostics_preview_hint),
-                color = Colors.muted,
-                fontSize = TextStyles.label,
-                lineHeight = labelLeading,
-                modifier = Modifier.padding(horizontal = 16.dp),
-            )
-            Spacer(Modifier.height(8.dp))
-            Box(Modifier.fillMaxWidth().glassCard().padding(14.dp)) {
-                SelectionContainer {
-                    Text(
-                        text,
-                        color = Colors.ink,
-                        fontFamily = FontFamily.Monospace,
-                        fontSize = TextStyles.label,
-                    )
-                }
+        SheetItem(stringResource(R.string.diagnostics_copy), icon = R.drawable.ic_copy) {
+            copyReport(context, buildReport)
+        }
+    }
+    Column(Modifier.padding(top = 12.dp)) {
+        Text(
+            stringResource(R.string.diagnostics_preview_hint),
+            color = Colors.muted,
+            fontSize = TextStyles.label,
+            lineHeight = labelLeading,
+            modifier = Modifier.padding(horizontal = 16.dp),
+        )
+        Spacer(Modifier.height(8.dp))
+        Box(Modifier.fillMaxWidth().glassCard().padding(14.dp)) {
+            SelectionContainer {
+                Text(
+                    text,
+                    color = Colors.ink,
+                    fontFamily = FontFamily.Monospace,
+                    fontSize = TextStyles.label,
+                )
             }
         }
     }
+    Spacer(Modifier.height(8.dp))
 }
 
 private fun shareReport(context: Context, buildReport: BuildReport) {
