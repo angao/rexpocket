@@ -120,8 +120,7 @@ fun RexPocketApp(model: RexViewModel) {
     val designMode by model.designMode.collectAsState()
     val terminalThemePreset by model.terminalThemePreset.collectAsState()
     val terminalCursor by model.terminalCursor.collectAsState()
-    val keyBarShift by model.keyBarShift.collectAsState()
-    val keyBarAlt by model.keyBarAlt.collectAsState()
+    val keyBarItems by model.keyBarItems.collectAsState()
     val keyBar by model.keyBar.collectAsState()
     val sidebarCollapsed by model.sidebarCollapsed.collectAsState()
     val sidebarWidthDp by model.sidebarWidthDp.collectAsState()
@@ -229,10 +228,9 @@ fun RexPocketApp(model: RexViewModel) {
                 onClearFontError = model::clearTerminalFontError,
                 cursorSettings = terminalCursor,
                 onCursorSettings = model::setTerminalCursor,
-                keyBarShift = keyBarShift,
-                keyBarAlt = keyBarAlt,
-                onKeyBarShift = model::setKeyBarShift,
-                onKeyBarAlt = model::setKeyBarAlt,
+                keyBarItems = keyBarItems,
+                onKeyBarItems = model::setKeyBarItems,
+                onResetKeyBar = model::resetKeyBarItems,
                 keyBar = keyBar,
                 onKeyBar = model::setKeyBar,
                 quickCommands = quickCommands,
@@ -327,8 +325,7 @@ fun RexPocketApp(model: RexViewModel) {
                         hostIcon = hostIcon,
                         paneHint = paneHint,
                         keyBarWithKeyboard = keyBar,
-                        keyBarShift = keyBarShift,
-                        keyBarAlt = keyBarAlt,
+                        keyBarItems = keyBarItems,
                         state = termPocket,
                         fontSizeSp = fontSizeSp,
                         terminalTypeface = terminalTypeface,

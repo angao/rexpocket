@@ -1,8 +1,11 @@
 package me.leaver.rexpocket.data
 
 import android.content.Context
+import me.leaver.rexpocket.core.KeyBarCodec
+import me.leaver.rexpocket.core.KeyBarItem
 import me.leaver.rexpocket.core.ListedSession
 import me.leaver.rexpocket.core.TailscaleMode
+import me.leaver.rexpocket.core.defaultKeyBarItems
 import org.json.JSONArray
 import org.json.JSONObject
 import java.util.UUID
@@ -330,16 +333,31 @@ class HostStore(context: Context) {
         prefs.edit().putBoolean(KEY_KEY_BAR, on).apply()
     }
 
-    fun keyBarShift(): Boolean = prefs.getBoolean(KEY_KEY_BAR_SHIFT, false)
-
-    fun setKeyBarShift(on: Boolean) {
-        prefs.edit().putBoolean(KEY_KEY_BAR_SHIFT, on).apply()
+    /**
+     * Ordered list of keys shown in the center capsule of the key bar. On upgrades from installs
+     * that only stored `keybar_shift` / `keybar_alt`, preserves those flags in the default order.
+     */
+    fun keyBarItems(): List<KeyBarItem> {
+        val raw = prefs.getString(KEY_KEY_BAR_ITEMS, null)
+        if (raw != null) {
+            KeyBarCodec.decode(raw)?.let { return it }
+        }
+        return defaultKeyBarItems(
+            includeAlt = prefs.getBoolean(KEY_KEY_BAR_ALT, false),
+            includeShift = prefs.getBoolean(KEY_KEY_BAR_SHIFT, false),
+        )
     }
 
-    fun keyBarAlt(): Boolean = prefs.getBoolean(KEY_KEY_BAR_ALT, false)
+    fun setKeyBarItems(items: List<KeyBarItem>) {
+        prefs.edit().putString(KEY_KEY_BAR_ITEMS, KeyBarCodec.encode(items)).apply()
+    }
 
-    fun setKeyBarAlt(on: Boolean) {
-        prefs.edit().putBoolean(KEY_KEY_BAR_ALT, on).apply()
+    fun resetKeyBarItems() {
+        prefs.edit()
+            .remove(KEY_KEY_BAR_ITEMS)
+            .remove(KEY_KEY_BAR_SHIFT)
+            .remove(KEY_KEY_BAR_ALT)
+            .apply()
     }
 
     /** Whether the tablet side host list is collapsed while a terminal pane is open. */
@@ -538,6 +556,7 @@ class HostStore(context: Context) {
         private const val KEY_CURSOR_BLINK = "terminal_cursor_blink"
         private const val KEY_CURSOR_FORCE_STYLE = "terminal_cursor_force_style"
         private const val KEY_KEY_BAR = "key_bar_always"
+        private const val KEY_KEY_BAR_ITEMS = "key_bar_items"
         private const val KEY_KEY_BAR_SHIFT = "keybar_shift"
         private const val KEY_KEY_BAR_ALT = "keybar_alt"
         private const val KEY_SIDEBAR_COLLAPSED = "sidebar_collapsed"

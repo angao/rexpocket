@@ -20,7 +20,7 @@ import kotlin.math.floor
 internal fun rememberHardwareKeyboard(): Boolean {
     val configuration = LocalConfiguration.current
     return configuration.keyboard == Configuration.KEYBOARD_QWERTY &&
-        configuration.hardKeyboardHidden == Configuration.HARDKEYBOARDHIDDEN_NO
+            configuration.hardKeyboardHidden == Configuration.HARDKEYBOARDHIDDEN_NO
 }
 
 /**
@@ -119,7 +119,7 @@ private fun dockChromeDp(
     keyBarVisible: Boolean,
     hasSinglePaneControls: Boolean,
 ): Dp = when {
-    splitPanes -> if (keyBarVisible) 116.dp else 62.dp
+    splitPanes -> if (keyBarVisible) 108.dp else 62.dp
     hasSinglePaneControls -> 64.dp
     else -> 0.dp
 }

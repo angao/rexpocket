@@ -221,7 +221,7 @@ class KeyboardTest {
         assertEquals(64.dp, restingDockDp(splitPanes = false, dock = false, keyBarWithKeyboard = false, live = true))
         assertEquals(0.dp, restingDockDp(splitPanes = false, dock = false, keyBarWithKeyboard = false, live = false))
         assertEquals(62.dp, restingDockDp(splitPanes = true, dock = true, keyBarWithKeyboard = false, live = true))
-        assertEquals(116.dp, restingDockDp(splitPanes = true, dock = true, keyBarWithKeyboard = true, live = true))
+        assertEquals(108.dp, restingDockDp(splitPanes = true, dock = true, keyBarWithKeyboard = true, live = true))
     }
 
     @Test
@@ -229,7 +229,7 @@ class KeyboardTest {
         assertEquals(64.dp, imeDockDp(splitPanes = false, dock = true, live = true))
         assertEquals(64.dp, imeDockDp(splitPanes = false, dock = false, live = true))
         assertEquals(0.dp, imeDockDp(splitPanes = false, dock = false, live = false))
-        assertEquals(116.dp, imeDockDp(splitPanes = true, dock = true, live = true))
+        assertEquals(108.dp, imeDockDp(splitPanes = true, dock = true, live = true))
         assertEquals(62.dp, imeDockDp(splitPanes = true, dock = false, live = true))
     }
 
@@ -326,7 +326,11 @@ class KeyboardTest {
         assertEquals(0f, imeTravelProgress(imePx = 100, imeSourcePx = 900, imeTargetPx = 0, navBarPx = 100), 0.001f)
 
         // Height change while open (900 -> 1100) stays near 1f so KeyBar never flickers.
-        assertEquals(0.8f, imeTravelProgress(imePx = 900, imeSourcePx = 900, imeTargetPx = 1100, navBarPx = 100), 0.001f)
+        assertEquals(
+            0.8f,
+            imeTravelProgress(imePx = 900, imeSourcePx = 900, imeTargetPx = 1100, navBarPx = 100),
+            0.001f
+        )
         assertEquals(1f, keyBarFadeAlpha(0.8f), 0.001f)
 
         // Floating keyboard reports visible with zero bottom inset -> full progress so KeyBar shows.

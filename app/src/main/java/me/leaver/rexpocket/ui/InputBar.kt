@@ -1,5 +1,7 @@
 package me.leaver.rexpocket.ui
 
+import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.foundation.Canvas
@@ -25,6 +27,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -34,6 +37,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -92,10 +96,14 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import me.leaver.rexpocket.R
+import me.leaver.rexpocket.core.BuiltinKey
+import me.leaver.rexpocket.core.CustomKeyAction
+import me.leaver.rexpocket.core.KeyBarItem
 import me.leaver.rexpocket.core.KeyModifiers
 import me.leaver.rexpocket.core.KeyPress
 import me.leaver.rexpocket.core.Latch
 import me.leaver.rexpocket.core.Mod
+import me.leaver.rexpocket.core.defaultKeyBarItems
 import me.leaver.rexpocket.data.QuickCommand
 
 // The bar under the terminal: the keys a phone keyboard does not have, in floating groups.
@@ -125,21 +133,21 @@ internal fun KeyBar(
     onComposeToggle: () -> Unit = {},
     onMod: (Mod) -> Unit,
     onKey: (key: KeyPress, own: String) -> Unit,
+    onText: (String) -> Unit = {},
     onNewLine: () -> Unit,
     onPaste: () -> Unit,
     onAttach: () -> Unit,
     /** False while an upload is running: a second file would only be dropped. */
     attachReady: Boolean,
     onKeyboard: () -> Unit,
-    showShift: Boolean = false,
-    showAlt: Boolean = false,
+    items: List<KeyBarItem> = defaultKeyBarItems(),
 ) {
     val haptics = LocalHapticFeedback.current
     val scroll = rememberScrollState()
     val pill = RoundedCornerShape(50)
     Row(
-        Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 6.dp),
-        horizontalArrangement = Arrangement.spacedBy(GROUP_GAP),
+        Modifier.fillMaxWidth().padding(start = 10.dp, end = 10.dp, top = 6.dp, bottom = 4.dp),
+        horizontalArrangement = Arrangement.spacedBy(GROUP_GAP, Alignment.CenterHorizontally),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         // Left utility capsule: Command Palette + Compose Input toggle (Android-native Material icons).
@@ -161,106 +169,154 @@ internal fun KeyBar(
             ) { onComposeToggle() }
         }
 
-        // Center scrollable key capsule: clear Android/PC labels and common terminal symbols.
-        Box(Modifier.weight(1f).height(BAR_HEIGHT).floating(pill)) {
-            val fadeBackward = scroll.canScrollBackward
-            val fadeForward = scroll.canScrollForward
-            Row(
+        // Center scrollable key capsule: clusters tightly with side capsules when keys fit,
+        // and expands to fill remaining space with horizontal scroll when overflowing.
+        if (items.isNotEmpty()) {
+            Box(
                 Modifier
-                    .fillMaxSize()
-                    .graphicsLayer(
-                        compositingStrategy = if (fadeBackward || fadeForward) {
-                            CompositingStrategy.Offscreen
-                        } else {
-                            CompositingStrategy.Auto
-                        },
-                    )
-                    .drawWithCache {
-                        val fadePx = 24.dp.toPx()
-                        val leftBrush = Brush.horizontalGradient(
-                            colors = listOf(Color.Transparent, Color.Black),
-                            startX = 0f,
-                            endX = fadePx,
+                    .weight(1f, fill = false)
+                    .height(BAR_HEIGHT)
+                    .floating(pill)
+                    .animateContentSize(
+                        animationSpec = spring(
+                            dampingRatio = 0.88f,
+                            stiffness = Spring.StiffnessMediumLow,
+                        ),
+                    ),
+            ) {
+                val fadeBackward = scroll.canScrollBackward
+                val fadeForward = scroll.canScrollForward
+                Row(
+                    Modifier
+                        .fillMaxHeight()
+                        .graphicsLayer(
+                            compositingStrategy = if (fadeBackward || fadeForward) {
+                                CompositingStrategy.Offscreen
+                            } else {
+                                CompositingStrategy.Auto
+                            },
                         )
-                        val rightBrush = Brush.horizontalGradient(
-                            colors = listOf(Color.Black, Color.Transparent),
-                            startX = (size.width - fadePx).coerceAtLeast(0f),
-                            endX = size.width,
-                        )
-                        onDrawWithContent {
-                            drawContent()
-                            val rtl = layoutDirection == LayoutDirection.Rtl
-                            val fadeLeft = if (rtl) fadeForward else fadeBackward
-                            val fadeRight = if (rtl) fadeBackward else fadeForward
-                            if (fadeLeft) {
-                                drawRect(
-                                    brush = leftBrush,
-                                    size = size.copy(width = fadePx),
-                                    blendMode = BlendMode.DstIn,
-                                )
+                        .drawWithCache {
+                            val fadePx = 24.dp.toPx()
+                            val leftBrush = Brush.horizontalGradient(
+                                colors = listOf(Color.Transparent, Color.Black),
+                                startX = 0f,
+                                endX = fadePx,
+                            )
+                            val rightBrush = Brush.horizontalGradient(
+                                colors = listOf(Color.Black, Color.Transparent),
+                                startX = (size.width - fadePx).coerceAtLeast(0f),
+                                endX = size.width,
+                            )
+                            onDrawWithContent {
+                                drawContent()
+                                val rtl = layoutDirection == LayoutDirection.Rtl
+                                val fadeLeft = if (rtl) fadeForward else fadeBackward
+                                val fadeRight = if (rtl) fadeBackward else fadeForward
+                                if (fadeLeft) {
+                                    drawRect(
+                                        brush = leftBrush,
+                                        size = size.copy(width = fadePx),
+                                        blendMode = BlendMode.DstIn,
+                                    )
+                                }
+                                if (fadeRight) {
+                                    drawRect(
+                                        brush = rightBrush,
+                                        topLeft = Offset(size.width - fadePx, 0f),
+                                        size = size.copy(width = fadePx),
+                                        blendMode = BlendMode.DstIn,
+                                    )
+                                }
                             }
-                            if (fadeRight) {
-                                drawRect(
-                                    brush = rightBrush,
-                                    topLeft = Offset(size.width - fadePx, 0f),
-                                    size = size.copy(width = fadePx),
-                                    blendMode = BlendMode.DstIn,
-                                )
+                        }
+                        .horizontalScroll(scroll)
+                        .padding(horizontal = CENTER_PILL_PAD),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    val keyMod = Modifier.widthIn(min = KEY_MIN_WIDTH, max = KEY_MAX_WIDTH).height(KEY_HEIGHT)
+                    val fixedKey = Modifier.width(KEY_MIN_WIDTH).height(KEY_HEIGHT)
+                    for (item in items) {
+                        key(item.id) {
+                            when (item) {
+                                is KeyBarItem.Builtin -> when (val b = item.key) {
+                                    BuiltinKey.Ctrl -> CtrlKey(
+                                        latch = mods[Mod.Ctrl],
+                                        modifier = keyMod,
+                                        onTap = { onMod(Mod.Ctrl) },
+                                    ) { letter ->
+                                        onKey(KeyPress("key_$letter", letter.code, text = letter.toString()), "ctrl")
+                                    }
+
+                                    BuiltinKey.Alt, BuiltinKey.Shift -> {
+                                        val mod = b.modifier!!
+                                        val latch = mods[mod]
+                                        val description = modState(latch)
+                                        val icon = builtinKeyIcon(b)
+                                        Key(
+                                            label = builtinKeyCapLabel(b),
+                                            modifier = (if (icon != null) fixedKey else keyMod).semantics {
+                                                stateDescription = description
+                                            },
+                                            color = modInk(latch),
+                                            plate = modPlate(latch),
+                                            icon = icon,
+                                        ) { onMod(mod) }
+                                    }
+
+                                    BuiltinKey.CtrlC -> Key(
+                                        label = builtinKeyCapLabel(b),
+                                        modifier = keyMod,
+                                        color = if (busy) Colors.danger else Colors.ink,
+                                    ) { onKey(b.press!!, b.ownMods) }
+
+                                    BuiltinKey.Enter -> Key(
+                                        label = builtinKeyCapLabel(b),
+                                        modifier = fixedKey,
+                                        icon = builtinKeyIcon(b),
+                                        onLongClick = {
+                                            haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                            onNewLine()
+                                        },
+                                    ) { onKey(b.press!!, b.ownMods) }
+
+                                    BuiltinKey.Paste -> Key(
+                                        label = builtinKeyCapLabel(b),
+                                        modifier = fixedKey,
+                                        icon = builtinKeyIcon(b),
+                                    ) { onPaste() }
+
+                                    BuiltinKey.Attach -> Key(
+                                        label = builtinKeyCapLabel(b),
+                                        modifier = fixedKey,
+                                        icon = builtinKeyIcon(b),
+                                        color = if (attachReady) Colors.ink else Colors.muted,
+                                    ) { if (attachReady) onAttach() }
+
+                                    else -> {
+                                        val icon = builtinKeyIcon(b)
+                                        val press = b.press!!
+                                        Key(
+                                            label = builtinKeyCapLabel(b),
+                                            modifier = if (icon != null) fixedKey else keyMod,
+                                            icon = icon,
+                                        ) { onKey(press, b.ownMods) }
+                                    }
+                                }
+
+                                is KeyBarItem.Custom -> Key(
+                                    label = item.label,
+                                    modifier = keyMod,
+                                ) {
+                                    when (val action = item.action) {
+                                        is CustomKeyAction.Text -> onText(action.text)
+                                        is CustomKeyAction.Key -> onKey(action.toKeyPress(), action.mods)
+                                    }
+                                }
                             }
                         }
                     }
-                    .horizontalScroll(scroll)
-                    .padding(horizontal = PILL_PAD),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                val key = Modifier.size(KEY_SIZE)
-                Key(stringResource(R.string.key_escape), key) { onKey(KeyPress("escape", 0), "") }
-                Key(stringResource(R.string.key_tab), key, icon = R.drawable.ic_tab_key) {
-                    onKey(
-                        KeyPress("tab", 0),
-                        ""
-                    )
                 }
-                CtrlKey(mods[Mod.Ctrl], key, onTap = { onMod(Mod.Ctrl) }) { letter ->
-                    onKey(KeyPress("key_$letter", letter.code, text = letter.toString()), "ctrl")
-                }
-                // Always named for the chord it sends; red says the program would take it as a stop.
-                Key(stringResource(R.string.key_ctrl_c), key, color = if (busy) Colors.danger else Colors.ink) {
-                    onKey(KeyPress("key_c", 'c'.code, text = "c"), "ctrl")
-                }
-                for (mod in listOfNotNull(if (showAlt) Mod.Alt else null, if (showShift) Mod.Shift else null)) {
-                    val isShift = mod == Mod.Shift
-                    val latch = mods[mod]
-                    val description = modState(latch)
-                    Key(
-                        label = stringResource(if (isShift) R.string.key_shift else R.string.key_alt),
-                        modifier = key.semantics { stateDescription = description },
-                        color = modInk(latch),
-                        plate = modPlate(latch),
-                        icon = if (isShift) R.drawable.ic_shift else null,
-                    ) { onMod(mod) }
-                }
-                Key(
-                    stringResource(R.string.action_enter),
-                    key,
-                    icon = R.drawable.ic_return,
-                    onLongClick = {
-                        haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                        onNewLine()
-                    },
-                ) { onKey(KeyPress("enter", 0), "") }
-                // Quick terminal symbols for shells and AI coding agents (aligned with Rex iOS's symbol strip).
-                Key("/", key) { onKey(KeyPress("slash", '/'.code, text = "/"), "") }
-                Key("-", key) { onKey(KeyPress("minus", '-'.code, text = "-"), "") }
-                Key("|", key) { onKey(KeyPress("backslash", '\\'.code, shifted = true, text = "\\"), "") }
-                Key("~", key) { onKey(KeyPress("backquote", '`'.code, shifted = true, text = "`"), "") }
-                Key(stringResource(R.string.key_paste), key, icon = R.drawable.ic_paste) { onPaste() }
-                Key(
-                    stringResource(R.string.upload_attach),
-                    key,
-                    icon = R.drawable.ic_attach_file,
-                    color = if (attachReady) Colors.ink else Colors.muted,
-                ) { if (attachReady) onAttach() }
             }
         }
 
@@ -269,7 +325,7 @@ internal fun KeyBar(
             Modifier.height(BAR_HEIGHT).floating(pill).padding(horizontal = PILL_PAD),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            ArrowStick(Modifier.width(SIDE_KEY_WIDTH).height(KEY_SIZE)) { code -> onKey(KeyPress(code, 0), "") }
+            ArrowStick(Modifier.width(SIDE_KEY_WIDTH).height(KEY_HEIGHT)) { code -> onKey(KeyPress(code, 0), "") }
             Key(
                 stringResource(R.string.key_keyboard),
                 Modifier.width(SIDE_KEY_WIDTH),
@@ -277,6 +333,37 @@ internal fun KeyBar(
             ) { onKeyboard() }
         }
     }
+}
+
+internal fun builtinKeyIcon(key: BuiltinKey): Int? = when (key) {
+    BuiltinKey.Tab -> R.drawable.ic_tab_key
+    BuiltinKey.Shift -> R.drawable.ic_shift
+    BuiltinKey.Enter -> R.drawable.ic_return
+    BuiltinKey.ArrowLeft -> R.drawable.ic_arrow_left
+    BuiltinKey.ArrowUp -> R.drawable.ic_arrow_up
+    BuiltinKey.ArrowDown -> R.drawable.ic_arrow_down
+    BuiltinKey.ArrowRight -> R.drawable.ic_arrow_right
+    BuiltinKey.Paste -> R.drawable.ic_paste
+    BuiltinKey.Attach -> R.drawable.ic_attach_file
+    else -> null
+}
+
+@Composable
+internal fun builtinKeyCapLabel(key: BuiltinKey): String = when (key) {
+    BuiltinKey.Escape -> stringResource(R.string.key_escape)
+    BuiltinKey.Tab -> stringResource(R.string.key_tab)
+    BuiltinKey.Ctrl -> stringResource(R.string.key_ctrl)
+    BuiltinKey.CtrlC -> stringResource(R.string.key_ctrl_c)
+    BuiltinKey.Alt -> stringResource(R.string.key_alt)
+    BuiltinKey.Shift -> stringResource(R.string.key_shift)
+    BuiltinKey.Enter -> stringResource(R.string.action_enter)
+    BuiltinKey.ArrowLeft -> stringResource(R.string.key_left)
+    BuiltinKey.ArrowUp -> stringResource(R.string.key_up)
+    BuiltinKey.ArrowDown -> stringResource(R.string.key_down)
+    BuiltinKey.ArrowRight -> stringResource(R.string.key_right)
+    BuiltinKey.Paste -> stringResource(R.string.key_paste)
+    BuiltinKey.Attach -> stringResource(R.string.upload_attach)
+    else -> key.shortLabel
 }
 
 /**
@@ -522,7 +609,7 @@ private fun ArrowStick(modifier: Modifier, onArrow: (String) -> Unit) {
             },
         contentAlignment = Alignment.Center,
     ) {
-        Glyph(R.drawable.ic_joystick, if (held || pinned) Colors.accent else Colors.ink, size = 24.dp)
+        Glyph(R.drawable.ic_joystick, if (held || pinned) Colors.accent else Colors.ink, size = 22.dp)
         if (steering) {
             Popup(
                 popupPositionProvider = above,
@@ -685,13 +772,17 @@ private fun StickFace(direction: String?, knob: Offset, deadZone: Float) {
  */
 internal val CTRL_CHORDS = listOf('d', 'z', 'r', 'l', 'a', 'e', 'w', 'u', 'j')
 
-/** The bar's capsule and key dimensions (44 dp square center keys, 42x44 dp side keys). */
-private val BAR_HEIGHT = 52.dp
-private val KEY_SIZE = 44.dp
-private val SIDE_KEY_WIDTH = 42.dp
-private val PILL_PAD = 4.dp
+/** The bar's capsule and key dimensions (46 dp tall capsules, 42x40 dp center keys, 40x40 dp side keys). */
+private val BAR_HEIGHT = 46.dp
+private val KEY_HEIGHT = 40.dp
+private val KEY_MIN_WIDTH = 42.dp
+private val KEY_MAX_WIDTH = 94.dp
+private val SIDE_KEY_WIDTH = 40.dp
+private val PILL_PAD = 3.dp
+private val CENTER_PILL_PAD = 7.dp
 private val GROUP_GAP = 6.dp
 private val KEY_PAD = 2.dp
+private val KEY_TEXT_PAD = 7.dp
 
 private val STICK_FACE = 96.dp
 private val POPUP_EDGE = 12.dp
@@ -811,7 +902,7 @@ private fun CtrlKey(latch: Latch, modifier: Modifier, onTap: () -> Unit, onChord
 
     Box(
         modifier
-            .height(KEY_SIZE)
+            .height(KEY_HEIGHT)
             .onGloballyPositioned { anchor = it.boundsInWindow() }
             .semantics {
                 contentDescription = label
@@ -882,7 +973,7 @@ private fun CtrlKey(latch: Latch, modifier: Modifier, onTap: () -> Unit, onChord
                 }
                 .clip(RoundedCornerShape(Radius.chip))
                 .background(if (pressed || open) Colors.keyOn else modPlate(latch))
-                .padding(horizontal = KEY_PAD),
+                .padding(horizontal = KEY_TEXT_PAD),
             contentAlignment = Alignment.Center,
         ) {
             KeyText(label, modInk(latch))
@@ -904,7 +995,7 @@ private fun CtrlKey(latch: Latch, modifier: Modifier, onTap: () -> Unit, onChord
                     ) {
                         for (row in 0 until 3) {
                             Row(
-                                Modifier.fillMaxWidth().height(KEY_SIZE),
+                                Modifier.fillMaxWidth().height(KEY_HEIGHT),
                                 horizontalArrangement = Arrangement.spacedBy(CHORD_GAP)
                             ) {
                                 for (col in 0 until 3) {
@@ -956,7 +1047,7 @@ internal fun Key(
     Box(
         modifier
             .glassPressScale(interaction, pressedScale = 0.93f)
-            .height(KEY_SIZE).clip(RoundedCornerShape(Radius.chip))
+            .height(KEY_HEIGHT).clip(RoundedCornerShape(Radius.chip))
             .background(plate)
             .combinedClickable(
                 interactionSource = interaction,
@@ -966,7 +1057,7 @@ internal fun Key(
                 onClick = onClick,
             )
             .then(if (icon != null) Modifier.semantics { contentDescription = label } else Modifier)
-            .padding(horizontal = KEY_PAD),
+            .padding(horizontal = if (icon != null) KEY_PAD else KEY_TEXT_PAD),
         contentAlignment = Alignment.Center,
     ) {
         if (icon != null) Glyph(icon, color, size = 22.dp) else KeyText(label, color)
@@ -982,5 +1073,6 @@ private fun KeyText(label: String, color: Color) {
         fontFamily = FontFamily.Monospace,
         fontWeight = FontWeight.Medium,
         maxLines = 1,
+        overflow = TextOverflow.Ellipsis,
     )
 }

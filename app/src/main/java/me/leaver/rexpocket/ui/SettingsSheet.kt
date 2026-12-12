@@ -62,9 +62,12 @@ import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.delay
 import me.leaver.rexpocket.BuildConfig
 import me.leaver.rexpocket.R
+import me.leaver.rexpocket.core.KeyBarItem
 import me.leaver.rexpocket.core.PocketState
 import me.leaver.rexpocket.core.TailscaleMode
 import me.leaver.rexpocket.core.UpdateChannel
+import me.leaver.rexpocket.core.removeById
+import me.leaver.rexpocket.core.upsertCustom
 import me.leaver.rexpocket.data.AppLanguage
 import me.leaver.rexpocket.data.DEFAULT_FONT_SIZE_SP
 import me.leaver.rexpocket.data.DesignMode
@@ -99,6 +102,7 @@ private enum class SettingsPage(val depth: Int) {
     Terminal(1),
     Font(2),
     Keyboard(1),
+    KeyBar(2),
     QuickCommands(2),
     Diagnostics(1),
     DiagnosticsPreview(2),
@@ -107,6 +111,7 @@ private enum class SettingsPage(val depth: Int) {
 
 private sealed interface SettingsEditor {
     data class QuickCommandDraft(val command: QuickCommand) : SettingsEditor
+    data class CustomKeyDraft(val item: KeyBarItem.Custom) : SettingsEditor
     data class HostDraft(val host: SavedHost?, val nonce: String = HostStore.newId()) : SettingsEditor
     data object Tailscale : SettingsEditor
 }
@@ -147,10 +152,9 @@ internal fun SettingsSheet(
     onClearFontError: () -> Unit,
     cursorSettings: TerminalCursorSettings,
     onCursorSettings: (TerminalCursorSettings) -> Unit,
-    keyBarShift: Boolean,
-    keyBarAlt: Boolean,
-    onKeyBarShift: (Boolean) -> Unit,
-    onKeyBarAlt: (Boolean) -> Unit,
+    keyBarItems: List<KeyBarItem>,
+    onKeyBarItems: (List<KeyBarItem>) -> Unit,
+    onResetKeyBar: () -> Unit,
     /** True when the key bar is kept on screen with a keyboard attached, which is not the default. */
     keyBar: Boolean,
     onKeyBar: (Boolean) -> Unit,
@@ -172,6 +176,7 @@ internal fun SettingsSheet(
     var sshKeysRoute by remember { mutableStateOf<SshKeysRoute>(SshKeysRoute.List) }
     var languageParent by remember { mutableStateOf(SettingsPage.General) }
     var fontParent by remember { mutableStateOf(SettingsPage.Terminal) }
+    var keyBarParent by remember { mutableStateOf(SettingsPage.Keyboard) }
     var quickCommandsParent by remember { mutableStateOf(SettingsPage.Keyboard) }
     var diagnosticsPreview by remember { mutableStateOf<String?>(null) }
     var editor by remember { mutableStateOf<SettingsEditor?>(null) }
@@ -184,6 +189,7 @@ internal fun SettingsSheet(
     val browseGoBack: (() -> Unit)? = when {
         page == SettingsPage.SshKeys && sshKeysRoute != SshKeysRoute.List -> ({ sshKeysRoute = SshKeysRoute.List })
         page == SettingsPage.DiagnosticsPreview -> ({ page = SettingsPage.Diagnostics })
+        page == SettingsPage.KeyBar -> ({ page = keyBarParent })
         page == SettingsPage.QuickCommands -> ({ page = quickCommandsParent })
         page == SettingsPage.Font -> ({ page = fontParent })
         page == SettingsPage.Language -> ({ page = languageParent })
@@ -222,6 +228,7 @@ internal fun SettingsSheet(
         SettingsPage.Terminal -> stringResource(R.string.settings_group_terminal)
         SettingsPage.Font -> stringResource(R.string.terminal_font_title)
         SettingsPage.Keyboard -> stringResource(R.string.settings_keyboard)
+        SettingsPage.KeyBar -> stringResource(R.string.keybar_customize_title)
         SettingsPage.QuickCommands -> stringResource(R.string.quick_commands_title)
         SettingsPage.Diagnostics -> stringResource(R.string.diagnostics)
         SettingsPage.DiagnosticsPreview -> stringResource(R.string.diagnostics_review)
@@ -344,6 +351,33 @@ internal fun SettingsSheet(
                             detail = stringResource(if (keyBar) R.string.keybar_always else R.string.keybar_auto),
                             keepOpen = true,
                             onClick = { onKeyBar(!keyBar) },
+                        )
+                    }
+                }
+                val customizeKeyBarLabel = stringResource(R.string.keybar_customize_title)
+                val customizeKeyBarTerms = listOf(
+                    customizeKeyBarLabel,
+                    keyBarLabel,
+                    "shift",
+                    "alt",
+                    "ctrl",
+                    "custom",
+                    "key",
+                    "自定义",
+                    "自訂",
+                )
+                if (customizeKeyBarTerms.any { it.lowercase().contains(query) }) {
+                    add {
+                        CategoryNavRow(
+                            label = customizeKeyBarLabel,
+                            icon = R.drawable.ic_edit,
+                            count = keyBarItems.size,
+                            onClick = {
+                                keyBarParent = SettingsPage.Root
+                                editor = null
+                                page = SettingsPage.KeyBar
+                                search = ""
+                            },
                         )
                     }
                 }
@@ -655,19 +689,15 @@ internal fun SettingsSheet(
                                     keepOpen = true,
                                     onClick = { onKeyBar(!keyBar) },
                                 )
-                                SheetItem(
-                                    label = stringResource(R.string.keybar_shift),
-                                    icon = R.drawable.ic_shift,
-                                    detail = stringResource(if (keyBarShift) R.string.keybar_visible else R.string.keybar_hidden),
-                                    keepOpen = true,
-                                    onClick = { onKeyBarShift(!keyBarShift) },
-                                )
-                                SheetItem(
-                                    label = stringResource(R.string.keybar_alt),
-                                    icon = R.drawable.ic_keyboard,
-                                    detail = stringResource(if (keyBarAlt) R.string.keybar_visible else R.string.keybar_hidden),
-                                    keepOpen = true,
-                                    onClick = { onKeyBarAlt(!keyBarAlt) },
+                                CategoryNavRow(
+                                    label = stringResource(R.string.keybar_customize_title),
+                                    icon = R.drawable.ic_edit,
+                                    count = keyBarItems.size,
+                                    onClick = {
+                                        keyBarParent = SettingsPage.Keyboard
+                                        editor = null
+                                        page = SettingsPage.KeyBar
+                                    },
                                 )
                                 CategoryNavRow(
                                     label = stringResource(R.string.quick_commands_title),
@@ -680,6 +710,15 @@ internal fun SettingsSheet(
                                     },
                                 )
                             }
+                        }
+
+                        SettingsPage.KeyBar -> {
+                            KeyBarCustomizerBody(
+                                items = keyBarItems,
+                                onChange = onKeyBarItems,
+                                onEditCustom = { editor = SettingsEditor.CustomKeyDraft(it) },
+                                onReset = onResetKeyBar,
+                            )
                         }
 
                         SettingsPage.Font -> {
@@ -854,6 +893,20 @@ internal fun SettingsSheet(
                         onCancel = ::closeEditor,
                         onSave = { saved ->
                             onSaveQuickCommand(saved)
+                            closeEditor()
+                        },
+                    )
+
+                    is SettingsEditor.CustomKeyDraft -> CustomKeyEditor(
+                        initial = activeEditor.item,
+                        isNew = keyBarItems.none { it.id == activeEditor.item.id },
+                        onCancel = ::closeEditor,
+                        onSave = { saved ->
+                            onKeyBarItems(keyBarItems.upsertCustom(saved))
+                            closeEditor()
+                        },
+                        onDelete = {
+                            onKeyBarItems(keyBarItems.removeById(activeEditor.item.id))
                             closeEditor()
                         },
                     )

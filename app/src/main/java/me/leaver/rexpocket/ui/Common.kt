@@ -184,7 +184,8 @@ internal fun Field(
         }
     }
     // Written outside composition: setting state while composing makes the field lose a tap's focus.
-    LaunchedEffect(value) {
+    // Keyed on both value and field.text so clamping/rejecting an edit in onChange resyncs the box.
+    LaunchedEffect(value, field.text) {
         if (field.text != value) field = TextFieldValue(value, TextRange(value.length))
     }
     val inDialog = LocalInAlertDialog.current

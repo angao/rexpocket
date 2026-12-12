@@ -101,6 +101,8 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import me.leaver.rexpocket.R
 import me.leaver.rexpocket.core.BlockInfo
+import me.leaver.rexpocket.core.BuiltinKey
+import me.leaver.rexpocket.core.KeyBarItem
 import me.leaver.rexpocket.core.KeyModifiers
 import me.leaver.rexpocket.core.KeyPress
 import me.leaver.rexpocket.core.PanePlacement
@@ -115,6 +117,9 @@ import me.leaver.rexpocket.core.SessionView
 import me.leaver.rexpocket.core.TerminalFeed
 import me.leaver.rexpocket.core.UploadPhase
 import me.leaver.rexpocket.core.WindowInfo
+import me.leaver.rexpocket.core.activeModifiers
+import me.leaver.rexpocket.core.defaultKeyBarItems
+import me.leaver.rexpocket.core.hasBuiltin
 import me.leaver.rexpocket.core.keyPressFor
 import me.leaver.rexpocket.core.programMark
 import me.leaver.rexpocket.core.toProblem
@@ -209,8 +214,7 @@ internal fun TermScreen(
     onRetryUpload: () -> Unit,
     /** True when the key bar is kept even with a keyboard on the desk. */
     keyBarWithKeyboard: Boolean = false,
-    keyBarShift: Boolean = false,
-    keyBarAlt: Boolean = false,
+    keyBarItems: List<KeyBarItem> = defaultKeyBarItems(),
     /** True while the side host list is collapsed in two-pane mode so the terminal takes the full width. */
     sidebarCollapsed: Boolean = false,
     /** Collapses or expands the side host list in two-pane mode; null in single-column layouts (shows Back instead). */
@@ -236,7 +240,8 @@ internal fun TermScreen(
         if (uri != null) onAttach(uri)
     }
     var sheet by remember { mutableStateOf<Sheet?>(null) }
-    var mods by remember(keyBarShift, keyBarAlt) { mutableStateOf(KeyModifiers()) }
+    val activeKeyBarMods = remember(keyBarItems) { keyBarItems.activeModifiers() }
+    var mods by remember(activeKeyBarMods) { mutableStateOf(KeyModifiers()) }
     var link by remember { mutableStateOf<TerminalLink?>(null) }
     var rename by remember { mutableStateOf<Rename?>(null) }
     var confirm by remember { mutableStateOf<Confirm?>(null) }
@@ -300,6 +305,23 @@ internal fun TermScreen(
     fun press(key: KeyPress, own: String = "") {
         keyboard?.finishInput()
         sendKeyPress(key, own)
+    }
+
+    /** Sends a custom key's literal text, applying latched modifiers when it maps to a single key. */
+    fun sendCustomText(text: String) {
+        if (text.isEmpty()) return
+        keyboard?.finishInput()
+        keyboard?.pane?.clearEchoPrediction()
+        if (mods.any) {
+            val mapped = keyPressFor(text)
+            if (mapped != null) {
+                sendKeyPress(mapped)
+                return
+            }
+            mods = mods.afterTextCommit(text)
+        }
+        if (text.contains('\r') || text.contains('\n')) echoProbeTrigger++
+        onInput(text.toByteArray(Charsets.UTF_8))
     }
 
     /**
@@ -580,149 +602,149 @@ internal fun TermScreen(
         // TerminalBackdrop (replays TerminalView's cached RenderNode for real refraction/dispersion
         // without freezing cursor blink).
         CompositionLocalProvider(LocalGlassBackdrop provides terminalBackdrop) {
-        SessionTopBar(
-            state = state,
-            view = view,
-            tab = tab,
-            status = status,
-            onBack = onBack,
-            sidebarCollapsed = sidebarCollapsed,
-            onToggleSidebar = onToggleSidebar,
-            onNavigate = {
-                if (view != null) {
+            SessionTopBar(
+                state = state,
+                view = view,
+                tab = tab,
+                status = status,
+                onBack = onBack,
+                sidebarCollapsed = sidebarCollapsed,
+                onToggleSidebar = onToggleSidebar,
+                onNavigate = {
+                    if (view != null) {
+                        dismissTerminalKeyboard()
+                        sheet = Sheet.Navigator
+                    }
+                },
+                onMore = {
                     dismissTerminalKeyboard()
-                    sheet = Sheet.Navigator
+                    sheet = Sheet.Actions
+                },
+                modifier = Modifier.align(Alignment.TopCenter),
+            )
+            Box(
+                Modifier
+                    .align(Alignment.TopCenter)
+                    .fillMaxWidth()
+                    .padding(top = topBarHeight)
+                    .onSizeChanged { bannerHeightPx = it.height },
+            ) {
+                TermBanner(state, onRetry = onRetry, onDismiss = onDismissNotice)
+            }
+            OtherHolderNotice(
+                visible = state.phase == Phase.Live && !state.owning,
+                onClick = { onAct { takeOver() } },
+                modifier = Modifier.align(Alignment.TopCenter).padding(top = overlayTopInset),
+            )
+            PaneLayoutHint(
+                placements = tab?.placements.orEmpty(),
+                shown = shown,
+                visible = paneHint,
+                onSelect = { blockId -> if (blockId != shown) onAct { focusBlock(blockId) } },
+                modifier = Modifier.align(Alignment.TopEnd).padding(top = overlayTopInset),
+            )
+            // The bottom of the screen, on its own: the pane's size is measured above against the
+            // resting dock, so the keyboard and transient bars can lift or expand this stack without
+            // re-measuring the terminal or the dock on every IME frame.
+            val composeTarget =
+                if (view != null && tab != null) tabTitle(view, tab, state).text else stringResource(R.string.app_name)
+            val keyBarContent: @Composable (Boolean) -> Unit = { keyBarImeUp ->
+                // The dock is one hand's reach wide, whatever the window is: a tablet or a desk
+                // window keeps the keys together in the middle instead of spreading them across
+                // the bottom edge.
+                ReachableWidth {
+                    KeyBar(
+                        mods = mods,
+                        busy = status?.state == "working" || status?.state == "blocked",
+                        imeUp = keyBarImeUp,
+                        composeOpen = composeOpen,
+                        onCommandPalette = { sheet = Sheet.CommandPalette },
+                        onComposeToggle = { toggleCompose() },
+                        onMod = {
+                            keyboard?.finishInput()
+                            mods = mods.tap(it, SystemClock.uptimeMillis())
+                        },
+                        onKey = { key, own -> press(key, own) },
+                        onText = ::sendCustomText,
+                        items = keyBarItems,
+                        onNewLine = { press(KeyPress("enter", 0), "shift") },
+                        onPaste = { pasteClipboard() },
+                        onAttach = { filePicker.launch("*/*") },
+                        attachReady = upload?.running != true,
+                        onKeyboard = { toggleKeyboard() },
+                    )
                 }
-            },
-            onMore = {
-                dismissTerminalKeyboard()
-                sheet = Sheet.Actions
-            },
-            modifier = Modifier.align(Alignment.TopCenter),
-        )
-        Box(
-            Modifier
-                .align(Alignment.TopCenter)
-                .fillMaxWidth()
-                .padding(top = topBarHeight)
-                .onSizeChanged { bannerHeightPx = it.height },
-        ) {
-            TermBanner(state, onRetry = onRetry, onDismiss = onDismissNotice)
-        }
-        OtherHolderNotice(
-            visible = state.phase == Phase.Live && !state.owning,
-            onClick = { onAct { takeOver() } },
-            modifier = Modifier.align(Alignment.TopCenter).padding(top = overlayTopInset),
-        )
-        PaneLayoutHint(
-            placements = tab?.placements.orEmpty(),
-            shown = shown,
-            visible = paneHint,
-            onSelect = { blockId -> if (blockId != shown) onAct { focusBlock(blockId) } },
-            modifier = Modifier.align(Alignment.TopEnd).padding(top = overlayTopInset),
-        )
-        // The bottom of the screen, on its own: the pane's size is measured above against the
-        // resting dock, so the keyboard and transient bars can lift or expand this stack without
-        // re-measuring the terminal or the dock on every IME frame.
-        val composeTarget =
-            if (view != null && tab != null) tabTitle(view, tab, state).text else stringResource(R.string.app_name)
-        val keyBarContent: @Composable (Boolean) -> Unit = { keyBarImeUp ->
-            // The dock is one hand's reach wide, whatever the window is: a tablet or a desk
-            // window keeps the keys together in the middle instead of spreading them across
-            // the bottom edge.
-            ReachableWidth {
-                KeyBar(
-                    mods = mods,
-                    busy = status?.state == "working" || status?.state == "blocked",
-                    imeUp = keyBarImeUp,
-                    composeOpen = composeOpen,
-                    onCommandPalette = { sheet = Sheet.CommandPalette },
-                    onComposeToggle = { toggleCompose() },
-                    onMod = {
-                        keyboard?.finishInput()
-                        mods = mods.tap(it, SystemClock.uptimeMillis())
-                    },
-                    onKey = { key, own -> press(key, own) },
-                    showShift = keyBarShift,
-                    showAlt = keyBarAlt,
-                    onNewLine = { press(KeyPress("enter", 0), "shift") },
-                    onPaste = { pasteClipboard() },
-                    onAttach = { filePicker.launch("*/*") },
-                    attachReady = upload?.running != true,
-                    onKeyboard = { toggleKeyboard() },
+            }
+            AnimatedVisibility(
+                visible = scrolledBack && termSession != null,
+                enter = fadeIn(tween(120)),
+                exit = fadeOut(tween(100)),
+                modifier = Modifier
+                    .align(Alignment.BottomEnd)
+                    .windowInsetsPadding(navigationBars.only(WindowInsetsSides.Bottom))
+                    .offset {
+                        IntOffset(
+                            0,
+                            -dockImeLiftPx(
+                                imePx = imeInsets.getBottom(this),
+                                navBarPx = navigationBars.getBottom(this),
+                            ) - liveDockPx,
+                        )
+                    }
+                    .padding(end = 16.dp, bottom = 10.dp),
+            ) {
+                RoundButton(
+                    icon = R.drawable.ic_arrow_down,
+                    spoken = stringResource(R.string.command_scroll_bottom),
+                    onClick = { termSession?.scrollToBottom() },
+                    floating = true,
+                    size = 44.dp,
                 )
             }
-        }
-        AnimatedVisibility(
-            visible = scrolledBack && termSession != null,
-            enter = fadeIn(tween(120)),
-            exit = fadeOut(tween(100)),
-            modifier = Modifier
-                .align(Alignment.BottomEnd)
-                .windowInsetsPadding(navigationBars.only(WindowInsetsSides.Bottom))
-                .offset {
-                    IntOffset(
-                        0,
-                        -dockImeLiftPx(
-                            imePx = imeInsets.getBottom(this),
-                            navBarPx = navigationBars.getBottom(this),
-                        ) - liveDockPx,
-                    )
-                }
-                .padding(end = 16.dp, bottom = 10.dp),
-        ) {
-            RoundButton(
-                icon = R.drawable.ic_arrow_down,
-                spoken = stringResource(R.string.command_scroll_bottom),
-                onClick = { termSession?.scrollToBottom() },
-                floating = true,
-                size = 44.dp,
-            )
-        }
-        Box(
-            Modifier.align(Alignment.BottomCenter)
-                .windowInsetsPadding(navigationBars.only(WindowInsetsSides.Bottom))
-                .offset {
-                    IntOffset(
-                        0,
-                        -dockImeLiftPx(
-                            imePx = imeInsets.getBottom(this),
-                            navBarPx = navigationBars.getBottom(this),
-                        ),
-                    )
-                },
-        ) {
-            TerminalBottomDock(
-                composeOpen = composeOpen,
-                composeTarget = composeTarget,
-                composeDraft = composeDraft,
-                composeFocusRequester = composeFocus,
-                onComposeDraftChange = { composeDraft = it },
-                onComposeSend = { sendComposed(composeDraft) },
-                quickCommands = quickCommands,
-                onQuickCommand = { runQuickCommand(it, fromCompose = true) },
-                tab = tab,
-                focused = focused,
-                panesCount = panes.size,
-                state = state,
-                dock = dock,
-                keyBarWithKeyboard = keyBarWithKeyboard,
-                upload = upload,
-                onAttach = { filePicker.launch("*/*") },
-                onCancelUpload = onCancelUpload,
-                onDismissUpload = onDismissUpload,
-                onRetryUpload = onRetryUpload,
-                onSelectPane = { block -> if (block.id != shown) onAct { focusBlock(block.id) } },
-                onPaneActions = { block ->
-                    dismissTerminalKeyboard()
-                    sheet = Sheet.PaneActions(block.id)
-                },
-                onSplit = { onAct { split(vertical = false) } },
-                onKeyboard = { toggleKeyboard() },
-                onDockHeightChanged = { liveDockPx = it },
-                keyBarContent = keyBarContent,
-            )
-        }
+            Box(
+                Modifier.align(Alignment.BottomCenter)
+                    .windowInsetsPadding(navigationBars.only(WindowInsetsSides.Bottom))
+                    .offset {
+                        IntOffset(
+                            0,
+                            -dockImeLiftPx(
+                                imePx = imeInsets.getBottom(this),
+                                navBarPx = navigationBars.getBottom(this),
+                            ),
+                        )
+                    },
+            ) {
+                TerminalBottomDock(
+                    composeOpen = composeOpen,
+                    composeTarget = composeTarget,
+                    composeDraft = composeDraft,
+                    composeFocusRequester = composeFocus,
+                    onComposeDraftChange = { composeDraft = it },
+                    onComposeSend = { sendComposed(composeDraft) },
+                    quickCommands = quickCommands,
+                    onQuickCommand = { runQuickCommand(it, fromCompose = true) },
+                    tab = tab,
+                    focused = focused,
+                    panesCount = panes.size,
+                    state = state,
+                    dock = dock,
+                    keyBarWithKeyboard = keyBarWithKeyboard,
+                    upload = upload,
+                    onAttach = { filePicker.launch("*/*") },
+                    onCancelUpload = onCancelUpload,
+                    onDismissUpload = onDismissUpload,
+                    onRetryUpload = onRetryUpload,
+                    onSelectPane = { block -> if (block.id != shown) onAct { focusBlock(block.id) } },
+                    onPaneActions = { block ->
+                        dismissTerminalKeyboard()
+                        sheet = Sheet.PaneActions(block.id)
+                    },
+                    onSplit = { onAct { split(vertical = false) } },
+                    onKeyboard = { toggleKeyboard() },
+                    onDockHeightChanged = { liveDockPx = it },
+                    keyBarContent = keyBarContent,
+                )
+            }
         }
     }
 
@@ -741,13 +763,14 @@ internal fun TermScreen(
         is Sheet.PaneActions -> if (paneActionBlock != null) open else null
         else -> open
     }
-    val hasModal = modalSheet != null || link != null || rename != null || confirm != null || pendingServerAction != null
+    val hasModal =
+        modalSheet != null || link != null || rename != null || confirm != null || pendingServerAction != null
     if (hasModal) {
         val modalImeAware = rename != null ||
-            pendingServerAction != null ||
-            modalSheet == Sheet.CommandPalette ||
-            modalSheet == Sheet.Settings ||
-            modalSheet == Sheet.QuickCommands
+                pendingServerAction != null ||
+                modalSheet == Sheet.CommandPalette ||
+                modalSheet == Sheet.Settings ||
+                modalSheet == Sheet.QuickCommands
         val modalBlurRadius = if (
             modalSheet == Sheet.Navigator &&
             link == null &&
@@ -806,20 +829,35 @@ internal fun TermScreen(
                             }
                         }
                         if (focused != null && panes.size > 1) {
-                            SheetItem(stringResource(R.string.menu_close_pane), Colors.danger, icon = R.drawable.ic_close) {
+                            SheetItem(
+                                stringResource(R.string.menu_close_pane),
+                                Colors.danger,
+                                icon = R.drawable.ic_close
+                            ) {
                                 confirm =
-                                    Confirm(Level.Pane, focused.id, paneTitle(focused, status, state.programs[focused.id]))
+                                    Confirm(
+                                        Level.Pane,
+                                        focused.id,
+                                        paneTitle(focused, status, state.programs[focused.id])
+                                    )
                             }
                         }
                     }
                     if (view != null && tab != null) {
                         val activeTabTitle = tabTitle(view, tab, state).text
                         Group {
-                            SheetItem(stringResource(R.string.menu_new_tab), icon = R.drawable.ic_add) { onAct { newWindow() } }
+                            SheetItem(
+                                stringResource(R.string.menu_new_tab),
+                                icon = R.drawable.ic_add
+                            ) { onAct { newWindow() } }
                             SheetItem(stringResource(R.string.menu_rename_tab), icon = R.drawable.ic_edit) {
                                 rename = Rename(Level.Tab, tab.id, tab.label)
                             }
-                            SheetItem(stringResource(R.string.menu_close_tab), Colors.danger, icon = R.drawable.ic_close) {
+                            SheetItem(
+                                stringResource(R.string.menu_close_tab),
+                                Colors.danger,
+                                icon = R.drawable.ic_close
+                            ) {
                                 confirm = Confirm(Level.Tab, tab.id, activeTabTitle)
                             }
                         }
@@ -836,7 +874,11 @@ internal fun TermScreen(
                             SheetItem(stringResource(R.string.menu_rename_session), icon = R.drawable.ic_edit) {
                                 rename = Rename(Level.Session, view.sessionId, view.label)
                             }
-                            SheetItem(stringResource(R.string.menu_kill_session), Colors.danger, icon = R.drawable.ic_delete) {
+                            SheetItem(
+                                stringResource(R.string.menu_kill_session),
+                                Colors.danger,
+                                icon = R.drawable.ic_delete
+                            ) {
                                 confirm = Confirm(Level.Session, view.sessionId, view.label)
                             }
                         }
@@ -848,15 +890,26 @@ internal fun TermScreen(
                             }
                         }
                     }
-                    // The bar's keys are the only way to these while it is there; a hardware keyboard takes
-                    // the bar away for good, and then this card is that way.
-                    if (!dock) {
+                    // The bar's keys are the only way to these while it is there; a hardware keyboard
+                    // or a customized bar that hides Paste/Attach surfaces them here instead.
+                    val showPaletteAction = !dock
+                    val showPasteAction = !dock || !keyBarItems.hasBuiltin(BuiltinKey.Paste)
+                    val showAttachAction =
+                        (!dock || !keyBarItems.hasBuiltin(BuiltinKey.Attach)) && upload?.running != true
+                    if (showPaletteAction || showPasteAction || showAttachAction) {
                         Group {
-                            SheetItem(stringResource(R.string.command_palette), icon = R.drawable.ic_bolt) {
-                                sheet = Sheet.CommandPalette
+                            if (showPaletteAction) {
+                                SheetItem(stringResource(R.string.command_palette), icon = R.drawable.ic_bolt) {
+                                    sheet = Sheet.CommandPalette
+                                }
                             }
-                            SheetItem(stringResource(R.string.key_paste), icon = R.drawable.ic_paste) { pasteClipboard() }
-                            if (upload?.running != true) {
+                            if (showPasteAction) {
+                                SheetItem(
+                                    stringResource(R.string.key_paste),
+                                    icon = R.drawable.ic_paste
+                                ) { pasteClipboard() }
+                            }
+                            if (showAttachAction) {
                                 SheetItem(
                                     stringResource(R.string.upload_attach),
                                     icon = R.drawable.ic_attach_file
@@ -1034,7 +1087,11 @@ internal fun TermScreen(
                                     keywords = "close pane"
                                 ) {
                                     confirm =
-                                        Confirm(Level.Pane, focused.id, paneTitle(focused, status, state.programs[focused.id]))
+                                        Confirm(
+                                            Level.Pane,
+                                            focused.id,
+                                            paneTitle(focused, status, state.programs[focused.id])
+                                        )
                                 })
                         }
                         add(
@@ -1187,7 +1244,13 @@ internal fun TermScreen(
                         val number = tab.blocks.indexOf(paneActionBlock) + 1
                         ActionSheet(
                             onDismiss = { sheet = null },
-                            title = "$number  ${paneTitle(paneActionBlock, state.blockStatus[paneActionBlock.id], state.programs[paneActionBlock.id])}"
+                            title = "$number  ${
+                                paneTitle(
+                                    paneActionBlock,
+                                    state.blockStatus[paneActionBlock.id],
+                                    state.programs[paneActionBlock.id]
+                                )
+                            }"
                         ) {
                             Group {
                                 SheetItem(stringResource(R.string.menu_rename_pane), icon = R.drawable.ic_edit) {
