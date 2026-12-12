@@ -18,52 +18,57 @@ One anchor hue (sapphire action blue) on custom non-Material Apple iOS 26 Liquid
 Every surface belongs to one of three distinct optical layers — **never stack glass-on-glass** (e.g. a `liquidGlass` button inside an already-frosted dialog or modal sheet):
 
 1. **Floating chrome (`Modifier.liquidGlass` / `Modifier.floating`)** — top bar, round icon buttons, pane switcher bar, bottom dock, keyboard toolbar capsules, and host switcher pills:
-   - Real-time Kyant0 `drawBackdrop` with `vibrancy()`, Gaussian `blur(6.dp)`, and tight edge-band curved `lens(12.dp, 22.dp, depthEffect = true)` so text in the centre stays razor-sharp.
-   - **Full-capsule curvature**: horizontal floating bars (terminal top bar title, tab-grid top bar title, `PaneBar`, `KeyBar`, host switcher) always use `RoundedCornerShape(50)` so left/right ends match flanking circular `RoundButton`s.
-   - **360° continuous rim parity (no pinched corners)**: directional 45° highlights alone drop to zero at bottom-left and top-right, causing corners to look dented/indented in light mode and broken in dark mode.
-     - *Light*: cool quartz translucent tint (`0x74EDF2FA`) + 360° `HighlightStyle.Plain` inner bevel (`0.75.dp`) + continuous `0.5.dp` outer hairline (`0x180F172A`) + centered `InnerShadow` (`alpha = 0.25f`) + opaque `#0B1528` soft `Shadow` (`alpha = 0.11f`, `offsetY = 2.dp`). Never pass a pre-alpha shadow token into Kyant0 `Shadow` (which double-multiplies alpha into invisibility on white terminal paper).
-     - *Dark*: cool obsidian tint (`0x1EDCEBFF`) + continuous `0.5.dp` baseline rim (`0x18FFFFFF`) + subtle 45° `HighlightStyle.Default(alpha = 0.28f, falloff = 1.2f, width = 0.5.dp, blurRadius = 0.35.dp)` + **no white `InnerShadow`** (white inner glow creates chalky edges on dark surfaces) + `Color.Black` `Shadow` (`alpha = 0.42f`).
-   - **Native terminal bridge**: over live `TerminalView`, `TerminalBackdrop` replays `TerminalView`'s hardware-cached `RenderNode` directly into `drawBackdrop` without wrapping `AndroidView` in an offscreen Compose `GraphicsLayer`, keeping 120 Hz terminal output, native cursor styles, and 530 ms cursor blinking untouched.
+    - Real-time Kyant0 `drawBackdrop` with `vibrancy()`, optical Gaussian `blur(4.5.dp)`, and edge-band curved `lens(14.dp, 26.dp, depthEffect = true)` so refraction & subtle chromatic dispersion stay crisp along the rim while center text stays razor-sharp in both appearances.
+    - **Full-capsule curvature**: horizontal floating bars (terminal top bar title, tab-grid top bar title, `PaneBar`, `KeyBar`, host switcher) always use `RoundedCornerShape(50)` so left/right ends match flanking circular `RoundButton`s (including the collapsed tablet `SidebarToggleButton`).
+    - **Directional Fresnel lighting & airy elevation (no chalky white borders or uniform outline rings)**:
+        - _Light_: crystal-clear translucent tint (`0x40FFFFFF`, 25%) + directional 45° `HighlightStyle.Default(Color.White.copy(0.85f), BlendMode.SrcOver, falloff = 1.6f, width = 0.6.dp, alpha = 0.72f)` catching top-left direct light and bottom-right internal reflection + **no `InnerShadow`** + whisper-thin `0.5.dp` contact meniscus (`0x100F172A`) + wide cool-navy `Shadow` (`radius = 16.dp`, `offsetY = 4.dp`, `#0E1B33`, `alpha = 0.11f`). Never pass a pre-alpha shadow token into Kyant0 `Shadow` (which double-multiplies alpha into invisibility on white terminal paper). Popups without a live `LocalGlassBackdrop` automatically elevate to `Colors.glassFillSolid`.
+        - _Dark_: cool obsidian tint (`0x1CDCEBFF`, 11%) + directional 45° additive `HighlightStyle.Default(Color.White.copy(0.42f), falloff = 1.6f, width = 0.6.dp, alpha = 0.85f)` + **no `InnerShadow`** + whisper-thin `0.5.dp` obsidian meniscus (`0x0DFFFFFF`) + deep velvety `Color.Black` `Shadow` (`radius = 18.dp`, `offsetY = 5.dp`, `alpha = 0.48f`).
+    - **Native terminal bridge**: over live `TerminalView`, `TerminalBackdrop` replays `TerminalView`'s hardware-cached `RenderNode` directly into `drawBackdrop` without wrapping `AndroidView` in an offscreen Compose `GraphicsLayer`, keeping 120 Hz terminal output, native cursor styles, and 530 ms cursor blinking untouched.
 
 2. **Grouped & preview cards (`Modifier.glassCard`)** — Home cards, `SessionGridSheet` tab previews & `+ New tab`, Settings/ActionSheet `Group` cards, search capsules, and terminal/font preview cards:
-   - Full-screen scrollable canvases (`HomeScreen`, `SessionGridSheet`) record their atmospheric `ambientCanvas` once into a `LayerBackdrop` provided via `LocalCardBackdrop`, so cards render through Kyant0 `drawBackdrop` (`vibrancy()`, `12.dp` blur, `10.dp / 14.dp` bevel lens, `0.5.dp` continuous outer hairline, soft shadow). Inside `RexModalSheet` (where Android 12+ 32 dp cross-window blur is already active behind the sheet), `LocalCardBackdrop` is `null` so grouped cards stay genuinely translucent frosted glass over the blurred window without redundant opaque backdrop passes.
-   - Terminal and font preview cards pass a translucent `surfaceColor` (`themeColors.background` at `56–62%` dark / `72–78%` light) into `glassCard` instead of painting opaque rectangles. Active tab cards use a `1.25.dp` diagonal translucent accent rim and soft glow rather than a flat `2.dp` solid border.
+    - Full-screen scrollable canvases (`HomeScreen`, `SessionGridSheet`, `NoPaneOpen`) paint one seamless edge-to-edge `ambientCanvas` recorded once into a `LayerBackdrop` provided via `LocalCardBackdrop` (centered columns cap content padding rather than clipping a second canvas, avoiding vertical tablet seams). Cards render through Kyant0 `drawBackdrop` (`vibrancy()`, `14.dp` blur, `10.dp / 16.dp` bevel lens, directional 45° `HighlightStyle.Default`, whisper `0.5.dp` hairline, soft wide shadow, no `InnerShadow`). Inside `RexModalSheet` (where Android 12+ 32 dp cross-window blur is already active behind the sheet), `LocalCardBackdrop` is `null` so grouped cards stay clean frosted cards (`0xC2FFFFFF` light / `0x14FFFFFF` dark) with a whisper `0.5.dp` hairline and `0.5.dp` row dividers everywhere.
+    - Terminal and font preview cards pass a translucent `surfaceColor` (`themeColors.background` at `56–62%` dark / `72–78%` light) into `glassCard` instead of painting opaque rectangles. Active tab cards use a `1.25.dp` diagonal translucent accent rim and soft glow rather than a flat `2.dp` solid border.
 
 3. **Modal sheets & alert dialogs (`RexModalSheet`, `RexAlertDialog`)**:
-   - Raw edge-to-edge Compose `Dialog` windows (`usePlatformDefaultWidth = false`, `decorFitsSystemWindows = false`, transparent system bars with contrast enforcement disabled) over `32.dp` Android 12+ cross-window `FLAG_BLUR_BEHIND` — no Material `ModalBottomSheet` offsets, no black landscape status-bar strips, and no skeuomorphic top-half white gloss gradients (`sheen`).
-   - **Concentric corners**: outer radius equals inner inset plus inner element radius:
-     - `RexAlertDialog` (`alert = true`): `38.dp` corners (`14.dp` button inset + `24.dp` radius of `48.dp` capsule buttons); title and description inset an extra `8.dp` (`22.dp` total); `0.5.dp` optical rim (`0x26FFFFFF` dark / `0x14000000` light); spring entrance from `0.92 -> 1.0` (`dampingRatio = 0.72f`).
-     - `RexModalSheet`: `34.dp` corners (`14.dp` `ActionSheet` padding + `20.dp` `Radius.card`); `0.5.dp` optical rim; `0.5.dp` hairline row dividers.
-   - **Controls inside sheets & dialogs are borderless soft tonal fills** (never glass-on-glass):
-     - Dialog buttons (`GlassTextButton`): `48.dp` capsules with `0x1AFFFFFF` (dark) / `0x140F172A` (light) neutral fill; destructive actions keep the neutral soft fill with `Colors.danger` text; confirm actions use soft blue tint (`0x2E2E96FF` / `0x1A095EDB`) preserving high contrast for `Colors.accent` text.
-     - Sheet header Back/Close buttons, font step chips, cursor segmented tracks, `GlassSwitch`, and `GlassSlider` tracks omit white outer borders.
-   - **Tactile press motion**: floating circular buttons, dialog capsules, tab preview cards, and sheet chips use `Modifier.glassPressScale` (`0.94–0.97f` damped spring, `dampingRatio = 0.62f`) alongside `GlassPressIndication` instead of Material ripples.
+    - Raw edge-to-edge Compose `Dialog` windows (`usePlatformDefaultWidth = false`, `decorFitsSystemWindows = false`, transparent system bars with contrast enforcement disabled) over `32.dp` Android 12+ cross-window `FLAG_BLUR_BEHIND` — clean unified frosted glass fill (no nested `ambientCanvas` inside sheets, no Material `ModalBottomSheet` offsets, no black landscape status-bar strips, and no skeuomorphic gloss gradients).
+    - **Concentric corners**: outer radius equals inner inset plus inner element radius:
+        - `RexAlertDialog`: `38.dp` corners (`14.dp` button inset + `24.dp` radius of `48.dp` capsule buttons); centered title and scrollable body inset an extra `8.dp` (`22.dp` total); `0.5.dp` directional optical rim (`glassSheetRimBrush`); spring entrance from `0.92 -> 1.0` (`dampingRatio = 0.72f`).
+        - `RexModalSheet`: `34.dp` corners (wrapping `14.dp`-inset `ActionSheet` content and `16.dp` `Radius.card` groups); `0.5.dp` directional optical rim (`glassSheetRimBrush`); `0.5.dp` hairline row dividers; smooth horizontal glide + fade (`AnimatedContent`) across sub-pages; form sheets (`HostDialog`, `TailscaleDialog`, `QuickCommandsSheet`) use `SheetActionHeader` (`×` / title / `✓`) and `SheetDangerCapsule` for destructive actions.
+    - **Controls inside sheets & dialogs are borderless soft tonal fills** (never glass-on-glass):
+        - Dialog buttons (`GlassTextButton`): equal-width 50/50 `>= 48.dp` capsules with unmistakable primary-vs-secondary hierarchy — primary confirms use solid `Colors.accentFill` with white `Colors.onAccent` text + subtle top catchlight (muted translucent accent ghost when disabled); destructive confirms use solid `Colors.dangerFill` with white text; secondary dismiss buttons use quiet `Colors.key` with `Colors.ink` text.
+        - Sheet header Back/Close buttons, font step chips, cursor segmented tracks, `GlassSegmentedControl`, `PaneBar` active segments, `ComposeInputBar` quick chips & buttons, `GlassSwitch`, and `GlassSlider` tracks omit white outer borders. `Field` renders as a frosted `glassCard` capsule on sheets and switches to a recessed tonal well inside `RexAlertDialog`.
+    - **Unified tactile glass physics**: floating buttons, capsules, `PrimaryButton`, `KeyBar` keys, `PaneBar` segments, dialog capsules, tab preview cards, and sheet chips share `Modifier.glassPressScale` (`0.93–0.98f` damped spring, `dampingRatio = 0.65f, stiffness = 480f`) paired with smoothly animated `GlassPressIndication` (70 ms press-in bloom, 200 ms ease-out decay) and tactile thumb expansion on `GlassSlider` drag.
 
-| Token        | Light          | Dark           | Job                                                                                                 |
-| ------------ | -------------- | -------------- | --------------------------------------------------------------------------------------------------- |
-| `bg`         | `#EAF0FA`      | `#070A12`      | the page base, layered with 3-point `ambientTop` / `ambientAccent` / cyan washes                    |
-| `surface`    | `#FFFFFF`      | `#131720`      | solid base tone for cards and rows                                                                  |
-| `cardGlass`      | 55 % `#FFFFFF` | 12 % `#FFFFFF` | crystal translucent card surface with Kyant0 backdrop / specular rim                                |
-| `glassFill`      | 45 % `#EDF2FA` | 12 % `#DCEBFF` | translucent tint over real-time Liquid Glass controls on API 31+                                    |
-| `glassFillSolid` | 94 % `#F4F7FC` | 93 % `#181E2B` | high-opacity frosted pill fallback on API 26–30 when `RenderEffect` blur is unavailable             |
-| `glassSheet`     | 61 % `#F4F8FF` | 58 % `#111726` | floating sheets and dialogs over 32 dp cross-window blur (`glassSheetOpaque` fallback)              |
-| `terminal`   | `#FFFFFF`      | `#090B10`      | the pane's own paper (`Auto` preset)                                                                |
-| `key`        | 8 % `#0F172A`  | 12 % `#FFFFFF` | translucent key plate and glass input well                                                          |
-| `keyOn`      | 16 % `#095EDB` | 30 % `#2E96FF` | an armed, latched, or selected glass plate                                                          |
-| `line`       | 10 % `#0F172A` | 13 % `#FFFFFF` | hairline between rows                                                                               |
-| `edge`       | 13 % `#0F172A` | 18 % `#FFFFFF` | rim fallback; floating controls use directional AGSL `Highlight` / bevel gradients                  |
-| `shadow`     | 17 % `#0B1528` | 65 % `#000000` | soft depth shadow under floating glass controls and dialogs                                         |
-| `ink`        | `#161922`      | `#F3F5FA`      | titles, body, glyphs                                                                                |
-| `muted`      | `#535B6E`      | `#9AA3B5`      | labels, secondary detail                                                                            |
-| `accent`     | `#095EDB`      | `#2E96FF`      | links, buttons, the live dot, a held pane                                                           |
-| `onAccent`   | `#FFFFFF`      | `#FFFFFF`      | text on `accent`                                                                                    |
-| `ok`         | `#137A3D`      | `#34D960`      | online, running, a direct path                                                                      |
-| `amber`      | `#945E00`      | `#FFD60A`      | waiting, a relay, a warning                                                                         |
-| `danger`     | `#C7162B`      | `#FF6961`      | failure, removal, a Stop key                                                                        |
-| `badge`      | `#E8ECF4`      | `#1E2432`      | the terminal tile                                                                                   |
-| `badgeInk`   | `#107238`      | `#34D960`      | the prompt on the tile                                                                              |
-| `tile`       | `#F2F0EB`      | `#ECEAE5`      | the plate behind a program's mark                                                                   |
-| `tileInk`    | `#1C1C1E`      | `#1C1C1E`      | a program's mark                                                                                    |
+| Token            | Light          | Dark           | Job                                                                                      |
+| ---------------- | -------------- | -------------- | ---------------------------------------------------------------------------------------- |
+| `bg`             | `#EDF2FA`      | `#070A12`      | the page base, layered with 3-point `ambientTop` / `ambientAccent` / cyan washes         |
+| `surface`        | `#FFFFFF`      | `#131720`      | solid base tone for cards and rows                                                       |
+| `cardGlass`      | 47 % `#FFFFFF` | 9 % `#FFFFFF`  | crystal translucent card surface with Kyant0 backdrop / directional specular highlight   |
+| `sheetCard`      | 76 % `#FFFFFF` | 8 % `#FFFFFF`  | clean frosted card surface inside already-frosted sheets (no backdrop blur stacking)     |
+| `glassFill`      | 25 % `#FFFFFF` | 11 % `#DCEBFF` | crystal-clear optical tint over real-time Liquid Glass controls on API 31+               |
+| `glassFillSolid` | 93 % `#F7FAFF` | 93 % `#161C29` | high-opacity frosted pill fallback on API 26–30 or popups without a live window backdrop |
+| `glassSheet`     | 69 % `#F6F9FF` | 62 % `#101624` | floating sheets over 32 dp cross-window blur (`glassSheetOpaque` fallback)               |
+| `glassAlert`     | 76 % `#F7FAFF` | 62 % `#101624` | compact alert dialogs over 32 dp cross-window blur (`glassSheetOpaque` fallback)         |
+| `dialogWell`     | 5 % `#0F172A`  | 9 % `#FFFFFF`  | recessed tonal input well inside `RexAlertDialog`                                        |
+| `terminal`       | `#FFFFFF`      | `#090B10`      | the pane's own paper (`Auto` preset)                                                     |
+| `key`            | 7 % `#0F172A`  | 9 % `#FFFFFF`  | translucent key plate and borderless tonal control fill                                  |
+| `keyOn`          | 14 % `#095EDB` | 30 % `#2E96FF` | an armed, latched, or selected glass plate                                               |
+| `line`           | 8 % `#0F172A`  | 8 % `#FFFFFF`  | `0.5.dp` hairline between rows                                                           |
+| `edge`           | 9 % `#0F172A`  | 9 % `#FFFFFF`  | rim fallback; floating controls use directional AGSL `Highlight`                         |
+| `shadow`         | 14 % `#0E1B33` | 70 % `#000000` | soft depth shadow under floating glass controls and dialogs                              |
+| `ink`            | `#151923`      | `#F3F5FA`      | titles, body, glyphs                                                                     |
+| `muted`          | `#525B70`      | `#9AA3B5`      | labels, secondary detail                                                                 |
+| `accent`         | `#095EDB`      | `#2E96FF`      | links, icons, the live dot, a held pane                                                  |
+| `accentFill`     | `#095EDB`      | `#0A62E2`      | solid primary-action fill carrying `onAccent` ink at WCAG AA+ contrast                   |
+| `onAccent`       | `#FFFFFF`      | `#FFFFFF`      | text on `accentFill` and `dangerFill`                                                    |
+| `ok`             | `#137A3D`      | `#34D960`      | online, running, a direct path                                                           |
+| `amber`          | `#945E00`      | `#FFD60A`      | waiting, a relay, a warning                                                              |
+| `danger`         | `#C7162B`      | `#FF6961`      | failure, removal, a Stop key                                                             |
+| `dangerFill`     | `#C7162B`      | `#D12438`      | solid destructive-action fill carrying `onAccent` ink at WCAG AA+ contrast               |
+| `badge`          | `#E9EEF7`      | `#1E2432`      | the terminal tile (`0.5.dp` hairline + subtle top sheen)                                 |
+| `badgeInk`       | `#107238`      | `#34D960`      | the prompt on the tile                                                                   |
+| `tile`           | `#F4F6FA`      | `#F0F2F7`      | the plate behind a program's mark (`0.5.dp` hairline + subtle top sheen)                 |
+| `tileInk`        | `#161922`      | `#161922`      | a program's mark                                                                         |
 
 Every ink and semantic token keeps WCAG AA+ contrast against `bg`, `surface`, and composited `cardGlass`/`glassFill` in both appearances (verified by `ThemeTest`).
 
