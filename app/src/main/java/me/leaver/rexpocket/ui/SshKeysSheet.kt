@@ -6,13 +6,6 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContent
-import androidx.compose.animation.core.FastOutSlowInEasing
-import androidx.compose.animation.core.tween
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.slideInHorizontally
-import androidx.compose.animation.slideOutHorizontally
-import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -61,10 +54,18 @@ import me.leaver.rexpocket.data.HostStore
 import me.leaver.rexpocket.data.SavedHost
 import me.leaver.rexpocket.data.SavedSshKey
 
-private sealed interface SshKeysRoute {
+internal sealed interface SshKeysRoute {
     data object List : SshKeysRoute
     data object Import : SshKeysRoute
     data class Detail(val keyId: String) : SshKeysRoute
+}
+
+@Composable
+internal fun sshKeysTitle(route: SshKeysRoute, keys: List<SavedSshKey>): String = when (route) {
+    SshKeysRoute.List -> stringResource(R.string.ssh_keys_title)
+    SshKeysRoute.Import -> stringResource(R.string.ssh_key_import)
+    is SshKeysRoute.Detail -> keys.firstOrNull { it.id == route.keyId }?.label
+        ?: stringResource(R.string.ssh_keys_title)
 }
 
 @Composable
@@ -76,75 +77,75 @@ internal fun SshKeysSheet(
     onDismiss: () -> Unit,
 ) {
     var route by remember { mutableStateOf<SshKeysRoute>(SshKeysRoute.List) }
+    ActionSheet(onDismiss = onDismiss, imeAware = true, scrollKey = route) {
+        BackHandler(enabled = route != SshKeysRoute.List) { route = SshKeysRoute.List }
+        SheetHeader(
+            title = sshKeysTitle(route, keys),
+            onBack = if (route != SshKeysRoute.List) ({ route = SshKeysRoute.List }) else null,
+            onClose = { close {} },
+        )
+        SshKeysBody(
+            route = route,
+            onRouteChange = { route = it },
+            keys = keys,
+            hosts = hosts,
+            onSave = onSave,
+            onDelete = onDelete,
+        )
+    }
+}
+
+@Composable
+internal fun SheetScope.SshKeysBody(
+    route: SshKeysRoute,
+    onRouteChange: (SshKeysRoute) -> Unit,
+    keys: List<SavedSshKey>,
+    hosts: List<SavedHost>,
+    onSave: (SavedSshKey) -> Unit,
+    onDelete: (String) -> Unit,
+) {
     var generateOpen by remember { mutableStateOf(false) }
     var confirmDelete by remember { mutableStateOf<SavedSshKey?>(null) }
-
-    BackHandler(enabled = route != SshKeysRoute.List) { route = SshKeysRoute.List }
 
     val detailKey = (route as? SshKeysRoute.Detail)?.let { detail ->
         keys.firstOrNull { it.id == detail.keyId }
     }
     LaunchedEffect(route, detailKey) {
-        if (route is SshKeysRoute.Detail && detailKey == null) route = SshKeysRoute.List
+        if (route is SshKeysRoute.Detail && detailKey == null) onRouteChange(SshKeysRoute.List)
     }
 
-    val headerTitle = when (route) {
-        SshKeysRoute.List -> stringResource(R.string.ssh_keys_title)
-        SshKeysRoute.Import -> stringResource(R.string.ssh_key_import)
-        is SshKeysRoute.Detail -> detailKey?.label ?: stringResource(R.string.ssh_keys_title)
-    }
+    AnimatedContent(
+        targetState = route,
+        transitionSpec = { sheetPageTransition(forward = targetState != SshKeysRoute.List) },
+        label = "sshKeysRoute",
+    ) { currentRoute ->
+        Column(Modifier.fillMaxWidth()) {
+            when (currentRoute) {
+                SshKeysRoute.List -> SshKeysListContent(
+                    keys = keys,
+                    hosts = hosts,
+                    onGenerate = { generateOpen = true },
+                    onImport = { onRouteChange(SshKeysRoute.Import) },
+                    onOpen = { onRouteChange(SshKeysRoute.Detail(it.id)) },
+                    onRequestDelete = { confirmDelete = it },
+                )
 
-    ActionSheet(onDismiss = onDismiss, imeAware = true) {
-        SheetHeader(
-            title = headerTitle,
-            onBack = if (route != SshKeysRoute.List) ({ route = SshKeysRoute.List }) else null,
-            onClose = { close {} },
-        )
+                SshKeysRoute.Import -> SshKeyImportContent(
+                    onImported = { saved ->
+                        onSave(saved)
+                        onRouteChange(SshKeysRoute.Detail(saved.id))
+                    },
+                )
 
-        AnimatedContent(
-            targetState = route,
-            transitionSpec = {
-                val forward = targetState != SshKeysRoute.List
-                val enter = slideInHorizontally(
-                    animationSpec = tween(170, easing = FastOutSlowInEasing),
-                    initialOffsetX = { if (forward) (it * 0.08f).toInt() else -(it * 0.08f).toInt() },
-                ) + fadeIn(tween(170, easing = FastOutSlowInEasing))
-                val exit = slideOutHorizontally(
-                    animationSpec = tween(120, easing = FastOutSlowInEasing),
-                    targetOffsetX = { if (forward) -(it * 0.05f).toInt() else (it * 0.05f).toInt() },
-                ) + fadeOut(tween(120, easing = FastOutSlowInEasing))
-                enter togetherWith exit
-            },
-            label = "sshKeysRoute",
-        ) { currentRoute ->
-            Column(Modifier.fillMaxWidth()) {
-                when (currentRoute) {
-                    SshKeysRoute.List -> SshKeysListContent(
-                        keys = keys,
-                        hosts = hosts,
-                        onGenerate = { generateOpen = true },
-                        onImport = { route = SshKeysRoute.Import },
-                        onOpen = { route = SshKeysRoute.Detail(it.id) },
-                        onRequestDelete = { confirmDelete = it },
-                    )
-
-                    SshKeysRoute.Import -> SshKeyImportContent(
-                        onImported = { saved ->
-                            onSave(saved)
-                            route = SshKeysRoute.Detail(saved.id)
-                        },
-                    )
-
-                    is SshKeysRoute.Detail -> {
-                        val shownKey = keys.firstOrNull { it.id == currentRoute.keyId }
-                        if (shownKey != null) {
-                            SshKeyDetailContent(
-                                savedKey = shownKey,
-                                usedBy = hosts.filter { it.sshKeyId == shownKey.id },
-                                onSave = onSave,
-                                onRequestDelete = { confirmDelete = shownKey },
-                            )
-                        }
+                is SshKeysRoute.Detail -> {
+                    val shownKey = keys.firstOrNull { it.id == currentRoute.keyId }
+                    if (shownKey != null) {
+                        SshKeyDetailContent(
+                            savedKey = shownKey,
+                            usedBy = hosts.filter { it.sshKeyId == shownKey.id },
+                            onSave = onSave,
+                            onRequestDelete = { confirmDelete = shownKey },
+                        )
                     }
                 }
             }
@@ -157,7 +158,7 @@ internal fun SshKeysSheet(
             onGenerated = { saved ->
                 onSave(saved)
                 generateOpen = false
-                route = SshKeysRoute.Detail(saved.id)
+                onRouteChange(SshKeysRoute.Detail(saved.id))
             },
         )
     }
@@ -189,8 +190,8 @@ internal fun SshKeysSheet(
                     onClick = {
                         confirmDelete = null
                         onDelete(deleting.id)
-                        if (route is SshKeysRoute.Detail && (route as SshKeysRoute.Detail).keyId == deleting.id) {
-                            route = SshKeysRoute.List
+                        if (route is SshKeysRoute.Detail && route.keyId == deleting.id) {
+                            onRouteChange(SshKeysRoute.List)
                         }
                     },
                 ) {

@@ -1,11 +1,18 @@
 package me.leaver.rexpocket.ui
 
 import android.os.Build
+import androidx.compose.animation.ContentTransform
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -331,6 +338,7 @@ internal fun ActionSheet(
     onDismiss: () -> Unit,
     title: String? = null,
     imeAware: Boolean = false,
+    scrollKey: Any? = Unit,
     content: @Composable SheetScope.() -> Unit,
 ) {
     val rows = SheetScope { action ->
@@ -338,8 +346,12 @@ internal fun ActionSheet(
         action()
     }
     RexModalSheet(onDismissRequest = onDismiss, imeAware = imeAware) {
+        val scrollState = rememberScrollState()
+        LaunchedEffect(scrollKey) {
+            if (scrollState.value != 0) scrollState.scrollTo(0)
+        }
         Column(
-            Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 14.dp)
+            Modifier.fillMaxWidth().verticalScroll(scrollState).padding(horizontal = 14.dp)
                 .padding(bottom = 14.dp),
         ) {
             if (title != null) {
@@ -348,6 +360,19 @@ internal fun ActionSheet(
             rows.content()
         }
     }
+}
+
+/** Shared horizontal glide + fade transition for sub-pages inside a modal sheet. */
+internal fun sheetPageTransition(forward: Boolean): ContentTransform {
+    val enter = slideInHorizontally(
+        animationSpec = tween(170, easing = FastOutSlowInEasing),
+        initialOffsetX = { if (forward) (it * 0.08f).toInt() else -(it * 0.08f).toInt() },
+    ) + fadeIn(tween(170, easing = FastOutSlowInEasing))
+    val exit = slideOutHorizontally(
+        animationSpec = tween(120, easing = FastOutSlowInEasing),
+        targetOffsetX = { if (forward) -(it * 0.05f).toInt() else (it * 0.05f).toInt() },
+    ) + fadeOut(tween(120, easing = FastOutSlowInEasing))
+    return enter togetherWith exit
 }
 
 /** Multi-page sheet header: optional back button on the left, centred title, close button on the right. */

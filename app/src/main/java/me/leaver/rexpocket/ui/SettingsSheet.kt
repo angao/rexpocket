@@ -5,13 +5,7 @@ import androidx.annotation.DrawableRes
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.animateColorAsState
-import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.tween
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.slideInHorizontally
-import androidx.compose.animation.slideOutHorizontally
-import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -76,8 +70,10 @@ import me.leaver.rexpocket.data.DesignMode
 import me.leaver.rexpocket.data.FontCatalog
 import me.leaver.rexpocket.data.MAX_FONT_SIZE_SP
 import me.leaver.rexpocket.data.MIN_FONT_SIZE_SP
+import me.leaver.rexpocket.data.QuickCommand
 import me.leaver.rexpocket.data.SYSTEM_FONT
 import me.leaver.rexpocket.data.SavedHost
+import me.leaver.rexpocket.data.SavedSshKey
 import me.leaver.rexpocket.data.TailscaleSettings
 import me.leaver.rexpocket.data.TerminalCursorSettings
 import me.leaver.rexpocket.data.TerminalCursorStyle
@@ -90,24 +86,27 @@ import me.leaver.rexpocket.update.UpdateState
 /** Where the credit for the interface goes; the README carries the long version. */
 private const val SOURCE_URL = "https://github.com/leizhiyuan/rexpocket"
 
-private enum class SettingsPage {
-    Root,
-    General,
-    Language,
-    RemoteHosts,
-    Appearance,
-    Themes,
-    Terminal,
-    Keyboard,
-    About,
+private enum class SettingsPage(val depth: Int) {
+    Root(0),
+    General(1),
+    Language(2),
+    RemoteHosts(1),
+    SshKeys(1),
+    Appearance(1),
+    Themes(1),
+    Terminal(1),
+    Keyboard(1),
+    QuickCommands(2),
+    About(1),
 }
 
 @Composable
 internal fun SettingsSheet(
     hosts: List<SavedHost>,
     hostStates: Map<String, PocketState>,
-    sshKeyCount: Int,
-    onSshKeys: () -> Unit,
+    sshKeys: List<SavedSshKey>,
+    onSaveSshKey: (SavedSshKey) -> Unit,
+    onDeleteSshKey: (String) -> Unit,
     onAddHost: () -> Unit,
     onEditHost: (SavedHost) -> Unit,
     tailscale: TailscaleSettings,
@@ -136,8 +135,9 @@ internal fun SettingsSheet(
     /** True when the key bar is kept on screen with a keyboard attached, which is not the default. */
     keyBar: Boolean,
     onKeyBar: (Boolean) -> Unit,
-    quickCommandCount: Int,
-    onQuickCommands: () -> Unit,
+    quickCommands: List<QuickCommand>,
+    onSaveQuickCommand: (QuickCommand) -> Unit,
+    onDeleteQuickCommand: (String) -> Unit,
     onFontSettings: () -> Unit,
     recording: Boolean,
     onDiagnostics: () -> Unit,
@@ -149,9 +149,18 @@ internal fun SettingsSheet(
     val context = LocalContext.current
     var page by remember { mutableStateOf(SettingsPage.Root) }
     var search by remember { mutableStateOf("") }
+    var sshKeysRoute by remember { mutableStateOf<SshKeysRoute>(SshKeysRoute.List) }
+    var quickCommandsParent by remember { mutableStateOf(SettingsPage.Keyboard) }
+    var editingQuickCommand by remember { mutableStateOf<QuickCommand?>(null) }
 
-    val parentPage = if (page == SettingsPage.Language) SettingsPage.General else SettingsPage.Root
-    BackHandler(enabled = page != SettingsPage.Root) { page = parentPage }
+    val goBack: (() -> Unit)? = when {
+        page == SettingsPage.QuickCommands && editingQuickCommand != null -> ({ editingQuickCommand = null })
+        page == SettingsPage.SshKeys && sshKeysRoute != SshKeysRoute.List -> ({ sshKeysRoute = SshKeysRoute.List })
+        page == SettingsPage.QuickCommands -> ({ page = quickCommandsParent })
+        page == SettingsPage.Language -> ({ page = SettingsPage.General })
+        page != SettingsPage.Root -> ({ page = SettingsPage.Root })
+        else -> null
+    }
 
     val builtIn = tailscale.mode == TailscaleMode.BuiltIn
     val joined = builtIn && tailscale.enabled && tailscaleStatus.backendState == "Running"
@@ -170,17 +179,19 @@ internal fun SettingsSheet(
         SettingsPage.General -> stringResource(R.string.settings_group_general)
         SettingsPage.Language -> stringResource(R.string.settings_language)
         SettingsPage.RemoteHosts -> stringResource(R.string.settings_remote_hosts)
+        SettingsPage.SshKeys -> sshKeysTitle(sshKeysRoute, sshKeys)
         SettingsPage.Appearance -> stringResource(R.string.settings_design)
         SettingsPage.Themes -> stringResource(R.string.settings_themes)
         SettingsPage.Terminal -> stringResource(R.string.settings_group_terminal)
         SettingsPage.Keyboard -> stringResource(R.string.settings_keyboard)
+        SettingsPage.QuickCommands -> stringResource(R.string.quick_commands_title)
         SettingsPage.About -> stringResource(R.string.settings_group_about)
     }
 
-    ActionSheet(onDismiss = onDismiss, imeAware = true) {
+    val browseContent: @Composable SheetScope.() -> Unit = {
         SheetHeader(
             title = pageTitle,
-            onBack = if (page != SettingsPage.Root) ({ page = parentPage }) else null,
+            onBack = goBack,
             onClose = { close {} },
         )
 
@@ -281,11 +292,16 @@ internal fun SettingsSheet(
                 val quickLabel = stringResource(R.string.quick_commands_title)
                 if (quickLabel.lowercase().contains(query)) {
                     add {
-                        SheetItem(
-                            quickLabel,
+                        CategoryNavRow(
+                            label = quickLabel,
                             icon = R.drawable.ic_bolt,
-                            detail = if (quickCommandCount > 0) "$quickCommandCount" else null,
-                            onClick = onQuickCommands,
+                            count = quickCommands.size.takeIf { it > 0 },
+                            onClick = {
+                                quickCommandsParent = SettingsPage.Root
+                                editingQuickCommand = null
+                                page = SettingsPage.QuickCommands
+                                search = ""
+                            },
                         )
                     }
                 }
@@ -317,8 +333,12 @@ internal fun SettingsSheet(
                         CategoryNavRow(
                             label = sshKeysLabel,
                             icon = R.drawable.ic_key,
-                            count = sshKeyCount,
-                            onClick = { close(onSshKeys) },
+                            count = sshKeys.size,
+                            onClick = {
+                                sshKeysRoute = SshKeysRoute.List
+                                page = SettingsPage.SshKeys
+                                search = ""
+                            },
                         )
                     }
                 }
@@ -336,19 +356,7 @@ internal fun SettingsSheet(
         } else {
             AnimatedContent(
                 targetState = page,
-                transitionSpec = {
-                    val forward = targetState != SettingsPage.Root &&
-                        !(initialState == SettingsPage.Language && targetState == SettingsPage.General)
-                    val enter = slideInHorizontally(
-                        animationSpec = tween(170, easing = FastOutSlowInEasing),
-                        initialOffsetX = { if (forward) (it * 0.08f).toInt() else -(it * 0.08f).toInt() },
-                    ) + fadeIn(tween(170, easing = FastOutSlowInEasing))
-                    val exit = slideOutHorizontally(
-                        animationSpec = tween(120, easing = FastOutSlowInEasing),
-                        targetOffsetX = { if (forward) -(it * 0.05f).toInt() else (it * 0.05f).toInt() },
-                    ) + fadeOut(tween(120, easing = FastOutSlowInEasing))
-                    enter togetherWith exit
-                },
+                transitionSpec = { sheetPageTransition(forward = targetState.depth > initialState.depth) },
                 label = "settingsPage",
             ) { currentPage ->
                 Column(Modifier.fillMaxWidth()) {
@@ -369,8 +377,11 @@ internal fun SettingsSheet(
                         CategoryNavRow(
                             label = stringResource(R.string.ssh_keys_title),
                             icon = R.drawable.ic_key,
-                            count = sshKeyCount,
-                            onClick = { close(onSshKeys) },
+                            count = sshKeys.size,
+                            onClick = {
+                                sshKeysRoute = SshKeysRoute.List
+                                page = SettingsPage.SshKeys
+                            },
                         )
                     }
                     Group {
@@ -595,13 +606,36 @@ internal fun SettingsSheet(
                             keepOpen = true,
                             onClick = { onKeyBarAlt(!keyBarAlt) },
                         )
-                        SheetItem(
+                        CategoryNavRow(
                             label = stringResource(R.string.quick_commands_title),
                             icon = R.drawable.ic_bolt,
-                            detail = if (quickCommandCount > 0) "$quickCommandCount" else null,
-                            onClick = onQuickCommands,
+                            count = quickCommands.size.takeIf { it > 0 },
+                            onClick = {
+                                quickCommandsParent = SettingsPage.Keyboard
+                                editingQuickCommand = null
+                                page = SettingsPage.QuickCommands
+                            },
                         )
                     }
+                }
+
+                SettingsPage.SshKeys -> {
+                    SshKeysBody(
+                        route = sshKeysRoute,
+                        onRouteChange = { sshKeysRoute = it },
+                        keys = sshKeys,
+                        hosts = hosts,
+                        onSave = onSaveSshKey,
+                        onDelete = onDeleteSshKey,
+                    )
+                }
+
+                SettingsPage.QuickCommands -> {
+                    QuickCommandsList(
+                        commands = quickCommands,
+                        onEdit = { editingQuickCommand = it },
+                        onDelete = onDeleteQuickCommand,
+                    )
                 }
 
                 SettingsPage.About -> {
@@ -699,6 +733,34 @@ internal fun SettingsSheet(
                         size = 32.dp,
                         iconSize = 18.dp,
                     )
+                }
+            }
+        }
+    }
+
+    val activeEditor = if (page == SettingsPage.QuickCommands) editingQuickCommand else null
+    val scrollKey = Triple(page, if (page == SettingsPage.SshKeys) sshKeysRoute else null, activeEditor?.id)
+    ActionSheet(onDismiss = onDismiss, imeAware = true, scrollKey = scrollKey) {
+        BackHandler(enabled = goBack != null) { goBack?.invoke() }
+        AnimatedContent(
+            targetState = activeEditor,
+            contentKey = { it != null },
+            transitionSpec = { sheetPageTransition(forward = targetState != null) },
+            label = "settingsQuickCommandEditor",
+        ) { editorTarget ->
+            Column(Modifier.fillMaxWidth()) {
+                if (editorTarget != null) {
+                    QuickCommandsEditor(
+                        initial = editorTarget,
+                        isNew = quickCommands.none { it.id == editorTarget.id },
+                        onCancel = { editingQuickCommand = null },
+                        onSave = { saved ->
+                            onSaveQuickCommand(saved)
+                            editingQuickCommand = null
+                        },
+                    )
+                } else {
+                    browseContent()
                 }
             }
         }

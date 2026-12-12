@@ -108,7 +108,6 @@ fun RexPocketApp(model: RexViewModel) {
     val terminalCjkTypeface by model.terminalCjkTypeface.collectAsState()
     val terminalFont by model.terminalFont.collectAsState()
     var fontSettingsOpen by rememberSaveable { mutableStateOf(false) }
-    var quickCommandsOpen by rememberSaveable { mutableStateOf(false) }
     var sshKeysOpen by rememberSaveable { mutableStateOf(false) }
     val fontPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) model.importTerminalFont(uri)
@@ -189,6 +188,72 @@ fun RexPocketApp(model: RexViewModel) {
         openLink(context, authUrl, copied = R.string.tailscale_login_copied)
     }
     RexTheme(designMode, terminalThemePreset) {
+        val renderSettings: @Composable (() -> Unit) -> Unit = { dismissSettings ->
+            val appLanguage = remember { AppLocales.current(context) }
+            SettingsSheet(
+                hosts = hosts,
+                hostStates = hostStates,
+                sshKeys = sshKeys,
+                onSaveSshKey = model::saveSshKey,
+                onDeleteSshKey = model::deleteSshKey,
+                onAddHost = {
+                    dismissSettings()
+                    creatingHost = true
+                },
+                onEditHost = { host ->
+                    dismissSettings()
+                    editingHost = host
+                },
+                tailscale = tailscale,
+                tailscaleStatus = tailscaleStatus,
+                tailnetError = tailnetError,
+                onDismiss = dismissSettings,
+                onTailscale = {
+                    dismissSettings()
+                    tailscaleOpen = true
+                },
+                alerts = alerts,
+                onAlerts = toggleAlerts,
+                appLanguage = appLanguage,
+                onAppLanguage = { language ->
+                    if (language != appLanguage) {
+                        dismissSettings()
+                        if (AppLocales.apply(context, language)) {
+                            context.findActivity()?.recreate()
+                        }
+                    }
+                },
+                designMode = designMode,
+                onDesignMode = model::setDesignMode,
+                terminalThemePreset = terminalThemePreset,
+                onTerminalThemePreset = model::setTerminalThemePreset,
+                fontSizeSp = fontSizeSp,
+                onFontSizeSp = model::setFontSizeSp,
+                terminalTypeface = terminalTypeface,
+                terminalFont = terminalFont,
+                cursorSettings = terminalCursor,
+                onCursorSettings = model::setTerminalCursor,
+                keyBarShift = keyBarShift,
+                keyBarAlt = keyBarAlt,
+                onKeyBarShift = model::setKeyBarShift,
+                onKeyBarAlt = model::setKeyBarAlt,
+                keyBar = keyBar,
+                onKeyBar = model::setKeyBar,
+                quickCommands = quickCommands,
+                onSaveQuickCommand = model::saveQuickCommand,
+                onDeleteQuickCommand = model::deleteQuickCommand,
+                onFontSettings = { fontSettingsOpen = true },
+                recording = recording,
+                onDiagnostics = {
+                    dismissSettings()
+                    diagnosticsOpen = true
+                },
+                update = update,
+                onUpdate = { updateTapped(update) },
+                channel = updateChannel,
+                onChannel = model::setUpdateChannel,
+            )
+        }
         Box(Modifier.fillMaxSize().ambientCanvas()) {
             val window = windowSize()
             // A tablet or a desk window keeps the list beside the pane: a session or a tab is
@@ -277,7 +342,14 @@ fun RexPocketApp(model: RexViewModel) {
                         cjkFallbackTypeface = terminalCjkTypeface,
                         cursorSettings = terminalCursor,
                         quickCommands = quickCommands,
-                        onManageQuickCommands = { quickCommandsOpen = true },
+                        quickCommandsSheet = { dismissQuickCommands ->
+                            QuickCommandsSheet(
+                                commands = quickCommands,
+                                onSave = model::saveQuickCommand,
+                                onDelete = model::deleteQuickCommand,
+                                onDismiss = dismissQuickCommands,
+                            )
+                        },
                         onFont = model::setFontSizeSp,
                         onBack = { model.showHome(epoch) },
                         onOpenSession = { model.openSession(epoch, it) },
@@ -291,7 +363,7 @@ fun RexPocketApp(model: RexViewModel) {
                         onCancelUpload = { model.cancelUpload(epoch, target) },
                         onDismissUpload = { model.dismissUpload(epoch, target) },
                         onRetryUpload = { model.retryUpload(epoch, target) },
-                        onOpenSettings = { settingsOpen = true },
+                        settingsSheet = renderSettings,
                         rttMs = { model.smoothedRttMs(terminalHostId) },
                     )
                 }
@@ -466,14 +538,6 @@ fun RexPocketApp(model: RexViewModel) {
                 model.clearTerminalFontError()
             }
         }
-        if (quickCommandsOpen) {
-            QuickCommandsSheet(
-                commands = quickCommands,
-                onSave = model::saveQuickCommand,
-                onDelete = model::deleteQuickCommand,
-                onDismiss = { quickCommandsOpen = false },
-            )
-        }
         if (creatingHost || editingHost != null) {
             HostDialog(
                 initial = editingHost,
@@ -510,74 +574,7 @@ fun RexPocketApp(model: RexViewModel) {
             )
         }
         if (settingsOpen) {
-            val appLanguage = remember(settingsOpen) { AppLocales.current(context) }
-            SettingsSheet(
-                hosts = hosts,
-                hostStates = hostStates,
-                sshKeyCount = sshKeys.size,
-                onSshKeys = {
-                    settingsOpen = false
-                    sshKeysOpen = true
-                },
-                onAddHost = {
-                    settingsOpen = false
-                    creatingHost = true
-                },
-                onEditHost = { host ->
-                    settingsOpen = false
-                    editingHost = host
-                },
-                tailscale = tailscale,
-                tailscaleStatus = tailscaleStatus,
-                tailnetError = tailnetError,
-                onDismiss = { settingsOpen = false },
-                onTailscale = {
-                    settingsOpen = false
-                    tailscaleOpen = true
-                },
-                alerts = alerts,
-                onAlerts = toggleAlerts,
-                appLanguage = appLanguage,
-                onAppLanguage = { language ->
-                    if (language != appLanguage) {
-                        settingsOpen = false
-                        if (AppLocales.apply(context, language)) {
-                            context.findActivity()?.recreate()
-                        }
-                    }
-                },
-                designMode = designMode,
-                onDesignMode = model::setDesignMode,
-                terminalThemePreset = terminalThemePreset,
-                onTerminalThemePreset = model::setTerminalThemePreset,
-                fontSizeSp = fontSizeSp,
-                onFontSizeSp = model::setFontSizeSp,
-                terminalTypeface = terminalTypeface,
-                terminalFont = terminalFont,
-                cursorSettings = terminalCursor,
-                onCursorSettings = model::setTerminalCursor,
-                keyBarShift = keyBarShift,
-                keyBarAlt = keyBarAlt,
-                onKeyBarShift = model::setKeyBarShift,
-                onKeyBarAlt = model::setKeyBarAlt,
-                keyBar = keyBar,
-                onKeyBar = model::setKeyBar,
-                quickCommandCount = quickCommands.size,
-                onQuickCommands = {
-                    settingsOpen = false
-                    quickCommandsOpen = true
-                },
-                onFontSettings = { fontSettingsOpen = true },
-                recording = recording,
-                onDiagnostics = {
-                    settingsOpen = false
-                    diagnosticsOpen = true
-                },
-                update = update,
-                onUpdate = { updateTapped(update) },
-                channel = updateChannel,
-                onChannel = model::setUpdateChannel,
-            )
+            renderSettings { settingsOpen = false }
         }
         if (diagnosticsOpen) {
             DiagnosticsSheet(

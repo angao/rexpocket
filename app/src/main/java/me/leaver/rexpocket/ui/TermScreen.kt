@@ -179,6 +179,8 @@ internal sealed interface Sheet {
     data object Actions : Sheet
     data object Navigator : Sheet
     data object CommandPalette : Sheet
+    data object Settings : Sheet
+    data object QuickCommands : Sheet
     data class TabActions(val windowId: String) : Sheet
     data class PaneActions(val blockId: String) : Sheet
 }
@@ -192,7 +194,7 @@ internal fun TermScreen(
     cjkFallbackTypeface: android.graphics.Typeface? = null,
     cursorSettings: TerminalCursorSettings = TerminalCursorSettings(),
     quickCommands: List<QuickCommand> = emptyList(),
-    onManageQuickCommands: (() -> Unit)? = null,
+    quickCommandsSheet: (@Composable (onDismiss: () -> Unit) -> Unit)? = null,
     onFont: (Float) -> Unit,
     onBack: () -> Unit,
     onOpenSession: (String) -> Unit,
@@ -219,8 +221,8 @@ internal fun TermScreen(
     hostIcon: HostIcon = HostIcon.Desktop,
     /** True just after the shown pane changed: draw where the pane sits in its tab for a moment. */
     paneHint: Boolean = false,
-    /** Opens the app settings sheet directly from the terminal overflow menu or command palette. */
-    onOpenSettings: (() -> Unit)? = null,
+    /** Renders the app settings sheet inside the terminal's shared modal window so transitions never flash. */
+    settingsSheet: (@Composable (onDismiss: () -> Unit) -> Unit)? = null,
     /** Interaction generation for the active pane; passed to [TerminalPane] so views stay mounted across switches. */
     epoch: Long = 0L,
     /** Sends raw terminal bytes to the shown pane; buffers while a resumable control link reconnects. */
@@ -733,13 +735,19 @@ internal fun TermScreen(
     val modalSheet = when (val open = sheet) {
         null -> null
         Sheet.Navigator -> if (view != null) open else null
+        Sheet.Settings -> if (settingsSheet != null) open else null
+        Sheet.QuickCommands -> if (quickCommandsSheet != null) open else null
         is Sheet.TabActions -> if (tabActionWindow != null) open else null
         is Sheet.PaneActions -> if (paneActionBlock != null) open else null
         else -> open
     }
     val hasModal = modalSheet != null || link != null || rename != null || confirm != null || pendingServerAction != null
     if (hasModal) {
-        val modalImeAware = rename != null || pendingServerAction != null || modalSheet == Sheet.CommandPalette
+        val modalImeAware = rename != null ||
+            pendingServerAction != null ||
+            modalSheet == Sheet.CommandPalette ||
+            modalSheet == Sheet.Settings ||
+            modalSheet == Sheet.QuickCommands
         val modalBlurRadius = if (
             modalSheet == Sheet.Navigator &&
             link == null &&
@@ -816,9 +824,11 @@ internal fun TermScreen(
                             }
                         }
                     }
-                    if (onOpenSettings != null) {
+                    if (settingsSheet != null) {
                         Group {
-                            SheetItem(stringResource(R.string.settings), icon = R.drawable.ic_settings) { onOpenSettings() }
+                            SheetItem(stringResource(R.string.settings), icon = R.drawable.ic_settings) {
+                                sheet = Sheet.Settings
+                            }
                         }
                     }
                     if (view != null) {
@@ -831,10 +841,10 @@ internal fun TermScreen(
                             }
                         }
                     }
-                    if (onManageQuickCommands != null) {
+                    if (quickCommandsSheet != null) {
                         Group {
                             SheetItem(stringResource(R.string.quick_commands_title), icon = R.drawable.ic_bolt) {
-                                onManageQuickCommands()
+                                sheet = Sheet.QuickCommands
                             }
                         }
                     }
@@ -877,14 +887,14 @@ internal fun TermScreen(
                                 ),
                             )
                         }
-                        if (onManageQuickCommands != null) {
+                        if (quickCommandsSheet != null) {
                             add(
                                 PaletteCommand(
                                     group = quickGroup,
                                     label = stringResource(R.string.quick_commands_manage),
                                     icon = R.drawable.ic_edit,
                                     keywords = "snippet quick commands manage edit add",
-                                    onRun = onManageQuickCommands,
+                                    onRun = { sheet = Sheet.QuickCommands },
                                 ),
                             )
                         }
@@ -1092,14 +1102,14 @@ internal fun TermScreen(
                                     keywords = "close end kill session"
                                 ) { confirm = Confirm(Level.Session, view.sessionId, view.label) })
                         }
-                        if (onOpenSettings != null) {
+                        if (settingsSheet != null) {
                             add(
                                 PaletteCommand(
                                     termGroup,
                                     stringResource(R.string.settings),
                                     icon = R.drawable.ic_settings,
                                     keywords = "settings preferences theme font keyboard"
-                                ) { onOpenSettings() })
+                                ) { sheet = Sheet.Settings })
                         }
                         state.serverActions.forEach { action ->
                             add(
@@ -1124,6 +1134,10 @@ internal fun TermScreen(
                         onDismiss = { sheet = null },
                     )
                 }
+
+                Sheet.Settings -> settingsSheet?.invoke { sheet = null }
+
+                Sheet.QuickCommands -> quickCommandsSheet?.invoke { sheet = null }
 
                 Sheet.Navigator -> if (view != null) {
                     SessionGridSheet(

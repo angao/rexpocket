@@ -249,13 +249,16 @@ internal fun Field(
                 leading()
                 Spacer(Modifier.width(8.dp))
             }
-            Box(Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
+            val inputTextStyle = TextStyle(color = Colors.ink, fontSize = TextStyles.body)
+            Box(
+                Modifier.weight(1f),
+                contentAlignment = if (singleLine) Alignment.CenterStart else Alignment.TopStart,
+            ) {
                 if (placeholder != null && field.text.isEmpty()) {
                     Text(
                         placeholder,
-                        color = Colors.muted,
-                        fontSize = TextStyles.body,
-                        maxLines = 1,
+                        style = inputTextStyle.copy(color = Colors.muted),
+                        maxLines = if (singleLine) 1 else minLines.coerceAtLeast(1),
                         overflow = TextOverflow.Ellipsis,
                     )
                 }
@@ -265,7 +268,7 @@ internal fun Field(
                         field = it
                         onChange(it.text)
                     },
-                    textStyle = TextStyle(color = Colors.ink, fontSize = TextStyles.body),
+                    textStyle = inputTextStyle,
                     cursorBrush = SolidColor(Colors.accent),
                     singleLine = singleLine,
                     minLines = minLines,
