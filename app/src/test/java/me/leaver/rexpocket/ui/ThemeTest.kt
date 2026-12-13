@@ -50,7 +50,7 @@ class ThemeTest {
 
     @Test
     fun `terminalTheme converts selected dracula preset to ARGB values`() {
-        val prevDark = Colors.isDark
+        val prevDark = Colors.appPalette.dark
         val prevPreset = Colors.terminalPreset
         try {
             Colors.use(dark = false, preset = TerminalThemePreset.Dracula)
@@ -130,66 +130,86 @@ class ThemeTest {
 
     @Test
     fun `liquid glass light and dark palettes preserve accessible contrast on all glass surfaces`() {
-        val prevDark = Colors.isDark
-        val prevPreset = Colors.terminalPreset
-        try {
-            for (dark in listOf(false, true)) {
-                Colors.use(dark = dark, preset = TerminalThemePreset.Auto)
-                val glassCard = Colors.cardGlass.compositeOver(Colors.bg)
-                val glassPill = Colors.glassFill.compositeOver(Colors.bg)
-                val glassPillSolid = Colors.glassFillSolid.compositeOver(Colors.bg)
-                val glassSheet = Colors.glassSheet.compositeOver(Colors.bg)
-                val glassAlert = Colors.glassAlert.compositeOver(Colors.bg)
-                val glassSheetOpaque = Colors.glassSheetOpaque.compositeOver(Colors.bg)
-                val sheetCard = Colors.sheetCard.compositeOver(glassSheet)
-                val dialogWell = Colors.dialogWell.compositeOver(glassAlert)
-                for (surface in listOf(
-                    Colors.bg,
-                    Colors.surface,
-                    glassCard,
-                    glassPill,
-                    glassPillSolid,
-                    glassSheet,
-                    glassAlert,
-                    glassSheetOpaque,
-                    sheetCard,
-                    dialogWell,
-                )) {
-                    assertTrue("dark=$dark ink contrast >= 12", contrastRatio(Colors.ink, surface) >= 12.0f)
-                    assertTrue("dark=$dark muted contrast >= 4.5", contrastRatio(Colors.muted, surface) >= 4.5f)
-                    assertTrue("dark=$dark accent contrast >= 4.5", contrastRatio(Colors.accent, surface) >= 4.5f)
-                    assertTrue("dark=$dark ok contrast >= 4.5", contrastRatio(Colors.ok, surface) >= 4.5f)
-                    assertTrue("dark=$dark amber contrast >= 4.5", contrastRatio(Colors.amber, surface) >= 4.5f)
-                    assertTrue("dark=$dark danger contrast >= 4.5", contrastRatio(Colors.danger, surface) >= 4.5f)
-                }
-                assertTrue("dark=$dark badgeInk contrast >= 4.5", contrastRatio(Colors.badgeInk, Colors.badge) >= 4.5f)
-                assertTrue("dark=$dark onAccent on accentFill >= 4.5", contrastRatio(Colors.onAccent, Colors.accentFill) >= 4.5f)
-                assertTrue("dark=$dark onAccent on dangerFill >= 4.5", contrastRatio(Colors.onAccent, Colors.dangerFill) >= 4.5f)
-                val buttonCatchlight = Color(0x18FFFFFF)
-                assertTrue(
-                    "dark=$dark onAccent on accentFill catchlight >= 4.5",
-                    contrastRatio(Colors.onAccent, buttonCatchlight.compositeOver(Colors.accentFill)) >= 4.5f,
-                )
-                assertTrue(
-                    "dark=$dark onAccent on dangerFill catchlight >= 4.5",
-                    contrastRatio(Colors.onAccent, buttonCatchlight.compositeOver(Colors.dangerFill)) >= 4.5f,
-                )
-                assertTrue("dark=$dark glassFill is translucent", Colors.glassFill.alpha in 0.10f..0.55f)
-                assertTrue("dark=$dark glassFillSolid is high-opacity fallback", Colors.glassFillSolid.alpha >= 0.90f)
-                assertTrue("dark=$dark glassSheet is translucent", Colors.glassSheet.alpha in 0.55f..0.85f)
-                assertTrue("dark=$dark glassAlert is translucent", Colors.glassAlert.alpha in 0.55f..0.85f)
-                assertTrue("dark=$dark glassSheetOpaque is high-opacity fallback", Colors.glassSheetOpaque.alpha >= 0.90f)
-                for (preset in TerminalThemePreset.entries) {
-                    val term = preset.colors(dark)
-                    val previewSurface = terminalPreviewTint(term.background, dark).compositeOver(glassSheet)
-                    assertTrue(
-                        "$preset (dark=$dark) preview foreground contrast >= 4.5",
-                        contrastRatio(term.foreground, previewSurface) >= 4.5f,
-                    )
-                }
+        for (dark in listOf(false, true)) {
+            val p = paletteFor(dark)
+            val glassCard = p.cardGlass.compositeOver(p.bg)
+            val glassPill = p.glassFill.compositeOver(p.bg)
+            val glassPillSolid = p.glassFillSolid.compositeOver(p.bg)
+            val glassSheet = p.glassSheet.compositeOver(p.bg)
+            val glassAlert = p.glassAlert.compositeOver(p.bg)
+            val glassSheetOpaque = p.glassSheetOpaque.compositeOver(p.bg)
+            val sheetCard = p.sheetCard.compositeOver(glassSheet)
+            val dialogWell = p.dialogWell.compositeOver(glassAlert)
+            for (surface in listOf(
+                p.bg,
+                p.surface,
+                glassCard,
+                glassPill,
+                glassPillSolid,
+                glassSheet,
+                glassAlert,
+                glassSheetOpaque,
+                sheetCard,
+                dialogWell,
+            )) {
+                assertTrue("dark=$dark ink contrast >= 12", contrastRatio(p.ink, surface) >= 12.0f)
+                assertTrue("dark=$dark muted contrast >= 4.5", contrastRatio(p.muted, surface) >= 4.5f)
+                assertTrue("dark=$dark accent contrast >= 4.5", contrastRatio(p.accent, surface) >= 4.5f)
+                assertTrue("dark=$dark ok contrast >= 4.5", contrastRatio(p.ok, surface) >= 4.5f)
+                assertTrue("dark=$dark amber contrast >= 4.5", contrastRatio(p.amber, surface) >= 4.5f)
+                assertTrue("dark=$dark danger contrast >= 4.5", contrastRatio(p.danger, surface) >= 4.5f)
             }
-        } finally {
-            Colors.use(dark = prevDark, preset = prevPreset)
+            for (plateHost in listOf(p.surface, glassCard, glassPill, glassPillSolid, sheetCard)) {
+                assertTrue(
+                    "dark=$dark accent on keyOn contrast >= 4.5",
+                    contrastRatio(p.accent, p.keyOn.compositeOver(plateHost)) >= 4.5f,
+                )
+            }
+            assertTrue("dark=$dark badgeInk contrast >= 4.5", contrastRatio(p.badgeInk, p.badge) >= 4.5f)
+            assertTrue("dark=$dark onAccent on accentFill >= 4.5", contrastRatio(p.onAccent, p.accentFill) >= 4.5f)
+            assertTrue("dark=$dark onAccent on dangerFill >= 4.5", contrastRatio(p.onAccent, p.dangerFill) >= 4.5f)
+            val buttonCatchlight = Color(0x18FFFFFF)
+            assertTrue(
+                "dark=$dark onAccent on accentFill catchlight >= 4.5",
+                contrastRatio(p.onAccent, buttonCatchlight.compositeOver(p.accentFill)) >= 4.5f,
+            )
+            assertTrue(
+                "dark=$dark onAccent on dangerFill catchlight >= 4.5",
+                contrastRatio(p.onAccent, buttonCatchlight.compositeOver(p.dangerFill)) >= 4.5f,
+            )
+            assertTrue("dark=$dark glassFill is translucent", p.glassFill.alpha in 0.10f..0.55f)
+            assertTrue("dark=$dark glassFillSolid is high-opacity fallback", p.glassFillSolid.alpha >= 0.90f)
+            assertTrue("dark=$dark glassSheet is translucent", p.glassSheet.alpha in 0.55f..0.85f)
+            assertTrue("dark=$dark glassAlert is translucent", p.glassAlert.alpha in 0.55f..0.85f)
+            assertTrue("dark=$dark glassSheetOpaque is high-opacity fallback", p.glassSheetOpaque.alpha >= 0.90f)
+            for (preset in TerminalThemePreset.entries) {
+                val term = preset.colors(dark)
+                val previewSurface = terminalPreviewTint(term.background, dark).compositeOver(glassSheet)
+                assertTrue(
+                    "$preset (dark=$dark) preview foreground contrast >= 4.5",
+                    contrastRatio(term.foreground, previewSurface) >= 4.5f,
+                )
+            }
+        }
+    }
+
+    @Test
+    fun `floating terminal chrome adapts to terminal paper luminance across all presets`() {
+        for (appDark in listOf(false, true)) {
+            for (preset in TerminalThemePreset.entries) {
+                val termBg = preset.colors(appDark).background
+                val chrome = paletteFor(isDarkSurface(termBg))
+                val pillSurface = chrome.glassFill.compositeOver(termBg)
+                val activePlate = chrome.keyOn.compositeOver(pillSurface)
+                val label = "$preset (appDark=$appDark, chromeDark=${chrome.dark})"
+                assertTrue("$label ink >= 12", contrastRatio(chrome.ink, pillSurface) >= 12.0f)
+                assertTrue("$label muted >= 4.5", contrastRatio(chrome.muted, pillSurface) >= 4.5f)
+                assertTrue("$label accent >= 4.5", contrastRatio(chrome.accent, pillSurface) >= 4.5f)
+                assertTrue("$label accent on keyOn >= 4.5", contrastRatio(chrome.accent, activePlate) >= 4.5f)
+                assertTrue("$label ok >= 4.5", contrastRatio(chrome.ok, pillSurface) >= 4.5f)
+                assertTrue("$label amber >= 4.5", contrastRatio(chrome.amber, pillSurface) >= 4.5f)
+                assertTrue("$label danger >= 4.5", contrastRatio(chrome.danger, pillSurface) >= 4.5f)
+            }
         }
     }
 

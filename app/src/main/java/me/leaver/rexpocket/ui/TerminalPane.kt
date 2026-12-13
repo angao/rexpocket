@@ -33,6 +33,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
@@ -294,7 +295,8 @@ internal fun TerminalPane(
         }
     }
 
-    val theme = remember(Colors.isDark, Colors.terminalPreset) { terminalTheme() }
+    val appDark = Colors.appIsDark
+    val theme = remember(appDark, Colors.terminalPreset) { terminalTheme(appDark) }
     // The keyboard types into this, not into the pane: see TerminalImeView for why the pane cannot
     // hold it itself. It sits under the terminal, so every gesture still lands on the pane, and
     // stays attached across pane/tab switches so the soft keyboard never closes mid-switch.
@@ -351,14 +353,16 @@ internal fun TerminalPane(
         // Until the first live snapshot arrives, offer status and retry: invisible during normal
         // warm switches with a cached preview, surfacing a retry card if the stream stalls.
         if (session == null) {
-            CompositionLocalProvider(LocalGlassBackdrop provides terminalBackdrop) {
-                WaitingForPane(
-                    blockId = blockId,
-                    attempt = attempt,
-                    hasPreview = previewFrame != null,
-                    onRetry = { attempt++ },
-                    modifier = Modifier.fillMaxSize(),
-                )
+            RexSurfaceAppearance(dark = isDarkSurface(Color(theme.background))) {
+                CompositionLocalProvider(LocalGlassBackdrop provides terminalBackdrop) {
+                    WaitingForPane(
+                        blockId = blockId,
+                        attempt = attempt,
+                        hasPreview = previewFrame != null,
+                        onRetry = { attempt++ },
+                        modifier = Modifier.fillMaxSize(),
+                    )
+                }
             }
         }
     }

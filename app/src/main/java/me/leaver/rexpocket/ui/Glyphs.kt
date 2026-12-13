@@ -199,6 +199,7 @@ internal fun TerminalTile(modifier: Modifier = Modifier, size: Dp = 36.dp) {
             .border(0.5.dp, if (Colors.isDark) Color(0x14FFFFFF) else Color(0x120F172A), shape),
         contentAlignment = Alignment.Center,
     ) {
+        val badgeInk = Colors.badgeInk
         Canvas(Modifier.size(size * 0.5f)) {
             val w = this.size.width
             val h = this.size.height
@@ -208,9 +209,9 @@ internal fun TerminalTile(modifier: Modifier = Modifier, size: Dp = 36.dp) {
                 lineTo(w * 0.42f, h * 0.5f)
                 lineTo(w * 0.12f, h * 0.76f)
             }
-            drawPath(chevron, Colors.badgeInk, style = Stroke(stroke, cap = StrokeCap.Round, join = StrokeJoin.Round))
+            drawPath(chevron, badgeInk, style = Stroke(stroke, cap = StrokeCap.Round, join = StrokeJoin.Round))
             drawLine(
-                Colors.badgeInk,
+                badgeInk,
                 Offset(w * 0.54f, h * 0.78f),
                 Offset(w * 0.9f, h * 0.78f),
                 stroke,

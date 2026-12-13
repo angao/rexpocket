@@ -90,7 +90,7 @@ internal fun SessionGridSheet(
     val activeTab = view.activeWindow()
     val activeTitle = activeTab?.let { tabTitle(view, it, state) }
     val activePath = state.workingDirectory?.displayPath
-    val themeColors = Colors.terminalPreset.colors(Colors.isDark)
+    val themeColors = Colors.terminalPreset.colors(Colors.appIsDark)
 
     val gridBody: @Composable (Boolean) -> Unit = { blurActive ->
         val enterScale = remember { Animatable(0.95f) }
@@ -354,7 +354,7 @@ internal fun SessionGridSheet(
     if (hostedBlur != null) {
         gridBody(hostedBlur)
     } else {
-        RexModalWindow(onDismissRequest = onDismiss, blurRadius = 28.dp) {
+        RexModalWindow(onDismissRequest = onDismiss, blurRadius = 28.dp, systemBarsDark = Colors.appIsDark) {
             gridBody(LocalModalWindowBlur.current == true)
         }
     }
@@ -381,11 +381,12 @@ private fun TabPreviewCard(
     val interaction = remember { MutableInteractionSource() }
     val cardShape = RoundedCornerShape(Radius.card)
     val previewTint = terminalPreviewTint(themeColors.background, dark)
-    val activeRim = remember(dark, Colors.accent) {
+    val accent = Colors.accent
+    val activeRim = remember(dark, accent) {
         Brush.linearGradient(
-            0.0f to Colors.accent.copy(alpha = 0.92f),
-            0.5f to Colors.accent.copy(alpha = 0.42f),
-            1.0f to Colors.accent.copy(alpha = 0.78f),
+            0.0f to accent.copy(alpha = 0.92f),
+            0.5f to accent.copy(alpha = 0.42f),
+            1.0f to accent.copy(alpha = 0.78f),
         )
     }
 

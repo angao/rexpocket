@@ -8,7 +8,9 @@ import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.material3.LocalContentColor
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.ReadOnlyComposable
 import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
@@ -34,7 +36,7 @@ import me.leaver.rexpocket.terminal.TerminalTheme
  * Every surface token preserves WCAG AA+ legibility for primary ink, muted labels, and accents
  * while layering subtle cool atmospheric depth and specular bevel rims across both themes.
  */
-private data class Palette(
+internal data class Palette(
     val dark: Boolean,
     val bg: Color,
     val ambientTop: Color,
@@ -86,7 +88,7 @@ private val Light = Palette(
     dialogWell = Color(0x0E0F172A),
     terminal = Color(0xFFFFFFFF),
     key = Color(0x120F172A),
-    keyOn = Color(0x24095EDB),
+    keyOn = Color(0x1C095EDB),
     line = Color(0x140F172A),
     edge = Color(0x160F172A),
     shadow = Color(0x240E1B33),
@@ -114,7 +116,7 @@ private val Dark = Palette(
     surface = Color(0xFF131720),
     cardGlass = Color(0x18FFFFFF),
     sheetCard = Color(0x14FFFFFF),
-    glassFill = Color(0x1CDCEBFF),
+    glassFill = Color(0x290B101C),
     glassFillSolid = Color(0xEE161C29),
     glassSheet = Color(0x9E101624),
     glassAlert = Color(0x9E101624),
@@ -122,13 +124,13 @@ private val Dark = Palette(
     dialogWell = Color(0x18FFFFFF),
     terminal = Color(0xFF090B10),
     key = Color(0x16FFFFFF),
-    keyOn = Color(0x4D2E96FF),
+    keyOn = Color(0x470A62E2),
     line = Color(0x14FFFFFF),
     edge = Color(0x18FFFFFF),
     shadow = Color(0xB3000000),
     ink = Color(0xFFF3F5FA),
     muted = Color(0xFF9AA3B5),
-    accent = Color(0xFF2E96FF),
+    accent = Color(0xFF4EA8FF),
     accentFill = Color(0xFF0A62E2),
     onAccent = Color(0xFFFFFFFF),
     ok = Color(0xFF34D960),
@@ -142,127 +144,163 @@ private val Dark = Palette(
     scrim = Color(0x4204070E),
 )
 
+/** App-wide appearance palette set by [RexTheme], unaffected by [RexSurfaceAppearance] overrides. */
+internal val LocalAppPalette = compositionLocalOf<Palette?> { null }
+
+/** Scoped surface palette override (e.g. terminal chrome adapting to dark/light terminal paper). */
+internal val LocalPalette = compositionLocalOf<Palette?> { null }
+
+/** System-bar icon polarity for the current window (follows terminal paper when full-window). */
+internal val LocalWindowSystemBarsDark = compositionLocalOf { false }
+
+internal fun paletteFor(dark: Boolean): Palette = if (dark) Dark else Light
+
+/** True when [background] is dark enough that floating glass chrome over it should use the dark palette. */
+internal fun isDarkSurface(background: Color): Boolean = background.luminance() < 0.5f
+
 /**
- * The palette is the current appearance, read through state so every screen that reads a colour is
- * recomposed when the phone goes from light to dark. [RexTheme] sets it once per appearance.
+ * The palette is the current appearance, read through [LocalPalette] when scoped (for floating
+ * chrome over a cross-polarity terminal paper) or the app-wide state set by [RexTheme].
  */
 object Colors {
-    private var palette by mutableStateOf(Light)
+    internal var appPalette by mutableStateOf(Light)
+        private set
+
+    @Composable
+    @ReadOnlyComposable
+    private fun current(): Palette = LocalPalette.current ?: appPalette
 
     /** The page. */
-    val bg: Color get() = palette.bg
+    val bg: Color @Composable @ReadOnlyComposable get() = current().bg
 
     /** Soft top-left ambient tint painted over [bg] to give translucent glass subtle depth. */
-    val ambientTop: Color get() = palette.ambientTop
+    val ambientTop: Color @Composable @ReadOnlyComposable get() = current().ambientTop
 
     /** Secondary counter-ambient wash painted near the lower corner of full pages. */
-    val ambientAccent: Color get() = palette.ambientAccent
+    val ambientAccent: Color @Composable @ReadOnlyComposable get() = current().ambientAccent
 
     /** Solid base tone for a card, a sheet, or a row. */
-    val surface: Color get() = palette.surface
+    val surface: Color @Composable @ReadOnlyComposable get() = current().surface
 
     /** Translucent frosted glass fill for grouped cards and sections. */
-    val cardGlass: Color get() = palette.cardGlass
+    val cardGlass: Color @Composable @ReadOnlyComposable get() = current().cardGlass
 
     /** Frosted card fill inside already-frosted sheets where backdrop blur is omitted. */
-    val sheetCard: Color get() = palette.sheetCard
+    val sheetCard: Color @Composable @ReadOnlyComposable get() = current().sheetCard
 
     /** Translucent tint layered over a real-time blurred Liquid Glass backdrop. */
-    val glassFill: Color get() = palette.glassFill
+    val glassFill: Color @Composable @ReadOnlyComposable get() = current().glassFill
 
     /** Higher-opacity glass tint when real-time backdrop blur is unavailable. */
-    val glassFillSolid: Color get() = palette.glassFillSolid
+    val glassFillSolid: Color @Composable @ReadOnlyComposable get() = current().glassFillSolid
 
     /** Translucent glass container for sheets when system window blur is active. */
-    val glassSheet: Color get() = palette.glassSheet
+    val glassSheet: Color @Composable @ReadOnlyComposable get() = current().glassSheet
 
     /** Translucent glass container for compact alert dialogs when system window blur is active. */
-    val glassAlert: Color get() = palette.glassAlert
+    val glassAlert: Color @Composable @ReadOnlyComposable get() = current().glassAlert
 
     /** High-opacity glass sheet fallback when system window blur is disabled or unsupported. */
-    val glassSheetOpaque: Color get() = palette.glassSheetOpaque
+    val glassSheetOpaque: Color @Composable @ReadOnlyComposable get() = current().glassSheetOpaque
 
     /** Recessed tonal input well inside compact alert dialogs. */
-    val dialogWell: Color get() = palette.dialogWell
+    val dialogWell: Color @Composable @ReadOnlyComposable get() = current().dialogWell
 
     /** The pane's own paper: white in the day, the page at night. */
-    val terminal: Color get() = palette.terminal
+    val terminal: Color @Composable @ReadOnlyComposable get() = current().terminal
 
     /** A key in the dock, the plus, an inactive plate. */
-    val key: Color get() = palette.key
+    val key: Color @Composable @ReadOnlyComposable get() = current().key
 
     /** The armed plate behind a latched key such as Ctrl. */
-    val keyOn: Color get() = palette.keyOn
+    val keyOn: Color @Composable @ReadOnlyComposable get() = current().keyOn
 
     /** Hairlines and inactive edges. Decoration only, never a control boundary. */
-    val line: Color get() = palette.line
+    val line: Color @Composable @ReadOnlyComposable get() = current().line
 
     /** Rim fallback for controls that do not use directional glass specular borders. */
-    val edge: Color get() = palette.edge
+    val edge: Color @Composable @ReadOnlyComposable get() = current().edge
 
     /** Soft depth shadow under floating glass controls and dialogs in both appearances. */
-    val shadow: Color get() = palette.shadow
+    val shadow: Color @Composable @ReadOnlyComposable get() = current().shadow
 
     /** Titles and body text. */
-    val ink: Color get() = palette.ink
+    val ink: Color @Composable @ReadOnlyComposable get() = current().ink
 
     /** Labels, captions, secondary detail, and the key labels. */
-    val muted: Color get() = palette.muted
+    val muted: Color @Composable @ReadOnlyComposable get() = current().muted
 
     /** The one action colour: links, buttons, the live tab. */
-    val accent: Color get() = palette.accent
+    val accent: Color @Composable @ReadOnlyComposable get() = current().accent
 
     /** Solid filled primary-action surface carrying [onAccent] ink at WCAG AA+ contrast. */
-    val accentFill: Color get() = palette.accentFill
+    val accentFill: Color @Composable @ReadOnlyComposable get() = current().accentFill
 
     /** Text and icons drawn on [accentFill] and [dangerFill]. */
-    val onAccent: Color get() = palette.onAccent
+    val onAccent: Color @Composable @ReadOnlyComposable get() = current().onAccent
 
     /** Running, online, joined, a direct path. */
-    val ok: Color get() = palette.ok
+    val ok: Color @Composable @ReadOnlyComposable get() = current().ok
 
     /** Waiting on a person, a warning. */
-    val amber: Color get() = palette.amber
+    val amber: Color @Composable @ReadOnlyComposable get() = current().amber
 
     /** Something failed, or an action that removes. */
-    val danger: Color get() = palette.danger
+    val danger: Color @Composable @ReadOnlyComposable get() = current().danger
 
     /** Solid filled destructive-action surface carrying [onAccent] ink at WCAG AA+ contrast. */
-    val dangerFill: Color get() = palette.dangerFill
+    val dangerFill: Color @Composable @ReadOnlyComposable get() = current().dangerFill
 
     /** The tile behind a terminal glyph. */
-    val badge: Color get() = palette.badge
+    val badge: Color @Composable @ReadOnlyComposable get() = current().badge
 
     /** The glyph on [badge]. */
-    val badgeInk: Color get() = palette.badgeInk
+    val badgeInk: Color @Composable @ReadOnlyComposable get() = current().badgeInk
 
     /**
      * The light plate behind a program's mark - an agent, an editor - as the desktop's sidebar draws
      * it. Light in both appearances, so a mark reads the same. Shells use [badge].
      */
-    val tile: Color get() = palette.tile
+    val tile: Color @Composable @ReadOnlyComposable get() = current().tile
 
     /** A program's mark on [tile]. */
-    val tileInk: Color get() = palette.tileInk
+    val tileInk: Color @Composable @ReadOnlyComposable get() = current().tileInk
 
     /** Behind a sheet. */
-    val scrim: Color get() = palette.scrim
+    val scrim: Color @Composable @ReadOnlyComposable get() = current().scrim
 
     /** Nothing drawn; the far end of an edge fade. A token rather than a literal at the call site. */
     val clear: Color = Color(0x00000000)
 
-    /** True while the night palette is in use. */
-    val isDark: Boolean get() = palette.dark
+    /** True while the active surface palette (scoped or app-wide) is dark. */
+    val isDark: Boolean @Composable @ReadOnlyComposable get() = current().dark
 
-    /** Selected terminal color preset; [TerminalThemePreset.Auto] follows [isDark]. */
+    /** True while the app-wide [DesignMode] resolves to dark, ignoring scoped surface overrides. */
+    val appIsDark: Boolean @Composable @ReadOnlyComposable get() = (LocalAppPalette.current ?: appPalette).dark
+
+    /** Selected terminal color preset; [TerminalThemePreset.Auto] follows [appIsDark]. */
     var terminalPreset by mutableStateOf(TerminalThemePreset.Auto)
         private set
 
     internal fun use(dark: Boolean, preset: TerminalThemePreset = TerminalThemePreset.Auto) {
-        val next = if (dark) Dark else Light
-        if (palette != next) palette = next
+        val next = paletteFor(dark)
+        if (appPalette != next) appPalette = next
         if (terminalPreset != preset) terminalPreset = preset
     }
+}
+
+/**
+ * Overrides the active Liquid Glass palette for a subtree (e.g. floating terminal chrome over a
+ * dark or light terminal background) while keeping the rest of the window on the app's appearance.
+ */
+@Composable
+internal fun RexSurfaceAppearance(dark: Boolean, content: @Composable () -> Unit) {
+    val p = paletteFor(dark)
+    CompositionLocalProvider(
+        LocalPalette provides p,
+        LocalContentColor provides p.ink,
+        content = content,
+    )
 }
 
 /**
@@ -273,6 +311,7 @@ object Colors {
 fun RexTheme(
     designMode: DesignMode,
     themePreset: TerminalThemePreset = TerminalThemePreset.Auto,
+    terminalFullWindow: Boolean = false,
     content: @Composable () -> Unit,
 ) {
     val dark = when (designMode) {
@@ -280,10 +319,18 @@ fun RexTheme(
         DesignMode.Light -> false
         DesignMode.Dark -> true
     }
-    val p = if (dark) Dark else Light
+    val p = paletteFor(dark)
+    val systemBarsDark = if (terminalFullWindow) {
+        isDarkSurface(themePreset.colors(dark).background)
+    } else {
+        dark
+    }
     SideEffect { Colors.use(dark, themePreset) }
-    SystemBarAppearance(dark)
+    SystemBarAppearance(systemBarsDark)
     CompositionLocalProvider(
+        LocalAppPalette provides p,
+        LocalPalette provides p,
+        LocalWindowSystemBarsDark provides systemBarsDark,
         LocalIndication provides GlassPressIndication,
         LocalContentColor provides p.ink,
         content = content,
@@ -371,8 +418,8 @@ internal val TerminalThemePreset.mark: Int
  * matches the app appearance, and raises opacity for cross-polarity combinations (such as a light
  * terminal theme over a dark glass sheet) so foreground terminal text stays WCAG AA+ legible.
  */
-internal fun terminalPreviewTint(background: Color, appDark: Boolean = Colors.isDark): Color {
-    val bgLight = background.luminance() > 0.5f
+internal fun terminalPreviewTint(background: Color, appDark: Boolean): Color {
+    val bgLight = !isDarkSurface(background)
     val alpha = when {
         appDark && !bgLight -> 0.62f
         !appDark && bgLight -> 0.78f
@@ -586,8 +633,8 @@ private val DRACULA_PLUS_PALETTE = listOf(
     Color(0xFFF8F8F2),
 )
 
-internal fun terminalTheme(): TerminalTheme {
-    val c = Colors.terminalPreset.colors(Colors.isDark)
+internal fun terminalTheme(dark: Boolean = Colors.appPalette.dark): TerminalTheme {
+    val c = Colors.terminalPreset.colors(dark)
     return TerminalTheme(
         foreground = c.foreground.toArgb(),
         background = c.background.toArgb(),

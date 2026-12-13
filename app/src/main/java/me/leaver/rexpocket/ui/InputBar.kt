@@ -36,6 +36,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.ReadOnlyComposable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
@@ -821,12 +822,16 @@ private fun modState(latch: Latch): String = stringResource(
     },
 )
 
+@Composable
+@ReadOnlyComposable
 private fun modInk(latch: Latch): Color = when (latch) {
     Latch.Locked -> Colors.onAccent
     Latch.Once -> Colors.accent
     Latch.Off -> Colors.ink
 }
 
+@Composable
+@ReadOnlyComposable
 private fun modPlate(latch: Latch): Color = when (latch) {
     Latch.Locked -> Colors.accentFill
     Latch.Once -> Colors.keyOn

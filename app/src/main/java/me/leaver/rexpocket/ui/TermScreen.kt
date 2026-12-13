@@ -58,6 +58,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.ReadOnlyComposable
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
@@ -515,7 +516,8 @@ internal fun TermScreen(
         composeOpen = composeOpen,
     )
 
-    val termBg = Colors.terminalPreset.colors(Colors.isDark).background
+    val termBg = Colors.terminalPreset.colors(Colors.appIsDark).background
+    val termDark = isDarkSurface(termBg)
     val terminalBackdrop = rememberTerminalBackdrop(termBg)
     terminalBackdrop.observeTransform = { terminalOffsetY() }
     val topBarHeight = 64.dp
@@ -602,8 +604,10 @@ internal fun TermScreen(
 
         // Layer 2: Kyant0 Liquid Glass chrome + banners floating above live TerminalPane via
         // TerminalBackdrop (replays TerminalView's cached RenderNode for real refraction/dispersion
-        // without freezing cursor blink).
-        CompositionLocalProvider(LocalGlassBackdrop provides terminalBackdrop) {
+        // without freezing cursor blink). Scoped to the terminal paper's polarity so cross-polarity
+        // combinations (e.g. Light app + Dracula terminal) stay crisp without altering sidebars or modals.
+        RexSurfaceAppearance(dark = termDark) {
+            CompositionLocalProvider(LocalGlassBackdrop provides terminalBackdrop) {
             SessionTopBar(
                 state = state,
                 view = view,
@@ -753,6 +757,7 @@ internal fun TermScreen(
                     keyBarContent = keyBarContent,
                 )
             }
+            }
         }
     }
 
@@ -790,6 +795,11 @@ internal fun TermScreen(
         } else {
             32.dp
         }
+        val modalSystemBarsDark = if (modalSheet == Sheet.Navigator) {
+            Colors.appIsDark
+        } else {
+            LocalWindowSystemBarsDark.current
+        }
         RexModalWindow(
             onDismissRequest = {
                 when {
@@ -802,6 +812,7 @@ internal fun TermScreen(
             },
             blurRadius = modalBlurRadius,
             imeAware = modalImeAware,
+            systemBarsDark = modalSystemBarsDark,
         ) {
             when (modalSheet) {
                 null -> Unit
@@ -2165,6 +2176,8 @@ internal fun statusWordRes(status: ProgramRecord): Int? = when (status.state) {
 }
 
 /** Running is green, waiting on a person is amber, failure is red, the rest is quiet grey. */
+@Composable
+@ReadOnlyComposable
 internal fun statusTint(status: ProgramRecord): Color = when {
     status.state == "working" -> Colors.ok
     status.state == "blocked" -> Colors.amber
@@ -2173,6 +2186,8 @@ internal fun statusTint(status: ProgramRecord): Color = when {
 }
 
 /** The connection's own state, for when no program has reported one. */
+@Composable
+@ReadOnlyComposable
 internal fun phaseTint(phase: Phase): Color = when (phase) {
     Phase.Live -> Colors.ok
     Phase.Failed -> Colors.danger

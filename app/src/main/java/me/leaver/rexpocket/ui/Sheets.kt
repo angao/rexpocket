@@ -520,7 +520,7 @@ internal fun SheetGlassCircleButton(
 ) {
     val dark = Colors.isDark
     val interaction = remember { MutableInteractionSource() }
-    val glassFill = if (dark) Color(0x14DCEBFF) else Color(0x8CFFFFFF)
+    val glassFill = if (dark) Color(0x240A0F1A) else Color(0x8CFFFFFF)
     val bg by animateColorAsState(
         targetValue = if (prominent) Colors.accentFill else glassFill,
         animationSpec = tween(160),

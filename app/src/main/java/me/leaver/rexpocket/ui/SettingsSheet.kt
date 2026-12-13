@@ -1017,7 +1017,8 @@ private fun TerminalPreviewCard(
     cursorSettings: TerminalCursorSettings,
 ) {
     val family = remember(typeface) { FontFamily(typeface) }
-    val termColors = Colors.terminalPreset.colors(Colors.isDark)
+    val appDark = Colors.appIsDark
+    val termColors = Colors.terminalPreset.colors(appDark)
     val fontSize = fontSizeSp.sp
     val lineHeight = (fontSize.value * 1.45f).sp
     val density = LocalDensity.current
@@ -1031,7 +1032,7 @@ private fun TerminalPreviewCard(
         }
     }
     val previewShape = RoundedCornerShape(Radius.card)
-    val previewTint = terminalPreviewTint(termColors.background)
+    val previewTint = terminalPreviewTint(termColors.background, appDark)
     Column(
         Modifier
             .fillMaxWidth()

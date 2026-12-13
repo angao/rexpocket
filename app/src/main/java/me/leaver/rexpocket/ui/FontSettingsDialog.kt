@@ -173,8 +173,11 @@ private fun FontPreviewCard(typeface: Typeface, cjkFallbackTypeface: Typeface?, 
     val preview = stringResource(R.string.terminal_font_preview_text)
     val previewSize = fontSizeSp.sp
     val previewLineHeight = (previewSize.value * 1.45f).sp
+    val appDark = Colors.appIsDark
+    val termColors = Colors.terminalPreset.colors(appDark)
     val previewShape = RoundedCornerShape(Radius.card)
-    val previewTint = terminalPreviewTint(Colors.terminal)
+    val previewTint = terminalPreviewTint(termColors.background, appDark)
+    val promptColor = termColors.palette[2]
     Column(
         Modifier
             .fillMaxWidth()
@@ -183,8 +186,8 @@ private fun FontPreviewCard(typeface: Typeface, cjkFallbackTypeface: Typeface?, 
     ) {
         Text(
             buildAnnotatedString {
-                withStyle(SpanStyle(color = Colors.ok, fontWeight = FontWeight.SemiBold)) { append("❯ ") }
-                withStyle(SpanStyle(color = Colors.ink)) { append("Aa 0O 1l {} [] => != ->") }
+                withStyle(SpanStyle(color = promptColor, fontWeight = FontWeight.SemiBold)) { append("❯ ") }
+                withStyle(SpanStyle(color = termColors.foreground)) { append("Aa 0O 1l {} [] => != ->") }
             },
             fontFamily = family,
             fontSize = previewSize,
@@ -202,7 +205,7 @@ private fun FontPreviewCard(typeface: Typeface, cjkFallbackTypeface: Typeface?, 
                 }
                 append("  \uE0B0 \uF07B \uE718 \uDB80\uDE4B")
             },
-            color = Colors.muted,
+            color = termColors.foreground.copy(alpha = 0.72f),
             fontFamily = family,
             fontSize = previewSize,
             lineHeight = previewLineHeight,

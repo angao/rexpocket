@@ -193,7 +193,13 @@ fun RexPocketApp(model: RexViewModel) {
         if (authUrl.isBlank()) return@LaunchedEffect
         openLink(context, authUrl, copied = R.string.tailscale_login_copied)
     }
-    RexTheme(designMode, terminalThemePreset) {
+    val window = windowSize()
+    val layout = layoutFor(window, hasHosts = hosts.isNotEmpty(), terminalOpen = route == Route.Term)
+    val terminalFullWindow = route == Route.Term && (
+        layout == WindowLayout.OneColumn ||
+            (layout == WindowLayout.ListDetail && !showListSidebar(terminalOpen = true, sidebarCollapsed = sidebarCollapsed))
+    )
+    RexTheme(designMode, terminalThemePreset, terminalFullWindow = terminalFullWindow) {
         val renderSettings: @Composable (() -> Unit) -> Unit = { dismissSettings ->
             val appLanguage = remember { AppLocales.current(context) }
             SettingsSheet(
@@ -256,7 +262,6 @@ fun RexPocketApp(model: RexViewModel) {
             )
         }
         Box(Modifier.fillMaxSize().ambientCanvas()) {
-            val window = windowSize()
             // A tablet or a desk window keeps the list beside the pane: a session or a tab is
             // switched without leaving the terminal it was showing. With nothing open, the pane
             // side says so and waits for a pick.
@@ -368,7 +373,7 @@ fun RexPocketApp(model: RexViewModel) {
                     )
                 }
             }
-            when (layoutFor(window, hasHosts = hosts.isNotEmpty(), terminalOpen = route == Route.Term)) {
+            when (layout) {
                 WindowLayout.ListDetail -> BoxWithConstraints(Modifier.fillMaxSize()) {
                     val windowWidth = maxWidth
                     val open = route == Route.Term
