@@ -16,6 +16,7 @@ import androidx.compose.foundation.indication
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -103,7 +104,7 @@ internal fun SessionGridSheet(
         val opaqueGridBase = sheetBase.compositeOver(Colors.bg)
         val canvasBackdrop = rememberGlassBackdrop(baseColor = opaqueGridBase)
         val gridBackdrop = rememberGlassBackdrop(baseColor = opaqueGridBase)
-        Box(
+        BoxWithConstraints(
             Modifier
                 .fillMaxSize()
                 .graphicsLayer {
@@ -112,6 +113,13 @@ internal fun SessionGridSheet(
                     alpha = enterAlpha.value
                 },
         ) {
+            val gridColumns = when {
+                maxWidth >= 900.dp -> 4
+                maxWidth >= 600.dp -> 3
+                else -> 2
+            }
+            val gridMaxWidth = 1040.dp
+            val gridSideInset = if (maxWidth > gridMaxWidth) (maxWidth - gridMaxWidth) / 2 + 16.dp else 16.dp
             // Single nested backdrop: captures both atmospheric canvas and scrolling preview cards
             // for floating top/bottom glass bars without double-painting ambientCanvas.
             Box(Modifier.fillMaxSize().glassBackdropSource(gridBackdrop)) {
@@ -123,10 +131,10 @@ internal fun SessionGridSheet(
                             .statusBarsPadding()
                             .navigationBarsPadding(),
                     ) {
-                        // 2-column grid of tab preview cards + trailing "+ New tab" card.
+                        // Adaptive multi-column grid of tab preview cards + trailing "+ New tab" card.
                         // Horizontal swipe switches between sessions with smooth GPU drag feedback.
                         val entries: List<WindowInfo?> = view.windows + listOf(null)
-                        val rows = entries.chunked(2)
+                        val rows = entries.chunked(gridColumns)
                         val haptics = LocalHapticFeedback.current
                         val swipeThresholdPx = with(LocalDensity.current) { 72.dp.toPx() }
                         val maxDragVisualPx = with(LocalDensity.current) { 96.dp.toPx() }
@@ -169,18 +177,23 @@ internal fun SessionGridSheet(
                                     )
                                 }
                                 .graphicsLayer { translationX = animatedDragOffset },
-                            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 76.dp, bottom = 116.dp),
+                            contentPadding = PaddingValues(
+                                start = gridSideInset,
+                                end = gridSideInset,
+                                top = 76.dp,
+                                bottom = 126.dp,
+                            ),
                             verticalArrangement = Arrangement.spacedBy(16.dp),
                         ) {
                             items(
                                 items = rows,
-                                key = { pair -> pair.joinToString("|") { it?.id ?: "__new__" } },
-                            ) { pair ->
+                                key = { row -> row.joinToString("|") { it?.id ?: "__new__" } },
+                            ) { row ->
                                 Row(
                                     Modifier.fillMaxWidth(),
                                     horizontalArrangement = Arrangement.spacedBy(12.dp),
                                 ) {
-                                    for (item in pair) {
+                                    for (item in row) {
                                         Box(Modifier.weight(1f)) {
                                             if (item != null) {
                                                 TabPreviewCard(
@@ -197,7 +210,7 @@ internal fun SessionGridSheet(
                                             }
                                         }
                                     }
-                                    if (pair.size == 1) {
+                                    repeat(gridColumns - row.size) {
                                         Spacer(Modifier.weight(1f))
                                     }
                                 }
@@ -215,7 +228,7 @@ internal fun SessionGridSheet(
                         .fillMaxWidth()
                         .statusBarsPadding()
                         .height(64.dp)
-                        .padding(horizontal = 12.dp),
+                        .padding(horizontal = 10.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     RoundButton(
@@ -223,10 +236,10 @@ internal fun SessionGridSheet(
                         stringResource(R.string.action_close),
                         onDismiss,
                         floating = true,
-                        size = 48.dp,
+                        size = 50.dp,
                         iconSize = 22.dp,
                     )
-                    Spacer(Modifier.width(10.dp))
+                    Spacer(Modifier.width(8.dp))
                     Row(
                         Modifier
                             .weight(1f)
@@ -274,13 +287,13 @@ internal fun SessionGridSheet(
                             )
                         }
                     }
-                    Spacer(Modifier.width(10.dp))
+                    Spacer(Modifier.width(8.dp))
                     RoundButton(
                         R.drawable.ic_more,
                         stringResource(R.string.action_more),
                         onOpenActions,
                         floating = true,
-                        size = 48.dp,
+                        size = 50.dp,
                         iconSize = 22.dp,
                     )
                 }
@@ -290,7 +303,7 @@ internal fun SessionGridSheet(
                         .align(Alignment.BottomCenter)
                         .fillMaxWidth()
                         .navigationBarsPadding()
-                        .padding(horizontal = 16.dp, vertical = 14.dp),
+                        .padding(start = 16.dp, end = 16.dp, top = 14.dp, bottom = 24.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
                 ) {
                     val switcherInteraction = remember { MutableInteractionSource() }

@@ -150,7 +150,7 @@ internal fun SidebarToggleButton(
             onClick = onClick,
             modifier = modifier,
             floating = true,
-            size = 48.dp,
+            size = 50.dp,
             iconSize = 22.dp,
         )
     } else {

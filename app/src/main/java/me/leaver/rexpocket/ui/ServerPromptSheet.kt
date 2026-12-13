@@ -111,14 +111,13 @@ internal fun ServerPromptSheet(
         Column(
             Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 14.dp)
-                .padding(bottom = 14.dp),
+                .padding(start = 14.dp, end = 14.dp, top = 20.dp, bottom = 14.dp),
         ) {
             Row(
                 Modifier
                     .fillMaxWidth()
-                    .heightIn(min = 56.dp)
-                    .padding(start = 4.dp, end = 2.dp, bottom = 10.dp),
+                    .heightIn(min = 50.dp)
+                    .padding(start = 4.dp, end = 2.dp, bottom = 8.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Column(Modifier.weight(1f)) {
@@ -166,7 +165,7 @@ internal fun ServerPromptSheet(
             Row(
                 Modifier
                     .fillMaxWidth()
-                    .height(48.dp)
+                    .height(50.dp)
                     .glassCard(RoundedCornerShape(50))
                     .padding(start = 16.dp, end = if (text.isNotEmpty()) 4.dp else 16.dp),
                 verticalAlignment = Alignment.CenterVertically,
@@ -204,7 +203,7 @@ internal fun ServerPromptSheet(
                         stringResource(R.string.action_clear),
                         { text = "" },
                         tint = Colors.muted,
-                        size = 36.dp,
+                        size = 38.dp,
                         iconSize = 18.dp,
                     )
                 }

@@ -86,7 +86,7 @@ internal fun PrimaryButton(label: String, modifier: Modifier = Modifier, enabled
         modifier
             .fillMaxWidth()
             .then(if (enabled) Modifier.glassPressScale(interaction, pressedScale = 0.96f) else Modifier)
-            .height(52.dp)
+            .height(50.dp)
             .then(
                 if (enabled) {
                     Modifier.shadow(
@@ -147,7 +147,7 @@ internal fun PrimaryButton(label: String, modifier: Modifier = Modifier, enabled
  * - Single-line uses a full-capsule (`RoundedCornerShape(50)`); multiline uses `Radius.card`.
  * - Inside [RexAlertDialog] ([LocalInAlertDialog]): renders as a recessed soft tonal well (`48 dp`)
  *   with subtle animated focus border so controls never stack glass-on-glass.
- * - On sheets: renders as a luminous frosted `glassCard` capsule (`52 dp`) matching [HostDialog].
+ * - On sheets: renders as a luminous frosted `glassCard` capsule (`50 dp`) matching [HostDialog].
  */
 @Composable
 internal fun Field(
@@ -230,7 +230,7 @@ internal fun Field(
         Row(
             Modifier
                 .fillMaxWidth()
-                .heightIn(min = if (inDialog) 48.dp else 52.dp)
+                .heightIn(min = if (inDialog) 48.dp else 50.dp)
                 .then(surfaceModifier)
                 .pointerInput(Unit) {
                     detectTapGestures {

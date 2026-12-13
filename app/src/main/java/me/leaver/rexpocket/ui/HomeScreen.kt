@@ -290,7 +290,7 @@ internal fun HomeScreen(
                                     focus = focus,
                                     onQuery = { query = it },
                                     onClose = closeSearch,
-                                    modifier = barWidthModifier,
+                                    horizontalPadding = sideInset,
                                 )
                                 1 -> Row(
                                     Modifier.fillMaxWidth().padding(start = PAGE, end = 10.dp, top = 10.dp),
@@ -313,7 +313,7 @@ internal fun HomeScreen(
                                 end = sideInset,
                                 top = if (searchOpen || onCollapseSidebar != null) 0.dp else 8.dp,
                                 // Clear of the floating controls, so the last tab can be scrolled above them.
-                                bottom = if (searchOpen) 16.dp else navBottom + 104.dp,
+                                bottom = if (searchOpen) 16.dp else navBottom + 110.dp,
                             ),
                         ) {
                             rows.forEachIndexed { index, (host, sessions) ->
@@ -935,31 +935,37 @@ private fun FloatingControls(
     val off = stringResource(R.string.filter_off)
     val filtered = hostFilterMode != HostFilterMode.All
     val filterLabel = hostFilterLabel(hostFilterMode)
-    Box(modifier.fillMaxWidth().navigationBarsPadding().padding(horizontal = PAGE, vertical = 16.dp)) {
+    Box(
+        modifier
+            .fillMaxWidth()
+            .navigationBarsPadding()
+            .padding(start = PAGE, end = PAGE, top = 16.dp, bottom = 28.dp),
+    ) {
         RoundButton(
             R.drawable.ic_settings,
             stringResource(R.string.settings),
             onSettings,
             modifier = Modifier.align(Alignment.BottomStart),
             floating = true,
-            size = 56.dp,
-            iconSize = 24.dp,
+            size = 50.dp,
+            iconSize = 22.dp,
         )
         Row(
             Modifier.align(Alignment.BottomEnd),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             Row(
-                Modifier.floating(RoundedCornerShape(50), touch = GlassTouch.Ripple).padding(4.dp),
+                Modifier.height(50.dp).floating(RoundedCornerShape(50), touch = GlassTouch.Ripple)
+                    .padding(horizontal = 4.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 RoundButton(
                     R.drawable.ic_search,
                     stringResource(R.string.action_search),
                     onSearch,
-                    size = 48.dp,
-                    iconSize = 24.dp,
+                    size = 42.dp,
+                    iconSize = 22.dp,
                 )
                 RoundButton(
                     R.drawable.ic_filter,
@@ -968,8 +974,8 @@ private fun FloatingControls(
                     modifier = Modifier.semantics { stateDescription = filterLabel },
                     tint = if (filtered) Colors.accent else Colors.ink,
                     plate = if (filtered) Colors.keyOn else null,
-                    size = 48.dp,
-                    iconSize = 24.dp,
+                    size = 42.dp,
+                    iconSize = 22.dp,
                 )
             }
             Box {
@@ -981,14 +987,14 @@ private fun FloatingControls(
                     floating = true,
                     tint = if (activeOnly) Colors.accent else Colors.ink,
                     plate = if (activeOnly) Colors.keyOn else null,
-                    size = 56.dp,
-                    iconSize = 24.dp,
+                    size = 50.dp,
+                    iconSize = 22.dp,
                 )
                 if (hasAnyActivity && !activeOnly) {
                     Dot(
                         Colors.accent,
-                        8.dp,
-                        Modifier.align(Alignment.TopEnd).offset((-10).dp, 10.dp),
+                        7.dp,
+                        Modifier.align(Alignment.TopEnd).offset((-8).dp, 8.dp),
                     )
                 }
             }
@@ -996,21 +1002,21 @@ private fun FloatingControls(
     }
 }
 
-/** The platform's search bar: a 56 dp pill, back on the left, clear on the right. */
+/** The platform's search bar: a 50 dp pill, back on the left, clear on the right. */
 @Composable
 private fun SearchBar(
     query: String,
     focus: FocusRequester,
     onQuery: (String) -> Unit,
     onClose: () -> Unit,
-    modifier: Modifier = Modifier,
+    horizontalPadding: Dp,
 ) {
     Row(
-        modifier.fillMaxWidth().padding(horizontal = PAGE, vertical = 8.dp).height(56.dp)
+        Modifier.fillMaxWidth().padding(horizontal = horizontalPadding, vertical = 8.dp).height(50.dp)
             .glassCard(RoundedCornerShape(50)).padding(horizontal = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        RoundButton(R.drawable.ic_back, stringResource(R.string.action_back), onClose, size = 48.dp)
+        RoundButton(R.drawable.ic_back, stringResource(R.string.action_back), onClose, size = 42.dp)
         Box(Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
             if (query.isEmpty()) {
                 Text(
@@ -1035,7 +1041,7 @@ private fun SearchBar(
                 stringResource(R.string.action_clear),
                 { onQuery("") },
                 tint = Colors.muted,
-                size = 48.dp
+                size = 42.dp,
             )
         }
     }

@@ -50,7 +50,7 @@ internal fun HostFilterSheet(
                 ) {
                     GlassSelectionCircle(selected = filter.mode == mode)
                     Spacer(Modifier.width(16.dp))
-                    Text(hostFilterLabel(mode), color = Colors.ink, fontSize = TextStyles.subhead)
+                    Text(hostFilterLabel(mode), color = Colors.ink, fontSize = TextStyles.body)
                 }
             }
         }
@@ -71,7 +71,7 @@ internal fun HostFilterSheet(
                         Text(
                             host.label,
                             color = Colors.ink,
-                            fontSize = TextStyles.subhead,
+                            fontSize = TextStyles.body,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                         )

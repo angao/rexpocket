@@ -271,12 +271,12 @@ internal fun RexModalSheet(
                     ),
                 contentAlignment = Alignment.BottomCenter,
             ) {
-                Column(
+                Box(
                     Modifier
                         .statusBarsPadding()
                         .displayCutoutPadding()
                         .padding(start = 10.dp, end = 10.dp, top = 24.dp, bottom = sheetBottomGap)
-                        .widthIn(max = 580.dp)
+                        .widthIn(max = COLUMN_MAX)
                         .fillMaxWidth()
                         .graphicsLayer {
                             translationY = dragOffset.value.coerceAtLeast(0f)
@@ -295,10 +295,22 @@ internal fun RexModalSheet(
                             onClick = {},
                         ),
                 ) {
-                    // Drag handle region: swipe down to dismiss cleanly.
+                    // Cross-window blur is already active behind the sheet; render cards as translucent
+                    // frosted glass over the blurred window instead of an opaque secondary layer.
+                    // Reset LocalModalWindowBlur so dialogs stacked inside a sheet still open their own window.
+                    CompositionLocalProvider(
+                        LocalCardBackdrop provides null,
+                        LocalSheetOverlay provides overlayState,
+                        LocalModalWindowBlur provides null,
+                    ) {
+                        content()
+                    }
+                    // Drag handle overlaid at top-center so content's scroll/clip bounds start at the
+                    // sheet's top edge, preserving unclipped headroom above header orbs for shadow and lift.
                     Box(
                         Modifier
-                            .fillMaxWidth()
+                            .align(Alignment.TopCenter)
+                            .width(140.dp)
                             .pointerInput(dismissThresholdPx) {
                                 detectVerticalDragGestures(
                                     onDragEnd = {
@@ -328,7 +340,7 @@ internal fun RexModalSheet(
                                     },
                                 )
                             }
-                            .padding(top = 10.dp, bottom = 6.dp),
+                            .padding(top = 8.dp, bottom = 10.dp),
                         contentAlignment = Alignment.Center,
                     ) {
                         Box(
@@ -337,16 +349,6 @@ internal fun RexModalSheet(
                                 .clip(CircleShape)
                                 .background(if (dark) Color(0x38FFFFFF) else Color(0x2E0F172A)),
                         )
-                    }
-                    // Cross-window blur is already active behind the sheet; render cards as translucent
-                    // frosted glass over the blurred window instead of an opaque secondary layer.
-                    // Reset LocalModalWindowBlur so dialogs stacked inside a sheet still open their own window.
-                    CompositionLocalProvider(
-                        LocalCardBackdrop provides null,
-                        LocalSheetOverlay provides overlayState,
-                        LocalModalWindowBlur provides null,
-                    ) {
-                        content()
                     }
                 }
             }
@@ -397,7 +399,7 @@ internal fun ActionSheet(
                 .fillMaxWidth()
                 .smoothSheetHeight()
                 .verticalScroll(scrollState)
-                .padding(start = 14.dp, end = 14.dp, top = 6.dp, bottom = 14.dp),
+                .padding(14.dp),
         ) {
             if (title != null) {
                 SheetHeader(title = title, onClose = onDismiss)
@@ -659,7 +661,7 @@ internal fun SheetHeader(
     Box(
         Modifier
             .fillMaxWidth()
-            .height(56.dp)
+            .height(50.dp)
             .padding(horizontal = 2.dp),
     ) {
         AnimatedVisibility(
@@ -726,7 +728,7 @@ internal fun SheetActionHeader(
     Box(
         Modifier
             .fillMaxWidth()
-            .height(56.dp)
+            .height(50.dp)
             .padding(horizontal = 2.dp),
     ) {
         SheetGlassCircleButton(
@@ -799,7 +801,7 @@ internal fun SheetDangerCapsule(
         Modifier
             .fillMaxWidth()
             .glassPressScale(interaction, pressedScale = 0.98f)
-            .height(52.dp)
+            .height(50.dp)
             .glassCard(RoundedCornerShape(50))
             .clickable(
                 interactionSource = interaction,

@@ -1501,7 +1501,7 @@ private fun SessionTopBar(
         name ?: path ?: program
     }
     Row(
-        modifier.fillMaxWidth().height(64.dp).padding(horizontal = 8.dp),
+        modifier.fillMaxWidth().height(64.dp).padding(horizontal = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         if (onToggleSidebar == null) {
@@ -1510,7 +1510,7 @@ private fun SessionTopBar(
                 stringResource(R.string.action_back),
                 onBack,
                 floating = true,
-                size = 48.dp,
+                size = 50.dp,
                 iconSize = 22.dp,
             )
         } else {
@@ -1544,7 +1544,7 @@ private fun SessionTopBar(
         Row(
             Modifier
                 .weight(1f)
-                .padding(horizontal = 6.dp)
+                .padding(horizontal = 8.dp)
                 .height(50.dp)
                 .liquidGlass(
                     shape = RoundedCornerShape(50),
@@ -1604,7 +1604,7 @@ private fun SessionTopBar(
             stringResource(R.string.action_more),
             onMore,
             floating = true,
-            size = 48.dp,
+            size = 50.dp,
             iconSize = 22.dp,
         )
     }

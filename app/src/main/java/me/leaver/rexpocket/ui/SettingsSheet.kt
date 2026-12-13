@@ -837,7 +837,7 @@ internal fun SettingsSheet(
             Row(
                 Modifier
                     .fillMaxWidth()
-                    .height(48.dp)
+                    .height(50.dp)
                     .glassCard(RoundedCornerShape(50))
                     .padding(start = 16.dp, end = if (search.isNotEmpty()) 4.dp else 16.dp),
                 verticalAlignment = Alignment.CenterVertically,
@@ -868,7 +868,7 @@ internal fun SettingsSheet(
                         stringResource(R.string.action_clear),
                         { search = "" },
                         tint = Colors.muted,
-                        size = 36.dp,
+                        size = 38.dp,
                         iconSize = 18.dp,
                     )
                 }

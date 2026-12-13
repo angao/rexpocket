@@ -99,14 +99,13 @@ internal fun CommandPaletteSheet(
         Column(
             Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 14.dp)
-                .padding(bottom = 14.dp),
+                .padding(start = 14.dp, end = 14.dp, top = 22.dp, bottom = 14.dp),
         ) {
             // Search field pill matching Liquid Glass Settings search style
             Row(
                 Modifier
                     .fillMaxWidth()
-                    .height(48.dp)
+                    .height(50.dp)
                     .glassCard(RoundedCornerShape(50))
                     .padding(start = 16.dp, end = if (query.isNotEmpty()) 4.dp else 16.dp),
                 verticalAlignment = Alignment.CenterVertically,
@@ -138,7 +137,7 @@ internal fun CommandPaletteSheet(
                         stringResource(R.string.action_clear),
                         { query = "" },
                         tint = Colors.muted,
-                        size = 36.dp,
+                        size = 38.dp,
                         iconSize = 18.dp,
                     )
                 }
