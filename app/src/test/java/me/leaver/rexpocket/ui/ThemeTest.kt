@@ -37,7 +37,7 @@ class ThemeTest {
         val expected = TerminalThemeColors(
             background = Color(0xFF212121),
             foreground = Color(0xFFF8F8F2),
-            cursor = Color(0xFFECEFF4),
+            cursor = Color(0xFF50FA7B),
             selection = Color(0xFFF8F8F2),
             cursorText = Color(0xFF282828),
             selectionForeground = Color(0xFF545454),
@@ -57,7 +57,7 @@ class ThemeTest {
             val theme = terminalTheme()
             assertEquals(Color(0xFF212121).toArgb(), theme.background)
             assertEquals(Color(0xFFF8F8F2).toArgb(), theme.foreground)
-            assertEquals(Color(0xFFECEFF4).toArgb(), theme.cursor)
+            assertEquals(Color(0xFF50FA7B).toArgb(), theme.cursor)
             assertEquals(Color(0xFFF8F8F2).toArgb(), theme.selection)
             assertEquals(Color(0xFF282828).toArgb(), theme.cursorText)
             assertEquals(Color(0xFF545454).toArgb(), theme.selectionForeground)

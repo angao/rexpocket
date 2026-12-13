@@ -492,7 +492,7 @@ internal fun TerminalThemePreset.colors(dark: Boolean): TerminalThemeColors = wh
     TerminalThemePreset.Dracula -> TerminalThemeColors(
         background = Color(0xFF212121),
         foreground = Color(0xFFF8F8F2),
-        cursor = Color(0xFFECEFF4),
+        cursor = Color(0xFF50FA7B),
         selection = Color(0xFFF8F8F2),
         cursorText = Color(0xFF282828),
         selectionForeground = Color(0xFF545454),
