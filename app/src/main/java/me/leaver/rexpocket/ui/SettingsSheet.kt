@@ -621,7 +621,7 @@ internal fun SettingsSheet(
                         }
 
                         SettingsPage.Terminal -> {
-                            Spacer(Modifier.height(Space.s))
+                            Spacer(Modifier.height(Space.m))
                             TerminalPreviewCard(
                                 typeface = terminalTypeface,
                                 fontSizeSp = fontSizeSp,
@@ -839,7 +839,7 @@ internal fun SettingsSheet(
                     .fillMaxWidth()
                     .height(48.dp)
                     .glassCard(RoundedCornerShape(50))
-                    .padding(horizontal = 14.dp),
+                    .padding(start = 16.dp, end = if (search.isNotEmpty()) 4.dp else 16.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Glyph(R.drawable.ic_search, Colors.muted, size = 20.dp)
@@ -849,7 +849,7 @@ internal fun SettingsSheet(
                         Text(
                             stringResource(R.string.settings_search_hint),
                             color = Colors.muted,
-                            fontSize = TextStyles.subhead,
+                            fontSize = TextStyles.body,
                             maxLines = 1,
                         )
                     }
@@ -857,7 +857,7 @@ internal fun SettingsSheet(
                         value = search,
                         onValueChange = { search = it },
                         singleLine = true,
-                        textStyle = TextStyle(color = Colors.ink, fontSize = TextStyles.subhead),
+                        textStyle = TextStyle(color = Colors.ink, fontSize = TextStyles.body),
                         cursorBrush = SolidColor(Colors.accent),
                         modifier = Modifier.fillMaxWidth(),
                     )
@@ -868,7 +868,7 @@ internal fun SettingsSheet(
                         stringResource(R.string.action_clear),
                         { search = "" },
                         tint = Colors.muted,
-                        size = 32.dp,
+                        size = 36.dp,
                         iconSize = 18.dp,
                     )
                 }

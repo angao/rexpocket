@@ -146,13 +146,7 @@ internal fun SheetScope.KeyBarCustomizerBody(
 
     for (category in KeyBarCategory.entries) {
         val categoryKeys = remember(category) { BuiltinKey.entries.filter { it.category == category } }
-        Text(
-            categoryTitle(category),
-            color = Colors.muted,
-            fontSize = TextStyles.label,
-            fontWeight = FontWeight.Medium,
-            modifier = Modifier.padding(start = Space.l, top = 18.dp, bottom = Space.s),
-        )
+        GroupCaption(categoryTitle(category))
         Box(
             Modifier
                 .fillMaxWidth()
@@ -173,8 +167,6 @@ internal fun SheetScope.KeyBarCustomizerBody(
             }
         }
     }
-
-    Spacer(Modifier.height(Space.m))
 
     if (confirmReset) {
         RexAlertDialog(
@@ -305,9 +297,9 @@ private fun ActiveKeyRow(
     Row(
         Modifier
             .fillMaxWidth()
-            .heightIn(min = 56.dp)
+            .heightIn(min = if (subtitle != null) 64.dp else 56.dp)
             .then(if (onEdit != null) Modifier.clickable(role = Role.Button, onClick = onEdit) else Modifier)
-            .padding(start = Space.l, end = Space.s, top = 6.dp, bottom = 6.dp),
+            .padding(start = Space.l, end = Space.s, top = 10.dp, bottom = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         KeyCapBadge(item = item)
@@ -329,6 +321,7 @@ private fun ActiveKeyRow(
                 }
             }
             if (subtitle != null) {
+                Spacer(Modifier.height(2.dp))
                 Text(
                     subtitle,
                     color = Colors.muted,
@@ -602,7 +595,7 @@ internal fun SheetScope.CustomKeyEditor(
                         clearable = true,
                         onChange = { textValue = it },
                     )
-                    Spacer(Modifier.height(Space.m))
+                    Spacer(Modifier.height(Space.l))
                     Field(
                         hint = stringResource(R.string.keybar_custom_label_field),
                         value = label,
@@ -664,7 +657,7 @@ internal fun SheetScope.CustomKeyEditor(
                         }
                     }
 
-                    Spacer(Modifier.height(Space.m))
+                    Spacer(Modifier.height(Space.l))
                     Field(
                         hint = stringResource(R.string.keybar_custom_key_field),
                         value = shortcutChar,
@@ -686,7 +679,7 @@ internal fun SheetScope.CustomKeyEditor(
                         )
                     }
 
-                    Spacer(Modifier.height(Space.m))
+                    Spacer(Modifier.height(Space.l))
                     SectionHeading(stringResource(R.string.keybar_custom_special_keys))
                     Box(
                         Modifier
@@ -736,7 +729,7 @@ internal fun SheetScope.CustomKeyEditor(
                         }
                     }
 
-                    Spacer(Modifier.height(Space.m))
+                    Spacer(Modifier.height(Space.l))
                     Field(
                         hint = stringResource(R.string.keybar_custom_label_field),
                         value = label,
@@ -757,8 +750,6 @@ internal fun SheetScope.CustomKeyEditor(
             onClick = onDelete,
         )
     }
-
-    Spacer(Modifier.height(Space.s))
 }
 
 @Composable

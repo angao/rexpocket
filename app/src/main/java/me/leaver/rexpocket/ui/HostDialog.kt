@@ -205,7 +205,7 @@ internal fun SheetScope.HostEditor(
             .padding(horizontal = 16.dp, vertical = 4.dp),
     )
 
-    Spacer(Modifier.height(16.dp))
+    Spacer(Modifier.height(12.dp))
     Field(
         hint = stringResource(R.string.field_address),
         value = address,
@@ -288,7 +288,7 @@ internal fun SheetScope.HostEditor(
         }
     }
 
-    Spacer(Modifier.height(18.dp))
+    Spacer(Modifier.height(16.dp))
     Field(
         hint = stringResource(R.string.field_alias),
         value = label,
@@ -313,7 +313,7 @@ internal fun SheetScope.HostEditor(
     )
 
     if (ssh) {
-        Spacer(Modifier.height(20.dp))
+        Spacer(Modifier.height(16.dp))
         GlassSegmentedControl(
             options = listOf(
                 false to stringResource(R.string.ssh_auth_password),
@@ -332,7 +332,7 @@ internal fun SheetScope.HostEditor(
         )
 
         if (!useKey) {
-            Spacer(Modifier.height(14.dp))
+            Spacer(Modifier.height(16.dp))
             Field(
                 hint = stringResource(R.string.ssh_auth_password),
                 value = password,
@@ -355,7 +355,7 @@ internal fun SheetScope.HostEditor(
                         Row(
                             Modifier
                                 .fillMaxWidth()
-                                .heightIn(min = 54.dp)
+                                .heightIn(min = 56.dp)
                                 .selectable(
                                     selected = active,
                                     role = Role.RadioButton,
@@ -388,7 +388,7 @@ internal fun SheetScope.HostEditor(
                             Row(
                                 Modifier
                                     .fillMaxWidth()
-                                    .heightIn(min = 54.dp)
+                                    .heightIn(min = if (meta.isNotBlank()) 64.dp else 56.dp)
                                     .selectable(
                                         selected = active,
                                         role = Role.RadioButton,
@@ -478,15 +478,13 @@ internal fun SheetScope.HostEditor(
     }
 
     if (onDelete != null) {
-        Spacer(Modifier.height(20.dp))
+        Spacer(Modifier.height(16.dp))
         SheetDangerCapsule(
             label = stringResource(R.string.action_delete),
             icon = R.drawable.ic_delete,
             onClick = { confirmDelete = true },
         )
     }
-
-    Spacer(Modifier.height(6.dp))
 
     if (generateKeyOpen) {
         GenerateSshKeyDialog(

@@ -9,6 +9,7 @@ import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.IntrinsicSize
@@ -127,7 +128,7 @@ internal fun SheetScope.QuickCommandsEditor(
         placeholder = stringResource(R.string.quick_command_label_placeholder),
         onChange = { label = it },
     )
-    Spacer(Modifier.height(Space.m))
+    Spacer(Modifier.height(Space.l))
     Field(
         hint = stringResource(R.string.quick_command_body),
         value = command,
@@ -142,7 +143,7 @@ internal fun SheetScope.QuickCommandsEditor(
         Row(
             Modifier
                 .fillMaxWidth()
-                .heightIn(min = 56.dp)
+                .heightIn(min = 64.dp)
                 .toggleable(value = submit, role = Role.Switch, onValueChange = { submit = it })
                 .padding(horizontal = Space.l, vertical = 10.dp),
             verticalAlignment = Alignment.CenterVertically,
@@ -165,7 +166,6 @@ internal fun SheetScope.QuickCommandsEditor(
             GlassSwitch(checked = submit)
         }
     }
-    Spacer(Modifier.height(6.dp))
 }
 
 @Composable
@@ -220,7 +220,6 @@ internal fun SheetScope.QuickCommandsList(
             modifier = Modifier.padding(horizontal = Space.l, vertical = Space.m),
         )
     }
-    Spacer(Modifier.height(Space.m))
 }
 
 @Composable
@@ -260,8 +259,9 @@ private fun QuickCommandRow(
             Column(
                 Modifier
                     .weight(1f)
-                    .heightIn(min = 58.dp)
+                    .heightIn(min = 64.dp)
                     .padding(start = Space.l, end = Space.xs, top = 10.dp, bottom = 10.dp),
+                verticalArrangement = Arrangement.Center,
             ) {
                 Text(
                     cmd.label,

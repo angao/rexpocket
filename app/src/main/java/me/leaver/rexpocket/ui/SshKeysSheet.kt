@@ -256,9 +256,10 @@ private fun SheetScope.SshKeysListContent(
                         Column(
                             Modifier
                                 .weight(1f)
-                                .heightIn(min = 60.dp)
+                                .heightIn(min = if (subtitle.isNotBlank()) 64.dp else 56.dp)
                                 .clickable(role = Role.Button) { onOpen(key) }
                                 .padding(start = Space.l, end = Space.xs, top = 10.dp, bottom = 10.dp),
+                            verticalArrangement = Arrangement.Center,
                         ) {
                             Text(
                                 key.label,

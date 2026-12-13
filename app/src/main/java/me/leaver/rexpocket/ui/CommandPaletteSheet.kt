@@ -99,8 +99,8 @@ internal fun CommandPaletteSheet(
         Column(
             Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 16.dp)
-                .padding(bottom = 12.dp),
+                .padding(horizontal = 14.dp)
+                .padding(bottom = 14.dp),
         ) {
             // Search field pill matching Liquid Glass Settings search style
             Row(
@@ -108,7 +108,7 @@ internal fun CommandPaletteSheet(
                     .fillMaxWidth()
                     .height(48.dp)
                     .glassCard(RoundedCornerShape(50))
-                    .padding(start = 16.dp, end = if (query.isNotEmpty()) 6.dp else 16.dp),
+                    .padding(start = 16.dp, end = if (query.isNotEmpty()) 4.dp else 16.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Glyph(R.drawable.ic_search, Colors.muted, size = 20.dp)
@@ -165,13 +165,7 @@ internal fun CommandPaletteSheet(
                     }
                 } else {
                     grouped.forEach { (groupName, items) ->
-                        Text(
-                            groupName,
-                            color = Colors.muted,
-                            fontSize = TextStyles.label,
-                            fontWeight = FontWeight.Medium,
-                            modifier = Modifier.padding(start = 16.dp, top = 12.dp, bottom = 6.dp),
-                        )
+                        GroupCaption(groupName)
                         Column(
                             Modifier
                                 .fillMaxWidth()
@@ -204,12 +198,12 @@ private fun PaletteRow(cmd: PaletteCommand, onClick: () -> Unit) {
     Row(
         Modifier
             .fillMaxWidth()
-            .heightIn(min = 52.dp)
+            .heightIn(min = if (!cmd.subtitle.isNullOrBlank()) 64.dp else 56.dp)
             .clickable(role = Role.Button, onClick = onClick)
             .padding(horizontal = 16.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Glyph(cmd.icon, iconTint, size = 22.dp)
+        Glyph(cmd.icon, iconTint, size = 24.dp)
         Spacer(Modifier.width(16.dp))
         Column(Modifier.weight(1f)) {
             Text(
@@ -220,6 +214,7 @@ private fun PaletteRow(cmd: PaletteCommand, onClick: () -> Unit) {
                 overflow = TextOverflow.Ellipsis,
             )
             if (!cmd.subtitle.isNullOrBlank()) {
+                Spacer(Modifier.height(2.dp))
                 Text(
                     cmd.subtitle,
                     color = Colors.muted,

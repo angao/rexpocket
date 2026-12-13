@@ -227,7 +227,7 @@ private fun FontRow(
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Row(
-            Modifier.weight(1f).heightIn(min = 58.dp)
+            Modifier.weight(1f).heightIn(min = 64.dp)
                 .selectable(selected = selected, enabled = enabled, role = Role.RadioButton, onClick = onSelect)
                 .padding(
                     start = Space.l,

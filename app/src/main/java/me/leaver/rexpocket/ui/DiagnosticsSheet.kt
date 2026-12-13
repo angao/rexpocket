@@ -128,7 +128,6 @@ internal fun SheetScope.DiagnosticsBody(
             }
         }
     }
-    Spacer(Modifier.height(8.dp))
 }
 
 /** The report as it will be sent, to read before it goes. */
@@ -167,7 +166,6 @@ internal fun SheetScope.ReportPreviewBody(
             }
         }
     }
-    Spacer(Modifier.height(8.dp))
 }
 
 private fun shareReport(context: Context, buildReport: BuildReport) {

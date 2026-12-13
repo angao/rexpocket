@@ -154,7 +154,7 @@ internal fun SheetScope.TailscaleEditor(
             )
         }
         if (builtInJoined) {
-            Spacer(Modifier.height(20.dp))
+            Spacer(Modifier.height(16.dp))
             SheetDangerCapsule(
                 label = stringResource(R.string.tailscale_leave),
                 icon = R.drawable.ic_close,
@@ -170,5 +170,4 @@ internal fun SheetScope.TailscaleEditor(
             modifier = Modifier.padding(horizontal = 16.dp),
         )
     }
-    Spacer(Modifier.height(6.dp))
 }

@@ -111,11 +111,14 @@ internal fun ServerPromptSheet(
         Column(
             Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 16.dp)
-                .padding(bottom = 12.dp),
+                .padding(horizontal = 14.dp)
+                .padding(bottom = 14.dp),
         ) {
             Row(
-                Modifier.fillMaxWidth().padding(start = 4.dp, top = 2.dp, bottom = 8.dp),
+                Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 56.dp)
+                    .padding(start = 4.dp, end = 2.dp, bottom = 10.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Column(Modifier.weight(1f)) {
@@ -130,6 +133,7 @@ internal fun ServerPromptSheet(
                         )
                     }
                     if (headerSubtitle != null) {
+                        Spacer(Modifier.height(2.dp))
                         Text(
                             headerSubtitle,
                             color = Colors.muted,
@@ -164,7 +168,7 @@ internal fun ServerPromptSheet(
                     .fillMaxWidth()
                     .height(48.dp)
                     .glassCard(RoundedCornerShape(50))
-                    .padding(start = 16.dp, end = if (text.isNotEmpty()) 6.dp else 16.dp),
+                    .padding(start = 16.dp, end = if (text.isNotEmpty()) 4.dp else 16.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Glyph(
@@ -258,7 +262,7 @@ internal fun ServerPromptSheet(
                                     if (index > 0) {
                                         Box(
                                             Modifier
-                                                .padding(start = 52.dp)
+                                                .padding(start = 56.dp)
                                                 .fillMaxWidth()
                                                 .height(0.5.dp)
                                                 .background(Colors.line),
@@ -301,7 +305,7 @@ private fun PromptSubmitCard(label: String, onClick: () -> Unit) {
         Modifier
             .fillMaxWidth()
             .glassPressScale(interaction, pressedScale = 0.98f)
-            .heightIn(min = 50.dp)
+            .heightIn(min = 52.dp)
             .glassCard(RoundedCornerShape(50))
             .clickable(
                 interactionSource = interaction,
@@ -336,7 +340,7 @@ private fun PromptItemRow(
     Row(
         Modifier
             .fillMaxWidth()
-            .heightIn(min = 52.dp)
+            .heightIn(min = if (!item.subtitle.isNullOrBlank()) 64.dp else 56.dp)
             .clickable(role = Role.Button, onClick = onClick)
             .padding(horizontal = 16.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -344,7 +348,7 @@ private fun PromptItemRow(
         if (multiple) {
             GlassSelectionCircle(selected = checked)
         } else {
-            Glyph(promptIconRes(item.icon), Colors.muted, size = 20.dp)
+            Glyph(promptIconRes(item.icon), Colors.muted, size = 24.dp)
         }
         Spacer(Modifier.width(16.dp))
         Column(Modifier.weight(1f)) {
@@ -356,6 +360,7 @@ private fun PromptItemRow(
                 overflow = TextOverflow.Ellipsis,
             )
             if (!item.subtitle.isNullOrBlank()) {
+                Spacer(Modifier.height(2.dp))
                 Text(
                     item.subtitle.orEmpty(),
                     color = Colors.muted,
