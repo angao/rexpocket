@@ -22,7 +22,7 @@ Every surface belongs to one of three distinct optical layers — **never stack 
     - **Full-capsule curvature**: horizontal floating bars (terminal top bar title, tab-grid top bar title, `PaneBar`, `KeyBar`, host switcher) always use `RoundedCornerShape(50)` so left/right ends match flanking circular `RoundButton`s (including the collapsed tablet `SidebarToggleButton`).
     - **Key-lit Fresnel rim & caustic glass depth (no chalky borders or dark embossed bands)**: chrome and cards use `LiquidRimStyle`, one key light from above-left (`(-0.5, -0.866)`, `falloff = 2`) with a thin specular top rim and faint bounce on the far edge, paired with `glassVolume` (a faint inner glow facing the key light and a soft caustic exit crescent on the far inner edge, zero dark shading bands) so surfaces read as transparent floating lenses rather than opaque plates. Kyant0's symmetric `HighlightStyle.Default` lights a capsule's long edges evenly and reads as an outline, so it is not used.
         - _Light_: crystal-clear translucent tint (`0x40FFFFFF`, 25%) + `LiquidRimStyle(Color.White, BlendMode.SrcOver, bounce = 0.5f)` (`width = 0.6.dp`, `alpha = 0.72f`) + **no `InnerShadow`** + whisper-thin `0.5.dp` contact meniscus (`0x100F172A`) + wide cool-navy `Shadow` (`radius = 16.dp`, `offsetY = 4.dp`, `#0E1B33`, `alpha = 0.11f`). Never pass a pre-alpha shadow token into Kyant0 `Shadow` (which double-multiplies alpha into invisibility on white terminal paper). Popups without a live `LocalGlassBackdrop` automatically elevate to `Colors.glassFillSolid`.
-        - _Dark_: cool obsidian tint (`0x1CDCEBFF`, 11%) + additive `LiquidRimStyle(Color.White.copy(0.62f), BlendMode.Plus, bounce = 0.32f)` (`alpha = 0.85f`) + **no `InnerShadow`** + whisper-thin `0.5.dp` obsidian meniscus (`0x0DFFFFFF`) + deep velvety `Color.Black` `Shadow` (`radius = 18.dp`, `offsetY = 5.dp`, `alpha = 0.48f`).
+        - _Dark_: smoked obsidian tint (`0x290B101C`, 16%) + additive `LiquidRimStyle(Color.White.copy(0.62f), BlendMode.Plus, bounce = 0.32f)` (`alpha = 0.85f`) + **no `InnerShadow`** + whisper-thin `0.5.dp` obsidian meniscus (`0x0DFFFFFF`) + deep velvety `Color.Black` `Shadow` (`radius = 18.dp`, `offsetY = 5.dp`, `alpha = 0.48f`). Floating chrome over `TerminalBackdrop` scopes its palette to the terminal paper's luminance (`RexSurfaceAppearance`) so cross-polarity combinations (e.g. Light app + Dracula terminal) stay crisp without altering sidebars or modal sheets.
     - **Touch response (`GlassTouch`)**: `liquidGlass(touch = …)` / `floating(shape, touch)` observe touches without consuming them. `Ripple` (groups of keys: dock capsules, arrow pad, `PaneBar`, home search/filter pill) sends one refractive AGSL wave through the backdrop from the touch point (API 33+, `12.dp` band, `4.dp` amplitude, 560 ms). `Lift` (single actions: floating `RoundButton`, terminal title bar, host switcher, holder notice) adds the iOS 26 press physics instead of a shrink: the glass swells by up to `8.dp`, leans after the finger (rubber-band `tanh`), stretches along the drag, refracts deeper (`lens` +25% height / +50% amount) and brightens its rim and caustic glow, then springs back with a wobble (`dampingRatio = 0.45f, stiffness = 300f`).
     - **Native terminal bridge**: over live `TerminalView`, `TerminalBackdrop` replays `TerminalView`'s hardware-cached `RenderNode` directly into `drawBackdrop` without wrapping `AndroidView` in an offscreen Compose `GraphicsLayer`, keeping 120 Hz terminal output, native cursor styles, and 530 ms cursor blinking untouched.
 
@@ -46,20 +46,20 @@ Every surface belongs to one of three distinct optical layers — **never stack 
 | `surface`        | `#FFFFFF`      | `#131720`      | solid base tone for cards and rows                                                       |
 | `cardGlass`      | 47 % `#FFFFFF` | 9 % `#FFFFFF`  | crystal translucent card surface with Kyant0 backdrop / directional specular highlight   |
 | `sheetCard`      | 76 % `#FFFFFF` | 8 % `#FFFFFF`  | clean frosted card surface inside already-frosted sheets (no backdrop blur stacking)     |
-| `glassFill`      | 25 % `#FFFFFF` | 11 % `#DCEBFF` | crystal-clear optical tint over real-time Liquid Glass controls on API 31+               |
+| `glassFill`      | 25 % `#FFFFFF` | 16 % `#0B101C` | crystal-clear optical tint over real-time Liquid Glass controls on API 31+               |
 | `glassFillSolid` | 93 % `#F7FAFF` | 93 % `#161C29` | high-opacity frosted pill fallback on API 26–30 or popups without a live window backdrop |
 | `glassSheet`     | 69 % `#F6F9FF` | 62 % `#101624` | floating sheets over 32 dp cross-window blur (`glassSheetOpaque` fallback)               |
 | `glassAlert`     | 76 % `#F7FAFF` | 62 % `#101624` | compact alert dialogs over 32 dp cross-window blur (`glassSheetOpaque` fallback)         |
 | `dialogWell`     | 5 % `#0F172A`  | 9 % `#FFFFFF`  | recessed tonal input well inside `RexAlertDialog`                                        |
 | `terminal`       | `#FFFFFF`      | `#090B10`      | the pane's own paper (`Auto` preset)                                                     |
 | `key`            | 7 % `#0F172A`  | 9 % `#FFFFFF`  | translucent key plate and borderless tonal control fill                                  |
-| `keyOn`          | 14 % `#095EDB` | 30 % `#2E96FF` | an armed, latched, or selected glass plate                                               |
+| `keyOn`          | 11 % `#095EDB` | 28 % `#0A62E2` | an armed, latched, or selected glass plate                                               |
 | `line`           | 8 % `#0F172A`  | 8 % `#FFFFFF`  | `0.5.dp` hairline between rows                                                           |
 | `edge`           | 9 % `#0F172A`  | 9 % `#FFFFFF`  | rim fallback; floating controls use directional AGSL `Highlight`                         |
 | `shadow`         | 14 % `#0E1B33` | 70 % `#000000` | soft depth shadow under floating glass controls and dialogs                              |
 | `ink`            | `#151923`      | `#F3F5FA`      | titles, body, glyphs                                                                     |
 | `muted`          | `#525B70`      | `#9AA3B5`      | labels, secondary detail                                                                 |
-| `accent`         | `#095EDB`      | `#2E96FF`      | links, icons, the live dot, a held pane                                                  |
+| `accent`         | `#095EDB`      | `#4EA8FF`      | links, icons, the live dot, a held pane                                                  |
 | `accentFill`     | `#095EDB`      | `#0A62E2`      | solid primary-action fill carrying `onAccent` ink at WCAG AA+ contrast                   |
 | `onAccent`       | `#FFFFFF`      | `#FFFFFF`      | text on `accentFill` and `dangerFill`                                                    |
 | `ok`             | `#137A3D`      | `#34D960`      | online, running, a direct path                                                           |
@@ -114,8 +114,7 @@ it lands.
   beside the list has no back arrow - the list is the way back - and Back closes the pane, leaving
   the list and its connection as they were. A phone on its side is wide enough by the width class
   but has no height for two panes, so it keeps the one column.
-- A sheet and a dialog keep the widths the platform gives them (a bottom sheet 640 dp, a dialog
-  560 dp), so they read the same on every window.
+- A sheet and a dialog keep consistent max widths (`RexModalSheet` capped at `560 dp` matching `CappedColumn`, compact dialogs `288–340 dp`), so they align across phones and tablets.
 - What the person was looking at outlives the window being laid out again: the search and its query,
   the folds of the list, and the activity filter are kept as saveable state.
 
@@ -145,11 +144,12 @@ centre line.
   title and directory are both unavailable.
 - The page starts at the top with the list; there is no large title. Opening a tab keeps the
   connection when you come back, so the live tabs are still there.
-- Two floating controls, 56 dp high on the page margin: a bottom-left pill with
-  settings and the eye, and a bottom-right search circle. The eye keeps only the sessions and tabs
-  with activity right now - a pane whose program is working or waiting, from Rex's program status;
-  while it is on, the eye is filled and sits on an `keyOn` plate. Search opens the platform's search
-  bar at the top - a 56 dp pill with back and clear - and Back closes it first.
+- Bottom floating controls, 50 dp high on the page margin (lifted 28 dp above the navigation bar):
+  a bottom-left settings circle, a bottom-right search+filter pill, and an active-only eye circle.
+  The eye keeps only the sessions and tabs with activity right now - a pane whose program is working
+  or waiting, from Rex's program status; while it is on, the eye is filled and sits on a `keyOn`
+  plate. Search opens the 50 dp search bar at the top (aligned with the list's `sideInset`), and Back
+  closes it first.
 - All saved hosts are monitored by default; each keeps its own control connection and session state.
   A manually disconnected host shows cached sessions until reconnected. Selecting a terminal does not
   disconnect other hosts; only the displayed terminal has a data stream and may own its pane. The first run has one card: no hosts, the `rex server` line, and **Add host**.
