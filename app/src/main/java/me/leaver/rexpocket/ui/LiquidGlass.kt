@@ -842,6 +842,57 @@ internal fun rememberTerminalBackdrop(baseColor: Color): TerminalBackdrop {
     return backdrop
 }
 
+/**
+ * Outer-only soft drop shadow for translucent Liquid Glass sheets and alert dialogs.
+ * Android's [Modifier.shadow] casts an elevation shadow across the interior with a spot-shadow
+ * cutout seam that bleeds through semi-transparent fills on bright backgrounds; clipping out
+ * [shape] keeps the frosted interior optically uniform.
+ */
+internal fun Modifier.outerGlassShadow(
+    shape: Shape,
+    dark: Boolean,
+): Modifier {
+    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.P) {
+        val fallbackShadow = paletteFor(dark).shadow
+        return this.shadow(
+            elevation = if (dark) 26.dp else 20.dp,
+            shape = shape,
+            clip = false,
+            ambientColor = fallbackShadow,
+            spotColor = fallbackShadow,
+        )
+    }
+    return this.drawWithCache {
+        val outline = shape.createOutline(size, layoutDirection, this)
+        val path = androidx.compose.ui.graphics.Path().apply { addOutline(outline) }.asAndroidPath()
+        val rounded = outline as? Outline.Rounded
+        val rx = rounded?.roundRect?.topLeftCornerRadius?.x ?: 0f
+        val ry = rounded?.roundRect?.topLeftCornerRadius?.y ?: 0f
+        val radiusPx = (if (dark) 24.dp else 18.dp).toPx()
+        val dyPx = 6.dp.toPx()
+        val shadowColor = if (dark) Color(0x4D000000) else Color(0x1C0E1B33)
+        val paint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+            color = shadowColor.toArgb()
+            style = android.graphics.Paint.Style.FILL
+            maskFilter = android.graphics.BlurMaskFilter(radiusPx, android.graphics.BlurMaskFilter.Blur.NORMAL)
+        }
+        onDrawBehind {
+            drawIntoCanvas { canvas ->
+                val native = canvas.nativeCanvas
+                native.save()
+                native.clipOutPath(path)
+                native.translate(0f, dyPx)
+                if (rounded != null) {
+                    native.drawRoundRect(0f, 0f, size.width, size.height, rx, ry, paint)
+                } else {
+                    native.drawPath(path, paint)
+                }
+                native.restore()
+            }
+        }
+    }
+}
+
 /** Directional optical rim shared by modal sheets and alert dialogs. */
 internal fun glassSheetRimBrush(dark: Boolean): Brush = Brush.linearGradient(
     0.0f to if (dark) Color(0x2EFFFFFF) else Color(0xB3FFFFFF),
@@ -921,6 +972,7 @@ internal fun Modifier.liquidGlass(
         LiquidRimStyle(color = Color.White, blendMode = BlendMode.SrcOver, bounce = 0.5f)
     }
 
+    val currentTint = rememberUpdatedState(tint)
     return this
         .then(touchInput)
         .drawBackdrop(
@@ -972,7 +1024,6 @@ internal fun Modifier.liquidGlass(
         .clip(shape)
         .border(0.5.dp, if (dark) Color(0x0DFFFFFF) else Color(0x100F172A), shape)
         .glassVolume(shape, dark) { touchState?.press?.value ?: 0f }
-    val currentTint = rememberUpdatedState(tint)
 }
 
 /**
@@ -993,6 +1044,7 @@ internal fun Modifier.glassCard(
     val cardBackdrop = LocalCardBackdrop.current
     if (cardBackdrop != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
         val shadowColor = if (dark) Color.Black else Color(0xFF0E1B33)
+        val currentTint = rememberUpdatedState(tint)
         return this
             .drawBackdrop(
                 backdrop = cardBackdrop,
@@ -1044,7 +1096,6 @@ internal fun Modifier.glassCard(
     return this
         .clip(shape)
         .background(sheetCardFill)
-        val currentTint = rememberUpdatedState(tint)
         .border(0.5.dp, borderColor, shape)
 }
 
@@ -1967,6 +2018,7 @@ internal fun RexModalWindow(
     onDismissRequest: () -> Unit,
     blurRadius: Dp = 32.dp,
     imeAware: Boolean = false,
+    systemBarsDark: Boolean = LocalWindowSystemBarsDark.current,
     content: @Composable () -> Unit,
 ) {
     Dialog(
@@ -2018,7 +2070,6 @@ internal fun RexAlertDialog(
         launch {
             scale.animateTo(1f, spring(dampingRatio = 0.80f, stiffness = 360f))
         }
-    systemBarsDark: Boolean = LocalWindowSystemBarsDark.current,
         launch {
             alpha.animateTo(1f, tween(200, easing = SheetEaseOut))
         }
@@ -2055,13 +2106,7 @@ internal fun RexAlertDialog(
                         scaleY = scale.value
                         this.alpha = alpha.value
                     }
-                    .shadow(
-                        elevation = if (dark) 26.dp else 20.dp,
-                        shape = shape,
-                        clip = false,
-                        ambientColor = Colors.shadow,
-                        spotColor = Colors.shadow,
-                    )
+                    .outerGlassShadow(shape = shape, dark = dark)
                     .clip(shape)
                     .background(fill)
                     .border(0.5.dp, rim, shape)
