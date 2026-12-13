@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- Launcher background: the night sky the sleeve is held up against. -->
+<!-- Release launcher background: deep obsidian-black Liquid Glass canvas with subtle sapphire/cyan glint. -->
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:aapt="http://schemas.android.com/aapt"
     android:width="108dp"
@@ -7,15 +7,48 @@
     android:viewportWidth="108"
     android:viewportHeight="108">
     <path
-        android:pathData="M0,0h108v108h-108z">
+        android:pathData="M0,0h108v108h-108z"
+        android:fillColor="@color/ic_bg" />
+    <!-- Restrained top-left sapphire glass reflection -->
+    <path android:pathData="M0,0h108v108h-108z">
         <aapt:attr name="android:fillColor">
             <gradient
                 android:type="radial"
-                android:centerX="54"
-                android:centerY="45.4"
-                android:gradientRadius="81"
-                android:startColor="#1E2F63"
-                android:endColor="@color/ic_bg" />
+                android:centerX="19.4"
+                android:centerY="15.1"
+                android:gradientRadius="69.1">
+                <item android:offset="0.0" android:color="#572563EB" />
+                <item android:offset="0.48" android:color="#290D2259" />
+                <item android:offset="1.0" android:color="#0005070C" />
+            </gradient>
+        </aapt:attr>
+    </path>
+    <!-- Whisper of deep slate-cyan bottom-right bounce -->
+    <path android:pathData="M0,0h108v108h-108z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:type="radial"
+                android:centerX="90.7"
+                android:centerY="92.9"
+                android:gradientRadius="62.6">
+                <item android:offset="0.0" android:color="#380E7490" />
+                <item android:offset="1.0" android:color="#0005070C" />
+            </gradient>
+        </aapt:attr>
+    </path>
+    <!-- Subtle diagonal obsidian glass sheen -->
+    <path android:pathData="M0,0h108v108h-108z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:type="linear"
+                android:startX="0"
+                android:startY="0"
+                android:endX="67"
+                android:endY="67">
+                <item android:offset="0.0" android:color="#21FFFFFF" />
+                <item android:offset="0.30" android:color="#08DCEBFF" />
+                <item android:offset="1.0" android:color="#00FFFFFF" />
+            </gradient>
         </aapt:attr>
     </path>
 </vector>

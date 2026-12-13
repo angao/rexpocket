@@ -1,0 +1,115 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Dev launcher foreground: compact floating prompt >_, amber-gold glow, and smoked obsidian DEV capsule. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:aapt="http://schemas.android.com/aapt"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Restrained luminous halos behind > and _ -->
+    <path android:pathData="M31.0,47.6A14.5,14.5 0 1,0 60.0,47.6A14.5,14.5 0 1,0 31.0,47.6Z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:type="radial"
+                android:centerX="45.5"
+                android:centerY="47.6"
+                android:gradientRadius="14.5">
+                <item android:offset="0.0" android:color="#2EF59E0B" />
+                <item android:offset="1.0" android:color="#00F59E0B" />
+            </gradient>
+        </aapt:attr>
+    </path>
+    <path android:pathData="M46.9,57.2A15.5,15.5 0 1,0 77.9,57.2A15.5,15.5 0 1,0 46.9,57.2Z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:type="radial"
+                android:centerX="62.4"
+                android:centerY="57.2"
+                android:gradientRadius="15.5">
+                <item android:offset="0.0" android:color="#70F59E0B" />
+                <item android:offset="0.55" android:color="#1FF59E0B" />
+                <item android:offset="1.0" android:color="#00F59E0B" />
+            </gradient>
+        </aapt:attr>
+    </path>
+
+    <!-- Hero prompt chevron > -->
+    <path
+        android:pathData="M40.0,38.0L50.9,47.6L40.0,57.2"
+        android:strokeWidth="5.2"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round">
+        <aapt:attr name="android:strokeColor">
+            <gradient
+                android:type="linear"
+                android:startX="38"
+                android:startY="36"
+                android:endX="52"
+                android:endY="59">
+                <item android:offset="0.0" android:color="#FFFFFFFF" />
+                <item android:offset="0.70" android:color="#FFFFF5E6" />
+                <item android:offset="1.0" android:color="#FFFFE0B5" />
+            </gradient>
+        </aapt:attr>
+    </path>
+
+    <!-- Hero glowing amber-gold cursor pill _ -->
+    <path android:pathData="M56.8,54.6H68.0A2.6,2.6 0 0,1 70.6,57.2A2.6,2.6 0 0,1 68.0,59.8H56.8A2.6,2.6 0 0,1 54.2,57.2A2.6,2.6 0 0,1 56.8,54.6Z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:type="linear"
+                android:startX="54.2"
+                android:startY="54.6"
+                android:endX="70.6"
+                android:endY="59.8">
+                <item android:offset="0.0" android:color="#FFF59E0B" />
+                <item android:offset="1.0" android:color="#FFFFD966" />
+            </gradient>
+        </aapt:attr>
+    </path>
+    <!-- Subtle glass specular highlight on the cursor pill -->
+    <path
+        android:pathData="M57.0,55.4H67.8"
+        android:strokeColor="#73FFFFFF"
+        android:strokeWidth="0.75"
+        android:strokeLineCap="round" />
+
+    <!-- Centered smoked obsidian DEV capsule (compact, well inside 66 dp safe circle) -->
+    <path
+        android:pathData="M47.7,64.8H60.3A5.3,5.3 0 0,1 65.6,70.1A5.3,5.3 0 0,1 60.3,75.4H47.7A5.3,5.3 0 0,1 42.4,70.1A5.3,5.3 0 0,1 47.7,64.8Z"
+        android:fillColor="#E6130E0A" />
+    <path
+        android:pathData="M47.7,65.23H60.3A4.87,4.87 0 0,1 65.17,70.1A4.87,4.87 0 0,1 60.3,74.97H47.7A4.87,4.87 0 0,1 42.83,70.1A4.87,4.87 0 0,1 47.7,65.23Z"
+        android:strokeWidth="0.85">
+        <aapt:attr name="android:strokeColor">
+            <gradient
+                android:type="linear"
+                android:startX="42.4"
+                android:startY="64.8"
+                android:endX="65.6"
+                android:endY="75.4">
+                <item android:offset="0.0" android:color="#C7FCD34D" />
+                <item android:offset="0.5" android:color="#8AF59E0B" />
+                <item android:offset="1.0" android:color="#B3D97706" />
+            </gradient>
+        </aapt:attr>
+    </path>
+    <!-- Crisp geometric D E V letters centered at x=54.0, y=70.1 -->
+    <path
+        android:pathData="M47.2,68.0H48.9C50.25,68.0 51.0,68.85 51.0,70.1C51.0,71.35 50.25,72.2 48.9,72.2H47.2Z"
+        android:strokeColor="#FFE8B3"
+        android:strokeWidth="1.15"
+        android:strokeLineJoin="round" />
+    <path
+        android:pathData="M55.7,68.0H52.9V72.2H55.7M52.9,70.1H55.2"
+        android:strokeColor="#FFE8B3"
+        android:strokeWidth="1.15"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round" />
+    <path
+        android:pathData="M57.5,68.0L59.15,72.2L60.8,68.0"
+        android:strokeColor="#FFE8B3"
+        android:strokeWidth="1.15"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round" />
+</vector>
