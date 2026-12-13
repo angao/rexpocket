@@ -593,7 +593,7 @@ private fun Modifier.glassVolume(shape: Shape, dark: Boolean, press: () -> Float
             strokeWidth = band * 2f
             maskFilter = android.graphics.BlurMaskFilter(band * 1.2f, android.graphics.BlurMaskFilter.Blur.NORMAL)
         }
-        if (runtime != null) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && runtime != null) {
             runtime.setFloatUniform("size", size.width, size.height)
             runtime.setFloatUniform("radius", outline.cornerRadius())
             runtime.setFloatUniform("light", RIM_LIGHT.x, RIM_LIGHT.y)
@@ -608,7 +608,7 @@ private fun Modifier.glassVolume(shape: Shape, dark: Boolean, press: () -> Float
         onDrawBehind {
             val boost = 1f + 0.6f * press()
             val alphaNow = (caustic.alpha * boost).coerceIn(0f, 1f)
-            paint.shader = if (runtime != null) {
+            paint.shader = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && runtime != null) {
                 runtime.setColorUniform("caustic", caustic.copy(alpha = alphaNow).toArgb())
                 runtime
             } else {
