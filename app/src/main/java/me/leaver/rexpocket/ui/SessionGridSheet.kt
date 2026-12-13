@@ -1,8 +1,10 @@
 package me.leaver.rexpocket.ui
 
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.background
@@ -33,6 +35,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.remember
@@ -58,6 +61,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.launch
 import me.leaver.rexpocket.R
 import me.leaver.rexpocket.core.PocketState
 import me.leaver.rexpocket.core.SessionView
@@ -89,11 +93,25 @@ internal fun SessionGridSheet(
     val themeColors = Colors.terminalPreset.colors(Colors.isDark)
 
     val gridBody: @Composable (Boolean) -> Unit = { blurActive ->
+        val enterScale = remember { Animatable(0.95f) }
+        val enterAlpha = remember { Animatable(0f) }
+        LaunchedEffect(Unit) {
+            launch { enterScale.animateTo(1f, spring(dampingRatio = 0.88f, stiffness = 360f)) }
+            launch { enterAlpha.animateTo(1f, tween(220, easing = SheetEaseOut)) }
+        }
         val sheetBase = if (blurActive) Colors.glassSheet else Colors.glassSheetOpaque
         val opaqueGridBase = sheetBase.compositeOver(Colors.bg)
         val canvasBackdrop = rememberGlassBackdrop(baseColor = opaqueGridBase)
         val gridBackdrop = rememberGlassBackdrop(baseColor = opaqueGridBase)
-        Box(Modifier.fillMaxSize()) {
+        Box(
+            Modifier
+                .fillMaxSize()
+                .graphicsLayer {
+                    scaleX = enterScale.value
+                    scaleY = enterScale.value
+                    alpha = enterAlpha.value
+                },
+        ) {
             // Single nested backdrop: captures both atmospheric canvas and scrolling preview cards
             // for floating top/bottom glass bars without double-painting ambientCanvas.
             Box(Modifier.fillMaxSize().glassBackdropSource(gridBackdrop)) {
@@ -105,87 +123,87 @@ internal fun SessionGridSheet(
                             .statusBarsPadding()
                             .navigationBarsPadding(),
                     ) {
-                    // 2-column grid of tab preview cards + trailing "+ New tab" card.
-                    // Horizontal swipe switches between sessions with smooth GPU drag feedback.
-                    val entries: List<WindowInfo?> = view.windows + listOf(null)
-                    val rows = entries.chunked(2)
-                    val haptics = LocalHapticFeedback.current
-                    val swipeThresholdPx = with(LocalDensity.current) { 72.dp.toPx() }
-                    val maxDragVisualPx = with(LocalDensity.current) { 96.dp.toPx() }
-                    val currentSessions by rememberUpdatedState(state.sessions)
-                    val currentSessionId by rememberUpdatedState(state.activeSessionId)
-                    val currentOpenSession by rememberUpdatedState(onOpenSession)
-                    var dragTotal by remember { mutableFloatStateOf(0f) }
-                    val animatedDragOffset by animateFloatAsState(
-                        targetValue = (dragTotal * 0.45f).coerceIn(-maxDragVisualPx, maxDragVisualPx),
-                        animationSpec = spring(
-                            dampingRatio = Spring.DampingRatioNoBouncy,
-                            stiffness = Spring.StiffnessMedium
-                        ),
-                        label = "sessionGridDrag",
-                    )
-                    LazyColumn(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .pointerInput(swipeThresholdPx) {
-                                detectHorizontalDragGestures(
-                                    onDragStart = { dragTotal = 0f },
-                                    onDragCancel = { dragTotal = 0f },
-                                    onDragEnd = {
-                                        val list = currentSessions
-                                        if (list.size > 1 && kotlin.math.abs(dragTotal) >= swipeThresholdPx) {
-                                            val idx = list.indexOfFirst { it.id == currentSessionId }
-                                            if (idx >= 0) {
-                                                val next = if (dragTotal < 0f) idx + 1 else idx - 1
-                                                if (next in list.indices) {
-                                                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                                    currentOpenSession(list[next].id)
+                        // 2-column grid of tab preview cards + trailing "+ New tab" card.
+                        // Horizontal swipe switches between sessions with smooth GPU drag feedback.
+                        val entries: List<WindowInfo?> = view.windows + listOf(null)
+                        val rows = entries.chunked(2)
+                        val haptics = LocalHapticFeedback.current
+                        val swipeThresholdPx = with(LocalDensity.current) { 72.dp.toPx() }
+                        val maxDragVisualPx = with(LocalDensity.current) { 96.dp.toPx() }
+                        val currentSessions by rememberUpdatedState(state.sessions)
+                        val currentSessionId by rememberUpdatedState(state.activeSessionId)
+                        val currentOpenSession by rememberUpdatedState(onOpenSession)
+                        var dragTotal by remember { mutableFloatStateOf(0f) }
+                        val animatedDragOffset by animateFloatAsState(
+                            targetValue = (dragTotal * 0.45f).coerceIn(-maxDragVisualPx, maxDragVisualPx),
+                            animationSpec = spring(
+                                dampingRatio = Spring.DampingRatioNoBouncy,
+                                stiffness = Spring.StiffnessMedium
+                            ),
+                            label = "sessionGridDrag",
+                        )
+                        LazyColumn(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .pointerInput(swipeThresholdPx) {
+                                    detectHorizontalDragGestures(
+                                        onDragStart = { dragTotal = 0f },
+                                        onDragCancel = { dragTotal = 0f },
+                                        onDragEnd = {
+                                            val list = currentSessions
+                                            if (list.size > 1 && kotlin.math.abs(dragTotal) >= swipeThresholdPx) {
+                                                val idx = list.indexOfFirst { it.id == currentSessionId }
+                                                if (idx >= 0) {
+                                                    val next = if (dragTotal < 0f) idx + 1 else idx - 1
+                                                    if (next in list.indices) {
+                                                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                        currentOpenSession(list[next].id)
+                                                    }
                                                 }
                                             }
-                                        }
-                                        dragTotal = 0f
-                                    },
-                                    onHorizontalDrag = { _, dragAmount ->
-                                        dragTotal += dragAmount
-                                    },
-                                )
-                            }
-                            .graphicsLayer { translationX = animatedDragOffset },
-                        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 76.dp, bottom = 116.dp),
-                        verticalArrangement = Arrangement.spacedBy(16.dp),
-                    ) {
-                        items(
-                            items = rows,
-                            key = { pair -> pair.joinToString("|") { it?.id ?: "__new__" } },
-                        ) { pair ->
-                            Row(
-                                Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(12.dp),
-                            ) {
-                                for (item in pair) {
-                                    Box(Modifier.weight(1f)) {
-                                        if (item != null) {
-                                            TabPreviewCard(
-                                                view = view,
-                                                window = item,
-                                                state = state,
-                                                active = item.id == activeTab?.id,
-                                                themeColors = themeColors,
-                                                onClick = { onSelectTab(item.id) },
-                                                onLongClick = { onTabActions(item.id) },
-                                            )
-                                        } else {
-                                            NewTabGridCard(onClick = onNewTab)
+                                            dragTotal = 0f
+                                        },
+                                        onHorizontalDrag = { _, dragAmount ->
+                                            dragTotal += dragAmount
+                                        },
+                                    )
+                                }
+                                .graphicsLayer { translationX = animatedDragOffset },
+                            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 76.dp, bottom = 116.dp),
+                            verticalArrangement = Arrangement.spacedBy(16.dp),
+                        ) {
+                            items(
+                                items = rows,
+                                key = { pair -> pair.joinToString("|") { it?.id ?: "__new__" } },
+                            ) { pair ->
+                                Row(
+                                    Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                ) {
+                                    for (item in pair) {
+                                        Box(Modifier.weight(1f)) {
+                                            if (item != null) {
+                                                TabPreviewCard(
+                                                    view = view,
+                                                    window = item,
+                                                    state = state,
+                                                    active = item.id == activeTab?.id,
+                                                    themeColors = themeColors,
+                                                    onClick = { onSelectTab(item.id) },
+                                                    onLongClick = { onTabActions(item.id) },
+                                                )
+                                            } else {
+                                                NewTabGridCard(onClick = onNewTab)
+                                            }
                                         }
                                     }
-                                }
-                                if (pair.size == 1) {
-                                    Spacer(Modifier.weight(1f))
+                                    if (pair.size == 1) {
+                                        Spacer(Modifier.weight(1f))
+                                    }
                                 }
                             }
                         }
                     }
-                }
                 }
             }
 
@@ -205,7 +223,8 @@ internal fun SessionGridSheet(
                         stringResource(R.string.action_close),
                         onDismiss,
                         floating = true,
-                        size = 46.dp,
+                        size = 48.dp,
+                        iconSize = 22.dp,
                     )
                     Spacer(Modifier.width(10.dp))
                     Row(
@@ -261,7 +280,8 @@ internal fun SessionGridSheet(
                         stringResource(R.string.action_more),
                         onOpenActions,
                         floating = true,
-                        size = 46.dp,
+                        size = 48.dp,
+                        iconSize = 22.dp,
                     )
                 }
 
@@ -276,8 +296,7 @@ internal fun SessionGridSheet(
                     val switcherInteraction = remember { MutableInteractionSource() }
                     Row(
                         Modifier
-                            .glassPressScale(switcherInteraction, pressedScale = 0.96f)
-                            .floating(RoundedCornerShape(50))
+                            .floating(RoundedCornerShape(50), touch = GlassTouch.Lift)
                             .clickable(
                                 interactionSource = switcherInteraction,
                                 indication = LocalIndication.current,

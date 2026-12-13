@@ -11,14 +11,16 @@ import me.leaver.rexpocket.diagnostics.Diagnostics
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.animateColorAsState
-import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.VisibilityThreshold
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
@@ -90,8 +92,16 @@ import me.leaver.rexpocket.update.UpdateState
 private const val PANE_HINT_MS = 1600L
 
 /** Smooth GPU-composited Home <-> Terminal page transition timings. */
-private const val PAGE_SWITCH_MS = 200
-private const val PAGE_SWITCH_EXIT_MS = 150
+private val RouteSlideInSpring = spring(
+    dampingRatio = 0.92f,
+    stiffness = 340f,
+    visibilityThreshold = androidx.compose.ui.unit.IntOffset.VisibilityThreshold,
+)
+private val RouteSlideOutSpring = spring(
+    dampingRatio = 0.96f,
+    stiffness = 380f,
+    visibilityThreshold = androidx.compose.ui.unit.IntOffset.VisibilityThreshold,
+)
 
 @Composable
 fun RexPocketApp(model: RexViewModel) {
@@ -378,8 +388,8 @@ fun RexPocketApp(model: RexViewModel) {
                     val sidebarFraction by animateFloatAsState(
                         targetValue = if (showSidebar) 1f else 0f,
                         animationSpec = spring(
-                            dampingRatio = Spring.DampingRatioNoBouncy,
-                            stiffness = Spring.StiffnessMediumLow,
+                            dampingRatio = 0.92f,
+                            stiffness = 340f,
                         ),
                         visibilityThreshold = 0.001f,
                         label = "sidebar",
@@ -480,13 +490,23 @@ fun RexPocketApp(model: RexViewModel) {
                     transitionSpec = {
                         val toTerm = targetState == Route.Term
                         val enter = slideInHorizontally(
-                            animationSpec = tween(PAGE_SWITCH_MS, easing = FastOutSlowInEasing),
-                            initialOffsetX = { fullWidth -> if (toTerm) (fullWidth * 0.12f).toInt() else -(fullWidth * 0.06f).toInt() },
-                        ) + fadeIn(tween(PAGE_SWITCH_MS, easing = FastOutSlowInEasing))
+                            animationSpec = RouteSlideInSpring,
+                            initialOffsetX = { fullWidth ->
+                                if (toTerm) (fullWidth * 0.16f).toInt() else -(fullWidth * 0.07f).toInt()
+                            },
+                        ) + scaleIn(
+                            initialScale = if (toTerm) 0.985f else 0.975f,
+                            animationSpec = spring(dampingRatio = 0.92f, stiffness = 340f),
+                        ) + fadeIn(tween(280, easing = SheetEaseOut))
                         val exit = slideOutHorizontally(
-                            animationSpec = tween(PAGE_SWITCH_EXIT_MS, easing = FastOutSlowInEasing),
-                            targetOffsetX = { fullWidth -> if (toTerm) -(fullWidth * 0.06f).toInt() else (fullWidth * 0.12f).toInt() },
-                        ) + fadeOut(tween(PAGE_SWITCH_EXIT_MS, easing = FastOutSlowInEasing))
+                            animationSpec = RouteSlideOutSpring,
+                            targetOffsetX = { fullWidth ->
+                                if (toTerm) -(fullWidth * 0.07f).toInt() else (fullWidth * 0.16f).toInt()
+                            },
+                        ) + scaleOut(
+                            targetScale = if (toTerm) 0.975f else 0.985f,
+                            animationSpec = spring(dampingRatio = 0.96f, stiffness = 380f),
+                        ) + fadeOut(tween(200, easing = SheetEaseOut))
                         enter togetherWith exit
                     },
                     label = "routeSwitch",

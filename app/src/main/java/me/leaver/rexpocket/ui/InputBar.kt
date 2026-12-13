@@ -152,7 +152,7 @@ internal fun KeyBar(
     ) {
         // Left utility capsule: Command Palette + Compose Input toggle (Android-native Material icons).
         Row(
-            Modifier.height(BAR_HEIGHT).floating(pill).padding(horizontal = PILL_PAD),
+            Modifier.height(BAR_HEIGHT).floating(pill, touch = GlassTouch.Ripple).padding(horizontal = PILL_PAD),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Key(
@@ -176,7 +176,7 @@ internal fun KeyBar(
                 Modifier
                     .weight(1f, fill = false)
                     .height(BAR_HEIGHT)
-                    .floating(pill)
+                    .floating(pill, touch = GlassTouch.Ripple)
                     .animateContentSize(
                         animationSpec = spring(
                             dampingRatio = 0.88f,
@@ -322,7 +322,7 @@ internal fun KeyBar(
 
         // Right control capsule: directional stick + keyboard toggle.
         Row(
-            Modifier.height(BAR_HEIGHT).floating(pill).padding(horizontal = PILL_PAD),
+            Modifier.height(BAR_HEIGHT).floating(pill, touch = GlassTouch.Ripple).padding(horizontal = PILL_PAD),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             ArrowStick(Modifier.width(SIDE_KEY_WIDTH).height(KEY_HEIGHT)) { code -> onKey(KeyPress(code, 0), "") }
@@ -638,7 +638,11 @@ private fun ArrowStick(modifier: Modifier, onArrow: (String) -> Unit) {
 @Composable
 private fun ArrowPad(onArrow: (String) -> Unit) {
     Column(
-        Modifier.liquidGlass(shape = RoundedCornerShape(Radius.card), elevation = 8.dp).padding(PAD_INSET),
+        Modifier.liquidGlass(
+            shape = RoundedCornerShape(Radius.card),
+            elevation = 8.dp,
+            touch = GlassTouch.Ripple,
+        ).padding(PAD_INSET),
         verticalArrangement = Arrangement.spacedBy(PAD_GAP),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {

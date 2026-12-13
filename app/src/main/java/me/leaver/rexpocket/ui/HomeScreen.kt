@@ -1,7 +1,14 @@
 package me.leaver.rexpocket.ui
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.SizeTransform
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -41,6 +48,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.Saver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
@@ -257,157 +265,186 @@ internal fun HomeScreen(
                             .imePadding(),
                         horizontalAlignment = Alignment.CenterHorizontally,
                     ) {
-                if (searchOpen) {
-                    SearchBar(
-                        query = query,
-                        focus = focus,
-                        onQuery = { query = it },
-                        onClose = closeSearch,
-                        modifier = barWidthModifier,
-                    )
-                } else if (onCollapseSidebar != null) {
-                    Row(
-                        Modifier.fillMaxWidth().padding(start = PAGE, end = 10.dp, top = 10.dp),
-                        horizontalArrangement = Arrangement.End,
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        SidebarToggleButton(collapsed = false, onClick = onCollapseSidebar)
-                    }
-                }
-                LazyColumn(
-                    Modifier.weight(1f).fillMaxWidth(),
-                    state = listState,
-                    contentPadding = PaddingValues(
-                        start = sideInset,
-                        end = sideInset,
-                        top = if (searchOpen || onCollapseSidebar != null) 0.dp else 8.dp,
-                        // Clear of the floating controls, so the last tab can be scrolled above them.
-                        bottom = if (searchOpen) 16.dp else navBottom + 104.dp,
-                    ),
-                ) {
-                    rows.forEachIndexed { index, (host, sessions) ->
-                        val state = hostStates[host.id] ?: PocketState()
-                        val connected = host.id in hostStates
-                        val live = state.phase == Phase.Live
-                        val hostExpanded = host.id !in collapsedHosts || searchOpen
-                        item(key = "host-${host.id}") {
-                            Column(Modifier.animateItem()) {
-                                if (index > 0) Spacer(Modifier.height(12.dp))
-                                HostHeader(
-                                    host = host,
-                                    live = connected,
-                                    status = if (connected) phaseText(state) else null,
-                                    phase = if (connected) state.phase else null,
-                                    sessionCount = sessions.size,
-                                    expanded = hostExpanded,
-                                    onToggle = {
-                                        if (connected) {
-                                            onBrowse()
-                                            collapsedHosts =
-                                                if (hostExpanded) collapsedHosts + host.id else collapsedHosts - host.id
-                                        } else {
-                                            onConnect(host)
-                                        }
-                                    },
-                                    onMenu = { onBrowse(); menuHost = host },
+                        val currentCollapseSidebar by rememberUpdatedState(onCollapseSidebar)
+                        val topHeader = when {
+                            searchOpen -> 2
+                            onCollapseSidebar != null -> 1
+                            else -> 0
+                        }
+                        AnimatedContent(
+                            targetState = topHeader,
+                            transitionSpec = {
+                                fadeIn(tween(200, easing = SheetEaseOut)) togetherWith
+                                    fadeOut(tween(150, easing = SheetEaseOut)) using
+                                    SizeTransform(clip = true) { _, _ ->
+                                        spring(dampingRatio = 0.90f, stiffness = 360f)
+                                    }
+                            },
+                            contentAlignment = Alignment.TopCenter,
+                            label = "homeTopHeader",
+                            modifier = Modifier.fillMaxWidth(),
+                        ) { header ->
+                            when (header) {
+                                2 -> SearchBar(
+                                    query = query,
+                                    focus = focus,
+                                    onQuery = { query = it },
+                                    onClose = closeSearch,
+                                    modifier = barWidthModifier,
                                 )
-                                if (connected) HostStatus(
-                                    state,
-                                    tailnetPaths[host.id],
-                                    { onRetry(host.id) },
-                                    { onProbePath(host.id) },
-                                    { onDismissHostNotice(host.id, it) })
+                                1 -> Row(
+                                    Modifier.fillMaxWidth().padding(start = PAGE, end = 10.dp, top = 10.dp),
+                                    horizontalArrangement = Arrangement.End,
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    SidebarToggleButton(
+                                        collapsed = false,
+                                        onClick = { currentCollapseSidebar?.invoke() },
+                                    )
+                                }
+                                else -> Spacer(Modifier.fillMaxWidth())
                             }
                         }
-                        if (hostExpanded) {
-                            sessions.forEach { row ->
-                                val sessionKey = sessionRowKey(host.id, row.session.id)
-                                val sessionExpanded = sessionKey !in collapsedSessions || searchOpen
-                                val sessionOpening =
-                                    opening?.takeIf { it.hostId == host.id && it.sessionId == row.session.id }
-                                val openingThis = sessionOpening != null
-                                item(key = sessionKey) {
-                                    Box(Modifier.animateItem()) {
-                                        SessionHeader(
-                                            row = row,
-                                            live = live,
-                                            opening = openingThis,
-                                            expanded = sessionExpanded,
+                        LazyColumn(
+                            Modifier.weight(1f).fillMaxWidth(),
+                            state = listState,
+                            contentPadding = PaddingValues(
+                                start = sideInset,
+                                end = sideInset,
+                                top = if (searchOpen || onCollapseSidebar != null) 0.dp else 8.dp,
+                                // Clear of the floating controls, so the last tab can be scrolled above them.
+                                bottom = if (searchOpen) 16.dp else navBottom + 104.dp,
+                            ),
+                        ) {
+                            rows.forEachIndexed { index, (host, sessions) ->
+                                val state = hostStates[host.id] ?: PocketState()
+                                val connected = host.id in hostStates
+                                val live = state.phase == Phase.Live
+                                val hostExpanded = host.id !in collapsedHosts || searchOpen
+                                item(key = "host-${host.id}") {
+                                    Column(Modifier.animateItem()) {
+                                        if (index > 0) Spacer(Modifier.height(12.dp))
+                                        HostHeader(
+                                            host = host,
+                                            live = connected,
+                                            status = if (connected) phaseText(state) else null,
+                                            phase = if (connected) state.phase else null,
+                                            sessionCount = sessions.size,
+                                            expanded = hostExpanded,
                                             onToggle = {
-                                                if (row.view == null) {
-                                                    onOpenSession(host, row.session.id)
-                                                } else {
+                                                if (connected) {
                                                     onBrowse()
-                                                    collapsedSessions =
-                                                        if (sessionExpanded) collapsedSessions + sessionKey else collapsedSessions - sessionKey
+                                                    collapsedHosts =
+                                                        if (hostExpanded) collapsedHosts + host.id else collapsedHosts - host.id
+                                                } else {
+                                                    onConnect(host)
                                                 }
                                             },
-                                            onNewTab = { onNewTab(host, row.session.id) },
+                                            onMenu = { onBrowse(); menuHost = host },
                                         )
+                                        if (connected) HostStatus(
+                                            state,
+                                            tailnetPaths[host.id],
+                                            { onRetry(host.id) },
+                                            { onProbePath(host.id) },
+                                            { onDismissHostNotice(host.id, it) })
                                     }
                                 }
-                                if (sessionExpanded) {
-                                    item(key = tabsRowKey(host.id, row.session.id)) {
-                                        Column(Modifier.animateItem()) {
-                                            if (row.tabs.isEmpty()) {
-                                                EmptyTabs(
-                                                    text = when {
-                                                        openingThis -> stringResource(R.string.session_opening)
-                                                        !live -> stringResource(R.string.session_cached)
-                                                        row.view == null -> stringResource(R.string.session_open_to_load)
-                                                        else -> stringResource(R.string.no_tabs)
-                                                    },
-                                                    canOpen = row.view == null && !openingThis,
-                                                    onOpen = { onOpenSession(host, row.session.id) },
-                                                )
-                                            } else {
-                                                TabCard(
-                                                    hostId = host.id,
+                                if (hostExpanded) {
+                                    sessions.forEach { row ->
+                                        val sessionKey = sessionRowKey(host.id, row.session.id)
+                                        val sessionExpanded = sessionKey !in collapsedSessions || searchOpen
+                                        val sessionOpening =
+                                            opening?.takeIf { it.hostId == host.id && it.sessionId == row.session.id }
+                                        val openingThis = sessionOpening != null
+                                        item(key = sessionKey) {
+                                            Box(Modifier.animateItem()) {
+                                                SessionHeader(
                                                     row = row,
-                                                    state = state,
-                                                    opening = sessionOpening,
-                                                    open = detail && live && selectedHostId == host.id && state.activeSessionId == row.session.id,
-                                                    onOpen = { windowId -> onOpenTab(host, row.session.id, windowId) },
+                                                    live = live,
+                                                    opening = openingThis,
+                                                    expanded = sessionExpanded,
+                                                    onToggle = {
+                                                        if (row.view == null) {
+                                                            onOpenSession(host, row.session.id)
+                                                        } else {
+                                                            onBrowse()
+                                                            collapsedSessions =
+                                                                if (sessionExpanded) collapsedSessions + sessionKey else collapsedSessions - sessionKey
+                                                        }
+                                                    },
+                                                    onNewTab = { onNewTab(host, row.session.id) },
                                                 )
                                             }
-                                            Spacer(Modifier.height(4.dp))
+                                        }
+                                        if (sessionExpanded) {
+                                            item(key = tabsRowKey(host.id, row.session.id)) {
+                                                Column(Modifier.animateItem()) {
+                                                    if (row.tabs.isEmpty()) {
+                                                        EmptyTabs(
+                                                            text = when {
+                                                                openingThis -> stringResource(R.string.session_opening)
+                                                                !live -> stringResource(R.string.session_cached)
+                                                                row.view == null -> stringResource(R.string.session_open_to_load)
+                                                                else -> stringResource(R.string.no_tabs)
+                                                            },
+                                                            canOpen = row.view == null && !openingThis,
+                                                            onOpen = { onOpenSession(host, row.session.id) },
+                                                        )
+                                                    } else {
+                                                        TabCard(
+                                                            hostId = host.id,
+                                                            row = row,
+                                                            state = state,
+                                                            opening = sessionOpening,
+                                                            open = detail && live && selectedHostId == host.id && state.activeSessionId == row.session.id,
+                                                            onOpen = { windowId ->
+                                                                onOpenTab(
+                                                                    host,
+                                                                    row.session.id,
+                                                                    windowId
+                                                                )
+                                                            },
+                                                        )
+                                                    }
+                                                    Spacer(Modifier.height(4.dp))
+                                                }
+                                            }
                                         }
                                     }
                                 }
                             }
-                        }
-                    }
-                    if (rows.isEmpty()) {
-                        item(key = "no-matching-hosts") {
-                            NotFound(
-                                text = stringResource(
-                                    when {
-                                        visibleHosts.isEmpty() && hostFilter.mode == HostFilterMode.Online -> R.string.host_filter_no_online
-                                        visibleHosts.isEmpty() && hostFilter.mode == HostFilterMode.Selected -> R.string.host_filter_no_selected
-                                        activeOnly -> R.string.no_activity
-                                        else -> R.string.search_none
-                                    }
-                                ),
-                                onReset = {
-                                    onBrowse()
-                                    hostFilter = hostFilter.copy(mode = HostFilterMode.All)
-                                    activeOnly = false
-                                    closeSearch()
-                                },
-                            )
-                        }
-                    }
-                    // The list is the only place a host is added from, so the way to add one is at
-                    // the end of it - above it, there is nothing until a host exists.
-                    if (!searchOpen) {
-                        item(key = "add-host") {
-                            Spacer(Modifier.height(12.dp))
-                            AddHostRow(onClick = { onBrowse(); onAddHost() })
+                            if (rows.isEmpty()) {
+                                item(key = "no-matching-hosts") {
+                                    NotFound(
+                                        text = stringResource(
+                                            when {
+                                                visibleHosts.isEmpty() && hostFilter.mode == HostFilterMode.Online -> R.string.host_filter_no_online
+                                                visibleHosts.isEmpty() && hostFilter.mode == HostFilterMode.Selected -> R.string.host_filter_no_selected
+                                                activeOnly -> R.string.no_activity
+                                                else -> R.string.search_none
+                                            }
+                                        ),
+                                        onReset = {
+                                            onBrowse()
+                                            hostFilter = hostFilter.copy(mode = HostFilterMode.All)
+                                            activeOnly = false
+                                            closeSearch()
+                                        },
+                                    )
+                                }
+                            }
+                            // The list is the only place a host is added from, so the way to add one is at
+                            // the end of it - above it, there is nothing until a host exists.
+                            if (!searchOpen) {
+                                item(key = "add-host") {
+                                    Spacer(Modifier.height(12.dp))
+                                    AddHostRow(onClick = { onBrowse(); onAddHost() })
+                                }
+                            }
                         }
                     }
                 }
-                }
-            }
             }
             if (!searchOpen) {
                 val hasAnyActivity = remember(hostStates) {
@@ -470,7 +507,11 @@ internal fun HomeScreen(
 /** The fold's chevron: down while open, turned to point right while folded. */
 @Composable
 private fun FoldChevron(expanded: Boolean) {
-    val turn by animateFloatAsState(if (expanded) 0f else -90f, label = "fold")
+    val turn by animateFloatAsState(
+        targetValue = if (expanded) 0f else -90f,
+        animationSpec = spring(dampingRatio = 0.82f, stiffness = 400f),
+        label = "fold",
+    )
     Box(Modifier.size(48.dp), contentAlignment = Alignment.Center) {
         Glyph(R.drawable.ic_expand, Colors.muted, Modifier.rotate(turn))
     }
@@ -517,6 +558,7 @@ private fun HostHeader(
                     Dot(phaseTint(phase ?: Phase.Idle), 8.dp)
                 }
             }
+            Spacer(Modifier.height(2.dp))
             Text(
                 (if (live) status.orEmpty() else stringResource(R.string.host_not_connected)) +
                         if (sessionCount > 0) " · " + pluralStringResource(
@@ -752,7 +794,7 @@ private fun TabRow(
             )
         }
         Row(
-            Modifier.fillMaxWidth().heightIn(min = 60.dp)
+            Modifier.fillMaxWidth().heightIn(min = 64.dp)
                 .padding(start = KEY_MARK, end = 12.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
@@ -789,6 +831,7 @@ private fun TabRow(
                     }
                 }
                 if (secondaryText.isNotEmpty()) {
+                    Spacer(Modifier.height(2.dp))
                     Text(
                         secondaryText,
                         color = when {
@@ -834,7 +877,7 @@ private fun AddHostRow(onClick: () -> Unit) {
         Text(
             stringResource(R.string.action_add_host),
             color = Colors.accent,
-            fontSize = TextStyles.subhead,
+            fontSize = TextStyles.body,
             fontWeight = FontWeight.Medium,
         )
     }
@@ -908,7 +951,7 @@ private fun FloatingControls(
             horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             Row(
-                Modifier.floating(RoundedCornerShape(50)).padding(4.dp),
+                Modifier.floating(RoundedCornerShape(50), touch = GlassTouch.Ripple).padding(4.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 RoundButton(

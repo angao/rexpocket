@@ -13,6 +13,8 @@ import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandHorizontally
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
 import androidx.compose.animation.shrinkHorizontally
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.LocalIndication
@@ -677,8 +679,14 @@ internal fun TermScreen(
             }
             AnimatedVisibility(
                 visible = scrolledBack && termSession != null,
-                enter = fadeIn(tween(120)),
-                exit = fadeOut(tween(100)),
+                enter = fadeIn(tween(200, easing = SheetEaseOut)) + scaleIn(
+                    initialScale = 0.90f,
+                    animationSpec = spring(dampingRatio = 0.84f, stiffness = 380f),
+                ),
+                exit = fadeOut(tween(150, easing = SheetEaseOut)) + scaleOut(
+                    targetScale = 0.92f,
+                    animationSpec = tween(150, easing = SheetEaseOut),
+                ),
                 modifier = Modifier
                     .align(Alignment.BottomEnd)
                     .windowInsetsPadding(navigationBars.only(WindowInsetsSides.Bottom))
@@ -1491,7 +1499,8 @@ private fun SessionTopBar(
                 stringResource(R.string.action_back),
                 onBack,
                 floating = true,
-                size = 46.dp,
+                size = 48.dp,
+                iconSize = 22.dp,
             )
         } else {
             val buttonSpring = spring<IntSize>(
@@ -1525,9 +1534,12 @@ private fun SessionTopBar(
             Modifier
                 .weight(1f)
                 .padding(horizontal = 6.dp)
-                .glassPressScale(titleInteraction, pressedScale = 0.97f)
                 .height(50.dp)
-                .liquidGlass(shape = RoundedCornerShape(50), elevation = 14.dp)
+                .liquidGlass(
+                    shape = RoundedCornerShape(50),
+                    elevation = 14.dp,
+                    touch = if (view != null) GlassTouch.Lift else GlassTouch.None,
+                )
                 .clickable(
                     interactionSource = titleInteraction,
                     indication = LocalIndication.current,
@@ -1581,7 +1593,8 @@ private fun SessionTopBar(
             stringResource(R.string.action_more),
             onMore,
             floating = true,
-            size = 46.dp,
+            size = 48.dp,
+            iconSize = 22.dp,
         )
     }
 }
@@ -1613,15 +1626,20 @@ private fun OtherHolderNotice(
     val action = stringResource(R.string.action_take_over)
     AnimatedVisibility(
         visible = visible && shown,
-        enter = fadeIn(tween(140)),
-        exit = fadeOut(tween(180)),
+        enter = fadeIn(tween(200, easing = SheetEaseOut)) + scaleIn(
+            initialScale = 0.95f,
+            animationSpec = spring(dampingRatio = 0.86f, stiffness = 360f),
+        ),
+        exit = fadeOut(tween(160, easing = SheetEaseOut)) + scaleOut(
+            targetScale = 0.96f,
+            animationSpec = tween(160, easing = SheetEaseOut),
+        ),
         modifier = modifier.padding(top = 10.dp),
     ) {
         val noticeInteraction = remember { MutableInteractionSource() }
         Row(
             Modifier
-                .glassPressScale(noticeInteraction, pressedScale = 0.97f)
-                .floating(RoundedCornerShape(Radius.card))
+                .floating(RoundedCornerShape(Radius.card), touch = GlassTouch.Lift)
                 .clickable(
                     interactionSource = noticeInteraction,
                     indication = LocalIndication.current,
@@ -1667,8 +1685,14 @@ private fun PaneLayoutHint(
 ) {
     AnimatedVisibility(
         visible = visible && placements.size > 1,
-        enter = fadeIn(tween(120)),
-        exit = fadeOut(tween(220)),
+        enter = fadeIn(tween(200, easing = SheetEaseOut)) + scaleIn(
+            initialScale = 0.94f,
+            animationSpec = spring(dampingRatio = 0.86f, stiffness = 360f),
+        ),
+        exit = fadeOut(tween(220, easing = SheetEaseOut)) + scaleOut(
+            targetScale = 0.95f,
+            animationSpec = tween(220, easing = SheetEaseOut),
+        ),
         modifier = modifier,
     ) {
         BoxWithConstraints(
@@ -1724,7 +1748,8 @@ private fun PaneBar(
         horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         Row(
-            Modifier.weight(1f, fill = false).floating(RoundedCornerShape(50)).horizontalScroll(scroll)
+            Modifier.weight(1f, fill = false).floating(RoundedCornerShape(50), touch = GlassTouch.Ripple)
+                .horizontalScroll(scroll)
                 .padding(horizontal = 4.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
