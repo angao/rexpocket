@@ -89,12 +89,15 @@ grid, one weight, one corner, so a back arrow, a chevron and a keyboard read as 
 is 24 dp in a 48 dp target, 20 dp on a key. The only drawn mark is the terminal tile's prompt,
 which has no symbol. Each icon control speaks its action; a toggle also speaks its state.
 
-The launcher icon is 袖里乾坤 from _Journey to the West_: a wide sleeve whose cuff holds a whole
-world - a moonlit night over two ranges of hills - the way the phone carries a desk's sessions.
-It is an adaptive icon of three vector layers in `res/drawable`: a night-sky background, the sleeve,
-and a one-tint monochrome layer for themed icons. The cuff, the part that has to read, sits inside
-the 66 dp safe circle; the arm runs off the left edge, as a sleeve does. Silk `#FBF5E8`, cinnabar
-`#C0392B` on the cuff, gilt `#D9B46A`, sky `#0A1027` - the icon's own palette, not the screens'.
+The launcher icon is a frameless obsidian Liquid Glass terminal mark: an adaptive icon of three
+vector layers in `res/drawable` (a near-black atmospheric background with a subtle diagonal glass
+sheen, a floating `>` prompt and glowing `_` cursor pill with no inner box, plus a one-tint
+monochrome layer for themed icons). All foreground geometry stays inside the 66 dp safe circle so
+circles and squircles never clip it. Release (`src/main/res`) uses deep obsidian (`#05070C`) with a
+restrained sapphire glint and a Dracula emerald cursor (`#50FA7B`); Dev (`src/dev/res`) overrides
+the same layers with deep carbon black (`#090705`), a warm amber glint and cursor (`#F59E0B`), plus
+a centered smoked `DEV` capsule (mirrored in its monochrome layer) so side-by-side installs stay
+unmistakable at a glance.
 
 ## The window
 
