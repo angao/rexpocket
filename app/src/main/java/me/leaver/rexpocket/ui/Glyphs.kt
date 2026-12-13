@@ -108,9 +108,20 @@ internal fun RoundButton(
     ) {
         Box(
             Modifier
-                .then(if (floating || plate != null) Modifier.glassPressScale(interaction, pressedScale = 0.93f) else Modifier)
+                .then(
+                    if (plate != null && !floating) Modifier.glassPressScale(
+                        interaction,
+                        pressedScale = 0.93f
+                    ) else Modifier
+                )
                 .size(size)
-                .then(if (floating) Modifier.floating() else Modifier.clip(CircleShape))
+                .then(
+                    if (floating) {
+                        Modifier.floating(touch = if (enabled) GlassTouch.Lift else GlassTouch.None)
+                    } else {
+                        Modifier.clip(CircleShape)
+                    },
+                )
                 .then(if (plate != null) Modifier.background(plate) else Modifier)
                 .indication(interaction, LocalIndication.current),
             contentAlignment = Alignment.Center,
@@ -139,8 +150,8 @@ internal fun SidebarToggleButton(
             onClick = onClick,
             modifier = modifier,
             floating = true,
-            size = 46.dp,
-            iconSize = 20.dp,
+            size = 48.dp,
+            iconSize = 22.dp,
         )
     } else {
         RoundButton(
@@ -160,10 +171,12 @@ internal fun SidebarToggleButton(
  * The Liquid Glass surface of a control that floats over content - a pill, dock, or circle.
  * Uses real-time blurred & refracted backdrop sampling on API 33+ when a [LocalGlassBackdrop] is
  * provided, with directional specular bevel rims and soft depth shadows in both light and dark modes.
+ * [touch] says how it answers a finger: [GlassTouch.Lift] for a single action, [GlassTouch.Ripple]
+ * for a group of keys.
  */
 @Composable
-internal fun Modifier.floating(shape: Shape = CircleShape): Modifier =
-    this.liquidGlass(shape = shape)
+internal fun Modifier.floating(shape: Shape = CircleShape, touch: GlassTouch = GlassTouch.None): Modifier =
+    this.liquidGlass(shape = shape, touch = touch)
 
 /**
  * A terminal prompt on a rounded plate that follows the current appearance. The prompt is drawn

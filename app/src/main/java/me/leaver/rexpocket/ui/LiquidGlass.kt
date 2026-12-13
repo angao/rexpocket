@@ -1,11 +1,16 @@
 package me.leaver.rexpocket.ui
 
+import android.graphics.LinearGradient
+import android.graphics.Shader
 import android.os.Build
 import android.view.WindowManager
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.LinearOutSlowInEasing
 import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.VectorConverter
+import androidx.compose.animation.core.VisibilityThreshold
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
@@ -15,6 +20,8 @@ import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.indication
@@ -69,22 +76,31 @@ import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.DefaultCameraDistance
 import androidx.compose.ui.graphics.GraphicsLayerScope
+import androidx.compose.ui.graphics.Outline
+import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.graphics.addOutline
+import androidx.compose.ui.graphics.asAndroidPath
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.graphics.drawscope.ContentDrawScope
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
@@ -125,18 +141,26 @@ import androidx.compose.ui.window.Popup
 import androidx.compose.ui.window.PopupProperties
 import androidx.core.view.WindowCompat
 import com.kyant.backdrop.Backdrop
+import com.kyant.backdrop.BackdropEffectScope
+import com.kyant.backdrop.RuntimeShaderCache
 import com.kyant.backdrop.backdrops.LayerBackdrop
 import com.kyant.backdrop.backdrops.layerBackdrop
 import com.kyant.backdrop.backdrops.rememberCanvasBackdrop
 import com.kyant.backdrop.backdrops.rememberLayerBackdrop
 import com.kyant.backdrop.drawBackdrop
 import com.kyant.backdrop.effects.blur
+import com.kyant.backdrop.effects.effect
 import com.kyant.backdrop.effects.lens
 import com.kyant.backdrop.effects.vibrancy
 import com.kyant.backdrop.highlight.Highlight
 import com.kyant.backdrop.highlight.HighlightStyle
 import com.kyant.backdrop.shadow.Shadow
+import kotlin.math.abs
 import kotlin.math.roundToInt
+import kotlin.math.sqrt
+import kotlin.math.tanh
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import me.leaver.rexpocket.R
 import me.leaver.rexpocket.terminal.TerminalView
@@ -176,7 +200,11 @@ internal fun Modifier.glassPressScale(
     }
 }
 
-/** Subtle Apple-style animated translucent press highlight replacing Material's expanding ink ripple. */
+/**
+ * Liquid Glass press light replacing Material's ink ripple: a clean luminous bloom lights the glass
+ * under the finger while one soft light wave runs out from the touch point and fades smoothly.
+ * Zero dark/black troughs so holding never looks muddy. Drawn beneath content so glyphs stay crisp.
+ */
 internal object GlassPressIndication : IndicationNodeFactory {
     override fun create(interactionSource: InteractionSource): DelegatableNode =
         GlassPressNode(interactionSource)
@@ -185,27 +213,35 @@ internal object GlassPressIndication : IndicationNodeFactory {
     override fun hashCode(): Int = System.identityHashCode(this)
 }
 
+private const val GLASS_WAVE_MS = 560
+
 private class GlassPressNode(
     private val interactionSource: InteractionSource,
 ) : Modifier.Node(), DrawModifierNode {
-    private var pressAlpha = Animatable(0f)
+    private var glow = Animatable(0f)
+    private var wave = Animatable(1f)
+    private var origin = Offset.Zero
 
     override fun onAttach() {
         coroutineScope.launch {
-            var animJob: kotlinx.coroutines.Job? = null
+            var glowJob: Job? = null
+            var waveJob: Job? = null
             interactionSource.interactions.collect { interaction ->
                 when (interaction) {
                     is PressInteraction.Press -> {
-                        animJob?.cancel()
-                        animJob = launch {
-                            pressAlpha.animateTo(1f, tween(durationMillis = 70))
+                        origin = interaction.pressPosition
+                        glowJob?.cancel()
+                        glowJob = launch { glow.animateTo(1f, tween(durationMillis = 100, easing = SheetEaseOut)) }
+                        waveJob?.cancel()
+                        waveJob = launch {
+                            wave.snapTo(0f)
+                            wave.animateTo(1f, tween(GLASS_WAVE_MS, easing = SheetEaseOut))
                         }
                     }
+
                     is PressInteraction.Release, is PressInteraction.Cancel -> {
-                        animJob?.cancel()
-                        animJob = launch {
-                            pressAlpha.animateTo(0f, tween(durationMillis = 200))
-                        }
+                        glowJob?.cancel()
+                        glowJob = launch { glow.animateTo(0f, tween(durationMillis = 240, easing = SheetEaseOut)) }
                     }
                 }
             }
@@ -213,18 +249,430 @@ private class GlassPressNode(
     }
 
     override fun onDetach() {
-        pressAlpha = Animatable(0f)
+        glow = Animatable(0f)
+        wave = Animatable(1f)
     }
 
     override fun ContentDrawScope.draw() {
+        val g = glow.value
+        val w = wave.value
+        if (g > 0.002f || w < 1f) drawLiquidPressLight(origin, g, w)
         drawContent()
-        val a = pressAlpha.value
-        if (a > 0.001f) {
-            val base = if (Colors.isDark) Color.White else Color(0xFF0F172A)
-            val peak = if (Colors.isDark) 0.10f else 0.075f
-            drawRect(base.copy(alpha = peak * a))
+    }
+}
+
+private fun DrawScope.drawLiquidPressLight(origin: Offset, glow: Float, wave: Float) {
+    val dark = Colors.isDark
+    val reach = farthestCornerDistance(origin, size.width, size.height).coerceAtLeast(1f)
+    val darkLight = Color(0xFFDCEBFF)
+    val clearLight = darkLight.copy(alpha = 0f)
+    val clearWhite = Color.White.copy(alpha = 0f)
+    if (glow > 0.002f) {
+        if (dark) {
+            drawRect(darkLight.copy(alpha = 0.055f * glow), blendMode = BlendMode.Plus)
+            drawRect(
+                Brush.radialGradient(
+                    0f to darkLight.copy(alpha = 0.22f * glow),
+                    0.45f to darkLight.copy(alpha = 0.07f * glow),
+                    1f to clearLight,
+                    center = origin,
+                    radius = minOf(reach * 0.85f, 84.dp.toPx()),
+                ),
+                blendMode = BlendMode.Plus,
+            )
+        } else {
+            // Cool sky-glass wash + crisp white specular under the finger (never dark/grey tint).
+            drawRect(Colors.accent.copy(alpha = 0.055f * glow))
+            drawRect(
+                Brush.radialGradient(
+                    0f to Color.White.copy(alpha = 0.58f * glow),
+                    0.5f to Color.White.copy(alpha = 0.18f * glow),
+                    1f to clearWhite,
+                    center = origin,
+                    radius = minOf(reach * 0.85f, 76.dp.toPx()),
+                ),
+            )
         }
     }
+    if (wave < 1f) {
+        val band = 22.dp.toPx()
+        val front = band * 0.5f + reach * wave
+        val outer = front + band
+        val fade = (1f - wave) * (1f - wave)
+        if (fade > 0.002f) {
+            if (dark) {
+                val peak = darkLight.copy(alpha = 0.26f * fade)
+                drawRect(
+                    Brush.radialGradient(
+                        ((front - band) / outer).coerceAtLeast(0f) to clearLight,
+                        (front / outer) to peak,
+                        1f to clearLight,
+                        center = origin,
+                        radius = outer,
+                    ),
+                    blendMode = BlendMode.Plus,
+                )
+            } else {
+                val prism = Color(0xFF7AB8FF)
+                val clearPrism = prism.copy(alpha = 0f)
+                drawRect(
+                    Brush.radialGradient(
+                        ((front - band) / outer).coerceAtLeast(0f) to clearPrism,
+                        ((front - band * 0.35f) / outer).coerceAtLeast(0f) to prism.copy(alpha = 0.16f * fade),
+                        (front / outer) to Color.White.copy(alpha = 0.52f * fade),
+                        1f to clearWhite,
+                        center = origin,
+                        radius = outer,
+                    ),
+                )
+            }
+        }
+    }
+}
+
+private fun farthestCornerDistance(p: Offset, width: Float, height: Float): Float {
+    val dx = maxOf(p.x, width - p.x)
+    val dy = maxOf(p.y, height - p.y)
+    return sqrt(dx * dx + dy * dy)
+}
+
+/** How a floating glass surface answers a finger. */
+internal enum class GlassTouch {
+    /** Static glass. */
+    None,
+
+    /** A refractive wave runs through the glass from each touch (a group of keys). */
+    Ripple,
+
+    /** Ripple, and the glass swells under the finger, leans after it and springs back (one action). */
+    Lift,
+}
+
+private val GLASS_LIFT = 8.dp
+private val GLASS_STRETCH = 6.dp
+private val GLASS_WAVE_BAND = 12.dp
+private val GLASS_WAVE_AMPLITUDE = 4.dp
+private const val GLASS_FOLLOW = 0.12f
+private val LiftInSpring = spring<Float>(dampingRatio = 0.6f, stiffness = 520f)
+private val LiftOutSpring = spring<Float>(dampingRatio = 0.45f, stiffness = 300f)
+private val DragOutSpring =
+    spring(dampingRatio = 0.5f, stiffness = 300f, visibilityThreshold = Offset.VisibilityThreshold)
+
+/** Touch state of one interactive glass surface: press swell, finger drag, and the running wave. */
+@Stable
+private class LiquidTouchState(private val scope: CoroutineScope) {
+    val press = Animatable(0f)
+    val drag = Animatable(Offset.Zero, Offset.VectorConverter)
+    val wave = Animatable(1f)
+    var origin by mutableStateOf(Offset.Zero)
+        private set
+    private var anchor = Offset.Zero
+
+    fun down(position: Offset, lift: Boolean) {
+        origin = position
+        scope.launch {
+            wave.snapTo(0f)
+            wave.animateTo(1f, tween(GLASS_WAVE_MS, easing = LinearOutSlowInEasing))
+        }
+        if (!lift) return
+        anchor = position
+        scope.launch { drag.snapTo(Offset.Zero) }
+        scope.launch { press.animateTo(1f, LiftInSpring) }
+    }
+
+    fun move(position: Offset) {
+        scope.launch { drag.snapTo(position - anchor) }
+    }
+
+    fun release() {
+        scope.launch { press.animateTo(0f, LiftOutSpring) }
+        scope.launch { drag.animateTo(Offset.Zero, DragOutSpring) }
+    }
+}
+
+/** Observes (never consumes) touches, so the controls inside keep their own clicks and scrolls. */
+private fun Modifier.liquidTouchInput(state: LiquidTouchState, lift: Boolean): Modifier =
+    pointerInput(state, lift) {
+        awaitEachGesture {
+            val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+            state.down(down.position, lift)
+            if (!lift) return@awaitEachGesture
+            try {
+                while (true) {
+                    val change = awaitPointerEvent(PointerEventPass.Initial).changes
+                        .firstOrNull { it.id == down.id } ?: break
+                    if (!change.pressed) break
+                    state.move(change.position)
+                }
+            } finally {
+                state.release()
+            }
+        }
+    }
+
+/** Swell under the finger, rubber-band lean after it, and stretch along the drag. */
+private fun GraphicsLayerScope.liquidLift(state: LiquidTouchState) {
+    val w = size.width
+    val h = size.height
+    if (w <= 0f || h <= 0f) return
+    val p = state.press.value
+    val o = state.drag.value
+    val minSide = minOf(w, h)
+    val maxSide = maxOf(w, h)
+    val liftPx = GLASS_LIFT.toPx()
+    val swell = 1f + p * minOf(liftPx / minSide, 4f * liftPx / maxSide)
+    val reach = minSide * 0.25f
+    translationX = reach * tanh(GLASS_FOLLOW * o.x / reach)
+    translationY = reach * tanh(GLASS_FOLLOW * o.y / reach)
+    val stretchPx = GLASS_STRETCH.toPx()
+    val sx = stretchPx * tanh(abs(o.x) / minSide) / w
+    val sy = stretchPx * tanh(abs(o.y) / minSide) / h
+    scaleX = swell + sx - 0.5f * sy
+    scaleY = swell + sy - 0.5f * sx
+}
+
+private const val LIQUID_WAVE_SHADER = """
+uniform shader content;
+uniform float2 origin;
+uniform float radius;
+uniform float band;
+uniform float amplitude;
+
+half4 main(float2 coord) {
+    float2 delta = coord - origin;
+    float dist = length(delta);
+    float x = (dist - radius) / band;
+    if (abs(x) > 2.5 || dist < 0.001) return content.eval(coord);
+    float crest = sin(x * 3.14159265) * exp(-x * x);
+    return content.eval(coord - (delta / dist) * crest * amplitude);
+}
+"""
+
+/** One refractive ring that bends what is behind the glass as it runs out from the touch. */
+private fun BackdropEffectScope.liquidWave(state: LiquidTouchState) {
+    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return
+    val t = state.wave.value
+    if (t >= 1f) return
+    val o = state.origin
+    val band = GLASS_WAVE_BAND.toPx()
+    val shader = obtainRuntimeShader("RexLiquidWave", LIQUID_WAVE_SHADER)
+    shader.setFloatUniform("origin", o.x + padding, o.y + padding)
+    shader.setFloatUniform("radius", band + farthestCornerDistance(o, size.width, size.height) * t)
+    shader.setFloatUniform("band", band)
+    shader.setFloatUniform("amplitude", GLASS_WAVE_AMPLITUDE.toPx() * (1f - t))
+    effect(android.graphics.RenderEffect.createRuntimeShaderEffect(shader, "content"))
+}
+
+private const val RIM_NORMAL_SKSL = """
+float2 rimNormal(float2 p, float2 halfSize, float r) {
+    float2 c = abs(p) - (halfSize - float2(r));
+    if (c.x >= 0.0 || c.y >= 0.0) return sign(p) * normalize(max(c, 0.0) + 0.00001);
+    float gx = step(c.y, c.x);
+    return sign(p) * float2(gx, 1.0 - gx);
+}
+"""
+
+private const val LIQUID_RIM_SHADER = """
+uniform float2 size;
+uniform float radius;
+layout(color) uniform half4 color;
+uniform float2 light;
+uniform float falloff;
+uniform float bounce;
+""" + RIM_NORMAL_SKSL + """
+half4 main(float2 coord) {
+    float2 halfSize = size * 0.5;
+    float r = min(radius * 1.5, min(halfSize.x, halfSize.y));
+    float d = dot(rimNormal(coord - halfSize, halfSize, r), light);
+    float key = pow(max(d, 0.0), falloff);
+    float back = pow(max(-d, 0.0), falloff) * bounce;
+    return color * (key + back);
+}
+"""
+
+private fun Outline.cornerRadius(): Float = when (this) {
+    is Outline.Rounded -> roundRect.topLeftCornerRadius.x
+    is Outline.Rectangle -> 0f
+    is Outline.Generic -> error("Liquid glass lighting needs a rounded-rect shape")
+}
+
+/**
+ * One key light above and to the left of the screen: the rim facing it catches a bright specular
+ * line, the far rim only a faint internal reflection ([bounce]) - unlike a symmetric 45° rim, which
+ * lights the long edges of a capsule evenly and reads as an outline.
+ */
+private data class LiquidRimStyle(
+    override val color: Color,
+    override val blendMode: BlendMode,
+    private val bounce: Float,
+    private val falloff: Float = 2f,
+) : HighlightStyle {
+    override fun DrawScope.createShader(shape: Shape, runtimeShaderCache: RuntimeShaderCache): Shader {
+        // HighlightNode already applies style.color.alpha via paint.color, so the shader outputs
+        // opaque premultiplied color modulated only by the directional rim intensity.
+        val opaque = color.copy(alpha = 1f)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            val radius = shape.createOutline(size, layoutDirection, this).cornerRadius()
+            val shader = runtimeShaderCache.obtainRuntimeShader("RexLiquidRim", LIQUID_RIM_SHADER)
+            shader.setFloatUniform("size", size.width, size.height)
+            shader.setFloatUniform("radius", radius)
+            shader.setColorUniform("color", opaque.toArgb())
+            shader.setFloatUniform("light", RIM_LIGHT.x, RIM_LIGHT.y)
+            shader.setFloatUniform("falloff", falloff)
+            shader.setFloatUniform("bounce", bounce)
+            return shader
+        }
+        return LinearGradient(
+            0f, 0f, size.width, size.height,
+            intArrayOf(opaque.toArgb(), Color.Transparent.toArgb(), opaque.copy(alpha = bounce).toArgb()),
+            floatArrayOf(0f, 0.5f, 1f),
+            Shader.TileMode.CLAMP,
+        )
+    }
+}
+
+/** Unit vector toward the key light (y down): from above, a little to the left. */
+private val RIM_LIGHT = Offset(-0.5f, -0.866f)
+
+private const val LIQUID_VOLUME_SHADER = """
+uniform float2 size;
+uniform float radius;
+uniform float2 light;
+layout(color) uniform half4 lit;
+layout(color) uniform half4 caustic;
+""" + RIM_NORMAL_SKSL + """
+half4 main(float2 coord) {
+    float2 halfSize = size * 0.5;
+    float r = min(radius * 1.5, min(halfSize.x, halfSize.y));
+    float d = dot(rimNormal(coord - halfSize, halfSize, r), light);
+    float key = pow(max(d, 0.0), 2.0);
+    float exitLight = pow(max(-d, 0.0), 2.0);
+    return half4(lit.rgb * lit.a, lit.a) * key + half4(caustic.rgb * caustic.a, caustic.a) * exitLight;
+}
+"""
+
+private val GLASS_VOLUME_BAND = 4.dp
+
+private fun volumeGradient(width: Float, height: Float, lit: Color, caustic: Color): LinearGradient =
+    LinearGradient(
+        0f, 0f, width, height,
+        intArrayOf(lit.toArgb(), Color.Transparent.toArgb(), caustic.toArgb()),
+        floatArrayOf(0f, 0.5f, 1f),
+        Shader.TileMode.CLAMP,
+    )
+
+/**
+ * Light passing through the glass's thickness, never shading it: a whisper of glow under the rim
+ * facing the key light, and a brighter caustic crescent where that light leaves the glass on the far
+ * inner edge - how clear glass reads as a floating lens. No dark bands (those read as an opaque,
+ * embossed plate). Place it after a clip to [shape]; [press] (0..1) brightens it while held.
+ * API 31+ only (blurred stroke on a hardware canvas).
+ */
+@Composable
+private fun Modifier.glassVolume(shape: Shape, dark: Boolean, press: () -> Float): Modifier {
+    val runtime = remember {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            android.graphics.RuntimeShader(LIQUID_VOLUME_SHADER)
+        } else {
+            null
+        }
+    }
+    return this.drawWithCache {
+        val outline = shape.createOutline(size, layoutDirection, this)
+        val path = androidx.compose.ui.graphics.Path().apply { addOutline(outline) }.asAndroidPath()
+        val band = GLASS_VOLUME_BAND.toPx()
+        val lit = Color.White.copy(alpha = if (dark) 0.07f else 0.30f)
+        val caustic = Color.White.copy(alpha = if (dark) 0.16f else 0.55f)
+        val paint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+            style = android.graphics.Paint.Style.STROKE
+            strokeWidth = band * 2f
+            maskFilter = android.graphics.BlurMaskFilter(band * 1.2f, android.graphics.BlurMaskFilter.Blur.NORMAL)
+        }
+        if (runtime != null) {
+            runtime.setFloatUniform("size", size.width, size.height)
+            runtime.setFloatUniform("radius", outline.cornerRadius())
+            runtime.setFloatUniform("light", RIM_LIGHT.x, RIM_LIGHT.y)
+            runtime.setColorUniform("lit", lit.toArgb())
+        }
+        var cachedAlpha = caustic.alpha
+        var cachedGradient = if (runtime == null) {
+            volumeGradient(size.width, size.height, lit, caustic)
+        } else {
+            null
+        }
+        onDrawBehind {
+            val boost = 1f + 0.6f * press()
+            val alphaNow = (caustic.alpha * boost).coerceIn(0f, 1f)
+            paint.shader = if (runtime != null) {
+                runtime.setColorUniform("caustic", caustic.copy(alpha = alphaNow).toArgb())
+                runtime
+            } else {
+                if (cachedGradient == null || cachedAlpha != alphaNow) {
+                    cachedAlpha = alphaNow
+                    cachedGradient = volumeGradient(size.width, size.height, lit, caustic.copy(alpha = alphaNow))
+                }
+                cachedGradient
+            }
+            drawIntoCanvas { it.nativeCanvas.drawPath(path, paint) }
+        }
+    }
+}
+
+/**
+ * Liquid Glass orb for controls that sit on an already-frosted sheet (Back, Close, Cancel, Confirm):
+ * the same key-lit rim, inner volume, soft floating shadow and [GlassTouch.Lift] physics as floating
+ * chrome, over a transparent backdrop - it never samples or blurs what is behind it, so a sheet
+ * never stacks glass on glass. API 31+; callers keep a static fallback below that.
+ */
+@Composable
+internal fun Modifier.glassOrb(
+    fill: Color,
+    shadowColor: Color,
+    shadowAlpha: Float,
+    lift: Boolean,
+): Modifier {
+    val dark = Colors.isDark
+    val shape = CircleShape
+    val touchScope = rememberCoroutineScope()
+    val touchState = remember(touchScope) { LiquidTouchState(touchScope) }
+    val clear = rememberCanvasBackdrop {}
+    val rim = if (dark) {
+        LiquidRimStyle(color = Color.White.copy(alpha = 0.62f), blendMode = BlendMode.Plus, bounce = 0.32f)
+    } else {
+        LiquidRimStyle(color = Color.White, blendMode = BlendMode.SrcOver, bounce = 0.5f)
+    }
+    return this
+        .then(if (lift) Modifier.liquidTouchInput(touchState, lift = true) else Modifier)
+        .drawBackdrop(
+            backdrop = clear,
+            shape = { shape },
+            effects = {},
+            highlight = {
+                Highlight(
+                    width = 0.75.dp,
+                    blurRadius = 0.35.dp,
+                    alpha = ((if (dark) 0.9f else 0.8f) * (1f + 0.5f * touchState.press.value)).coerceAtMost(1f),
+                    style = rim,
+                )
+            },
+            shadow = {
+                Shadow(
+                    radius = if (dark) 16.dp else 14.dp,
+                    offset = DpOffset(0.dp, 5.dp),
+                    color = shadowColor,
+                    alpha = shadowAlpha,
+                )
+            },
+            innerShadow = { null },
+            layerBlock = if (lift) {
+                { liquidLift(touchState) }
+            } else {
+                null
+            },
+            onDrawSurface = { drawRect(fill) },
+        )
+        .clip(shape)
+        .glassVolume(shape, dark) { touchState.press.value }
 }
 
 /** Active Kyant0 [Backdrop] sampled by floating Liquid Glass controls in the current window. */
@@ -291,8 +739,11 @@ internal class TerminalBackdrop(initialBaseColor: Color) : Backdrop {
     var terminalView: TerminalView? = null
     var terminalCoordinates: LayoutCoordinates? = null
     var gridVersion by mutableLongStateOf(0L)
+
     /** Optional snapshot-state reader (e.g. IME insets) observed in lockstep with terminal translationY. */
     var observeTransform: (Density.() -> Unit)? = null
+
+    private val inverseScope = BackdropLayerScope()
 
     override val isCoordinatesDependent: Boolean = true
 
@@ -315,12 +766,66 @@ internal class TerminalBackdrop(initialBaseColor: Color) : Backdrop {
         val termCoords = terminalCoordinates ?: return
         val view = terminalView ?: return
         if (!pillCoords.isAttached || !termCoords.isAttached) return
-        val offset = pillCoords.localPositionOf(termCoords, Offset.Zero)
-        withTransform({ translate(left = offset.x, top = offset.y) }) {
+        withTransform({
+            if (layerBlock != null) {
+                val pillSize = Size(pillCoords.size.width.toFloat(), pillCoords.size.height.toFloat())
+                inverseScope.reset(pillSize, density)
+                inverseScope.layerBlock()
+                val sx = inverseScope.scaleX
+                val sy = inverseScope.scaleY
+                if (sx != 0f && sy != 0f && (sx != 1f || sy != 1f)) {
+                    scale(scaleX = 1f / sx, scaleY = 1f / sy, pivot = Offset.Zero)
+                }
+                if (inverseScope.rotationZ != 0f) {
+                    rotate(degrees = -inverseScope.rotationZ, pivot = Offset.Zero)
+                }
+            }
+            val offset = termCoords.localPositionOf(pillCoords, Offset.Zero)
+            translate(left = -offset.x, top = -offset.y)
+        }) {
             drawIntoCanvas { canvas ->
                 view.drawGridForBackdrop(canvas.nativeCanvas)
             }
         }
+    }
+}
+
+/** Reusable [GraphicsLayerScope] for evaluating a glass control's `layerBlock` inverse transform. */
+private class BackdropLayerScope : GraphicsLayerScope {
+    override var size: Size = Size.Unspecified
+    override var density: Float = 1f
+    override var fontScale: Float = 1f
+    override var scaleX: Float = 1f
+    override var scaleY: Float = 1f
+    override var alpha: Float = 1f
+    override var translationX: Float = 0f
+    override var translationY: Float = 0f
+    override var shadowElevation: Float = 0f
+    override var rotationX: Float = 0f
+    override var rotationY: Float = 0f
+    override var rotationZ: Float = 0f
+    override var cameraDistance: Float = DefaultCameraDistance
+    override var transformOrigin: TransformOrigin = TransformOrigin.Center
+    override var shape: Shape = RectangleShape
+    override var clip: Boolean = false
+
+    fun reset(size: Size, density: Density) {
+        this.size = size
+        this.density = density.density
+        this.fontScale = density.fontScale
+        scaleX = 1f
+        scaleY = 1f
+        alpha = 1f
+        translationX = 0f
+        translationY = 0f
+        shadowElevation = 0f
+        rotationX = 0f
+        rotationY = 0f
+        rotationZ = 0f
+        cameraDistance = DefaultCameraDistance
+        transformOrigin = TransformOrigin.Center
+        shape = RectangleShape
+        clip = false
     }
 }
 
@@ -349,7 +854,9 @@ internal fun glassSheenBrush(dark: Boolean = Colors.isDark): Brush = Brush.verti
 /**
  * Floating Apple iOS 26 Liquid Glass surface powered by Kyant0's [drawBackdrop]:
  * - Real-time `vibrancy()`, optical `blur()`, SDF curved-glass `lens()` with chromatic
- *   aberration, directional AGSL Fresnel `Highlight`, and wide soft outer `Shadow`.
+ *   aberration, a key-lit [LiquidRimStyle] `Highlight`, and wide soft outer `Shadow`.
+ * - [touch] makes the glass answer a finger: a refractive wave from the touch point, and for
+ *   [GlassTouch.Lift] a springy swell that leans after the finger with deeper refraction.
  * - Falls back smoothly on API < 31 with crisp frosted glass and subtle specular rim.
  */
 @Composable
@@ -361,8 +868,13 @@ internal fun Modifier.liquidGlass(
     refractionAmount: Dp = GLASS_REFRACT_AMOUNT,
     chromaticAberration: Boolean = true,
     surfaceColor: Color? = null,
+    touch: GlassTouch = GlassTouch.None,
 ): Modifier {
     val dark = Colors.isDark
+    val touchScope = rememberCoroutineScope()
+    val touchState = if (touch == GlassTouch.None) null else remember(touchScope) { LiquidTouchState(touchScope) }
+    val lift = touch == GlassTouch.Lift
+    val touchInput = if (touchState != null) Modifier.liquidTouchInput(touchState, lift) else Modifier
     if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) {
         // API 26–30 lacks RenderEffect blur: render a crisp high-opacity frosted pill so unblurred
         // content underneath never clashes with floating labels or icons.
@@ -370,6 +882,8 @@ internal fun Modifier.liquidGlass(
         val rim = remember(dark) { glassSheetRimBrush(dark) }
         val sheen = remember(dark) { glassSheenBrush(dark) }
         return this
+            .then(touchInput)
+            .then(if (lift && touchState != null) Modifier.graphicsLayer { liquidLift(touchState) } else Modifier)
             .then(
                 if (elevation > 0.dp) {
                     Modifier.shadow(
@@ -396,39 +910,34 @@ internal fun Modifier.liquidGlass(
     val shadowAlpha = if (dark) 0.48f else 0.11f
     val shadowColor = if (dark) Color.Black else Color(0xFF0E1B33)
     val highlightStyle: HighlightStyle = if (dark) {
-        HighlightStyle.Default(
-            color = Color.White.copy(alpha = 0.42f),
-            angle = 45f,
-            falloff = 1.6f,
-        )
+        LiquidRimStyle(color = Color.White.copy(alpha = 0.62f), blendMode = BlendMode.Plus, bounce = 0.32f)
     } else {
-        HighlightStyle.Default(
-            color = Color.White.copy(alpha = 0.85f),
-            blendMode = BlendMode.SrcOver,
-            angle = 45f,
-            falloff = 1.6f,
-        )
+        LiquidRimStyle(color = Color.White, blendMode = BlendMode.SrcOver, bounce = 0.5f)
     }
 
     return this
+        .then(touchInput)
         .drawBackdrop(
             backdrop = backdrop,
             shape = { shape },
             effects = {
+                val p = touchState?.press?.value ?: 0f
                 vibrancy()
                 blur(blurRadius.toPx())
                 lens(
-                    refractionHeight = refractionHeight.toPx(),
-                    refractionAmount = refractionAmount.toPx(),
+                    refractionHeight = refractionHeight.toPx() * (1f + 0.25f * p),
+                    refractionAmount = refractionAmount.toPx() * (1f + 0.5f * p),
                     depthEffect = true,
                     chromaticAberration = chromaticAberration,
                 )
+                if (touchState != null) liquidWave(touchState)
             },
             highlight = {
+                val p = touchState?.press?.value ?: 0f
                 Highlight(
                     width = 0.6.dp,
                     blurRadius = 0.35.dp,
-                    alpha = if (dark) 0.85f else 0.72f,
+                    alpha = ((if (dark) 0.85f else 0.72f) * (1f + 0.5f * p)).coerceAtMost(1f),
                     style = highlightStyle,
                 )
             },
@@ -445,12 +954,18 @@ internal fun Modifier.liquidGlass(
                 }
             },
             innerShadow = { null },
+            layerBlock = if (lift && touchState != null) {
+                { liquidLift(touchState) }
+            } else {
+                null
+            },
             onDrawSurface = {
                 drawRect(tint)
             },
         )
         .clip(shape)
         .border(0.5.dp, if (dark) Color(0x0DFFFFFF) else Color(0x100F172A), shape)
+        .glassVolume(shape, dark) { touchState?.press?.value ?: 0f }
 }
 
 /**
@@ -491,18 +1006,13 @@ internal fun Modifier.glassCard(
                         blurRadius = 0.35.dp,
                         alpha = if (dark) 0.72f else 0.55f,
                         style = if (dark) {
-                            HighlightStyle.Default(
-                                color = Color.White.copy(alpha = 0.34f),
-                                angle = 45f,
-                                falloff = 1.8f,
+                            LiquidRimStyle(
+                                color = Color.White.copy(alpha = 0.50f),
+                                blendMode = BlendMode.Plus,
+                                bounce = 0.3f,
                             )
                         } else {
-                            HighlightStyle.Default(
-                                color = Color.White.copy(alpha = 0.80f),
-                                blendMode = BlendMode.SrcOver,
-                                angle = 45f,
-                                falloff = 1.8f,
-                            )
+                            LiquidRimStyle(color = Color.White, blendMode = BlendMode.SrcOver, bounce = 0.5f)
                         },
                     )
                 },
@@ -644,7 +1154,7 @@ internal fun ApplyWindowBlur(
                 WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE
             } else {
                 WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_HIDDEN or
-                    WindowManager.LayoutParams.SOFT_INPUT_ADJUST_NOTHING
+                        WindowManager.LayoutParams.SOFT_INPUT_ADJUST_NOTHING
             }
             if (params.softInputMode != softInputMode) {
                 params.softInputMode = softInputMode
@@ -995,8 +1505,8 @@ internal fun GlassDropdownMenu(
         }
         val isRtl = LocalLayoutDirection.current == LayoutDirection.Rtl
         val alignStart = alignment == Alignment.TopStart ||
-            alignment == Alignment.CenterStart ||
-            alignment == Alignment.BottomStart
+                alignment == Alignment.CenterStart ||
+                alignment == Alignment.BottomStart
         val alignLeft = if (alignStart) !isRtl else isRtl
         val origin = if (alignLeft) TransformOrigin(0f, 0f) else TransformOrigin(1f, 0f)
         CompositionLocalProvider(LocalGlassBackdrop provides null) {
@@ -1108,8 +1618,8 @@ private fun LiveGlassPopoverOverlay(
     val popoverTint = if (dark) Color(0x3D141C2E) else Color(0x52FFFFFF)
     val menuShape = RoundedCornerShape(22.dp)
     val alignStart = alignment == Alignment.TopStart ||
-        alignment == Alignment.CenterStart ||
-        alignment == Alignment.BottomStart
+            alignment == Alignment.CenterStart ||
+            alignment == Alignment.BottomStart
     val isRtl = layoutDirection == LayoutDirection.Rtl
 
     Box(
@@ -1218,11 +1728,11 @@ internal fun GlassDropdownItem(
             .fillMaxWidth()
             .heightIn(min = 48.dp)
             .clickable(role = Role.Button, onClick = onClick)
-            .padding(horizontal = 14.dp, vertical = 10.dp),
+            .padding(horizontal = 16.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Glyph(icon, iconTint, size = 18.dp)
-        Spacer(Modifier.width(10.dp))
+        Glyph(icon, iconTint, size = 20.dp)
+        Spacer(Modifier.width(12.dp))
         androidx.compose.material3.Text(
             label,
             color = Colors.ink,
@@ -1492,16 +2002,16 @@ internal fun RexAlertDialog(
     imeAware: Boolean = false,
 ) {
     val shape = RoundedCornerShape(38.dp)
-    val scale = remember { Animatable(0.92f) }
+    val scale = remember { Animatable(0.93f) }
     val alpha = remember { Animatable(0f) }
     val scrimInteraction = remember { MutableInteractionSource() }
 
     LaunchedEffect(Unit) {
         launch {
-            scale.animateTo(1f, spring(dampingRatio = 0.72f, stiffness = Spring.StiffnessMediumLow))
+            scale.animateTo(1f, spring(dampingRatio = 0.80f, stiffness = 360f))
         }
         launch {
-            alpha.animateTo(1f, spring(dampingRatio = 1f, stiffness = Spring.StiffnessMedium))
+            alpha.animateTo(1f, tween(200, easing = SheetEaseOut))
         }
     }
 
@@ -1509,10 +2019,13 @@ internal fun RexAlertDialog(
         val dark = Colors.isDark
         val fill = if (blurActive) Colors.glassAlert else Colors.glassSheetOpaque
         val rim = remember(dark) { glassSheetRimBrush(dark) }
+        val scrimColor = Colors.scrim
         Box(
             Modifier
                 .fillMaxSize()
-                .background(Colors.scrim)
+                .drawBehind {
+                    drawRect(scrimColor.copy(alpha = scrimColor.alpha * alpha.value))
+                }
                 .clickable(
                     interactionSource = scrimInteraction,
                     indication = null,

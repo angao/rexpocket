@@ -2,21 +2,27 @@ package me.leaver.rexpocket.ui
 
 import android.os.Build
 import androidx.annotation.DrawableRes
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.ContentTransform
 import androidx.compose.animation.SizeTransform
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.AnimationVector1D
 import androidx.compose.animation.core.CubicBezierEasing
-import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.VisibilityThreshold
 import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
 import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -63,11 +69,14 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.compositeOver
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.SubcomposeLayout
 import androidx.compose.ui.layout.layout
@@ -199,17 +208,33 @@ internal fun RexModalSheet(
     val sheetShape = RoundedCornerShape(34.dp)
     val density = LocalDensity.current
     val dismissThresholdPx = with(density) { 100.dp.toPx() }
-    val enterOffsetPx = with(density) { 48.dp.toPx() }
+    val enterOffsetPx = with(density) { 76.dp.toPx() }
     val dragOffset = remember { Animatable(enterOffsetPx) }
+    val enterAlpha = remember { Animatable(0f) }
+    val enterScale = remember { Animatable(0.965f) }
     val scope = rememberCoroutineScope()
     val scrimInteraction = remember { MutableInteractionSource() }
     val currentOnDismiss by rememberUpdatedState(onDismissRequest)
 
     LaunchedEffect(Unit) {
-        dragOffset.animateTo(
-            targetValue = 0f,
-            animationSpec = spring(dampingRatio = 0.85f, stiffness = Spring.StiffnessMediumLow),
-        )
+        launch {
+            dragOffset.animateTo(
+                targetValue = 0f,
+                animationSpec = spring(dampingRatio = 0.86f, stiffness = 340f),
+            )
+        }
+        launch {
+            enterScale.animateTo(
+                targetValue = 1f,
+                animationSpec = spring(dampingRatio = 0.88f, stiffness = 360f),
+            )
+        }
+        launch {
+            enterAlpha.animateTo(
+                targetValue = 1f,
+                animationSpec = tween(220, easing = SheetEaseOut),
+            )
+        }
     }
 
     val sheetBody: @Composable (Boolean) -> Unit = { blurSupported ->
@@ -229,12 +254,16 @@ internal fun RexModalSheet(
         } else {
             baseBottomGap
         }
+        val scrimColor = Colors.scrim
         Box(Modifier.fillMaxSize()) {
             Box(
                 Modifier
                     .fillMaxSize()
                     .then(if (recordOverlayBackdrop) Modifier.glassBackdropSource(sheetBackdrop) else Modifier)
-                    .background(Colors.scrim)
+                    .drawBehind {
+                        val dragFade = 1f - (dragOffset.value / (dismissThresholdPx * 3f)).coerceIn(0f, 0.45f)
+                        drawRect(scrimColor.copy(alpha = scrimColor.alpha * enterAlpha.value * dragFade))
+                    }
                     .clickable(
                         interactionSource = scrimInteraction,
                         indication = null,
@@ -249,7 +278,13 @@ internal fun RexModalSheet(
                         .padding(start = 10.dp, end = 10.dp, top = 24.dp, bottom = sheetBottomGap)
                         .widthIn(max = 580.dp)
                         .fillMaxWidth()
-                        .offset { IntOffset(0, dragOffset.value.roundToInt().coerceAtLeast(0)) }
+                        .graphicsLayer {
+                            translationY = dragOffset.value.coerceAtLeast(0f)
+                            scaleX = enterScale.value
+                            scaleY = enterScale.value
+                            alpha = enterAlpha.value
+                            transformOrigin = TransformOrigin(0.5f, 1f)
+                        }
                         .shadow(
                             elevation = if (dark) 26.dp else 20.dp,
                             shape = sheetShape,
@@ -279,13 +314,18 @@ internal fun RexModalSheet(
                                             scope.launch {
                                                 dragOffset.animateTo(
                                                     0f,
-                                                    spring(dampingRatio = 0.8f, stiffness = Spring.StiffnessMedium),
+                                                    spring(dampingRatio = 0.84f, stiffness = 360f),
                                                 )
                                             }
                                         }
                                     },
                                     onDragCancel = {
-                                        scope.launch { dragOffset.animateTo(0f) }
+                                        scope.launch {
+                                            dragOffset.animateTo(
+                                                0f,
+                                                spring(dampingRatio = 0.84f, stiffness = 360f),
+                                            )
+                                        }
                                     },
                                     onVerticalDrag = { _, dragAmount ->
                                         scope.launch {
@@ -363,8 +403,7 @@ internal fun ActionSheet(
                 .fillMaxWidth()
                 .smoothSheetHeight()
                 .verticalScroll(scrollState)
-                .padding(horizontal = 14.dp)
-                .padding(bottom = 14.dp),
+                .padding(start = 14.dp, end = 14.dp, top = 6.dp, bottom = 14.dp),
         ) {
             if (title != null) {
                 SheetHeader(title = title, onClose = onDismiss)
@@ -374,8 +413,18 @@ internal fun ActionSheet(
     }
 }
 
-private val SheetEaseOut = CubicBezierEasing(0.22f, 1f, 0.36f, 1f)
-private const val SHEET_RESIZE_MS = 380
+internal val SheetEaseOut = CubicBezierEasing(0.22f, 1f, 0.36f, 1f)
+private val SheetHeightSpring = spring<Float>(dampingRatio = 0.90f, stiffness = 340f)
+private val SheetSlideInSpring = spring(
+    dampingRatio = 0.92f,
+    stiffness = 340f,
+    visibilityThreshold = IntOffset.VisibilityThreshold,
+)
+private val SheetSlideOutSpring = spring(
+    dampingRatio = 0.96f,
+    stiffness = 380f,
+    visibilityThreshold = IntOffset.VisibilityThreshold,
+)
 
 private class SheetHeightState {
     var anim: Animatable<Float, AnimationVector1D>? = null
@@ -416,7 +465,7 @@ private fun Modifier.smoothSheetHeight(): Modifier {
                     state.job = scope.launch {
                         anim.animateTo(
                             targetValue = target.toFloat(),
-                            animationSpec = tween(SHEET_RESIZE_MS, easing = SheetEaseOut),
+                            animationSpec = SheetHeightSpring,
                         )
                     }
                 }
@@ -436,13 +485,16 @@ private fun Modifier.smoothSheetHeight(): Modifier {
  */
 internal fun sheetPageTransition(forward: Boolean): ContentTransform {
     val enter = slideInHorizontally(
-        animationSpec = tween(360, easing = SheetEaseOut),
-        initialOffsetX = { if (forward) (it * 0.16f).toInt() else -(it * 0.16f).toInt() },
-    ) + fadeIn(tween(300, delayMillis = 60, easing = SheetEaseOut))
+        animationSpec = SheetSlideInSpring,
+        initialOffsetX = { if (forward) (it * 0.14f).toInt() else -(it * 0.14f).toInt() },
+    ) + scaleIn(
+        initialScale = 0.985f,
+        animationSpec = spring(dampingRatio = 0.92f, stiffness = 340f),
+    ) + fadeIn(tween(260, delayMillis = 35, easing = SheetEaseOut))
     val exit = slideOutHorizontally(
-        animationSpec = tween(240, easing = FastOutSlowInEasing),
-        targetOffsetX = { if (forward) -(it * 0.08f).toInt() else (it * 0.08f).toInt() },
-    ) + fadeOut(tween(180, easing = FastOutSlowInEasing))
+        animationSpec = SheetSlideOutSpring,
+        targetOffsetX = { if (forward) -(it * 0.06f).toInt() else (it * 0.06f).toInt() },
+    ) + fadeOut(tween(180, easing = SheetEaseOut))
     return ContentTransform(
         targetContentEnter = enter,
         initialContentExit = exit,
@@ -468,7 +520,7 @@ internal fun SheetGlassCircleButton(
 ) {
     val dark = Colors.isDark
     val interaction = remember { MutableInteractionSource() }
-    val glassFill = if (dark) Color(0x22DCEBFF) else Color(0xDEFFFFFF)
+    val glassFill = if (dark) Color(0x14DCEBFF) else Color(0x8CFFFFFF)
     val bg by animateColorAsState(
         targetValue = if (prominent) Colors.accentFill else glassFill,
         animationSpec = tween(160),
@@ -561,23 +613,43 @@ internal fun SheetGlassCircleButton(
     ) {
         Box(
             Modifier
-                .then(if (enabled) Modifier.glassPressScale(interaction, pressedScale = 0.92f) else Modifier)
-                .size(42.dp)
-                .shadow(
-                    elevation = shadowElevation,
-                    shape = CircleShape,
-                    clip = false,
-                    ambientColor = shadowColor,
-                    spotColor = shadowColor,
+                .size(48.dp)
+                .then(
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                        Modifier.glassOrb(
+                            fill = bg,
+                            shadowColor = when {
+                                prominent -> Colors.accent
+                                dark -> Color.Black
+                                else -> Color(0xFF0E1B33)
+                            },
+                            shadowAlpha = when {
+                                prominent -> if (dark) 0.40f else 0.26f
+                                dark -> 0.32f
+                                else -> 0.10f
+                            },
+                            lift = enabled,
+                        )
+                    } else {
+                        Modifier
+                            .then(if (enabled) Modifier.glassPressScale(interaction, pressedScale = 0.92f) else Modifier)
+                            .shadow(
+                                elevation = shadowElevation,
+                                shape = CircleShape,
+                                clip = false,
+                                ambientColor = shadowColor,
+                                spotColor = shadowColor,
+                            )
+                            .clip(CircleShape)
+                            .background(bg)
+                            .background(sheen)
+                            .border(0.75.dp, rim, CircleShape)
+                    },
                 )
-                .clip(CircleShape)
-                .background(bg)
-                .background(sheen)
-                .border(0.75.dp, rim, CircleShape)
                 .indication(interaction, LocalIndication.current),
             contentAlignment = Alignment.Center,
         ) {
-            Glyph(icon, iconTint, size = 20.dp)
+            Glyph(icon, iconTint, size = 22.dp)
         }
     }
 }
@@ -589,31 +661,53 @@ internal fun SheetHeader(
     onClose: () -> Unit,
     onBack: (() -> Unit)? = null,
 ) {
+    val currentOnBack by rememberUpdatedState(onBack)
     Box(
         Modifier
             .fillMaxWidth()
-            .height(52.dp)
+            .height(56.dp)
             .padding(horizontal = 2.dp),
     ) {
-        if (onBack != null) {
+        AnimatedVisibility(
+            visible = onBack != null,
+            enter = fadeIn(tween(200, easing = SheetEaseOut)) + scaleIn(
+                initialScale = 0.84f,
+                animationSpec = spring(dampingRatio = 0.84f, stiffness = 380f),
+            ),
+            exit = fadeOut(tween(150, easing = SheetEaseOut)) + scaleOut(
+                targetScale = 0.84f,
+                animationSpec = tween(150, easing = SheetEaseOut),
+            ),
+            modifier = Modifier.align(Alignment.CenterStart),
+        ) {
             SheetGlassCircleButton(
                 icon = R.drawable.ic_back,
                 spoken = stringResource(R.string.action_back),
-                onClick = onBack,
-                modifier = Modifier.align(Alignment.CenterStart),
+                onClick = { currentOnBack?.invoke() },
             )
         }
-        Text(
-            title,
-            color = Colors.ink,
-            fontSize = TextStyles.title,
-            fontWeight = FontWeight.SemiBold,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
+        AnimatedContent(
+            targetState = title,
+            transitionSpec = {
+                (fadeIn(tween(220, delayMillis = 30, easing = SheetEaseOut)) + slideInVertically(
+                    animationSpec = tween(240, easing = SheetEaseOut),
+                    initialOffsetY = { it / 6 },
+                )) togetherWith fadeOut(tween(130, easing = SheetEaseOut))
+            },
+            label = "sheetHeaderTitle",
             modifier = Modifier
                 .align(Alignment.Center)
-                .padding(horizontal = 56.dp),
-        )
+                .padding(horizontal = 60.dp),
+        ) { shownTitle ->
+            Text(
+                shownTitle,
+                color = Colors.ink,
+                fontSize = TextStyles.title,
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
         SheetGlassCircleButton(
             icon = R.drawable.ic_close,
             spoken = stringResource(R.string.action_close),
@@ -638,7 +732,7 @@ internal fun SheetActionHeader(
     Box(
         Modifier
             .fillMaxWidth()
-            .height(52.dp)
+            .height(56.dp)
             .padding(horizontal = 2.dp),
     ) {
         SheetGlassCircleButton(
@@ -657,7 +751,7 @@ internal fun SheetActionHeader(
             overflow = TextOverflow.Ellipsis,
             modifier = Modifier
                 .align(Alignment.Center)
-                .padding(horizontal = 56.dp),
+                .padding(horizontal = 60.dp),
         )
 
         SheetGlassCircleButton(
@@ -669,6 +763,20 @@ internal fun SheetActionHeader(
             modifier = Modifier.align(Alignment.CenterEnd),
         )
     }
+}
+
+/** Muted group caption above grouped cards in sheets and palettes. */
+@Composable
+internal fun GroupCaption(text: String) {
+    Text(
+        text,
+        color = Colors.muted,
+        fontSize = TextStyles.label,
+        fontWeight = FontWeight.Medium,
+        maxLines = 1,
+        overflow = TextOverflow.Ellipsis,
+        modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 16.dp, bottom = 8.dp),
+    )
 }
 
 /** Bold section heading placed above frosted input capsules in form sheets. */
@@ -734,13 +842,7 @@ internal fun SheetScope.Group(
     content: @Composable SheetScope.() -> Unit,
 ) {
     if (label != null) {
-        Text(
-            label,
-            color = Colors.muted,
-            fontSize = TextStyles.label,
-            fontWeight = FontWeight.Medium,
-            modifier = Modifier.padding(start = 16.dp, top = 18.dp, bottom = 8.dp),
-        )
+        GroupCaption(label)
     } else {
         Spacer(Modifier.height(12.dp))
     }
