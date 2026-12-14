@@ -69,8 +69,24 @@ typedef struct RpTerminal RpTerminal;
 #define RP_INPUT_ALT_SCROLL 4
 #define RP_INPUT_CURSOR_APP 8
 
+typedef struct RpDecoder RpDecoder;
+
+// Return codes for rp_decoder_feed.
+#define RP_DECODER_MORE     0
+#define RP_DECODER_READY    1
+#define RP_DECODER_COMPLETE 2
+#define RP_DECODER_INVALID -1
+
+// Return codes for rp_decoder_next (non-negative values are restored rows).
+#define RP_HISTORY_DONE   -1
+#define RP_HISTORY_FAILED -2
+
 int rp_new(uint16_t cols, uint16_t rows, RpTerminal **out);
-int rp_decode(const uint8_t *bytes, size_t len, RpTerminal **out, size_t *offset);
+int rp_decoder_new(RpDecoder **out);
+int rp_decoder_feed(RpDecoder *d, const uint8_t *bytes, size_t len);
+RpTerminal *rp_decoder_ready(RpDecoder *d);
+int rp_decoder_next(RpDecoder *d, int max_pages);
+void rp_decoder_free(RpDecoder *d);
 void rp_free(RpTerminal *t);
 int rp_write(RpTerminal *t, const uint8_t *bytes, size_t len, size_t *consumed,
              const RpWriteCallbacks *callbacks, void *userdata);

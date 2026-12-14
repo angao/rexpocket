@@ -18,6 +18,9 @@ internal class TerminalSession private constructor(
      * in-band [applyRemoteResize] barrier so byte-stream order stays exact.
      */
     private val remoteSized: Boolean = false,
+    /** Shared monitor with [historyDecoder] when scrollback is still being restored incrementally. */
+    private val lock: Any = Any(),
+    private var historyDecoder: SnapshotStream? = null,
 ) {
     /** Where what the user types, and the size the pane was given, go: to Rex, not to a local process. */
     interface Transport {
@@ -88,6 +91,7 @@ internal class TerminalSession private constructor(
     @Volatile
     var columns = 0
         private set
+
     @Volatile
     var rows = 0
         private set
@@ -95,12 +99,13 @@ internal class TerminalSession private constructor(
     private var cellHeightPx = 1
     private var requestedColumns = 0
     private var requestedRows = 0
+
     @Volatile
     private var requestedCellWidthPx = 0
+
     @Volatile
     private var requestedCellHeightPx = 0
 
-    private val lock = Any()
     private var version = 0
     private var cached: TerminalFrame? = null
     private var cachedVersion = -1
@@ -108,7 +113,9 @@ internal class TerminalSession private constructor(
     private val main = Handler(Looper.getMainLooper())
     private val resizeLock = Any()
     private var pendingResize: Runnable? = null
-    @Volatile private var closed = false
+
+    @Volatile
+    private var closed = false
     private val pendingClipWrites = ArrayList<String>(1)
     private val pendingClipReplies = ArrayList<ByteArray>(1)
     private val clipboardBridge = object : GhosttyVt.ClipboardBridge {
@@ -129,7 +136,8 @@ internal class TerminalSession private constructor(
         }
     }
 
-    private inline fun <T> withHandle(block: (Long) -> T): T? = synchronized(lock) { if (handle == 0L) null else block(handle) }
+    private inline fun <T> withHandle(block: (Long) -> T): T? =
+        synchronized(lock) { if (handle == 0L) null else block(handle) }
 
     /** Feeds what the program printed. Safe from any thread. */
     fun feedOutput(bytes: ByteArray) {
@@ -190,14 +198,15 @@ internal class TerminalSession private constructor(
         requestedCellWidthPx = cw
         requestedCellHeightPx = ch
         if (!remoteSized) {
-            withHandle {
+            val mutated = withHandle { h ->
                 this.columns = columns
                 this.rows = rows
                 this.cellWidthPx = cw
                 this.cellHeightPx = ch
-                GhosttyVt.nativeResize(it, columns, rows, cw, ch).also { version++ }
+                GhosttyVt.nativeResize(h, columns, rows, cw, ch)
+                version++
             }
-            onChanged?.invoke()
+            if (mutated != null) onChanged?.invoke()
         }
         var immediateTransport: Transport? = null
         synchronized(resizeLock) {
@@ -227,16 +236,32 @@ internal class TerminalSession private constructor(
      */
     fun applyRemoteResize(columns: Int, rows: Int, cellWidthPx: Int = 0, cellHeightPx: Int = 0) {
         if (columns <= 0 || rows <= 0) return
-        val applied = withHandle {
+        val applied = withHandle { h ->
             val cw = cellWidthPx.takeIf { it > 0 } ?: requestedCellWidthPx.takeIf { it > 0 } ?: this.cellWidthPx
             val ch = cellHeightPx.takeIf { it > 0 } ?: requestedCellHeightPx.takeIf { it > 0 } ?: this.cellHeightPx
             this.columns = columns
             this.rows = rows
             this.cellWidthPx = cw
             this.cellHeightPx = ch
-            GhosttyVt.nativeResize(it, columns, rows, cw, ch).also { version++ }
+            GhosttyVt.nativeResize(h, columns, rows, cw, ch)
+            version++
         }
         if (applied != null) onChanged?.invoke()
+    }
+
+    internal fun isClosedLocked(): Boolean = handle == 0L
+
+    internal fun markChangedLocked() {
+        version++
+    }
+
+    internal fun notifyChanged() {
+        onChanged?.invoke()
+    }
+
+    /** Detaches the completed or cancelled snapshot decoder. Caller must hold [lock]. */
+    internal fun detachHistoryLocked() {
+        historyDecoder = null
     }
 
     fun scroll(lines: Int) {
@@ -318,6 +343,9 @@ internal class TerminalSession private constructor(
         onScrollToBottom = null
         selection = null
         synchronized(lock) {
+            // Free any active snapshot decoder before freeing the native terminal it borrows.
+            historyDecoder?.closeDecoderLocked()
+            historyDecoder = null
             if (handle != 0L) GhosttyVt.nativeFree(handle)
             handle = 0L
             cached = null
@@ -329,11 +357,29 @@ internal class TerminalSession private constructor(
         private val EMPTY = ByteArray(0)
 
         /** An empty terminal, for a pane that has no snapshot to start from. */
-        fun create(columns: Int, rows: Int): TerminalSession? =
-            GhosttyVt.nativeCreate(columns, rows).takeIf { it != 0L }?.let(::TerminalSession)
+        fun create(columns: Int, rows: Int, remoteSized: Boolean = false): TerminalSession? =
+            GhosttyVt.nativeCreate(columns, rows).takeIf { it != 0L }?.let { TerminalSession(it, remoteSized) }
 
-        /** The terminal a `GHOSTSNP` snapshot describes, or null if libghostty could not read it. */
+        /** Wraps a terminal restored incrementally from [decoder], sharing [lock] until history finishes. */
+        internal fun restored(
+            handle: Long,
+            remoteSized: Boolean,
+            decoder: SnapshotStream,
+            lock: Any,
+        ): TerminalSession = TerminalSession(handle, remoteSized = remoteSized, lock = lock, historyDecoder = decoder)
+
+        /** Restores a complete `GHOSTSNP` snapshot synchronously, or returns null if unreadable. */
         fun restore(snapshot: ByteArray, remoteSized: Boolean = false): TerminalSession? =
-            GhosttyVt.nativeRestore(snapshot).takeIf { it != 0L }?.let { TerminalSession(it, remoteSized) }
+            SnapshotStream(remoteSized = remoteSized).use { stream ->
+                val state = stream.feed(snapshot)
+                if (state != SnapshotStream.SCREEN_IN && state != SnapshotStream.WHOLE) return null
+                val session = stream.ready() ?: return null
+                if (state == SnapshotStream.WHOLE) {
+                    while (stream.history() >= 0) {
+                        // Drain all scrollback pages synchronously.
+                    }
+                }
+                session
+            }
     }
 }

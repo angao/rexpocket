@@ -40,7 +40,10 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.viewinterop.AndroidView
 import java.io.ByteArrayOutputStream
 import java.util.concurrent.atomic.AtomicLong
+import kotlin.time.Duration.Companion.milliseconds
+import kotlin.time.Duration.Companion.seconds
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.channels.Channel
@@ -52,12 +55,14 @@ import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.yield
 import me.leaver.rexpocket.R
 import me.leaver.rexpocket.core.TerminalFeed
 import me.leaver.rexpocket.data.TerminalCursorSettings
 import me.leaver.rexpocket.data.TerminalCursorStyle
 import me.leaver.rexpocket.diagnostics.Diagnostics
 import me.leaver.rexpocket.terminal.EchoPredictor
+import me.leaver.rexpocket.terminal.SnapshotStream
 import me.leaver.rexpocket.terminal.TerminalCursorConfig
 import me.leaver.rexpocket.terminal.TerminalFrame
 import me.leaver.rexpocket.terminal.TerminalFrameCache
@@ -160,6 +165,7 @@ internal fun TerminalPane(
     fun scheduleEchoProbe(delayMs: Long) {
         echoProbeRequests.trySend(delayMs)
     }
+
     fun handleLocalInput(bytes: ByteArray, paneView: TerminalView) {
         paneView.onLocalInput(bytes)
         if (bytes.any { it == CR || it == LF || it == CTRL_C || it == CTRL_D }) {
@@ -168,6 +174,7 @@ internal fun TerminalPane(
             lastTypingAtMs.set(SystemClock.uptimeMillis())
         }
     }
+
     val currentHandleLocal = rememberUpdatedState<(ByteArray, TerminalView) -> Unit>(::handleLocalInput)
     val previewFrame = remember(epoch, sessionId, blockId) { TerminalFrameCache.get(blockId) }
     val pane = remember(context) {
@@ -198,7 +205,7 @@ internal fun TerminalPane(
         val activeKey = Triple(epoch, sessionId, blockId)
         echoProbeRequests.receiveAsFlow().collectLatest { delayMs ->
             val probe = currentProbeEcho.value ?: return@collectLatest
-            if (delayMs > 0L) delay(delayMs)
+            if (delayMs > 0L) delay(delayMs.milliseconds)
             lastProbeAtMs.set(SystemClock.uptimeMillis())
             probe { enabled ->
                 if (currentPaneKey.value == activeKey) pane.setRemoteEcho(enabled)
@@ -208,86 +215,72 @@ internal fun TerminalPane(
 
     LaunchedEffect(epoch, sessionId, blockId, attempt) {
         if (blockId.isBlank()) return@LaunchedEffect
-        // How long a picture takes to arrive is the number that says whether the tunnel under it is
-        // good enough, so it is logged with the snapshot's size.
-        val askedAt = SystemClock.elapsedRealtime()
         val stream = StreamMeter(blockId)
         // Resolve the flow on Main so ViewModel/HostConnectionManager state stays Main-confined,
-        // then collect and feed output on Dispatchers.Default so chunks avoid bouncing through Main.
+        // then collect and decode snapshots/output on Dispatchers.Default.
         val feedFlow = currentFeeds.value(blockId)
         try {
-            withContext(Dispatchers.Default) {
-                var activeSession: TerminalSession? = sessionState.value
-                feedFlow.collect { feed ->
-                    when (feed) {
-                        is TerminalFeed.Snapshot -> {
-                            Diagnostics.event(CONN_TAG, "pane $blockId: ${feed.bytes.size} bytes after ${SystemClock.elapsedRealtime() - askedAt}ms")
-                            val restored = TerminalSession.restore(feed.bytes, remoteSized = true)
-                            if (restored == null) {
-                                Diagnostics.event(CONN_TAG, "pane $blockId: the snapshot did not restore")
-                                return@collect
-                            }
-                            if (!currentCoroutineContext().isActive) {
-                                restored.close()
-                                currentCoroutineContext().ensureActive()
-                            }
-                            bind(
-                                restored,
-                                input,
-                                currentTyped,
-                                currentResize,
-                                sendForPane,
-                                onLocalInput = { bytes -> currentHandleLocal.value(bytes, pane) },
-                                clipboardManager,
-                                mainHandler,
-                                context,
-                            )
-                            // Swap on Main so TerminalView detaches from the old session before we
-                            // close it. Track handoff explicitly so cancellation after the Main
-                            // block runs never closes the live session or leaks the replaced handle.
-                            var handedOff = false
-                            var previous: TerminalSession? = null
-                            try {
-                                withContext(Dispatchers.Main.immediate) {
-                                    ensureActive()
-                                    previous = sessionState.value
-                                    pane.session = restored
-                                    sessionState.value = restored
-                                    currentOnSession.value(restored)
-                                    handedOff = true
-                                }
-                            } finally {
-                                if (!handedOff) {
-                                    withContext(NonCancellable) { restored.close() }
-                                } else {
-                                    previous?.let { old -> withContext(NonCancellable) { old.close() } }
-                                }
-                            }
-                            activeSession = restored
-                            scheduleEchoProbe(0L)
+            var activeSession: TerminalSession? = sessionState.value
+            collectTerminalFeeds(
+                blockId = blockId,
+                feeds = feedFlow,
+                currentSession = { activeSession },
+                attach = { restored ->
+                    if (!currentCoroutineContext().isActive) {
+                        withContext(NonCancellable) { restored.close() }
+                        currentCoroutineContext().ensureActive()
+                    }
+                    bind(
+                        restored,
+                        input,
+                        currentTyped,
+                        currentResize,
+                        sendForPane,
+                        onLocalInput = { bytes -> currentHandleLocal.value(bytes, pane) },
+                        clipboardManager,
+                        mainHandler,
+                        context,
+                    )
+                    // Swap on Main so TerminalView detaches from the old session before we close
+                    // it. Track handoff explicitly so cancellation after Main runs never closes
+                    // the live session or leaks the replaced handle.
+                    var handedOff = false
+                    var previous: TerminalSession? = null
+                    try {
+                        withContext(Dispatchers.Main.immediate) {
+                            ensureActive()
+                            previous = sessionState.value
+                            pane.session = restored
+                            sessionState.value = restored
+                            currentOnSession.value(restored)
+                            handedOff = true
                         }
-                        is TerminalFeed.Resize -> {
-                            // Applied strictly in stream order between pre-resize bytes and post-resize redraw.
-                            activeSession?.applyRemoteResize(feed.columns, feed.rows, feed.cellWidthPx, feed.cellHeightPx)
-                        }
-                        is TerminalFeed.Output -> {
-                            // One reader, in order: a second coroutine would interleave the bytes.
-                            activeSession?.feedOutput(feed.bytes)
-                            stream.add(feed.bytes.size)
-                            // Re-probe PTY echo after unsolicited remote output (e.g. ssh/sudo password prompt)
-                            // settles on high-RTT links where local echo prediction is active, throttled so
-                            // continuous logs/spinners never spam control RPCs.
-                            val nowMs = SystemClock.uptimeMillis()
-                            if (!pane.isAlternateScreen &&
-                                currentRttMs.value() >= EchoPredictor.ADAPTIVE_RTT_THRESHOLD_MS &&
-                                nowMs - lastTypingAtMs.get() >= OUTPUT_PROBE_QUIET_MS &&
-                                nowMs - lastProbeAtMs.get() >= OUTPUT_PROBE_MIN_INTERVAL_MS) {
-                                scheduleEchoProbe(ECHO_PROBE_DEBOUNCE_MS)
-                            }
+                    } finally {
+                        if (!handedOff) {
+                            withContext(NonCancellable) { restored.close() }
+                        } else {
+                            previous?.let { old -> withContext(NonCancellable) { old.close() } }
                         }
                     }
-                }
-            }
+                    activeSession = restored
+                    scheduleEchoProbe(0L)
+                },
+                onEvent = { message -> Diagnostics.event(CONN_TAG, message) },
+                onOutputBytes = { count ->
+                    stream.add(count)
+                    // Re-probe PTY echo after unsolicited remote output (e.g. ssh/sudo password prompt)
+                    // settles on high-RTT links where local echo prediction is active, throttled so
+                    // continuous logs/spinners never spam control RPCs.
+                    val nowMs = SystemClock.uptimeMillis()
+                    if (!pane.isAlternateScreen &&
+                        currentRttMs.value() >= EchoPredictor.ADAPTIVE_RTT_THRESHOLD_MS &&
+                        nowMs - lastTypingAtMs.get() >= OUTPUT_PROBE_QUIET_MS &&
+                        nowMs - lastProbeAtMs.get() >= OUTPUT_PROBE_MIN_INTERVAL_MS
+                    ) {
+                        scheduleEchoProbe(ECHO_PROBE_DEBOUNCE_MS)
+                    }
+                },
+            )
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -402,6 +395,154 @@ internal fun TerminalPane(
     }
 }
 
+/**
+ * Streams a pane's [TerminalFeed] events into its [TerminalSession]:
+ * - Snapshots are decoded incrementally as chunks arrive so the active screen attaches at READY,
+ *   scrollback restores in small batches after FINISH, and oversized snapshots (>48 MB) keep the
+ *   restored screen without OOMing.
+ * - In-band [TerminalFeed.Resize] barriers and [TerminalFeed.Output] chunks apply strictly in order.
+ * - If a stream enters non-snapshot events without a live session, an empty session is created on
+ *   demand (honoring the server's dimensions if a resize barrier arrives first).
+ */
+internal suspend fun collectTerminalFeeds(
+    blockId: String,
+    feeds: Flow<TerminalFeed>,
+    currentSession: () -> TerminalSession?,
+    attach: suspend (TerminalSession) -> Unit,
+    onEvent: (String) -> Unit = {},
+    onOutputBytes: (Int) -> Unit = {},
+    decoderFactory: () -> SnapshotStream = { SnapshotStream(remoteSized = true) },
+    createEmpty: (Int, Int) -> TerminalSession? = { cols, rows ->
+        TerminalSession.create(cols, rows, remoteSized = true)
+    },
+    ioDispatcher: CoroutineDispatcher = Dispatchers.Default,
+    clockMs: () -> Long = SystemClock::elapsedRealtime,
+) {
+    var snapshotStartedAt = clockMs()
+    var hasSeenSnapshot = false
+    var snapshots: SnapshotStream? = null
+    var shown = false
+    var dropped = false
+
+    suspend fun resetSnapshot(dropUntilEnd: Boolean = false) {
+        val abandoned = snapshots
+        snapshots = null
+        shown = false
+        dropped = dropUntilEnd
+        if (abandoned != null) {
+            withContext(NonCancellable + ioDispatcher) { abandoned.close() }
+        }
+    }
+
+    suspend fun attachEmpty(
+        columns: Int = DEFAULT_EMPTY_COLS,
+        rows: Int = DEFAULT_EMPTY_ROWS,
+        prepare: (TerminalSession) -> Unit = {},
+    ): TerminalSession? {
+        val empty = createEmpty(columns, rows) ?: return null
+        prepare(empty)
+        onEvent("pane $blockId: no snapshot, starting empty")
+        attach(empty)
+        return empty
+    }
+
+    suspend fun restoreHistory(decoder: SnapshotStream) {
+        while (true) {
+            val rows = decoder.history()
+            if (rows < 0) {
+                val outcome = if (rows == SnapshotStream.HISTORY_DONE) "scrollback restored" else "scrollback failed"
+                onEvent("pane $blockId: $outcome after ${clockMs() - snapshotStartedAt}ms")
+                return
+            }
+            yield()
+        }
+    }
+
+    try {
+        withContext(ioDispatcher) {
+            feeds.collect { feed ->
+                when (feed) {
+                    is TerminalFeed.Snapshot -> {
+                        if (feed.start) {
+                            resetSnapshot()
+                            if (hasSeenSnapshot) snapshotStartedAt = clockMs()
+                            hasSeenSnapshot = true
+                        }
+                        if (dropped) {
+                            if (feed.end) dropped = false
+                            return@collect
+                        }
+                        val decoder = snapshots ?: decoderFactory().also { snapshots = it }
+                        when (val state = decoder.feed(feed.bytes)) {
+                            SnapshotStream.NOT_A_SNAPSHOT -> {
+                                onEvent("pane $blockId: the snapshot could not be read")
+                                resetSnapshot(dropUntilEnd = !feed.end)
+                            }
+
+                            SnapshotStream.MORE_TO_COME -> {
+                                if (feed.end) resetSnapshot()
+                            }
+
+                            SnapshotStream.OVER_BUDGET -> {
+                                onEvent(
+                                    "pane $blockId: snapshot over ${SnapshotStream.MAX_BYTES / 1024 / 1024}MB, scrollback dropped",
+                                )
+                                resetSnapshot(dropUntilEnd = !feed.end)
+                            }
+
+                            else -> {
+                                if (!shown) {
+                                    val restored = decoder.ready()
+                                    if (restored == null) {
+                                        onEvent("pane $blockId: the snapshot did not restore")
+                                        resetSnapshot(dropUntilEnd = !feed.end)
+                                        return@collect
+                                    }
+                                    shown = true
+                                    onEvent("pane $blockId: screen after ${clockMs() - snapshotStartedAt}ms")
+                                    attach(restored)
+                                }
+                                if (state == SnapshotStream.WHOLE) {
+                                    restoreHistory(decoder)
+                                    resetSnapshot()
+                                } else if (feed.end) {
+                                    resetSnapshot()
+                                }
+                            }
+                        }
+                    }
+
+                    is TerminalFeed.Resize -> {
+                        resetSnapshot()
+                        if (feed.columns > 0 && feed.rows > 0) {
+                            val active = currentSession()
+                            if (active != null) {
+                                active.applyRemoteResize(feed.columns, feed.rows, feed.cellWidthPx, feed.cellHeightPx)
+                            } else {
+                                attachEmpty(feed.columns, feed.rows) {
+                                    it.applyRemoteResize(feed.columns, feed.rows, feed.cellWidthPx, feed.cellHeightPx)
+                                }
+                            }
+                        }
+                    }
+
+                    is TerminalFeed.Output -> {
+                        resetSnapshot()
+                        val active = currentSession() ?: attachEmpty()
+                        active?.feedOutput(feed.bytes)
+                        onOutputBytes(feed.bytes.size)
+                    }
+                }
+            }
+        }
+    } finally {
+        withContext(NonCancellable + ioDispatcher) { snapshots?.close() }
+    }
+}
+
+private const val DEFAULT_EMPTY_COLS = 80
+private const val DEFAULT_EMPTY_ROWS = 24
+
 /** Sends what the emulator produces, and reports its grid, through the screen's callbacks. */
 private fun bind(
     session: TerminalSession,
@@ -493,7 +634,7 @@ private fun WaitingForPane(
 ) {
     var waited by remember(blockId, attempt) { mutableStateOf(false) }
     LaunchedEffect(blockId, attempt) {
-        delay(PANE_WAIT_MS)
+        delay(PANE_WAIT)
         waited = true
     }
     if (hasPreview && !waited) return
@@ -533,7 +674,7 @@ private fun WaitingForPane(
  * scrollback arrives as several megabytes, which takes a while over a tunnel, so this waits long
  * enough not to call a slow picture a missing one.
  */
-private const val PANE_WAIT_MS = 12_000L
+private val PANE_WAIT = 12.seconds
 
 /**
  * One line a second about what a pane's stream carried, not one per chunk: a busy program sends

@@ -90,17 +90,21 @@ class CorePropertyTest {
                 val block = blocks[rng.nextInt(blocks.size)]
                 when (rng.nextInt(9)) {
                     0 -> { // seed
-                        val snap = blocks.filter { rng.nextBoolean() }.associateWith { clients[rng.nextInt(clients.size)] }
+                        val snap =
+                            blocks.filter { rng.nextBoolean() }.associateWith { clients[rng.nextInt(clients.size)] }
                         sut.seed(snap)
                         modelOwners.putAll(snap)
                     }
+
                     1 -> { // noteOwners must never overwrite known entries (even null)
-                        val snap = blocks.filter { rng.nextBoolean() }.associateWith { clients[rng.nextInt(clients.size)] }
+                        val snap =
+                            blocks.filter { rng.nextBoolean() }.associateWith { clients[rng.nextInt(clients.size)] }
                         sut.noteOwners(snap)
                         for ((k, v) in snap) {
                             if (k !in modelOwners) modelOwners[k] = v
                         }
                     }
+
                     2 -> { // onShown
                         val released = rng.nextBoolean()
                         val takeFromOthers = rng.nextBoolean()
@@ -111,9 +115,17 @@ class CorePropertyTest {
                         } else if (modelOwners[block] == me) {
                             assertEquals("trial=$trial step=$step already owned", OwnershipDecision.Owned, decision)
                         } else if (released) {
-                            assertEquals("trial=$trial step=$step released stays idle", OwnershipDecision.Idle, decision)
+                            assertEquals(
+                                "trial=$trial step=$step released stays idle",
+                                OwnershipDecision.Idle,
+                                decision
+                            )
                         } else if (!takeFromOthers && modelOwners[block] != null) {
-                            assertEquals("trial=$trial step=$step reconnect yields to other", OwnershipDecision.Yield, decision)
+                            assertEquals(
+                                "trial=$trial step=$step reconnect yields to other",
+                                OwnershipDecision.Yield,
+                                decision
+                            )
                         } else {
                             assertEquals("trial=$trial step=$step claims", OwnershipDecision.Claim, decision)
                             modelPending = block
@@ -121,13 +133,20 @@ class CorePropertyTest {
                             modelSeen = false
                         }
                     }
+
                     3 -> { // onOwnerChanged
                         val shown = rng.nextBoolean()
                         val released = rng.nextBoolean()
                         val newOwner = clients[rng.nextInt(clients.size)]
                         val prevOwner = clients[rng.nextInt(clients.size)]
                         val reason = reasons[rng.nextInt(reasons.size)]
-                        val decision = sut.onOwnerChanged(me, block, shown, released, OwnerChange(block, newOwner, prevOwner, reason))
+                        val decision = sut.onOwnerChanged(
+                            me,
+                            block,
+                            shown,
+                            released,
+                            OwnerChange(block, newOwner, prevOwner, reason)
+                        )
                         modelOwners[block] = newOwner
                         if (modelPending == block) {
                             assertEquals("trial=$trial step=$step pending waits", OwnershipDecision.Idle, decision)
@@ -136,13 +155,26 @@ class CorePropertyTest {
                         } else if (newOwner == me) {
                             assertEquals("trial=$trial step=$step became owned", OwnershipDecision.Owned, decision)
                         } else if (!shown || released) {
-                            assertEquals("trial=$trial step=$step unshown/released idle", OwnershipDecision.Idle, decision)
+                            assertEquals(
+                                "trial=$trial step=$step unshown/released idle",
+                                OwnershipDecision.Idle,
+                                decision
+                            )
                         } else if (newOwner == null) {
-                            val ownDisown = prevOwner == me && reason != OwnerReason.Lost && reason != OwnerReason.Disconnect
+                            val ownDisown =
+                                prevOwner == me && reason != OwnerReason.Lost && reason != OwnerReason.Disconnect
                             if (ownDisown) {
-                                assertEquals("trial=$trial step=$step own disown never reclaims", OwnershipDecision.Idle, decision)
+                                assertEquals(
+                                    "trial=$trial step=$step own disown never reclaims",
+                                    OwnershipDecision.Idle,
+                                    decision
+                                )
                             } else {
-                                assertEquals("trial=$trial step=$step free pane claimed", OwnershipDecision.Claim, decision)
+                                assertEquals(
+                                    "trial=$trial step=$step free pane claimed",
+                                    OwnershipDecision.Claim,
+                                    decision
+                                )
                                 modelPending = block
                                 modelTouched = false
                                 modelSeen = false
@@ -151,6 +183,7 @@ class CorePropertyTest {
                             assertEquals("trial=$trial step=$step takeover yields", OwnershipDecision.Yield, decision)
                         }
                     }
+
                     4 -> { // claimSettled
                         val replyOwner = clients[rng.nextInt(clients.size)]
                         val settled = sut.claimSettled(block, replyOwner)
@@ -166,6 +199,7 @@ class CorePropertyTest {
                         val expected = if (superseded) modelOwners[block] else replyOwner
                         assertEquals("trial=$trial step=$step claimSettled return", expected, settled)
                     }
+
                     5 -> { // openClaim
                         sut.openClaim(block)
                         if (modelPending != block) {
@@ -174,6 +208,7 @@ class CorePropertyTest {
                             modelSeen = false
                         }
                     }
+
                     6 -> { // abandonClaim
                         sut.abandonClaim(block)
                         if (modelPending == block) {
@@ -182,6 +217,7 @@ class CorePropertyTest {
                             modelSeen = false
                         }
                     }
+
                     7 -> { // forget
                         sut.forget(block)
                         modelOwners.remove(block)
@@ -191,6 +227,7 @@ class CorePropertyTest {
                             modelSeen = false
                         }
                     }
+
                     8 -> { // reset
                         sut.reset()
                         modelOwners.clear()
@@ -242,6 +279,7 @@ class CorePropertyTest {
                         raw.write(chunk)
                         pendingOut.write(chunk)
                     }
+
                     1 -> { // valid Rex resize barrier (occasionally preceded by a literal ESC to test double-ESC)
                         val cols = rng.nextInt(20, 300)
                         val rows = rng.nextInt(4, 150)
@@ -251,27 +289,33 @@ class CorePropertyTest {
                             raw.write(0x1b)
                             pendingOut.write(0x1b)
                         }
-                        val msg = "\u001b_rex1;$nonce;{\"type\":\"resize\",\"cols\":$cols,\"rows\":$rows,\"cell_width_px\":$cw,\"cell_height_px\":$ch}\u001b\\"
+                        val msg =
+                            "\u001b_rex1;$nonce;{\"type\":\"resize\",\"cols\":$cols,\"rows\":$rows,\"cell_width_px\":$cw,\"cell_height_px\":$ch}\u001b\\"
                         raw.write(msg.toByteArray(Charsets.UTF_8))
                         flushExpectedOut()
                         expectedEvents += TerminalFeed.Resize(cols, rows, cw, ch)
                     }
+
                     2 -> { // valid Rex non-resize message (must be stripped silently)
                         val msg = "\u001b_rex1;$nonce;{\"type\":\"theme\",\"name\":\"dark\"}\u001b\\"
                         raw.write(msg.toByteArray(Charsets.UTF_8))
                     }
+
                     3 -> { // wrong-nonce APC printed by a program (must pass through verbatim)
                         val msg = "\u001b_rex1;$otherNonce;{\"type\":\"resize\",\"cols\":99,\"rows\":99}\u001b\\"
                         val bytes = msg.toByteArray(Charsets.UTF_8)
                         raw.write(bytes)
                         pendingOut.write(bytes)
                     }
+
                     4 -> { // random ESC sequences that are not Rex APCs (must pass through verbatim)
-                        val choices = listOf("\u001b[31mhi\u001b[0m", "\u001b]0;title\u0007", "\u001b_other\u001b\\", "\u001b")
+                        val choices =
+                            listOf("\u001b[31mhi\u001b[0m", "\u001b]0;title\u0007", "\u001b_other\u001b\\", "\u001b")
                         val bytes = choices[rng.nextInt(choices.size)].toByteArray(Charsets.UTF_8)
                         raw.write(bytes)
                         pendingOut.write(bytes)
                     }
+
                     5 -> { // malformed Rex resize (invalid cols/json -> stripped, no resize emitted)
                         val msg = "\u001b_rex1;$nonce;{\"type\":\"resize\",\"cols\":0,\"rows\":-1}\u001b\\"
                         raw.write(msg.toByteArray(Charsets.UTF_8))
@@ -288,14 +332,26 @@ class CorePropertyTest {
             // Feed in 3 different chunkings: all-at-once, random chunks, and 1-byte chunks
             val wholeFeeds = decodeChunks(nonce, listOf(fullBytes))
             val randomFeeds = decodeChunks(nonce, splitRandom(fullBytes, rng))
-            val byteFeeds = if (fullBytes.size <= 512) decodeChunks(nonce, fullBytes.map { byteArrayOf(it) }) else wholeFeeds
+            val byteFeeds =
+                if (fullBytes.size <= 512) decodeChunks(nonce, fullBytes.map { byteArrayOf(it) }) else wholeFeeds
 
             for ((label, actual) in listOf("whole" to wholeFeeds, "random" to randomFeeds, "1-byte" to byteFeeds)) {
                 var idx = 0
                 if (expectedSnapshot != null) {
-                    assertTrue("trial=$trial $label missing snapshot", actual.isNotEmpty() && actual[0] is TerminalFeed.Snapshot)
-                    assertArrayEquals("trial=$trial $label snapshot bytes", expectedSnapshot, (actual[0] as TerminalFeed.Snapshot).bytes)
-                    idx = 1
+                    val snapBytes = ByteArrayOutputStream()
+                    var chunksSeen = 0
+                    var sawEnd = false
+                    while (idx < actual.size && actual[idx] is TerminalFeed.Snapshot) {
+                        val piece = actual[idx] as TerminalFeed.Snapshot
+                        assertEquals("trial=$trial $label start flag at $chunksSeen", chunksSeen == 0, piece.start)
+                        assertTrue("trial=$trial $label chunk after end", !sawEnd)
+                        if (piece.end) sawEnd = true
+                        snapBytes.write(piece.bytes)
+                        chunksSeen++
+                        idx++
+                    }
+                    assertTrue("trial=$trial $label missing snapshot", chunksSeen > 0 && sawEnd)
+                    assertArrayEquals("trial=$trial $label snapshot bytes", expectedSnapshot, snapBytes.toByteArray())
                 }
                 val normalized = normalizeFeeds(actual.subList(idx, actual.size))
                 assertEquals("trial=$trial $label event count", expectedEvents.size, normalized.size)
@@ -519,7 +575,8 @@ class CorePropertyTest {
     @Test
     fun programMarkAndInitialNeverCrashAndRespectShells() {
         val rng = Random(20250107L)
-        val shells = listOf("sh", "bash", "zsh", "fish", "nu", "dash", "-zsh", "/bin/bash", "/usr/bin/zsh --login", "  -fish  ")
+        val shells =
+            listOf("sh", "bash", "zsh", "fish", "nu", "dash", "-zsh", "/bin/bash", "/usr/bin/zsh --login", "  -fish  ")
         for (s in shells) {
             assertEquals("shell=$s", ProgramMark.Shell, programMark(s))
         }
@@ -550,10 +607,12 @@ class CorePropertyTest {
                         away = true
                         leftOn = net
                     }
+
                     1 -> {
                         sut.reset(net)
                         if (away) leftOn = net
                     }
+
                     2 -> {
                         val expected = when {
                             net == null -> AwayCheck.Verdict.Offline
@@ -586,6 +645,7 @@ class CorePropertyTest {
                         if (before == Latch.Off) assertEquals(Latch.Once, state[m])
                         if (before == Latch.Locked) assertEquals(Latch.Off, state[m])
                     }
+
                     1 -> {
                         val locked = mods.filter { state[it] == Latch.Locked }.toSet()
                         state = state.consume()
@@ -594,10 +654,12 @@ class CorePropertyTest {
                             else assertEquals(Latch.Off, state[m])
                         }
                     }
+
                     2 -> {
                         assertEquals(state, state.afterTextCommit(""))
                         assertEquals(state.consume(), state.afterTextCommit("x"))
                     }
+
                     3 -> {
                         val wire = state.mods("ctrl")
                         val parts = wire.split('+').filter { it.isNotEmpty() }
@@ -708,6 +770,7 @@ class CorePropertyTest {
                     flush()
                     out += f
                 }
+
                 is TerminalFeed.Snapshot -> {
                     flush()
                     out += f

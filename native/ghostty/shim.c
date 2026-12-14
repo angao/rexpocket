@@ -1,4 +1,5 @@
 // Public libghostty-vt C ABI only. The JNI-facing ABI (shim.h) is deliberately small.
+#include <limits.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -207,20 +208,209 @@ int rp_new(uint16_t cols, uint16_t rows, RpTerminal **out) {
   *out = t;
   return 0;
 }
-int rp_decode(const uint8_t *bytes, size_t len, RpTerminal **out, size_t *offset) {
+// ---- Incremental snapshot decoding ------------------------------------------------------------
+// Rex streams GHOSTSNP snapshots in arbitrary network chunks: envelope ("GHOSTSNP" + u16 version),
+// followed by records of [u16 tag, u32 payload_len, u32 crc, payload...]. Records before READY
+// carry the active screen and VT state; records after READY carry scrollback newest-first until
+// FINISH. We scan record boundaries as chunks arrive so libghostty decodes the screen as soon as
+// READY lands, then restores scrollback pages incrementally once FINISH arrives.
+enum {
+  RP_SNAPSHOT_VERSION = 1,
+  RP_TAG_READY = 5,
+  RP_TAG_FINISH = 6,
+  RP_ENVELOPE = 10,
+  RP_RECORD_HEADER = 10,
+};
+#define RP_SNAPSHOT_MAX_RECORD (64u * 1024u * 1024u)
+
+struct RpDecoder {
+  uint8_t *bytes;
+  size_t len, cap;
+  size_t read;           // cursor consumed by libghostty's reader callback
+  size_t scanned;        // start of the next record whose full payload has not yet arrived
+  size_t ready_end;      // byte offset just past READY, once seen
+  size_t finish_end;     // byte offset just past FINISH, once seen
+  GhosttySnapshotDecoder decoder;
+  size_t limit;          // restored terminal's primary scrollback row limit (0 = unlimited)
+  size_t primary_rows;   // primary scrollback rows restored so far
+  int can_stop_at_limit; // 1 when no Kitty image pixels or alternate-screen history remain
+  int started, failed, finished;
+};
+
+static bool decoder_read(void *userdata, uint8_t *buf, size_t len, size_t *out_len) {
+  RpDecoder *d = userdata;
+  size_t avail = d->len - d->read;
+  size_t n = avail < len ? avail : len;
+  if (n > 0) {
+    memcpy(buf, d->bytes + d->read, n);
+    d->read += n;
+  }
+  *out_len = n;
+  return true;
+}
+
+static void scan_snapshot_records(RpDecoder *d) {
+  static const uint8_t magic[8] = {'G', 'H', 'O', 'S', 'T', 'S', 'N', 'P'};
+  if (d->scanned == 0) {
+    size_t check = d->len < sizeof(magic) ? d->len : sizeof(magic);
+    if (check > 0 && memcmp(d->bytes, magic, check) != 0) {
+      d->failed = 1;
+      return;
+    }
+    if (d->len < RP_ENVELOPE) return;
+    uint16_t version = (uint16_t)((uint16_t)d->bytes[8] | ((uint16_t)d->bytes[9] << 8));
+    if (version != RP_SNAPSHOT_VERSION) {
+      d->failed = 1;
+      return;
+    }
+    d->scanned = RP_ENVELOPE;
+  }
+  while (!d->finish_end && d->len - d->scanned >= RP_RECORD_HEADER) {
+    const uint8_t *p = d->bytes + d->scanned;
+    uint16_t tag = (uint16_t)((uint16_t)p[0] | ((uint16_t)p[1] << 8));
+    uint32_t payload = (uint32_t)p[2] | ((uint32_t)p[3] << 8) |
+                       ((uint32_t)p[4] << 16) | ((uint32_t)p[5] << 24);
+    if (payload > RP_SNAPSHOT_MAX_RECORD ||
+        (size_t)payload > SIZE_MAX - RP_RECORD_HEADER - d->scanned) {
+      d->failed = 1;
+      return;
+    }
+    size_t end = d->scanned + RP_RECORD_HEADER + (size_t)payload;
+    if (end > d->len) return;
+    d->scanned = end;
+    if (tag == RP_TAG_READY && !d->ready_end) d->ready_end = end;
+    if (tag == RP_TAG_FINISH) d->finish_end = end;
+  }
+}
+
+int rp_decoder_new(RpDecoder **out) {
   *out = NULL;
-  RpTerminal *t = calloc(1, sizeof(*t));
-  if (!t) return GHOSTTY_OUT_OF_MEMORY;
-  GhosttySnapshotDecoder decoder = NULL;
-  int r = ghostty_snapshot_decoder_new_buf(NULL, &decoder, bytes, len);
-  if (r == 0) r = ghostty_snapshot_decoder_decode(decoder, &t->terminal);
-  if (r == 0) r = ghostty_snapshot_decoder_get(decoder,
-      GHOSTTY_SNAPSHOT_DECODER_DATA_SOURCE_OFFSET, offset);
-  ghostty_snapshot_decoder_free(decoder);
-  if (r == 0) r = configure(t);
-  if (r != 0) { rp_free(t); return r; }
-  *out = t;
+  RpDecoder *d = calloc(1, sizeof(*d));
+  if (!d) return GHOSTTY_OUT_OF_MEMORY;
+  GhosttyReader reader = {.read = decoder_read, .userdata = d};
+  int r = ghostty_snapshot_decoder_new(NULL, &d->decoder, reader);
+  if (r != 0) {
+    free(d);
+    return r;
+  }
+  bool compress = true;
+  ghostty_snapshot_decoder_set(d->decoder, GHOSTTY_SNAPSHOT_DECODER_OPT_COMPRESS_HISTORY, &compress);
+  *out = d;
   return 0;
+}
+
+int rp_decoder_feed(RpDecoder *d, const uint8_t *bytes, size_t len) {
+  if (!d || d->failed) return RP_DECODER_INVALID;
+  if (len == 0) return d->finish_end ? RP_DECODER_COMPLETE : d->ready_end ? RP_DECODER_READY : RP_DECODER_MORE;
+  if (!bytes) {
+    d->failed = 1;
+    return RP_DECODER_INVALID;
+  }
+  if (d->finish_end) return RP_DECODER_COMPLETE;
+  if (len > SIZE_MAX - d->len) {
+    d->failed = 1;
+    return RP_DECODER_INVALID;
+  }
+  size_t needed = d->len + len;
+  if (needed > d->cap) {
+    size_t cap = d->cap ? d->cap : 64u * 1024u;
+    while (cap < needed) {
+      cap = (cap > SIZE_MAX / 2u) ? needed : cap * 2u;
+    }
+    uint8_t *grown = realloc(d->bytes, cap);
+    if (!grown) {
+      d->failed = 1;
+      return RP_DECODER_INVALID;
+    }
+    d->bytes = grown;
+    d->cap = cap;
+  }
+  memcpy(d->bytes + d->len, bytes, len);
+  d->len = needed;
+  scan_snapshot_records(d);
+  if (d->failed) return RP_DECODER_INVALID;
+  return d->finish_end ? RP_DECODER_COMPLETE : d->ready_end ? RP_DECODER_READY : RP_DECODER_MORE;
+}
+
+RpTerminal *rp_decoder_ready(RpDecoder *d) {
+  if (!d || d->failed || d->started || !d->ready_end) return NULL;
+  d->started = 1;
+  RpTerminal *t = calloc(1, sizeof(*t));
+  if (!t) {
+    d->failed = 1;
+    return NULL;
+  }
+  if (ghostty_snapshot_decoder_ready(d->decoder, &t->terminal) != 0 || !t->terminal) {
+    d->failed = 1;
+    rp_free(t);
+    return NULL;
+  }
+  if (configure(t) != 0) {
+    // Release the decoder before freeing the terminal it now borrows.
+    ghostty_snapshot_decoder_free(d->decoder);
+    d->decoder = NULL;
+    d->failed = 1;
+    rp_free(t);
+    return NULL;
+  }
+  size_t limit = 0;
+  if (ghostty_terminal_get(t->terminal, GHOSTTY_TERMINAL_DATA_SCROLLBACK_MAX_LINES, &limit) != 0) {
+    limit = 0;
+  }
+  uint64_t kitty_primary = 0, kitty_alt = 0, alt_rows = 0;
+  if (ghostty_snapshot_decoder_get(d->decoder, GHOSTTY_SNAPSHOT_DECODER_DATA_KITTY_PENDING_BYTES_PRIMARY, &kitty_primary) != 0) {
+    kitty_primary = 0;
+  }
+  if (ghostty_snapshot_decoder_get(d->decoder, GHOSTTY_SNAPSHOT_DECODER_DATA_KITTY_PENDING_BYTES_ALTERNATE, &kitty_alt) != 0) {
+    kitty_alt = 0;
+  }
+  if (ghostty_snapshot_decoder_get(d->decoder, GHOSTTY_SNAPSHOT_DECODER_DATA_HISTORY_ROWS_ALTERNATE, &alt_rows) != 0) {
+    alt_rows = 0;
+  }
+  d->limit = limit;
+  d->can_stop_at_limit = (kitty_primary == 0 && kitty_alt == 0 && alt_rows == 0);
+  return t;
+}
+
+int rp_decoder_next(RpDecoder *d, int max_pages) {
+  if (!d) return RP_HISTORY_FAILED;
+  if (d->finished) return RP_HISTORY_DONE;
+  if (d->failed || !d->started || !d->finish_end) return RP_HISTORY_FAILED;
+  if (max_pages <= 0) return 0;
+  int rows = 0;
+  for (int i = 0; i < max_pages; i++) {
+    int r = ghostty_snapshot_decoder_next(d->decoder);
+    if (r == GHOSTTY_NO_VALUE) {
+      d->finished = 1;
+      return rows > 0 ? rows : RP_HISTORY_DONE;
+    }
+    if (r != 0) {
+      d->failed = 1;
+      return rows > 0 ? rows : RP_HISTORY_FAILED;
+    }
+    GhosttySnapshotDecoderProgressKind kind = GHOSTTY_SNAPSHOT_DECODER_PROGRESS_KIND_PAGE;
+    ghostty_snapshot_decoder_get(d->decoder, GHOSTTY_SNAPSHOT_DECODER_DATA_PROGRESS_KIND, &kind);
+    if (kind != GHOSTTY_SNAPSHOT_DECODER_PROGRESS_KIND_PAGE) continue;
+    size_t n = 0;
+    GhosttyTerminalScreen screen = GHOSTTY_TERMINAL_SCREEN_PRIMARY;
+    ghostty_snapshot_decoder_get(d->decoder, GHOSTTY_SNAPSHOT_DECODER_DATA_PROGRESS_ROWS, &n);
+    ghostty_snapshot_decoder_get(d->decoder, GHOSTTY_SNAPSHOT_DECODER_DATA_PROGRESS_SCREEN, &screen);
+    if (n > (size_t)(INT_MAX - rows)) rows = INT_MAX;
+    else rows += (int)n;
+    if (screen == GHOSTTY_TERMINAL_SCREEN_PRIMARY) d->primary_rows += n;
+    if (d->limit && d->can_stop_at_limit && d->primary_rows >= d->limit) {
+      d->finished = 1;
+      return rows;
+    }
+  }
+  return rows;
+}
+
+void rp_decoder_free(RpDecoder *d) {
+  if (!d) return;
+  ghostty_snapshot_decoder_free(d->decoder);
+  free(d->bytes);
+  free(d);
 }
 int rp_write(RpTerminal *t, const uint8_t *bytes, size_t len, size_t *consumed,
              const RpWriteCallbacks *callbacks, void *userdata) {

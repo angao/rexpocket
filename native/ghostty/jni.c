@@ -131,17 +131,55 @@ JNIEXPORT jlong JNICALL FN(nativeCreate)(JNIEnv *env, jclass cls, jint cols, jin
   return rp_new((uint16_t)cols, (uint16_t)rows, &t) == 0 ? wrap_terminal(t) : 0;
 }
 
-JNIEXPORT jlong JNICALL FN(nativeRestore)(JNIEnv *env, jclass cls, jbyteArray snapshot) {
+// ---- Incremental snapshot decoding ------------------------------------------------------------
+#define DECODER(h) ((RpDecoder *)(intptr_t)(h))
+
+JNIEXPORT jlong JNICALL FN(nativeDecoderNew)(JNIEnv *env, jclass cls) {
+  (void)env; (void)cls;
+  RpDecoder *d = NULL;
+  return rp_decoder_new(&d) == 0 ? (jlong)(intptr_t)d : 0;
+}
+
+JNIEXPORT jint JNICALL FN(nativeDecoderFeed)(JNIEnv *env, jclass cls, jlong handle,
+                                             jbyteArray bytes, jint offset, jint length) {
   (void)cls;
-  jsize len = (*env)->GetArrayLength(env, snapshot);
-  // Not a critical region: decoding can call back into Java, for a PNG.
-  jbyte *bytes = (*env)->GetByteArrayElements(env, snapshot, NULL);
-  if (!bytes) return 0;
-  RpTerminal *t = NULL;
-  size_t offset = 0;
-  int r = rp_decode((const uint8_t *)bytes, (size_t)len, &t, &offset);
-  (*env)->ReleaseByteArrayElements(env, snapshot, bytes, JNI_ABORT);
-  return r == 0 ? wrap_terminal(t) : 0;
+  if (!handle || !bytes) return RP_DECODER_INVALID;
+  jsize total = (*env)->GetArrayLength(env, bytes);
+  if (offset < 0 || length < 0 || offset > total || length > total - offset) return RP_DECODER_INVALID;
+  if (length == 0) return rp_decoder_feed(DECODER(handle), NULL, 0);
+  // Not a critical region: decoding can call back into Java for PNG images.
+  jbyte *data = (*env)->GetByteArrayElements(env, bytes, NULL);
+  if (!data) return RP_DECODER_INVALID;
+  int r = rp_decoder_feed(DECODER(handle), (const uint8_t *)data + offset, (size_t)length);
+  (*env)->ReleaseByteArrayElements(env, bytes, data, JNI_ABORT);
+  return r;
+}
+
+JNIEXPORT jlong JNICALL FN(nativeDecoderReady)(JNIEnv *env, jclass cls, jlong handle) {
+  (void)env; (void)cls;
+  if (!handle) return 0;
+  // Allocate wrapper first so OOM never frees the borrowed RpTerminal while RpDecoder is live.
+  JniTerminal *jt = calloc(1, sizeof(*jt));
+  if (!jt) return 0;
+  // Not a critical region: ready() may decode embedded Kitty PNG images via JNI callback.
+  RpTerminal *t = rp_decoder_ready(DECODER(handle));
+  if (!t) {
+    free(jt);
+    return 0;
+  }
+  jt->term = t;
+  return (jlong)(intptr_t)jt;
+}
+
+JNIEXPORT jint JNICALL FN(nativeDecoderNext)(JNIEnv *env, jclass cls, jlong handle, jint max_pages) {
+  (void)env; (void)cls;
+  if (!handle) return RP_HISTORY_FAILED;
+  return rp_decoder_next(DECODER(handle), max_pages);
+}
+
+JNIEXPORT void JNICALL FN(nativeDecoderFree)(JNIEnv *env, jclass cls, jlong handle) {
+  (void)env; (void)cls;
+  rp_decoder_free(DECODER(handle));
 }
 
 JNIEXPORT void JNICALL FN(nativeFree)(JNIEnv *env, jclass cls, jlong handle) {

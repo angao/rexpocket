@@ -49,12 +49,17 @@ class TerminalStreamTest {
                     JSONObject().put("label", "rexpocket-stream-" + System.currentTimeMillis()).put(
                         "initial_windows",
                         org.json.JSONArray().put(
-                            JSONObject().put("layout", JSONObject().put("block", JSONObject().put("flavor", "com.superlogical.terminal.shell"))),
+                            JSONObject().put(
+                                "layout",
+                                JSONObject().put("block", JSONObject().put("flavor", "com.superlogical.terminal.shell"))
+                            ),
                         ),
                     ),
                 )
                 sessionId = created.getString("session_id")
-                val view = parseView(control.call("session.attach", JSONObject().put("session_id", sessionId)).getJSONObject("view"))
+                val view = parseView(
+                    control.call("session.attach", JSONObject().put("session_id", sessionId)).getJSONObject("view")
+                )
                 val block = view.focusedBlock()!!.id
 
                 val stream = TerminalStream(endpoint, { RexClient.defaultHttp() }) {
@@ -67,21 +72,22 @@ class TerminalStreamTest {
                             .put("subprotocol", TerminalStream.PROTOCOL),
                     ).getString("ticket")
                 }
-                val snapshot = StringBuilder()
+                val snapshot = java.io.ByteArrayOutputStream()
                 val output = StringBuilder()
                 scope.launch {
                     stream.feeds().collect { feed ->
                         when (feed) {
-                            is TerminalFeed.Snapshot -> synchronized(snapshot) { snapshot.append(feed.bytes.decodeToString(0, 8)) }
+                            is TerminalFeed.Snapshot -> synchronized(snapshot) { snapshot.write(feed.bytes) }
                             is TerminalFeed.Output -> synchronized(output) { output.append(feed.bytes.decodeToString()) }
                             is TerminalFeed.Resize -> Unit
                         }
                     }
                 }
                 withTimeout(10_000) {
-                    while (synchronized(snapshot) { snapshot.isEmpty() }) delay(50)
+                    while (synchronized(snapshot) { snapshot.size() < 8 }) delay(50)
                 }
-                assertTrue("stream did not start with GHOSTSNP: $snapshot", snapshot.toString().startsWith("GHOSTSNP"))
+                val prefix = synchronized(snapshot) { snapshot.toByteArray().decodeToString(0, 8) }
+                assertTrue("stream did not start with GHOSTSNP: $prefix", prefix == "GHOSTSNP")
 
                 val token = "stream-ok-" + System.nanoTime()
                 control.call(
@@ -129,12 +135,17 @@ class TerminalStreamTest {
                     JSONObject().put("label", "rexpocket-stale-" + System.currentTimeMillis()).put(
                         "initial_windows",
                         org.json.JSONArray().put(
-                            JSONObject().put("layout", JSONObject().put("block", JSONObject().put("flavor", "com.superlogical.terminal.shell"))),
+                            JSONObject().put(
+                                "layout",
+                                JSONObject().put("block", JSONObject().put("flavor", "com.superlogical.terminal.shell"))
+                            ),
                         ),
                     ),
                 )
                 sessionId = created.getString("session_id")
-                val view = parseView(control.call("session.attach", JSONObject().put("session_id", sessionId)).getJSONObject("view"))
+                val view = parseView(
+                    control.call("session.attach", JSONObject().put("session_id", sessionId)).getJSONObject("view")
+                )
                 val block = view.focusedBlock()!!.id
 
                 val tickets = AtomicInteger()
@@ -201,6 +212,7 @@ class TerminalStreamTest {
             for (i in 1..16) out[i] = i.toByte()
             return out.toByteString()
         }
+
         fun listener(conn: Int) = object : WebSocketListener() {
             override fun onMessage(webSocket: WebSocket, bytes: ByteString) {
                 opcodes += bytes[0].toInt() and 0xFF
@@ -219,8 +231,14 @@ class TerminalStreamTest {
             }
         }
         MockWebServer().use { server ->
-            server.enqueue(MockResponse().withWebSocketUpgrade(listener(1)).setHeader("Sec-WebSocket-Protocol", TerminalStream.PROTOCOL))
-            server.enqueue(MockResponse().withWebSocketUpgrade(listener(2)).setHeader("Sec-WebSocket-Protocol", TerminalStream.PROTOCOL))
+            server.enqueue(
+                MockResponse().withWebSocketUpgrade(listener(1))
+                    .setHeader("Sec-WebSocket-Protocol", TerminalStream.PROTOCOL)
+            )
+            server.enqueue(
+                MockResponse().withWebSocketUpgrade(listener(2))
+                    .setHeader("Sec-WebSocket-Protocol", TerminalStream.PROTOCOL)
+            )
             val tickets = AtomicInteger(0)
             var dropped = false
             val stream = TerminalStream(
@@ -282,10 +300,12 @@ class TerminalStreamTest {
                         webSocket.send(firstChunk.toByteString())
                         webSocket.close(1011, "drop mid-snapshot")
                     }
+
                     2 -> {
                         webSocket.send(secondChunk.toByteString())
                         webSocket.close(1011, "drop mid-apc")
                     }
+
                     else -> {
                         webSocket.send(thirdChunk.toByteString())
                     }
@@ -298,9 +318,18 @@ class TerminalStreamTest {
         }
 
         MockWebServer().use { server ->
-            server.enqueue(MockResponse().withWebSocketUpgrade(listener(1)).setHeader("Sec-WebSocket-Protocol", TerminalStream.PROTOCOL))
-            server.enqueue(MockResponse().withWebSocketUpgrade(listener(2)).setHeader("Sec-WebSocket-Protocol", TerminalStream.PROTOCOL))
-            server.enqueue(MockResponse().withWebSocketUpgrade(listener(3)).setHeader("Sec-WebSocket-Protocol", TerminalStream.PROTOCOL))
+            server.enqueue(
+                MockResponse().withWebSocketUpgrade(listener(1))
+                    .setHeader("Sec-WebSocket-Protocol", TerminalStream.PROTOCOL)
+            )
+            server.enqueue(
+                MockResponse().withWebSocketUpgrade(listener(2))
+                    .setHeader("Sec-WebSocket-Protocol", TerminalStream.PROTOCOL)
+            )
+            server.enqueue(
+                MockResponse().withWebSocketUpgrade(listener(3))
+                    .setHeader("Sec-WebSocket-Protocol", TerminalStream.PROTOCOL)
+            )
             val stream = TerminalStream(
                 Endpoint(server.hostName, server.port, plaintext = true),
                 { RexClient.defaultHttp() },
@@ -320,11 +349,16 @@ class TerminalStreamTest {
             } finally {
                 stream.close()
             }
-            assertEquals(3, collected.size)
-            assertTrue(collected[0] is TerminalFeed.Snapshot)
-            assertEquals(snapshot.size, (collected[0] as TerminalFeed.Snapshot).bytes.size)
-            assertEquals(TerminalFeed.Resize(90, 30), collected[1])
-            assertEquals("ok", (collected[2] as TerminalFeed.Output).bytes.decodeToString())
+            val snapshotPieces = collected.takeWhile { it is TerminalFeed.Snapshot }
+                .map { it as TerminalFeed.Snapshot }
+            assertTrue(snapshotPieces.isNotEmpty())
+            assertTrue(snapshotPieces.first().start)
+            assertTrue(snapshotPieces.last().end)
+            assertEquals(snapshot.size, snapshotPieces.sumOf { it.bytes.size })
+            val tail = collected.drop(snapshotPieces.size)
+            assertEquals(2, tail.size)
+            assertEquals(TerminalFeed.Resize(90, 30), tail[0])
+            assertEquals("ok", (tail[1] as TerminalFeed.Output).bytes.decodeToString())
             assertEquals(full.size, snapshot.size + resizeApc.size + 2)
         }
     }
@@ -340,7 +374,10 @@ class TerminalStreamTest {
         }
         MockWebServer().use { server ->
             repeat(8) {
-                server.enqueue(MockResponse().withWebSocketUpgrade(listener()).setHeader("Sec-WebSocket-Protocol", TerminalStream.PROTOCOL))
+                server.enqueue(
+                    MockResponse().withWebSocketUpgrade(listener())
+                        .setHeader("Sec-WebSocket-Protocol", TerminalStream.PROTOCOL)
+                )
             }
             val stream = TerminalStream(
                 Endpoint(server.hostName, server.port, plaintext = true),

@@ -10,11 +10,31 @@ internal object GhosttyVt {
     }
 
     /** 0 when the terminal could not be made. */
-    @JvmStatic external fun nativeCreate(columns: Int, rows: Int): Long
+    @JvmStatic
+    external fun nativeCreate(columns: Int, rows: Int): Long
 
-    /** A terminal rebuilt from a `GHOSTSNP` snapshot: scrollback, colours, cursor and all. 0 on failure. */
-    @JvmStatic external fun nativeRestore(snapshot: ByteArray): Long
-    @JvmStatic external fun nativeFree(handle: Long)
+    /** Streaming `GHOSTSNP` snapshot decoder handle; 0 on failure. */
+    @JvmStatic
+    external fun nativeDecoderNew(): Long
+
+    /** Feeds snapshot bytes into [handle]: 0=more, 1=ready, 2=complete, -1=invalid. */
+    @JvmStatic
+    external fun nativeDecoderFeed(handle: Long, bytes: ByteArray, offset: Int, length: Int): Int
+
+    /** Restores the active screen once READY has arrived; returns a terminal handle or 0. */
+    @JvmStatic
+    external fun nativeDecoderReady(handle: Long): Long
+
+    /** Restores up to [maxPages] scrollback pages: rows added, -1=done, -2=failed. */
+    @JvmStatic
+    external fun nativeDecoderNext(handle: Long, maxPages: Int): Int
+
+    /** Frees a snapshot decoder without freeing any terminal returned by [nativeDecoderReady]. */
+    @JvmStatic
+    external fun nativeDecoderFree(handle: Long)
+
+    @JvmStatic
+    external fun nativeFree(handle: Long)
 
     /** Bridge invoked synchronously during [nativeWrite] for program-initiated clipboard access. */
     interface ClipboardBridge {
@@ -24,43 +44,65 @@ internal object GhosttyVt {
     }
 
     /** libghostty's result code: 0 on success. */
-    @JvmStatic external fun nativeWrite(
+    @JvmStatic
+    external fun nativeWrite(
         handle: Long,
         data: ByteArray,
         offset: Int,
         length: Int,
         clipboard: ClipboardBridge?,
     ): Int
-    @JvmStatic external fun nativeResize(handle: Long, columns: Int, rows: Int, cellWidthPx: Int, cellHeightPx: Int): Int
+
+    @JvmStatic
+    external fun nativeResize(handle: Long, columns: Int, rows: Int, cellWidthPx: Int, cellHeightPx: Int): Int
 
     /** [which] is [COLOR_FOREGROUND] or [COLOR_BACKGROUND]; the alpha of [argb] is ignored. */
-    @JvmStatic external fun nativeSetColor(handle: Long, which: Int, argb: Int): Int
+    @JvmStatic
+    external fun nativeSetColor(handle: Long, which: Int, argb: Int): Int
 
     /** Sets default palette entries `0 until argb.size` (ARGB, alpha ignored); null or empty resets to built-in defaults. */
-    @JvmStatic external fun nativeSetPalette(handle: Long, argb: IntArray?): Int
+    @JvmStatic
+    external fun nativeSetPalette(handle: Long, argb: IntArray?): Int
 
     /** Sets the default cursor shape ([TerminalFrame.CURSOR_BAR], etc.) and blink used when the program has not overridden them. */
-    @JvmStatic external fun nativeSetCursorDefaults(handle: Long, style: Int, blink: Boolean): Int
+    @JvmStatic
+    external fun nativeSetCursorDefaults(handle: Long, style: Int, blink: Boolean): Int
 
     /** Rows towards the newer output when positive. */
-    @JvmStatic external fun nativeScroll(handle: Long, lines: Int)
-    @JvmStatic external fun nativeScrollToBottom(handle: Long)
+    @JvmStatic
+    external fun nativeScroll(handle: Long, lines: Int)
+
+    @JvmStatic
+    external fun nativeScrollToBottom(handle: Long)
 
     /** The viewport as the words [TerminalFrame.parse] reads; null if the terminal could not be read. */
-    @JvmStatic external fun nativeFrame(handle: Long): IntArray?
+    @JvmStatic
+    external fun nativeFrame(handle: Long): IntArray?
 
     /** What the program reads for a wheel step over a cell, or null/empty if it asked for no mouse. */
-    @JvmStatic external fun nativeWheel(handle: Long, down: Boolean, column: Int, row: Int, cellWidthPx: Int, cellHeightPx: Int): ByteArray?
-    @JvmStatic external fun nativeClick(handle: Long, column: Int, row: Int, cellWidthPx: Int, cellHeightPx: Int): ByteArray?
+    @JvmStatic
+    external fun nativeWheel(
+        handle: Long,
+        down: Boolean,
+        column: Int,
+        row: Int,
+        cellWidthPx: Int,
+        cellHeightPx: Int
+    ): ByteArray?
+
+    @JvmStatic
+    external fun nativeClick(handle: Long, column: Int, row: Int, cellWidthPx: Int, cellHeightPx: Int): ByteArray?
 
     /** What the program reads for an Android key, in its current modes; null if the key is not one it encodes. */
-    @JvmStatic external fun nativeKey(handle: Long, keyCode: Int, repeat: Boolean, metaState: Int, text: String?): ByteArray?
+    @JvmStatic
+    external fun nativeKey(handle: Long, keyCode: Int, repeat: Boolean, metaState: Int, text: String?): ByteArray?
 
     /**
      * A stored Kitty image as `[width, height, ARGB...]`, or null when there is no such image or its
      * pixels have not all arrived.
      */
-    @JvmStatic external fun nativeImage(handle: Long, imageId: Int): IntArray?
+    @JvmStatic
+    external fun nativeImage(handle: Long, imageId: Int): IntArray?
 
     /**
      * libghostty-vt has no PNG decoder of its own, so jni.c lends it this one, Android's, for the
@@ -89,13 +131,22 @@ internal object GhosttyVt {
     private const val MAX_IMAGE_PIXELS = 100L * 1024 * 1024
 
     /** The OSC 8 link on a viewport cell, UTF-8, or null. */
-    @JvmStatic external fun nativeHyperlinkAt(handle: Long, column: Int, row: Int): ByteArray?
+    @JvmStatic
+    external fun nativeHyperlinkAt(handle: Long, column: Int, row: Int): ByteArray?
 
     /** Plain UTF-8 text formatted across screen coordinates (scrollback + active), unwrapped and trimmed. */
-    @JvmStatic external fun nativeFormatSelection(handle: Long, startColumn: Int, startRow: Int, endColumn: Int, endRow: Int): ByteArray?
+    @JvmStatic
+    external fun nativeFormatSelection(
+        handle: Long,
+        startColumn: Int,
+        startRow: Int,
+        endColumn: Int,
+        endRow: Int
+    ): ByteArray?
 
     /** OSC 133 command output bounds `[startCol, startRow, endCol, endRow]` for a screen coordinate, or null. */
-    @JvmStatic external fun nativeSelectOutput(handle: Long, column: Int, screenRow: Int): IntArray?
+    @JvmStatic
+    external fun nativeSelectOutput(handle: Long, column: Int, screenRow: Int): IntArray?
 
     const val COLOR_FOREGROUND = 0
     const val COLOR_BACKGROUND = 1
