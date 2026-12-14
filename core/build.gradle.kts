@@ -1,5 +1,5 @@
 plugins {
-    id("org.jetbrains.kotlin.jvm")
+    alias(libs.plugins.kotlin.jvm)
 }
 
 java {
@@ -12,13 +12,13 @@ tasks.withType<org.jetbrains.kotlin.gradle.tasks.KotlinCompile>().configureEach 
 }
 
 dependencies {
-    implementation("com.squareup.okhttp3:okhttp:4.12.0")
-    implementation("org.jetbrains.kotlinx:kotlinx-coroutines-core:1.9.0")
-    implementation("org.json:json:20240303")
+    implementation(libs.okhttp)
+    implementation(libs.kotlinx.coroutines.core)
+    implementation(libs.org.json)
     // The SSH transport: JSch for the protocol and the pure-Java eddsa for Ed25519, which Android's
     // own security providers do not offer to JSch.
-    implementation("com.github.mwiede:jsch:2.28.8")
-    implementation("net.i2p.crypto:eddsa:0.3.0")
-    testImplementation("junit:junit:4.13.2")
-    testImplementation("com.squareup.okhttp3:mockwebserver:4.12.0")
+    implementation(libs.jsch)
+    implementation(libs.eddsa)
+    testImplementation(libs.junit)
+    testImplementation(libs.okhttp.mockwebserver)
 }

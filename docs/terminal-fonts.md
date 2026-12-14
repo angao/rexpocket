@@ -2,15 +2,15 @@
 
 Open the home screen's Settings → Terminal font to choose a font. The default remains system monospace. Only terminal output changes; the rest of the app uses its existing UI fonts. The terminal font sheet shows a live preview card of the active font (letters, symbols, localized sample text and Nerd icons), followed by custom imported fonts and the built-in font catalog.
 
-| Font | Download | Icons |
-| --- | --- | --- |
-| System monospace | None | Device-dependent |
-| JetBrains Mono | About 1 MB | Not the full Nerd icon set |
-| JetBrains Mono Nerd Font | About 10 MB | Nerd Fonts 3.4.0 |
-| Fira Code Nerd Font | About 5 MB | Nerd Fonts 3.4.0 |
-| Hack Nerd Font | About 11 MB | Nerd Fonts 3.4.0 |
-| Meslo LGL Nerd Font | About 11 MB | Nerd Fonts 3.4.0 |
-| Roboto Mono Nerd Font | Built-in (Regular) | Nerd Fonts 3.4.0 |
+| Font                     | Download           | Icons                      |
+| ------------------------ | ------------------ | -------------------------- |
+| System monospace         | None               | Device-dependent           |
+| JetBrains Mono           | About 1 MB         | Not the full Nerd icon set |
+| JetBrains Mono Nerd Font | About 10 MB        | Nerd Fonts 3.4.0           |
+| Fira Code Nerd Font      | About 5 MB         | Nerd Fonts 3.4.0           |
+| Hack Nerd Font           | About 11 MB        | Nerd Fonts 3.4.0           |
+| Meslo LGL Nerd Font      | About 11 MB        | Nerd Fonts 3.4.0           |
+| Roboto Mono Nerd Font    | Built-in (Regular) | Nerd Fonts 3.4.0           |
 
 Use a Nerd Font for prompt/file icons such as U+F07B, U+E718 and U+F024B. Remote connections transmit terminal content, not fonts installed on the host. Each Nerd Font uses the Mono variant to fit icons to the terminal grid. Roboto Mono Nerd Font bundles its Regular face in the APK (bold and italic are synthesized, no download required); Fira Code has regular and bold faces (italic is synthesized); the other downloadable families have all four styles.
 
@@ -20,7 +20,7 @@ Nerd Font files come from the pinned Nerd Fonts 3.4.0 commit, also checked indiv
 
 The complete verified family is saved in private application files and the selection in preferences. After downloading, it works offline, including after restarting the app or switching to system monospace and back. A failed or incomplete download keeps the previous selection; tap the font again to retry. Network access to GitHub is needed for the first download.
 
-On Android 10+, a custom font family supplies all four styles with the same ASCII advance (0.6 em). Android 8–9 uses the downloaded regular face with synthetic styles. For Chinese text and CJK punctuation, RexPocket bundles `LXGWWenKaiMonoLite-Regular.ttf` (`app/src/main/assets/fonts/`, licensed under SIL OFL 1.1 in `app/src/main/assets/licenses/LxgwWenKai-OFL.txt`) and applies it per code point in `TerminalView` so ASCII, Nerd icons, box-drawing characters, symbols and emoji remain on the primary or system symbol fonts; characters missing from Lite fall back to system CJK fonts.
+On Android 10+, a custom font family supplies all four styles with the same ASCII advance (0.6 em). Android 9 uses the downloaded regular face with synthetic styles. For Chinese text and CJK punctuation, RexPocket bundles `LXGWWenKaiMonoLite-Regular.ttf` (`app/src/main/assets/fonts/`, licensed under SIL OFL 1.1 in `app/src/main/assets/licenses/LxgwWenKai-OFL.txt`) and applies it per code point in `TerminalView` so ASCII, Nerd icons, box-drawing characters, symbols and emoji remain on the primary or system symbol fonts; characters missing from Lite fall back to system CJK fonts.
 
 ## Importing custom fonts and removing saved fonts
 
@@ -46,7 +46,7 @@ The code: `TerminalView.measureFont` (cell measurement) and `TerminalView.drawTe
 
 The download store's tests cover verified offline reuse, checksum rejection, interrupted-download retry, corruption repair, abandoned partial downloads, missing family members, and family removal with redownload.
 
-Additional tests check independent family caches, files larger than 1 MB, unique catalog IDs/styles, legacy cache compatibility, and custom font imports (`ImportedFontsTest`: repairing a corrupt cached copy on re-import, cleaning up staging directories after a rejected import, and falling back to URI filenames when metadata queries fail or return blank). On a device, select each Nerd Font, import a custom monospace font and try rejecting a proportional one, delete both imported and downloaded fonts, check the preview and remote prompt, switch families, restart offline, and check regular/bold/italic output. On Android 8–9, verify synthetic styles too.
+Additional tests check independent family caches, files larger than 1 MB, unique catalog IDs/styles, legacy cache compatibility, and custom font imports (`ImportedFontsTest`: repairing a corrupt cached copy on re-import, cleaning up staging directories after a rejected import, and falling back to URI filenames when metadata queries fail or return blank). On a device, select each Nerd Font, import a custom monospace font and try rejecting a proportional one, delete both imported and downloaded fonts, check the preview and remote prompt, switch families, restart offline, and check regular/bold/italic output. On Android 9, verify synthetic styles too.
 
 Device regression checks for the settings version:
 

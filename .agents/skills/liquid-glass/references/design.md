@@ -47,7 +47,7 @@ Every surface belongs to one of three distinct optical layers — **never stack 
 | `cardGlass`      | 72 % `#FFFFFF` | 11 % `#FFFFFF` | crystal translucent card surface with Kyant0 backdrop / directional specular highlight   |
 | `sheetCard`      | 80 % `#FFFFFF` | 8 % `#FFFFFF`  | clean frosted card surface inside already-frosted sheets (no backdrop blur stacking)     |
 | `glassFill`      | 27 % `#FFFFFF` | 16 % `#141416` | crystal-clear optical tint over real-time Liquid Glass controls on API 31+               |
-| `glassFillSolid` | 93 % `#F9F9FB` | 93 % `#1C1C1E` | high-opacity frosted pill fallback on API 26–30 or popups without a live window backdrop |
+| `glassFillSolid` | 93 % `#F9F9FB` | 93 % `#1C1C1E` | high-opacity frosted pill fallback on API 28–30 or popups without a live window backdrop |
 | `glassSheet`     | 72 % `#F5F5F7` | 62 % `#18181A` | floating sheets over 32 dp cross-window blur (`glassSheetOpaque` fallback)               |
 | `glassAlert`     | 78 % `#FAFAFC` | 62 % `#18181A` | compact alert dialogs over 32 dp cross-window blur (`glassSheetOpaque` fallback)         |
 | `dialogWell`     | 5 % `#000000`  | 9 % `#FFFFFF`  | recessed tonal input well inside `RexAlertDialog`                                        |

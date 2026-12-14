@@ -1,9 +1,11 @@
+import java.io.File
 import java.util.Properties
+import org.gradle.api.tasks.TaskProvider
 
 plugins {
-    id("com.android.application")
-    id("org.jetbrains.kotlin.android")
-    id("org.jetbrains.kotlin.plugin.compose")
+    alias(libs.plugins.android.application)
+    alias(libs.plugins.kotlin.android)
+    alias(libs.plugins.kotlin.compose)
 }
 
 // Every release is signed with one key, so a build made on any computer installs over the last one.
@@ -12,20 +14,22 @@ plugins {
 //   REXPOCKET_KEYSTORE, REXPOCKET_KEYSTORE_PASSWORD, REXPOCKET_KEY_ALIAS, REXPOCKET_KEY_PASSWORD
 // A release build stops when the key is not set, instead of falling back to the debug key.
 // local.properties is not tracked, so the key's location and passwords can live there on a build machine.
-val localProperties = Properties().apply {
+val localProperties: Properties = Properties().apply {
     rootProject.file("local.properties").takeIf { it.isFile }?.reader()?.use { load(it) }
 }
+
 fun signingSetting(name: String): String? =
-    providers.gradleProperty(name).orNull ?: System.getenv(name) ?: localProperties.getProperty(name)
+    providers.gradleProperty(name).orNull
+        ?: providers.environmentVariable(name).orNull
+        ?: localProperties.getProperty(name)
 
 android {
     namespace = "me.leaver.rexpocket"
     compileSdk = 36
-    buildToolsVersion = "36.1.0"
 
     defaultConfig {
         applicationId = "me.leaver.rexpocket"
-        minSdk = 26
+        minSdk = 28
         targetSdk = 35
         versionCode = 51
         versionName = "0.4.3"
@@ -35,6 +39,11 @@ android {
         ndk.abiFilters += "arm64-v8a"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+    }
+
+    androidResources {
+        // Keep only the app's own locales (en, zh-CN, zh-TW) instead of 70+ AndroidX/Material3 tables.
+        localeFilters += listOf("en", "zh", "zh-rTW")
     }
 
     signingConfigs {
@@ -54,6 +63,7 @@ android {
             matchingFallbacks += "debug"
         }
         release {
+            // Kept off until AGP/R8 is upgraded to parse Kotlin 2.4 metadata cleanly.
             isMinifyEnabled = false
             signingConfig = signingConfigs.getByName("release")
         }
@@ -82,6 +92,7 @@ android {
         // The APK is larger to download (about 31 MB instead of 16 MB), smaller once installed,
         // since nothing is unpacked beside it.
         jniLibs.useLegacyPackaging = false
+        resources.excludes += "/META-INF/{AL2.0,LGPL2.1}"
     }
 }
 
@@ -94,7 +105,7 @@ kotlin {
 // libghostty-vt, the official Ghostty terminal library, built from the revision pinned in
 // native/ghostty/source.json together with the JNI layer beside it: see tools/build-ghostty.py.
 // The library lands in src/main/jniLibs, which is not tracked.
-val buildGhostty by tasks.registering(Exec::class) {
+val buildGhostty: TaskProvider<Exec> = tasks.register<Exec>("buildGhostty") {
     group = "build"
     description = "Builds libghostty_jni.so from the pinned official Ghostty source."
     commandLine("python3", rootProject.file("tools/build-ghostty.py").absolutePath)
@@ -102,16 +113,19 @@ val buildGhostty by tasks.registering(Exec::class) {
     inputs.file(rootProject.file("tools/build-ghostty.py"))
     outputs.file(layout.projectDirectory.file("src/main/jniLibs/arm64-v8a/libghostty_jni.so"))
 }
-tasks.named("preBuild") { dependsOn(buildGhostty) }
+// Build the Android native library only for tasks that actually package JNI libs, not host JVM tests or lint.
+tasks.matching { it.name.startsWith("merge") && it.name.endsWith("JniLibFolders") }.configureEach {
+    dependsOn(buildGhostty)
+}
 
 // The same sources built for this computer: the JVM unit tests load it to run the real libghostty-vt.
-val hostLibraryDir = rootProject.file("native/.build/host")
-val buildGhosttyHost by tasks.registering(Exec::class) {
+val hostLibraryDir: File = rootProject.file("native/.build/host")
+val buildGhosttyHost: TaskProvider<Exec> = tasks.register<Exec>("buildGhosttyHost") {
     group = "build"
     description = "Builds libghostty_jni for this computer, for the JVM unit tests."
     commandLine(
         "python3", rootProject.file("tools/build-ghostty.py").absolutePath,
-        "--host", "--jdk", System.getProperty("java.home"),
+        "--host", "--jdk", providers.systemProperty("java.home").get(),
     )
     inputs.dir(rootProject.file("native/ghostty"))
     inputs.file(rootProject.file("tools/build-ghostty.py"))
@@ -127,7 +141,8 @@ tasks.withType<Test>().configureEach {
 // A release build is only made with the release key: with no key set it stops before anything is
 // signed, instead of producing an APK that cannot update the installed app.
 gradle.taskGraph.whenReady {
-    if (allTasks.none { it.project == project && Regex("(package|bundle)Release").matches(it.name) }) return@whenReady
+    val releasePackaging = Regex("(package|bundle|sign)Release(Bundle)?")
+    if (allTasks.none { it.project == project && releasePackaging.matches(it.name) }) return@whenReady
     val release = android.signingConfigs.getByName("release")
     if (release.storeFile == null || release.storePassword == null || release.keyAlias == null || release.keyPassword == null) {
         throw GradleException("Release builds need REXPOCKET_KEYSTORE, REXPOCKET_KEYSTORE_PASSWORD, REXPOCKET_KEY_ALIAS and REXPOCKET_KEY_PASSWORD (Gradle properties, environment or local.properties); see the README.")
@@ -135,23 +150,22 @@ gradle.taskGraph.whenReady {
 }
 
 dependencies {
-    testImplementation("junit:junit:4.13.2")
-    androidTestImplementation("androidx.test:core:1.7.0")
-    androidTestImplementation("androidx.test:runner:1.7.0")
-    androidTestImplementation("androidx.test.ext:junit:1.3.0")
+    testImplementation(libs.junit)
+    androidTestImplementation(libs.androidx.test.core)
+    androidTestImplementation(libs.androidx.test.runner)
+    androidTestImplementation(libs.androidx.test.ext.junit)
     implementation(project(":core"))
-    implementation(platform("androidx.compose:compose-bom:2026.02.01"))
-    implementation("androidx.compose.ui:ui")
-    implementation("androidx.compose.material3:material3")
-    implementation("io.github.kyant0:backdrop:1.0.6")
+    implementation(platform(libs.androidx.compose.bom))
+    implementation(libs.androidx.compose.ui)
+    implementation(libs.androidx.compose.material3)
+    implementation(libs.kyant.backdrop)
     // What the window is wide enough for: one column, or a list beside its pane.
-    implementation("androidx.compose.material3.adaptive:adaptive")
-    implementation("androidx.activity:activity-compose:1.9.3")
-    implementation("androidx.lifecycle:lifecycle-runtime-ktx:2.8.7")
-    implementation("androidx.lifecycle:lifecycle-viewmodel-compose:2.8.7")
-    implementation("androidx.lifecycle:lifecycle-runtime-compose:2.8.7")
-    implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0")
-    implementation("com.squareup.okhttp3:okhttp:4.12.0")
+    implementation(libs.androidx.compose.material3.adaptive)
+    implementation(libs.androidx.activity.compose)
+    implementation(libs.androidx.lifecycle.viewmodel.ktx)
+    implementation(libs.androidx.lifecycle.runtime.compose)
+    implementation(libs.kotlinx.coroutines.android)
+    implementation(libs.okhttp)
     // The official tailscale.com tsnet library behind the tailnet/ Go module, see tools/build-tailnet.sh.
     implementation(files("libs/tailnet.aar"))
 }

@@ -68,6 +68,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.core.net.toUri
 import java.security.MessageDigest
+import kotlin.time.Duration.Companion.milliseconds
 import kotlinx.coroutines.delay
 import me.leaver.rexpocket.R
 import me.leaver.rexpocket.core.Phase
@@ -319,7 +320,7 @@ internal fun rememberSettledProblem(phase: Phase, problem: Problem?): Problem? {
         } else if (phase == Phase.Failed) {
             settled = problem
         } else {
-            delay(2_500)
+            delay(2_500.milliseconds)
             settled = problem
         }
     }
@@ -422,11 +423,7 @@ private fun clearExpiredSensitiveClipboard(context: Context) {
     val matches = current != null && MessageDigest.isEqual(sha256(current), expected)
     cancelPendingSensitiveClear()
     if (!matches) return
-    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-        clip.clearPrimaryClip()
-    } else {
-        clip.setPrimaryClip(ClipData.newPlainText("", ""))
-    }
+    clip.clearPrimaryClip()
 }
 
 private fun cancelPendingSensitiveClear() {

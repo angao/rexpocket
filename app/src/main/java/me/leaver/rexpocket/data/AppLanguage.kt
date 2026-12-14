@@ -26,11 +26,12 @@ enum class AppLanguage(val tag: String) {
                 locale.language.equals("en", ignoreCase = true) -> English
                 locale.language.equals("zh", ignoreCase = true) -> {
                     val traditional = locale.script.equals("Hant", ignoreCase = true) ||
-                        locale.country.equals("TW", ignoreCase = true) ||
-                        locale.country.equals("HK", ignoreCase = true) ||
-                        locale.country.equals("MO", ignoreCase = true)
+                            locale.country.equals("TW", ignoreCase = true) ||
+                            locale.country.equals("HK", ignoreCase = true) ||
+                            locale.country.equals("MO", ignoreCase = true)
                     if (traditional) TraditionalChinese else SimplifiedChinese
                 }
+
                 else -> System
             }
         }
@@ -40,7 +41,7 @@ enum class AppLanguage(val tag: String) {
 /**
  * Per-app language bridge without AppCompat:
  * - API 33+: delegates to Android's native [LocaleManager], staying in sync with System Settings.
- * - API 26–32: persists to SharedPreferences and applies via [wrap] in `attachBaseContext`.
+ * - API 28–32: persists to SharedPreferences and applies via [wrap] in `attachBaseContext`.
  */
 object AppLocales {
     private const val PREFS_NAME = "rexpocket"
@@ -56,7 +57,7 @@ object AppLocales {
     }
 
     /**
-     * Persists and applies [language]. Returns `true` on API 26–32 when the caller should call
+     * Persists and applies [language]. Returns `true` on API 28–32 when the caller should call
      * `Activity.recreate()`; on API 33+, [LocaleManager] handles configuration updates itself.
      */
     fun apply(context: Context, language: AppLanguage): Boolean {
@@ -79,7 +80,7 @@ object AppLocales {
         return true
     }
 
-    /** Wraps [base] with the saved locale on API 26–32; no-op on API 33+. */
+    /** Wraps [base] with the saved locale on API 28–32; no-op on API 33+. */
     fun wrap(base: Context): Context {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) return base
         val language = readSaved(base)

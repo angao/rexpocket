@@ -851,44 +851,32 @@ internal fun rememberTerminalBackdrop(baseColor: Color): TerminalBackdrop {
 internal fun Modifier.outerGlassShadow(
     shape: Shape,
     dark: Boolean,
-): Modifier {
-    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.P) {
-        val fallbackShadow = paletteFor(dark).shadow
-        return this.shadow(
-            elevation = if (dark) 26.dp else 20.dp,
-            shape = shape,
-            clip = false,
-            ambientColor = fallbackShadow,
-            spotColor = fallbackShadow,
-        )
+): Modifier = this.drawWithCache {
+    val outline = shape.createOutline(size, layoutDirection, this)
+    val path = androidx.compose.ui.graphics.Path().apply { addOutline(outline) }.asAndroidPath()
+    val rounded = outline as? Outline.Rounded
+    val rx = rounded?.roundRect?.topLeftCornerRadius?.x ?: 0f
+    val ry = rounded?.roundRect?.topLeftCornerRadius?.y ?: 0f
+    val radiusPx = (if (dark) 24.dp else 18.dp).toPx()
+    val dyPx = 6.dp.toPx()
+    val shadowColor = if (dark) Color(0x4D000000) else Color(0x1A000000)
+    val paint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+        color = shadowColor.toArgb()
+        style = android.graphics.Paint.Style.FILL
+        maskFilter = android.graphics.BlurMaskFilter(radiusPx, android.graphics.BlurMaskFilter.Blur.NORMAL)
     }
-    return this.drawWithCache {
-        val outline = shape.createOutline(size, layoutDirection, this)
-        val path = androidx.compose.ui.graphics.Path().apply { addOutline(outline) }.asAndroidPath()
-        val rounded = outline as? Outline.Rounded
-        val rx = rounded?.roundRect?.topLeftCornerRadius?.x ?: 0f
-        val ry = rounded?.roundRect?.topLeftCornerRadius?.y ?: 0f
-        val radiusPx = (if (dark) 24.dp else 18.dp).toPx()
-        val dyPx = 6.dp.toPx()
-        val shadowColor = if (dark) Color(0x4D000000) else Color(0x1A000000)
-        val paint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
-            color = shadowColor.toArgb()
-            style = android.graphics.Paint.Style.FILL
-            maskFilter = android.graphics.BlurMaskFilter(radiusPx, android.graphics.BlurMaskFilter.Blur.NORMAL)
-        }
-        onDrawBehind {
-            drawIntoCanvas { canvas ->
-                val native = canvas.nativeCanvas
-                native.save()
-                native.clipOutPath(path)
-                native.translate(0f, dyPx)
-                if (rounded != null) {
-                    native.drawRoundRect(0f, 0f, size.width, size.height, rx, ry, paint)
-                } else {
-                    native.drawPath(path, paint)
-                }
-                native.restore()
+    onDrawBehind {
+        drawIntoCanvas { canvas ->
+            val native = canvas.nativeCanvas
+            native.save()
+            native.clipOutPath(path)
+            native.translate(0f, dyPx)
+            if (rounded != null) {
+                native.drawRoundRect(0f, 0f, size.width, size.height, rx, ry, paint)
+            } else {
+                native.drawPath(path, paint)
             }
+            native.restore()
         }
     }
 }
@@ -933,7 +921,7 @@ internal fun Modifier.liquidGlass(
     val lift = touch == GlassTouch.Lift
     val touchInput = if (touchState != null) Modifier.liquidTouchInput(touchState, lift) else Modifier
     if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) {
-        // API 26–30 lacks RenderEffect blur: render a crisp high-opacity frosted pill so unblurred
+        // API 28–30 lacks RenderEffect blur: render a crisp high-opacity frosted pill so unblurred
         // content underneath never clashes with floating labels or icons.
         val fill = surfaceColor?.takeIf { it.alpha >= 0.90f } ?: Colors.glassFillSolid
         val rim = remember(dark) { glassSheetRimBrush(dark) }
@@ -1232,7 +1220,7 @@ internal fun ApplyWindowBlur(
                     params.layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
                     changed = true
                 }
-            } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            } else {
                 if (params.layoutInDisplayCutoutMode != WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES) {
                     params.layoutInDisplayCutoutMode =
                         WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
