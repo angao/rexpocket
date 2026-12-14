@@ -269,7 +269,7 @@ private class GlassPressNode(
 private fun DrawScope.drawLiquidPressLight(origin: Offset, glow: Float, wave: Float, palette: Palette) {
     val dark = palette.dark
     val reach = farthestCornerDistance(origin, size.width, size.height).coerceAtLeast(1f)
-    val darkLight = Color(0xFFDCEBFF)
+    val darkLight = Color(0xFFF5F5F7)
     val clearLight = darkLight.copy(alpha = 0f)
     val clearWhite = Color.White.copy(alpha = 0f)
     if (glow > 0.002f) {
@@ -286,8 +286,8 @@ private fun DrawScope.drawLiquidPressLight(origin: Offset, glow: Float, wave: Fl
                 blendMode = BlendMode.Plus,
             )
         } else {
-            // Cool sky-glass wash + crisp white specular under the finger (never dark/grey tint).
-            drawRect(palette.accent.copy(alpha = 0.055f * glow))
+            // Soft neutral glass wash + crisp white specular under the finger (no dark/blue cast).
+            drawRect(Color(0xFF8E8E93).copy(alpha = 0.06f * glow))
             drawRect(
                 Brush.radialGradient(
                     0f to Color.White.copy(alpha = 0.58f * glow),
@@ -318,12 +318,12 @@ private fun DrawScope.drawLiquidPressLight(origin: Offset, glow: Float, wave: Fl
                     blendMode = BlendMode.Plus,
                 )
             } else {
-                val prism = Color(0xFF7AB8FF)
+                val prism = Color(0xFFAEAEB2)
                 val clearPrism = prism.copy(alpha = 0f)
                 drawRect(
                     Brush.radialGradient(
                         ((front - band) / outer).coerceAtLeast(0f) to clearPrism,
-                        ((front - band * 0.35f) / outer).coerceAtLeast(0f) to prism.copy(alpha = 0.16f * fade),
+                        ((front - band * 0.35f) / outer).coerceAtLeast(0f) to prism.copy(alpha = 0.14f * fade),
                         (front / outer) to Color.White.copy(alpha = 0.52f * fade),
                         1f to clearWhite,
                         center = origin,
@@ -870,7 +870,7 @@ internal fun Modifier.outerGlassShadow(
         val ry = rounded?.roundRect?.topLeftCornerRadius?.y ?: 0f
         val radiusPx = (if (dark) 24.dp else 18.dp).toPx()
         val dyPx = 6.dp.toPx()
-        val shadowColor = if (dark) Color(0x4D000000) else Color(0x1C0E1B33)
+        val shadowColor = if (dark) Color(0x4D000000) else Color(0x1A000000)
         val paint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
             color = shadowColor.toArgb()
             style = android.graphics.Paint.Style.FILL
@@ -896,16 +896,16 @@ internal fun Modifier.outerGlassShadow(
 /** Directional optical rim shared by modal sheets and alert dialogs. */
 internal fun glassSheetRimBrush(dark: Boolean): Brush = Brush.linearGradient(
     0.0f to if (dark) Color(0x2EFFFFFF) else Color(0xB3FFFFFF),
-    0.45f to if (dark) Color(0x0CFFFFFF) else Color(0x100F172A),
-    1.0f to if (dark) Color(0x18FFFFFF) else Color(0x140F172A),
+    0.45f to if (dark) Color(0x0CFFFFFF) else Color(0x10000000),
+    1.0f to if (dark) Color(0x18FFFFFF) else Color(0x14000000),
 )
 
 /** Subtle internal top-to-bottom glass surface sheen for static fallback surfaces. */
 internal fun glassSheenBrush(dark: Boolean): Brush = Brush.verticalGradient(
-    0.0f to if (dark) Color(0x1CE6F0FF) else Color(0x33FFFFFF),
+    0.0f to if (dark) Color(0x1CFFFFFF) else Color(0x33FFFFFF),
     0.34f to Color.Transparent,
     0.78f to Color.Transparent,
-    1.0f to if (dark) Color(0x10FFFFFF) else Color(0x080F172A),
+    1.0f to if (dark) Color(0x10FFFFFF) else Color(0x08000000),
 )
 
 /**
@@ -965,7 +965,7 @@ internal fun Modifier.liquidGlass(
     val backdrop = liveBackdrop ?: fallbackBackdrop
     val tint = surfaceColor ?: if (liveBackdrop != null) Colors.glassFill else Colors.glassFillSolid
     val shadowAlpha = if (dark) 0.48f else 0.11f
-    val shadowColor = if (dark) Color.Black else Color(0xFF0E1B33)
+    val shadowColor = Color.Black
     val highlightStyle: HighlightStyle = if (dark) {
         LiquidRimStyle(color = Color.White.copy(alpha = 0.62f), blendMode = BlendMode.Plus, bounce = 0.32f)
     } else {
@@ -1022,7 +1022,7 @@ internal fun Modifier.liquidGlass(
             },
         )
         .clip(shape)
-        .border(0.5.dp, if (dark) Color(0x0DFFFFFF) else Color(0x100F172A), shape)
+        .border(0.5.dp, if (dark) Color(0x0DFFFFFF) else Color(0x10000000), shape)
         .glassVolume(shape, dark) { touchState?.press?.value ?: 0f }
 }
 
@@ -1043,7 +1043,7 @@ internal fun Modifier.glassCard(
     val tint = surfaceColor ?: Colors.cardGlass
     val cardBackdrop = LocalCardBackdrop.current
     if (cardBackdrop != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-        val shadowColor = if (dark) Color.Black else Color(0xFF0E1B33)
+        val shadowColor = Color.Black
         val currentTint = rememberUpdatedState(tint)
         return this
             .drawBackdrop(
@@ -1089,10 +1089,10 @@ internal fun Modifier.glassCard(
                 },
             )
             .clip(shape)
-            .border(0.5.dp, if (dark) Color(0x0AFFFFFF) else Color(0x0D0F172A), shape)
+            .border(0.5.dp, if (dark) Color(0x0AFFFFFF) else Color(0x0D000000), shape)
     }
     val sheetCardFill = surfaceColor ?: Colors.sheetCard
-    val borderColor = if (dark) Color(0x0DFFFFFF) else Color(0x0E0F172A)
+    val borderColor = if (dark) Color(0x0DFFFFFF) else Color(0x0E000000)
     return this
         .clip(shape)
         .background(sheetCardFill)
@@ -1117,7 +1117,7 @@ internal fun Modifier.ambientCanvas(base: Color = Colors.bg): Modifier {
             arrayOf(
                 Brush.radialGradient(
                     colors = listOf(
-                        topGlow.copy(alpha = (if (dark) 0.62f else 0.68f) * scale),
+                        topGlow.copy(alpha = (if (dark) 0.30f else 0.36f) * scale),
                         Color.Transparent,
                     ),
                     center = Offset(w * 0.18f, h * 0.08f),
@@ -1125,7 +1125,7 @@ internal fun Modifier.ambientCanvas(base: Color = Colors.bg): Modifier {
                 ),
                 Brush.radialGradient(
                     colors = listOf(
-                        accentGlow.copy(alpha = (if (dark) 0.48f else 0.52f) * scale),
+                        accentGlow.copy(alpha = (if (dark) 0.24f else 0.32f) * scale),
                         Color.Transparent,
                     ),
                     center = Offset(w * 0.86f, h * 0.48f),
@@ -1133,8 +1133,8 @@ internal fun Modifier.ambientCanvas(base: Color = Colors.bg): Modifier {
                 ),
                 Brush.radialGradient(
                     colors = listOf(
-                        (if (dark) Color(0xFF123B5C) else Color(0xFFBFE8FF)).copy(
-                            alpha = (if (dark) 0.42f else 0.48f) * scale,
+                        (if (dark) Color(0xFF202022) else Color(0xFFE4E4E9)).copy(
+                            alpha = (if (dark) 0.20f else 0.28f) * scale,
                         ),
                         Color.Transparent,
                     ),
@@ -1265,7 +1265,7 @@ internal fun GlassSwitch(
     checked: Boolean,
     modifier: Modifier = Modifier,
 ) {
-    val offTrack = if (Colors.isDark) Color(0x24FFFFFF) else Color(0x1F0F172A)
+    val offTrack = if (Colors.isDark) Color(0x24FFFFFF) else Color(0x1F000000)
     val trackColor by animateColorAsState(
         targetValue = if (checked) Colors.ok else offTrack,
         animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
@@ -1389,7 +1389,7 @@ internal fun GlassSlider(
                 .fillMaxWidth()
                 .height(6.dp)
                 .clip(CircleShape)
-                .background(if (Colors.isDark) Color(0x22FFFFFF) else Color(0x1C0F172A)),
+                .background(if (Colors.isDark) Color(0x22FFFFFF) else Color(0x1C000000)),
             contentAlignment = Alignment.CenterStart,
         ) {
             Box(
@@ -1419,7 +1419,7 @@ internal fun GlassSlider(
                 )
                 .clip(CircleShape)
                 .background(Color.White)
-                .border(0.5.dp, if (Colors.isDark) Color(0x20FFFFFF) else Color(0x140F172A), CircleShape),
+                .border(0.5.dp, if (Colors.isDark) Color(0x20FFFFFF) else Color(0x14000000), CircleShape),
         )
     }
 }
@@ -1674,7 +1674,7 @@ private fun LiveGlassPopoverOverlay(
         WindowInsets.navigationBars.getBottom(density),
         WindowInsets.ime.getBottom(density),
     ) + marginPx
-    val popoverTint = if (dark) Color(0x3D141C2E) else Color(0x52FFFFFF)
+    val popoverTint = if (dark) Color(0x3D1C1C1E) else Color(0x52FFFFFF)
     val menuShape = RoundedCornerShape(22.dp)
     val alignStart = alignment == Alignment.TopStart ||
             alignment == Alignment.CenterStart ||

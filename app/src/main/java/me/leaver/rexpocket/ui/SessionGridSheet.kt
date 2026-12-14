@@ -202,6 +202,7 @@ internal fun SessionGridSheet(
                                                     state = state,
                                                     active = item.id == activeTab?.id,
                                                     themeColors = themeColors,
+                                                    iconOutline = opaqueGridBase,
                                                     onClick = { onSelectTab(item.id) },
                                                     onLongClick = { onTabActions(item.id) },
                                                 )
@@ -381,6 +382,7 @@ private fun TabPreviewCard(
     state: PocketState,
     active: Boolean,
     themeColors: TerminalThemeColors,
+    iconOutline: Color,
     onClick: () -> Unit,
     onLongClick: () -> Unit,
 ) {
@@ -540,7 +542,7 @@ private fun TabPreviewCard(
             Modifier.fillMaxWidth().padding(top = 8.dp, start = 2.dp, end = 2.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            TabPaneIcons(window, state, size = 22.dp, outline = Colors.bg)
+            TabPaneIcons(window, state, size = 22.dp, outline = iconOutline)
             Spacer(Modifier.width(8.dp))
             SingleLineLabel(
                 title.text,

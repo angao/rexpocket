@@ -140,8 +140,10 @@ class ThemeTest {
             val glassSheetOpaque = p.glassSheetOpaque.compositeOver(p.bg)
             val sheetCard = p.sheetCard.compositeOver(glassSheet)
             val dialogWell = p.dialogWell.compositeOver(glassAlert)
+            val ambientPeak = p.ambientTop.copy(alpha = if (dark) 0.30f else 0.36f).compositeOver(p.bg)
             for (surface in listOf(
                 p.bg,
+                ambientPeak,
                 p.surface,
                 glassCard,
                 glassPill,
@@ -189,6 +191,35 @@ class ThemeTest {
                     "$preset (dark=$dark) preview foreground contrast >= 4.5",
                     contrastRatio(term.foreground, previewSurface) >= 4.5f,
                 )
+            }
+        }
+    }
+
+    @Test
+    fun `light and dark neutral surfaces and ambient washes stay iOS neutral without blue cast`() {
+        for (dark in listOf(false, true)) {
+            val p = paletteFor(dark = dark)
+            val neutrals = listOf(
+                "bg" to p.bg,
+                "ambientTop" to p.ambientTop,
+                "ambientAccent" to p.ambientAccent,
+                "surface" to p.surface,
+                "glassFill" to p.glassFill,
+                "glassFillSolid" to p.glassFillSolid,
+                "glassSheet" to p.glassSheet,
+                "glassAlert" to p.glassAlert,
+                "glassSheetOpaque" to p.glassSheetOpaque,
+                "terminal" to p.terminal,
+                "badge" to p.badge,
+                "tile" to p.tile,
+                "tileInk" to p.tileInk,
+                "ink" to p.ink,
+                "muted" to p.muted,
+                "scrim" to p.scrim,
+            )
+            for ((name, color) in neutrals) {
+                val spread = maxOf(color.red, color.green, color.blue) - minOf(color.red, color.green, color.blue)
+                assertTrue("dark=$dark $name should remain neutral (RGB spread=$spread)", spread <= 0.03f)
             }
         }
     }

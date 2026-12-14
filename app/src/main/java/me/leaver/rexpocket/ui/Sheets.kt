@@ -347,7 +347,7 @@ internal fun RexModalSheet(
                             Modifier
                                 .size(width = 38.dp, height = 4.dp)
                                 .clip(CircleShape)
-                                .background(if (dark) Color(0x38FFFFFF) else Color(0x2E0F172A)),
+                                .background(if (dark) Color(0x38FFFFFF) else Color(0x2E000000)),
                         )
                     }
                 }
@@ -516,7 +516,7 @@ internal fun SheetGlassCircleButton(
 ) {
     val dark = Colors.isDark
     val interaction = remember { MutableInteractionSource() }
-    val glassFill = if (dark) Color(0x240A0F1A) else Color(0x8CFFFFFF)
+    val glassFill = if (dark) Color(0x291C1C1E) else Color(0x8CFFFFFF)
     val bg by animateColorAsState(
         targetValue = if (prominent) Colors.accentFill else glassFill,
         animationSpec = tween(160),
@@ -551,7 +551,7 @@ internal fun SheetGlassCircleButton(
             else -> Brush.linearGradient(
                 0.0f to Color(0x40FFFFFF),
                 0.50f to Color.Transparent,
-                1.0f to Color(0x0A0F172A),
+                1.0f to Color(0x0A000000),
                 start = Offset.Zero,
                 end = Offset.Infinite,
             )
@@ -577,7 +577,7 @@ internal fun SheetGlassCircleButton(
 
             else -> Brush.linearGradient(
                 0.0f to Color(0xFFFFFFFF),
-                0.46f to Color(0x160F172A),
+                0.46f to Color(0x16000000),
                 1.0f to Color(0xA6FFFFFF),
                 start = Offset.Zero,
                 end = Offset.Infinite,
@@ -616,8 +616,7 @@ internal fun SheetGlassCircleButton(
                             fill = bg,
                             shadowColor = when {
                                 prominent -> Colors.accent
-                                dark -> Color.Black
-                                else -> Color(0xFF0E1B33)
+                                else -> Color.Black
                             },
                             shadowAlpha = when {
                                 prominent -> if (dark) 0.40f else 0.26f

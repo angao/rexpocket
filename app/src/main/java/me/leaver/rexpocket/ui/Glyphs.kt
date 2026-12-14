@@ -196,7 +196,7 @@ internal fun TerminalTile(modifier: Modifier = Modifier, size: Dp = 36.dp) {
                     0.5f to Color.Transparent,
                 ),
             )
-            .border(0.5.dp, if (Colors.isDark) Color(0x14FFFFFF) else Color(0x120F172A), shape),
+            .border(0.5.dp, if (Colors.isDark) Color(0x14FFFFFF) else Color(0x12000000), shape),
         contentAlignment = Alignment.Center,
     ) {
         val badgeInk = Colors.badgeInk
