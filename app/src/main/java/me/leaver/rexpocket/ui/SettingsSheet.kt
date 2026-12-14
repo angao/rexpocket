@@ -9,6 +9,7 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.indication
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -1175,19 +1176,26 @@ private fun FontStepChip(label: String, onClick: () -> Unit) {
     val interaction = remember { MutableInteractionSource() }
     Box(
         Modifier
-            .glassPressScale(interaction, pressedScale = 0.94f)
-            .clip(CircleShape)
-            .background(Colors.key)
+            .heightIn(min = 48.dp)
             .clickable(
                 interactionSource = interaction,
-                indication = LocalIndication.current,
+                indication = null,
                 role = Role.Button,
                 onClick = onClick,
-            )
-            .padding(horizontal = 12.dp, vertical = 7.dp),
+            ),
         contentAlignment = Alignment.Center,
     ) {
-        Text(label, color = Colors.ink, fontSize = TextStyles.label, fontWeight = FontWeight.Medium)
+        Box(
+            Modifier
+                .glassPressScale(interaction, pressedScale = 0.94f)
+                .clip(CircleShape)
+                .background(Colors.key)
+                .indication(interaction, LocalIndication.current)
+                .padding(horizontal = 12.dp, vertical = 7.dp),
+            contentAlignment = Alignment.Center,
+        ) {
+            Text(label, color = Colors.ink, fontSize = TextStyles.label, fontWeight = FontWeight.Medium)
+        }
     }
 }
 
@@ -1200,7 +1208,7 @@ private fun CursorStyleRow(
         Modifier
             .fillMaxWidth()
             .heightIn(min = 56.dp)
-            .padding(horizontal = 16.dp),
+            .padding(horizontal = 16.dp, vertical = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Text(
@@ -1216,10 +1224,9 @@ private fun CursorStyleRow(
             Modifier
                 .clip(CircleShape)
                 .background(Colors.key)
-                .padding(3.dp)
+                .padding(horizontal = 2.dp)
                 .selectableGroup(),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(2.dp),
         ) {
             for (option in TerminalCursorStyle.entries) {
                 val active = option == selected
@@ -1237,21 +1244,29 @@ private fun CursorStyleRow(
                 )
                 Box(
                     Modifier
-                        .glassPressScale(optionInteraction, pressedScale = 0.93f)
-                        .size(width = 48.dp, height = 36.dp)
-                        .clip(CircleShape)
-                        .background(bg)
+                        .size(width = 50.dp, height = 48.dp)
                         .selectable(
                             selected = active,
                             interactionSource = optionInteraction,
-                            indication = LocalIndication.current,
+                            indication = null,
                             role = Role.RadioButton,
                             onClick = { onSelect(option) },
                         )
-                        .semantics { contentDescription = description },
+                        .semantics { contentDescription = description }
+                        .padding(horizontal = 2.dp, vertical = 4.dp),
                     contentAlignment = Alignment.Center,
                 ) {
-                    CursorShapeGlyph(option, tint)
+                    Box(
+                        Modifier
+                            .glassPressScale(optionInteraction, pressedScale = 0.93f)
+                            .fillMaxSize()
+                            .clip(CircleShape)
+                            .background(bg)
+                            .indication(optionInteraction, LocalIndication.current),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        CursorShapeGlyph(option, tint)
+                    }
                 }
             }
         }

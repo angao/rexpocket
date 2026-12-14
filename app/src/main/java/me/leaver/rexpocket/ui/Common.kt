@@ -299,8 +299,8 @@ internal fun Field(
                         onChange("")
                     },
                     tint = Colors.muted,
-                    size = 32.dp,
-                    iconSize = 16.dp,
+                    size = 38.dp,
+                    iconSize = 18.dp,
                 )
             }
         }

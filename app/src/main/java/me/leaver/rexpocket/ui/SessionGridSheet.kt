@@ -24,6 +24,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -31,6 +32,8 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
@@ -57,6 +60,8 @@ import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -70,9 +75,9 @@ import me.leaver.rexpocket.core.WindowInfo
 import me.leaver.rexpocket.data.HostIcon
 
 /**
- * Full-screen Material 3 multitasking tab switcher inspired by Rex iOS:
- * a 2-column grid of terminal-themed tab preview cards, with a bottom host/session pill and
- * session page dots for jumping directly between sessions.
+ * Full-screen Liquid Glass multitasking tab switcher inspired by Rex iOS:
+ * an adaptive multi-column grid of terminal-themed tab preview cards, with a bottom host/session
+ * pill and session page dots for jumping directly between sessions.
  */
 @Composable
 internal fun SessionGridSheet(
@@ -182,7 +187,7 @@ internal fun SessionGridSheet(
                                 start = gridSideInset,
                                 end = gridSideInset,
                                 top = 76.dp,
-                                bottom = 126.dp,
+                                bottom = if (hasSessionDots) 152.dp else 126.dp,
                             ),
                             verticalArrangement = Arrangement.spacedBy(16.dp),
                         ) {
@@ -305,12 +310,18 @@ internal fun SessionGridSheet(
                         .align(Alignment.BottomCenter)
                         .fillMaxWidth()
                         .navigationBarsPadding()
-                        .padding(start = 16.dp, end = 16.dp, top = 14.dp, bottom = 24.dp),
+                        .padding(
+                            start = 16.dp,
+                            end = 16.dp,
+                            top = 14.dp,
+                            bottom = if (hasSessionDots) 12.dp else 24.dp,
+                        ),
                     horizontalAlignment = Alignment.CenterHorizontally,
                 ) {
                     val switcherInteraction = remember { MutableInteractionSource() }
                     Row(
                         Modifier
+                            .heightIn(min = 48.dp)
                             .floating(RoundedCornerShape(50), touch = GlassTouch.Lift)
                             .clickable(
                                 interactionSource = switcherInteraction,
@@ -343,21 +354,32 @@ internal fun SessionGridSheet(
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
-                    if (state.sessions.size > 1) {
-                        Spacer(Modifier.height(8.dp))
+                    if (hasSessionDots) {
                         Row(
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            Modifier.selectableGroup(),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             state.sessions.forEach { session ->
                                 val current = session.id == state.activeSessionId
                                 Box(
                                     Modifier
-                                        .size(if (current) 8.dp else 6.dp)
+                                        .size(width = 24.dp, height = 48.dp)
                                         .clip(CircleShape)
-                                        .background(if (current) Colors.ink else Colors.muted.copy(alpha = 0.45f))
-                                        .clickable { if (!current) onOpenSession(session.id) },
-                                )
+                                        .selectable(
+                                            selected = current,
+                                            role = Role.Tab,
+                                            onClick = { if (!current) onOpenSession(session.id) },
+                                        )
+                                        .semantics { contentDescription = session.label },
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Box(
+                                        Modifier
+                                            .size(if (current) 8.dp else 6.dp)
+                                            .clip(CircleShape)
+                                            .background(if (current) Colors.ink else Colors.muted.copy(alpha = 0.45f)),
+                                    )
+                                }
                             }
                         }
                     }
@@ -477,63 +499,68 @@ private fun TabPreviewCard(
                 }
             }
 
-            // Middle structured preview of panes & status inside this tab
-            Column(
-                Modifier.weight(1f).padding(vertical = 8.dp),
-                verticalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
-                if (directory != null) {
-                    Text(
-                        directory,
-                        color = themeColors.foreground.copy(alpha = 0.55f),
-                        fontSize = 10.sp,
-                        fontFamily = FontFamily.Monospace,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
-                window.blocks.take(3).forEach { block ->
-                    val rec = state.blockStatus[block.id]
-                    val prog = paneTitle(block, rec, state.programs[block.id])
-                    val word = rec?.let { statusWord(it) }
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Dot(rec?.let { statusTint(it) } ?: themeColors.cursor.copy(alpha = 0.6f), 5.dp)
-                        Spacer(Modifier.width(6.dp))
+            // Middle structured preview of panes & status inside this tab.
+            // Scope semantic status colors to the terminal preview's own luminance so cross-polarity
+            // combinations (e.g. Light app + Dracula terminal) stay WCAG AA+ legible.
+            val previewDark = isDarkSurface(themeColors.background)
+            RexSurfaceAppearance(dark = previewDark) {
+                Column(
+                    Modifier.weight(1f).padding(vertical = 8.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    if (directory != null) {
                         Text(
-                            if (word != null) "$prog · $word" else prog,
-                            color = themeColors.foreground.copy(alpha = 0.88f),
-                            fontSize = 11.sp,
+                            directory,
+                            color = themeColors.foreground.copy(alpha = 0.72f),
+                            fontSize = 10.sp,
                             fontFamily = FontFamily.Monospace,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                         )
                     }
+                    window.blocks.take(3).forEach { block ->
+                        val rec = state.blockStatus[block.id]
+                        val prog = paneTitle(block, rec, state.programs[block.id])
+                        val word = rec?.let { statusWord(it) }
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Dot(rec?.let { statusTint(it) } ?: themeColors.cursor.copy(alpha = 0.65f), 5.dp)
+                            Spacer(Modifier.width(6.dp))
+                            Text(
+                                if (word != null) "$prog · $word" else prog,
+                                color = themeColors.foreground.copy(alpha = 0.88f),
+                                fontSize = 11.sp,
+                                fontFamily = FontFamily.Monospace,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
                 }
-            }
 
-            // Bottom subtle prompt line
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                val statusColor = activity?.let { statusTint(it) } ?: themeColors.cursor
-                val statusLabel = activity?.let { statusWord(it) }
-                if (statusLabel != null) {
-                    Dot(statusColor, 6.dp)
-                    Spacer(Modifier.width(6.dp))
-                    Text(
-                        statusLabel,
-                        color = statusColor,
-                        fontSize = 11.sp,
-                        fontFamily = FontFamily.Monospace,
-                        fontWeight = FontWeight.Medium,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                } else {
-                    Text(
-                        "> _",
-                        color = themeColors.foreground.copy(alpha = 0.4f),
-                        fontSize = 11.sp,
-                        fontFamily = FontFamily.Monospace,
-                    )
+                // Bottom subtle prompt line
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    val statusColor = activity?.let { statusTint(it) } ?: themeColors.cursor
+                    val statusLabel = activity?.let { statusWord(it) }
+                    if (statusLabel != null) {
+                        Dot(statusColor, 6.dp)
+                        Spacer(Modifier.width(6.dp))
+                        Text(
+                            statusLabel,
+                            color = statusColor,
+                            fontSize = 11.sp,
+                            fontFamily = FontFamily.Monospace,
+                            fontWeight = FontWeight.Medium,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    } else {
+                        Text(
+                            "> _",
+                            color = themeColors.foreground.copy(alpha = 0.55f),
+                            fontSize = 11.sp,
+                            fontFamily = FontFamily.Monospace,
+                        )
+                    }
                 }
             }
         }

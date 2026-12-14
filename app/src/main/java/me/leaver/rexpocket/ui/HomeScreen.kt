@@ -590,7 +590,7 @@ private fun HostStatus(
     val problem = rememberSettledProblem(state.phase, state.problem.takeIf { state.phase != Phase.Live })
     if (problem != null) {
         Row(
-            Modifier.fillMaxWidth().heightIn(min = 40.dp).clip(RoundedCornerShape(Radius.chip))
+            Modifier.fillMaxWidth().heightIn(min = 48.dp).clip(RoundedCornerShape(Radius.chip))
                 .clickable(onClick = onRetry)
                 .padding(start = KEY_TEXT, end = 12.dp),
             verticalAlignment = Alignment.CenterVertically,
@@ -612,7 +612,7 @@ private fun HostStatus(
     }
     if (problem == null) state.notice?.let { notice ->
         Row(
-            Modifier.fillMaxWidth().heightIn(min = 40.dp).clip(RoundedCornerShape(Radius.chip))
+            Modifier.fillMaxWidth().heightIn(min = 48.dp).clip(RoundedCornerShape(Radius.chip))
                 .clickable { onDismiss(notice.id) }.padding(start = KEY_TEXT, end = 12.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
@@ -745,9 +745,9 @@ private fun TabCard(
 }
 
 /**
- * One tab row styled in Material 3 with Rex iOS's information density: stacked pane tile + live
- * badge on the left, primary title + inline muted working directory on one line, and an optional
- * compact attention/multi-pane subtitle only when relevant.
+ * One tab row with Rex iOS's information density: stacked pane tile + live badge on the left,
+ * primary title + inline muted working directory on one line, and an optional compact
+ * attention/multi-pane subtitle only when relevant.
  */
 @Composable
 private fun TabRow(
@@ -916,9 +916,9 @@ private fun NotFound(text: String, onReset: () -> Unit) {
 }
 
 /**
- * Bottom floating controls inspired by Rex iOS in Material 3 style: a standalone circular Settings
- * button on the bottom-left, paired with a Search + Filter pill and a standalone circular Active-only
- * Eye button (with a live activity dot) on the bottom-right.
+ * Bottom floating Liquid Glass controls: a standalone circular Settings button on the bottom-left,
+ * paired with a Search + Filter pill and a standalone circular Active-only Eye button (with a live
+ * activity dot) on the bottom-right.
  */
 @Composable
 private fun FloatingControls(
@@ -1041,7 +1041,8 @@ private fun SearchBar(
                 stringResource(R.string.action_clear),
                 { onQuery("") },
                 tint = Colors.muted,
-                size = 42.dp,
+                size = 38.dp,
+                iconSize = 18.dp,
             )
         }
     }

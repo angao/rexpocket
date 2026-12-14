@@ -364,7 +364,7 @@ private fun RowIconButton(
     val interaction = remember { MutableInteractionSource() }
     Box(
         Modifier
-            .width(36.dp)
+            .width(42.dp)
             .height(48.dp)
             .clip(CircleShape)
             .clickable(
@@ -409,7 +409,7 @@ private fun LibraryKeyChip(
     Row(
         Modifier
             .glassPressScale(interaction, pressedScale = 0.94f)
-            .height(44.dp)
+            .height(48.dp)
             .widthIn(min = 48.dp)
             .clip(RoundedCornerShape(Radius.chip))
             .background(bg)
@@ -699,7 +699,7 @@ internal fun SheetScope.CustomKeyEditor(
                                 Box(
                                     Modifier
                                         .glassPressScale(interaction, pressedScale = 0.94f)
-                                        .height(40.dp)
+                                        .height(48.dp)
                                         .widthIn(min = 48.dp)
                                         .clip(RoundedCornerShape(Radius.chip))
                                         .background(chipBg)

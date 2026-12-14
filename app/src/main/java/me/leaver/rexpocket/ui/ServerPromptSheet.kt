@@ -304,7 +304,7 @@ private fun PromptSubmitCard(label: String, onClick: () -> Unit) {
         Modifier
             .fillMaxWidth()
             .glassPressScale(interaction, pressedScale = 0.98f)
-            .heightIn(min = 52.dp)
+            .heightIn(min = 50.dp)
             .glassCard(RoundedCornerShape(50))
             .clickable(
                 interactionSource = interaction,
