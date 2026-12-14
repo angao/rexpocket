@@ -1,6 +1,7 @@
 package me.leaver.rexpocket.alerts
 
 import android.Manifest
+import android.app.Notification
 import android.app.NotificationChannel
 import android.content.pm.PackageManager
 import android.app.NotificationManager
@@ -39,19 +40,26 @@ object Alerts {
     val enabled = MutableStateFlow(false)
 
     private val tokens = AlertTokens<AlertTarget>()
+
     // All notification changes and intent consumption run on the main dispatcher.
     private val posted = mutableMapOf<String, AlertTarget>()
 
     /** Notifications are on for the app, and on Android 13 and later the person has allowed them. */
     fun allowed(context: Context): Boolean {
         val granted = Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU ||
-            ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
+                ContextCompat.checkSelfPermission(
+                    context,
+                    Manifest.permission.POST_NOTIFICATIONS
+                ) == PackageManager.PERMISSION_GRANTED
         return granted && NotificationManagerCompat.from(context).areNotificationsEnabled()
     }
 
     /** Starts watching [host]; called while the app is on screen, which is when Android allows it. */
     fun watch(context: Context, host: String) {
-        ContextCompat.startForegroundService(context, Intent(context, WatchService::class.java).putExtra(EXTRA_HOST, host))
+        ContextCompat.startForegroundService(
+            context,
+            Intent(context, WatchService::class.java).putExtra(EXTRA_HOST, host)
+        )
     }
 
     fun unwatch(context: Context) {
@@ -67,7 +75,12 @@ object Alerts {
         val open = Intent(context, MainActivity::class.java)
             .setData(Uri.Builder().scheme(SCHEME).authority("open").appendPath(token).build())
             .addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP)
-        val tap = PendingIntent.getActivity(context, token.hashCode(), open, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
+        val tap = PendingIntent.getActivity(
+            context,
+            token.hashCode(),
+            open,
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+        )
         val notification = NotificationCompat.Builder(context, CHANNEL_ATTENTION)
             .setSmallIcon(R.drawable.ic_notifications)
             .setContentTitle(alert.title)
@@ -76,10 +89,14 @@ object Alerts {
             .setStyle(NotificationCompat.BigTextStyle().bigText(alert.text))
             .setCategory(NotificationCompat.CATEGORY_MESSAGE)
             .setPriority(NotificationCompat.PRIORITY_HIGH)
+            .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
             .setContentIntent(tap)
             .setAutoCancel(true)
             .build()
-        if (ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED ||
+        if (ContextCompat.checkSelfPermission(
+                context,
+                Manifest.permission.POST_NOTIFICATIONS
+            ) == PackageManager.PERMISSION_GRANTED ||
             Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU
         ) {
             val tag = notificationTag(alert.target.hostId, alert.target.blockId)
@@ -119,12 +136,26 @@ object Alerts {
         val localized = AppLocales.wrap(context.applicationContext)
         val manager = localized.getSystemService(NotificationManager::class.java) ?: return
         manager.createNotificationChannel(
-            NotificationChannel(CHANNEL_WATCH, localized.getString(R.string.alerts_channel_watch), NotificationManager.IMPORTANCE_MIN)
-                .apply { description = localized.getString(R.string.alerts_channel_watch_body) },
+            NotificationChannel(
+                CHANNEL_WATCH,
+                localized.getString(R.string.alerts_channel_watch),
+                NotificationManager.IMPORTANCE_MIN
+            )
+                .apply {
+                    description = localized.getString(R.string.alerts_channel_watch_body)
+                    lockscreenVisibility = Notification.VISIBILITY_PRIVATE
+                },
         )
         manager.createNotificationChannel(
-            NotificationChannel(CHANNEL_ATTENTION, localized.getString(R.string.alerts_channel_attention), NotificationManager.IMPORTANCE_HIGH)
-                .apply { description = localized.getString(R.string.alerts_channel_attention_body) },
+            NotificationChannel(
+                CHANNEL_ATTENTION,
+                localized.getString(R.string.alerts_channel_attention),
+                NotificationManager.IMPORTANCE_HIGH
+            )
+                .apply {
+                    description = localized.getString(R.string.alerts_channel_attention_body)
+                    lockscreenVisibility = Notification.VISIBILITY_PRIVATE
+                },
         )
     }
 
@@ -171,7 +202,10 @@ class WatchService : Service() {
             this, 0, Intent(this, WatchService::class.java).setAction(Alerts.ACTION_STOP), PendingIntent.FLAG_IMMUTABLE,
         )
         val open = PendingIntent.getActivity(
-            this, 0, Intent(this, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP), PendingIntent.FLAG_IMMUTABLE,
+            this,
+            0,
+            Intent(this, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP),
+            PendingIntent.FLAG_IMMUTABLE,
         )
         val notification = NotificationCompat.Builder(this, Alerts.CHANNEL_WATCH)
             .setSmallIcon(R.drawable.ic_notifications)
@@ -180,6 +214,7 @@ class WatchService : Service() {
             .setOngoing(true)
             .setSilent(true)
             .setPriority(NotificationCompat.PRIORITY_MIN)
+            .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
             .setContentIntent(open)
             .addAction(0, localized.getString(R.string.alerts_stop), stop)
             .build()
