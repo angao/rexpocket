@@ -134,25 +134,36 @@ class ThemeTest {
             val p = paletteFor(dark)
             val glassCard = p.cardGlass.compositeOver(p.bg)
             val glassPill = p.glassFill.compositeOver(p.bg)
+            val glassPillOnCard = p.glassFill.compositeOver(glassCard)
             val glassPillSolid = p.glassFillSolid.compositeOver(p.bg)
             val glassSheet = p.glassSheet.compositeOver(p.bg)
             val glassAlert = p.glassAlert.compositeOver(p.bg)
             val glassSheetOpaque = p.glassSheetOpaque.compositeOver(p.bg)
             val sheetCard = p.sheetCard.compositeOver(glassSheet)
+            val glassOrb = p.glassOrb.compositeOver(glassSheet)
+            val glassPopover = p.glassPopover.compositeOver(glassSheet)
+            val glassPopoverOnCard = p.glassPopover.compositeOver(sheetCard)
             val dialogWell = p.dialogWell.compositeOver(glassAlert)
-            val ambientPeak = p.ambientTop.copy(alpha = if (dark) 0.30f else 0.36f).compositeOver(p.bg)
+            val dismissPill = p.key.compositeOver(glassAlert)
+            val keyOnCard = p.key.compositeOver(glassCard)
+            val keyOnSheetCard = p.key.compositeOver(sheetCard)
             for (surface in listOf(
                 p.bg,
-                ambientPeak,
                 p.surface,
                 glassCard,
                 glassPill,
+                glassPillOnCard,
                 glassPillSolid,
                 glassSheet,
                 glassAlert,
                 glassSheetOpaque,
                 sheetCard,
+                glassOrb,
+                glassPopover,
+                glassPopoverOnCard,
                 dialogWell,
+                dismissPill,
+                keyOnCard,
             )) {
                 assertTrue("dark=$dark ink contrast >= 12", contrastRatio(p.ink, surface) >= 12.0f)
                 assertTrue("dark=$dark muted contrast >= 4.5", contrastRatio(p.muted, surface) >= 4.5f)
@@ -161,7 +172,19 @@ class ThemeTest {
                 assertTrue("dark=$dark amber contrast >= 4.5", contrastRatio(p.amber, surface) >= 4.5f)
                 assertTrue("dark=$dark danger contrast >= 4.5", contrastRatio(p.danger, surface) >= 4.5f)
             }
-            for (plateHost in listOf(p.surface, glassCard, glassPill, glassPillSolid, sheetCard)) {
+            for (stackedPlate in listOf(
+                keyOnSheetCard,
+                p.keyOn.compositeOver(glassPill),
+                p.keyOn.compositeOver(glassPillOnCard),
+            )) {
+                assertTrue("dark=$dark stacked plate ink >= 10.5", contrastRatio(p.ink, stackedPlate) >= 10.5f)
+                assertTrue("dark=$dark stacked plate muted >= 4.5", contrastRatio(p.muted, stackedPlate) >= 4.5f)
+                assertTrue("dark=$dark stacked plate accent >= 4.5", contrastRatio(p.accent, stackedPlate) >= 4.5f)
+                assertTrue("dark=$dark stacked plate ok >= 4.5", contrastRatio(p.ok, stackedPlate) >= 4.5f)
+                assertTrue("dark=$dark stacked plate amber >= 4.5", contrastRatio(p.amber, stackedPlate) >= 4.5f)
+                assertTrue("dark=$dark stacked plate danger >= 4.5", contrastRatio(p.danger, stackedPlate) >= 4.5f)
+            }
+            for (plateHost in listOf(p.surface, glassCard, glassPill, glassPillOnCard, glassPillSolid, sheetCard)) {
                 assertTrue(
                     "dark=$dark accent on keyOn contrast >= 4.5",
                     contrastRatio(p.accent, p.keyOn.compositeOver(plateHost)) >= 4.5f,
@@ -181,31 +204,62 @@ class ThemeTest {
             )
             assertTrue("dark=$dark glassFill is translucent", p.glassFill.alpha in 0.10f..0.55f)
             assertTrue("dark=$dark glassFillSolid is high-opacity fallback", p.glassFillSolid.alpha >= 0.90f)
+            assertTrue("dark=$dark glassOrb is translucent", p.glassOrb.alpha in 0.30f..0.70f)
+            assertTrue("dark=$dark glassPopover is translucent", p.glassPopover.alpha in 0.30f..0.55f)
             assertTrue("dark=$dark glassSheet is translucent", p.glassSheet.alpha in 0.55f..0.85f)
             assertTrue("dark=$dark glassAlert is translucent", p.glassAlert.alpha in 0.55f..0.85f)
             assertTrue("dark=$dark glassSheetOpaque is high-opacity fallback", p.glassSheetOpaque.alpha >= 0.90f)
             for (preset in TerminalThemePreset.entries) {
                 val term = preset.colors(dark)
                 val previewSurface = terminalPreviewTint(term.background, dark).compositeOver(glassSheet)
+                val previewPalette = paletteFor(isDarkSurface(term.background))
                 assertTrue(
                     "$preset (dark=$dark) preview foreground contrast >= 4.5",
                     contrastRatio(term.foreground, previewSurface) >= 4.5f,
+                )
+                assertTrue(
+                    "$preset (dark=$dark) preview secondary text contrast >= 4.5",
+                    contrastRatio(term.foreground.copy(alpha = 0.72f).compositeOver(previewSurface), previewSurface) >= 4.5f,
+                )
+                assertTrue(
+                    "$preset (dark=$dark) preview status ok contrast >= 4.5",
+                    contrastRatio(previewPalette.ok, previewSurface) >= 4.5f,
+                )
+                assertTrue(
+                    "$preset (dark=$dark) preview status amber contrast >= 4.5",
+                    contrastRatio(previewPalette.amber, previewSurface) >= 4.5f,
+                )
+                assertTrue(
+                    "$preset (dark=$dark) preview status danger contrast >= 4.5",
+                    contrastRatio(previewPalette.danger, previewSurface) >= 4.5f,
                 )
             }
         }
     }
 
     @Test
-    fun `light and dark neutral surfaces and ambient washes stay iOS neutral without blue cast`() {
+    fun `light and dark palettes match mist-sage and midnight-obsidian surfaces with restrained tint`() {
+        val lightPalette = paletteFor(dark = false)
+        assertEquals(Color(0xFFE8EEEC), lightPalette.bg)
+        assertEquals(Color(0xFFF7FBFA), lightPalette.surface)
+
+        val darkPalette = paletteFor(dark = true)
+        assertEquals(Color(0xFF080B12), darkPalette.bg)
+        assertEquals(Color(0xFF1B1E25), darkPalette.surface)
+        assertEquals(Color(0xFF1B1E25), darkPalette.cardGlass.compositeOver(darkPalette.bg))
+        assertEquals(lightPalette.tile, darkPalette.tile)
+        assertEquals(lightPalette.tileInk, darkPalette.tileInk)
+
         for (dark in listOf(false, true)) {
             val p = paletteFor(dark = dark)
-            val neutrals = listOf(
+            val maxSpread = if (dark) 0.06f else 0.05f
+            val surfaces = listOf(
                 "bg" to p.bg,
-                "ambientTop" to p.ambientTop,
-                "ambientAccent" to p.ambientAccent,
                 "surface" to p.surface,
                 "glassFill" to p.glassFill,
                 "glassFillSolid" to p.glassFillSolid,
+                "glassOrb" to p.glassOrb,
+                "glassPopover" to p.glassPopover,
                 "glassSheet" to p.glassSheet,
                 "glassAlert" to p.glassAlert,
                 "glassSheetOpaque" to p.glassSheetOpaque,
@@ -217,9 +271,9 @@ class ThemeTest {
                 "muted" to p.muted,
                 "scrim" to p.scrim,
             )
-            for ((name, color) in neutrals) {
+            for ((name, color) in surfaces) {
                 val spread = maxOf(color.red, color.green, color.blue) - minOf(color.red, color.green, color.blue)
-                assertTrue("dark=$dark $name should remain neutral (RGB spread=$spread)", spread <= 0.03f)
+                assertTrue("dark=$dark $name RGB spread=$spread exceeds $maxSpread", spread <= maxSpread)
             }
         }
     }

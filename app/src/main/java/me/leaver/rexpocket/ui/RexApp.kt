@@ -261,7 +261,7 @@ fun RexPocketApp(model: RexViewModel) {
                 onChannel = model::setUpdateChannel,
             )
         }
-        Box(Modifier.fillMaxSize().ambientCanvas()) {
+        Box(Modifier.fillMaxSize().background(Colors.bg)) {
             // A tablet or a desk window keeps the list beside the pane: a session or a tab is
             // switched without leaving the terminal it was showing. With nothing open, the pane
             // side says so and waits for a pick.
@@ -746,7 +746,7 @@ private fun SidebarResizeHandle(
 private fun NoPaneOpen() {
     val canvasBackdrop = rememberGlassBackdrop(baseColor = Colors.bg)
     Box(Modifier.fillMaxSize()) {
-        Box(Modifier.fillMaxSize().glassBackdropSource(canvasBackdrop).ambientCanvas(Colors.bg))
+        Box(Modifier.fillMaxSize().glassBackdropSource(canvasBackdrop).background(Colors.bg))
         CompositionLocalProvider(LocalCardBackdrop provides canvasBackdrop) {
             Column(
                 Modifier.fillMaxSize().statusBarsPadding().padding(horizontal = 32.dp),

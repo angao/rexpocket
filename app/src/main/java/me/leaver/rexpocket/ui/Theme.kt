@@ -29,23 +29,23 @@ import me.leaver.rexpocket.data.TerminalThemePreset
 import me.leaver.rexpocket.terminal.TerminalTheme
 
 /**
- * The app's one design system, in the two appearances the device has: neutral iOS light glass and
- * neutral iOS charcoal-black dark glass. Blue marks actions, and green marks the terminal prompt
- * in both appearances.
+ * The app's one design system, in the two appearances the device has: pale mist-sage light glass
+ * and deep midnight-obsidian dark glass. Blue marks actions, and green marks the terminal prompt in
+ * both appearances.
  *
  * Every surface token preserves WCAG AA+ legibility for primary ink, muted labels, and accents
- * while layering subtle atmospheric depth and specular bevel rims across both themes.
+ * across both themes.
  */
 internal data class Palette(
     val dark: Boolean,
     val bg: Color,
-    val ambientTop: Color,
-    val ambientAccent: Color,
     val surface: Color,
     val cardGlass: Color,
     val sheetCard: Color,
     val glassFill: Color,
     val glassFillSolid: Color,
+    val glassOrb: Color,
+    val glassPopover: Color,
     val glassSheet: Color,
     val glassAlert: Color,
     val glassSheetOpaque: Color,
@@ -74,74 +74,74 @@ internal data class Palette(
 
 private val Light = Palette(
     dark = false,
-    bg = Color(0xFFF2F2F7),
-    ambientTop = Color(0xFFE5E5EA),
-    ambientAccent = Color(0xFFEAEAEF),
-    surface = Color(0xFFFFFFFF),
-    cardGlass = Color(0xB8FFFFFF),
-    sheetCard = Color(0xCCFFFFFF),
-    glassFill = Color(0x45FFFFFF),
-    glassFillSolid = Color(0xEEF9F9FB),
-    glassSheet = Color(0xB8F5F5F7),
-    glassAlert = Color(0xC7FAFAFC),
-    glassSheetOpaque = Color(0xF5F5F5F7),
-    dialogWell = Color(0x0D000000),
-    terminal = Color(0xFFFFFFFF),
-    key = Color(0x11000000),
-    keyOn = Color(0x1C095EDB),
-    line = Color(0x14000000),
-    edge = Color(0x16000000),
-    shadow = Color(0x1F000000),
-    ink = Color(0xFF1C1C1E),
-    muted = Color(0xFF636366),
-    accent = Color(0xFF095EDB),
-    accentFill = Color(0xFF095EDB),
+    bg = Color(0xFFE8EEEC),
+    surface = Color(0xFFF7FBFA),
+    cardGlass = Color(0xCCFBFFFE),
+    sheetCard = Color(0xD6FBFFFE),
+    glassFill = Color(0x59FFFFFF),
+    glassFillSolid = Color(0xEEF2F7F5),
+    glassOrb = Color(0xA6F7FBFA),
+    glassPopover = Color(0x66F7FBFA),
+    glassSheet = Color(0xB8EFF4F2),
+    glassAlert = Color(0xCCF5FAF8),
+    glassSheetOpaque = Color(0xF5EFF4F2),
+    dialogWell = Color(0x0D0E1A16),
+    terminal = Color(0xFFF7FBFA),
+    key = Color(0x110E1A16),
+    keyOn = Color(0x1C0858CE),
+    line = Color(0x140E1A16),
+    edge = Color(0x160E1A16),
+    shadow = Color(0x1F0E1A16),
+    ink = Color(0xFF1B2420),
+    muted = Color(0xFF56615D),
+    accent = Color(0xFF0858CE),
+    accentFill = Color(0xFF0858CE),
     onAccent = Color(0xFFFFFFFF),
-    ok = Color(0xFF137A3D),
-    amber = Color(0xFF945E00),
-    danger = Color(0xFFC7162B),
-    dangerFill = Color(0xFFC7162B),
-    badge = Color(0xFFE9E9EE),
-    badgeInk = Color(0xFF107238),
-    tile = Color(0xFFF5F5F7),
-    tileInk = Color(0xFF1C1C1E),
-    scrim = Color(0x28000000),
+    ok = Color(0xFF107338),
+    amber = Color(0xFF8C5800),
+    danger = Color(0xFFC41429),
+    dangerFill = Color(0xFFC41429),
+    badge = Color(0xFF2B2D31),
+    badgeInk = Color(0xFF34D960),
+    tile = Color(0xFFF7FBFA),
+    tileInk = Color(0xFF1B2420),
+    scrim = Color(0x280E1A16),
 )
 
 private val Dark = Palette(
     dark = true,
-    bg = Color(0xFF000000),
-    ambientTop = Color(0xFF242426),
-    ambientAccent = Color(0xFF1C1C1E),
-    surface = Color(0xFF1C1C1E),
-    cardGlass = Color(0x1CFFFFFF),
+    bg = Color(0xFF080B12),
+    surface = Color(0xFF1B1E25),
+    cardGlass = Color(0x14FFFFFF),
     sheetCard = Color(0x14FFFFFF),
-    glassFill = Color(0x29141416),
-    glassFillSolid = Color(0xEE1C1C1E),
-    glassSheet = Color(0x9E18181A),
-    glassAlert = Color(0x9E18181A),
-    glassSheetOpaque = Color(0xF418181A),
-    dialogWell = Color(0x18FFFFFF),
-    terminal = Color(0xFF000000),
-    key = Color(0x16FFFFFF),
-    keyOn = Color(0x470A62E2),
+    glassFill = Color(0x73282D35),
+    glassFillSolid = Color(0xEE22272F),
+    glassOrb = Color(0x66282D35),
+    glassPopover = Color(0x73232832),
+    glassSheet = Color(0x9E141821),
+    glassAlert = Color(0x9E141821),
+    glassSheetOpaque = Color(0xF4141821),
+    dialogWell = Color(0x16FFFFFF),
+    terminal = Color(0xFF080B12),
+    key = Color(0x14FFFFFF),
+    keyOn = Color(0x3D0A62E2),
     line = Color(0x14FFFFFF),
     edge = Color(0x18FFFFFF),
     shadow = Color(0xB3000000),
-    ink = Color(0xFFF5F5F7),
-    muted = Color(0xFF98989F),
-    accent = Color(0xFF4EA8FF),
+    ink = Color(0xFFF2F5FA),
+    muted = Color(0xFFA0A5AE),
+    accent = Color(0xFF52ACFF),
     accentFill = Color(0xFF0A62E2),
     onAccent = Color(0xFFFFFFFF),
     ok = Color(0xFF34D960),
     amber = Color(0xFFFFD60A),
-    danger = Color(0xFFFF6961),
+    danger = Color(0xFFFF756E),
     dangerFill = Color(0xFFD12438),
-    badge = Color(0xFF2C2C2E),
+    badge = Color(0xFF2B2D33),
     badgeInk = Color(0xFF34D960),
-    tile = Color(0xFFF2F2F7),
-    tileInk = Color(0xFF1C1C1E),
-    scrim = Color(0x42000000),
+    tile = Color(0xFFF7FBFA),
+    tileInk = Color(0xFF1B2420),
+    scrim = Color(0x4204060B),
 )
 
 /** App-wide appearance palette set by [RexTheme], unaffected by [RexSurfaceAppearance] overrides. */
@@ -173,12 +173,6 @@ object Colors {
     /** The page. */
     val bg: Color @Composable @ReadOnlyComposable get() = current().bg
 
-    /** Soft top-left ambient tint painted over [bg] to give translucent glass subtle depth. */
-    val ambientTop: Color @Composable @ReadOnlyComposable get() = current().ambientTop
-
-    /** Secondary counter-ambient wash painted near the lower corner of full pages. */
-    val ambientAccent: Color @Composable @ReadOnlyComposable get() = current().ambientAccent
-
     /** Solid base tone for a card, a sheet, or a row. */
     val surface: Color @Composable @ReadOnlyComposable get() = current().surface
 
@@ -193,6 +187,12 @@ object Colors {
 
     /** Higher-opacity glass tint when real-time backdrop blur is unavailable. */
     val glassFillSolid: Color @Composable @ReadOnlyComposable get() = current().glassFillSolid
+
+    /** Translucent fill for circular Liquid Glass navigation orbs inside modal sheets. */
+    val glassOrb: Color @Composable @ReadOnlyComposable get() = current().glassOrb
+
+    /** Translucent fill for in-window Liquid Glass popover menus over a live sheet backdrop. */
+    val glassPopover: Color @Composable @ReadOnlyComposable get() = current().glassPopover
 
     /** Translucent glass container for sheets when system window blur is active. */
     val glassSheet: Color @Composable @ReadOnlyComposable get() = current().glassSheet
@@ -367,7 +367,8 @@ object Space {
 object Radius {
     val chip = 12.dp
     val card = 16.dp
-    val sheet = 24.dp
+    val sheet = 34.dp
+    val dialog = 38.dp
 }
 
 /**
@@ -501,11 +502,11 @@ internal fun TerminalThemePreset.colors(dark: Boolean): TerminalThemeColors = wh
 }
 
 private val LIGHT_SYSTEM_PALETTE = listOf(
-    Color(0xFF1C1C1E),
-    Color(0xFFC7162B),
-    Color(0xFF137A3D),
-    Color(0xFF9A6300),
-    Color(0xFF0A62E8),
+    Color(0xFF1B2420),
+    Color(0xFFC41429),
+    Color(0xFF107338),
+    Color(0xFF8C5800),
+    Color(0xFF0858CE),
     Color(0xFF8944AB),
     Color(0xFF0071A4),
     Color(0xFF8E8E93),
@@ -520,7 +521,7 @@ private val LIGHT_SYSTEM_PALETTE = listOf(
 )
 
 private val DARK_SYSTEM_PALETTE = listOf(
-    Color(0xFF1C1C1E),
+    Color(0xFF1B1E25),
     Color(0xFFFF453A),
     Color(0xFF30D158),
     Color(0xFFFFD60A),
@@ -535,7 +536,7 @@ private val DARK_SYSTEM_PALETTE = listOf(
     Color(0xFF5AC8FA),
     Color(0xFFDA8FFF),
     Color(0xFF70D7FF),
-    Color(0xFFF2F2F7),
+    Color(0xFFF2F5FA),
 )
 
 private val MERINO_LIGHT_PALETTE = listOf(

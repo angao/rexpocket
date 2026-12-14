@@ -256,7 +256,7 @@ internal fun HomeScreen(
                 Modifier
             }
             Box(Modifier.fillMaxSize().glassBackdropSource(listBackdrop)) {
-                Box(Modifier.fillMaxSize().glassBackdropSource(canvasBackdrop).ambientCanvas())
+                Box(Modifier.fillMaxSize().glassBackdropSource(canvasBackdrop).background(Colors.bg))
                 CompositionLocalProvider(LocalCardBackdrop provides canvasBackdrop) {
                     Column(
                         Modifier
@@ -1051,7 +1051,7 @@ private fun SearchBar(
 private fun EmptyHome(onAdd: () -> Unit, contentMaxWidth: Dp = Dp.Unspecified) {
     val canvasBackdrop = rememberGlassBackdrop(baseColor = Colors.bg)
     Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-        Box(Modifier.fillMaxSize().glassBackdropSource(canvasBackdrop).ambientCanvas())
+        Box(Modifier.fillMaxSize().glassBackdropSource(canvasBackdrop).background(Colors.bg))
         CompositionLocalProvider(LocalCardBackdrop provides canvasBackdrop) {
             Column(
                 Modifier

@@ -70,7 +70,7 @@ internal fun ProgramTile(
                                 ),
                             ),
                     )
-                    .border(0.5.dp, if (Colors.isDark) Color(0x14FFFFFF) else Color(0x12000000), shape),
+                    .border(0.5.dp, if (Colors.isDark) Color(0x14FFFFFF) else Color(0x120E1A16), shape),
                 contentAlignment = Alignment.Center,
             ) {
                 when (art) {

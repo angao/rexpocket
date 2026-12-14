@@ -120,10 +120,11 @@ internal fun SessionGridSheet(
             }
             val gridMaxWidth = 1040.dp
             val gridSideInset = if (maxWidth > gridMaxWidth) (maxWidth - gridMaxWidth) / 2 + 16.dp else 16.dp
-            // Single nested backdrop: captures both atmospheric canvas and scrolling preview cards
-            // for floating top/bottom glass bars without double-painting ambientCanvas.
+            val hasSessionDots = state.sessions.size > 1
+            // Single nested backdrop: captures both base canvas and scrolling preview cards
+            // for floating top/bottom glass bars without double-painting the background.
             Box(Modifier.fillMaxSize().glassBackdropSource(gridBackdrop)) {
-                Box(Modifier.fillMaxSize().glassBackdropSource(canvasBackdrop).ambientCanvas(sheetBase))
+                Box(Modifier.fillMaxSize().glassBackdropSource(canvasBackdrop).background(sheetBase))
                 CompositionLocalProvider(LocalCardBackdrop provides canvasBackdrop) {
                     Box(
                         Modifier

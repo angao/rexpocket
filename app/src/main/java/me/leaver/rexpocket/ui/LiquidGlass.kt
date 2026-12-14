@@ -269,7 +269,7 @@ private class GlassPressNode(
 private fun DrawScope.drawLiquidPressLight(origin: Offset, glow: Float, wave: Float, palette: Palette) {
     val dark = palette.dark
     val reach = farthestCornerDistance(origin, size.width, size.height).coerceAtLeast(1f)
-    val darkLight = Color(0xFFF5F5F7)
+    val darkLight = palette.ink
     val clearLight = darkLight.copy(alpha = 0f)
     val clearWhite = Color.White.copy(alpha = 0f)
     if (glow > 0.002f) {
@@ -286,8 +286,8 @@ private fun DrawScope.drawLiquidPressLight(origin: Offset, glow: Float, wave: Fl
                 blendMode = BlendMode.Plus,
             )
         } else {
-            // Soft neutral glass wash + crisp white specular under the finger (no dark/blue cast).
-            drawRect(Color(0xFF8E8E93).copy(alpha = 0.06f * glow))
+            // Soft mist-sage glass wash + crisp white specular under the finger.
+            drawRect(palette.muted.copy(alpha = 0.06f * glow))
             drawRect(
                 Brush.radialGradient(
                     0f to Color.White.copy(alpha = 0.58f * glow),
@@ -318,7 +318,7 @@ private fun DrawScope.drawLiquidPressLight(origin: Offset, glow: Float, wave: Fl
                     blendMode = BlendMode.Plus,
                 )
             } else {
-                val prism = Color(0xFFAEAEB2)
+                val prism = Color(0xFF9EB0AA)
                 val clearPrism = prism.copy(alpha = 0f)
                 drawRect(
                     Brush.radialGradient(
@@ -859,7 +859,7 @@ internal fun Modifier.outerGlassShadow(
     val ry = rounded?.roundRect?.topLeftCornerRadius?.y ?: 0f
     val radiusPx = (if (dark) 24.dp else 18.dp).toPx()
     val dyPx = 6.dp.toPx()
-    val shadowColor = if (dark) Color(0x4D000000) else Color(0x1A000000)
+    val shadowColor = if (dark) Color(0x5204060B) else Color(0x1A0E1A16)
     val paint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
         color = shadowColor.toArgb()
         style = android.graphics.Paint.Style.FILL
@@ -884,8 +884,8 @@ internal fun Modifier.outerGlassShadow(
 /** Directional optical rim shared by modal sheets and alert dialogs. */
 internal fun glassSheetRimBrush(dark: Boolean): Brush = Brush.linearGradient(
     0.0f to if (dark) Color(0x2EFFFFFF) else Color(0xB3FFFFFF),
-    0.45f to if (dark) Color(0x0CFFFFFF) else Color(0x10000000),
-    1.0f to if (dark) Color(0x18FFFFFF) else Color(0x14000000),
+    0.45f to if (dark) Color(0x0CFFFFFF) else Color(0x100E1A16),
+    1.0f to if (dark) Color(0x18FFFFFF) else Color(0x140E1A16),
 )
 
 /** Subtle internal top-to-bottom glass surface sheen for static fallback surfaces. */
@@ -893,7 +893,7 @@ internal fun glassSheenBrush(dark: Boolean): Brush = Brush.verticalGradient(
     0.0f to if (dark) Color(0x1CFFFFFF) else Color(0x33FFFFFF),
     0.34f to Color.Transparent,
     0.78f to Color.Transparent,
-    1.0f to if (dark) Color(0x10FFFFFF) else Color(0x08000000),
+    1.0f to if (dark) Color(0x10FFFFFF) else Color(0x080E1A16),
 )
 
 /**
@@ -1010,7 +1010,7 @@ internal fun Modifier.liquidGlass(
             },
         )
         .clip(shape)
-        .border(0.5.dp, if (dark) Color(0x0DFFFFFF) else Color(0x10000000), shape)
+        .border(0.5.dp, if (dark) Color(0x0DFFFFFF) else Color(0x100E1A16), shape)
         .glassVolume(shape, dark) { touchState?.press?.value ?: 0f }
 }
 
@@ -1051,12 +1051,12 @@ internal fun Modifier.glassCard(
                     Highlight(
                         width = 0.5.dp,
                         blurRadius = 0.35.dp,
-                        alpha = if (dark) 0.72f else 0.55f,
+                        alpha = if (dark) 0.45f else 0.55f,
                         style = if (dark) {
                             LiquidRimStyle(
-                                color = Color.White.copy(alpha = 0.50f),
+                                color = Color.White.copy(alpha = 0.42f),
                                 blendMode = BlendMode.Plus,
-                                bounce = 0.3f,
+                                bounce = 0.28f,
                             )
                         } else {
                             LiquidRimStyle(color = Color.White, blendMode = BlendMode.SrcOver, bounce = 0.5f)
@@ -1077,69 +1077,14 @@ internal fun Modifier.glassCard(
                 },
             )
             .clip(shape)
-            .border(0.5.dp, if (dark) Color(0x0AFFFFFF) else Color(0x0D000000), shape)
+            .border(0.5.dp, if (dark) Color(0x0AFFFFFF) else Color(0x0D0E1A16), shape)
     }
     val sheetCardFill = surfaceColor ?: Colors.sheetCard
-    val borderColor = if (dark) Color(0x0DFFFFFF) else Color(0x0E000000)
+    val borderColor = if (dark) Color(0x0DFFFFFF) else Color(0x0E0E1A16)
     return this
         .clip(shape)
         .background(sheetCardFill)
         .border(0.5.dp, borderColor, shape)
-}
-
-/**
- * Atmospheric page canvas that gives translucent dark and light glass surfaces genuine depth and
- * luminance variation to refract and reflect, without introducing noisy patterns behind text.
- */
-@Composable
-internal fun Modifier.ambientCanvas(base: Color = Colors.bg): Modifier {
-    val dark = Colors.isDark
-    val topGlow = Colors.ambientTop
-    val accentGlow = Colors.ambientAccent
-    return this.drawWithCache {
-        val w = size.width
-        val h = size.height
-        val scale = base.alpha.coerceIn(0.35f, 1f)
-        val brushes = if (w > 0f && h > 0f) {
-            val maxDim = maxOf(w, h)
-            arrayOf(
-                Brush.radialGradient(
-                    colors = listOf(
-                        topGlow.copy(alpha = (if (dark) 0.30f else 0.36f) * scale),
-                        Color.Transparent,
-                    ),
-                    center = Offset(w * 0.18f, h * 0.08f),
-                    radius = maxDim * 0.82f,
-                ),
-                Brush.radialGradient(
-                    colors = listOf(
-                        accentGlow.copy(alpha = (if (dark) 0.24f else 0.32f) * scale),
-                        Color.Transparent,
-                    ),
-                    center = Offset(w * 0.86f, h * 0.48f),
-                    radius = maxDim * 0.72f,
-                ),
-                Brush.radialGradient(
-                    colors = listOf(
-                        (if (dark) Color(0xFF202022) else Color(0xFFE4E4E9)).copy(
-                            alpha = (if (dark) 0.20f else 0.28f) * scale,
-                        ),
-                        Color.Transparent,
-                    ),
-                    center = Offset(w * 0.50f, h * 0.94f),
-                    radius = maxDim * 0.58f,
-                ),
-            )
-        } else {
-            emptyArray()
-        }
-        onDrawBehind {
-            drawRect(base)
-            for (brush in brushes) {
-                drawRect(brush = brush)
-            }
-        }
-    }
 }
 
 /** Returns true when Android 12+ cross-window blur is supported and enabled on this device. */
@@ -1253,7 +1198,7 @@ internal fun GlassSwitch(
     checked: Boolean,
     modifier: Modifier = Modifier,
 ) {
-    val offTrack = if (Colors.isDark) Color(0x24FFFFFF) else Color(0x1F000000)
+    val offTrack = if (Colors.isDark) Color(0x24FFFFFF) else Color(0x1F0E1A16)
     val trackColor by animateColorAsState(
         targetValue = if (checked) Colors.ok else offTrack,
         animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
@@ -1377,7 +1322,7 @@ internal fun GlassSlider(
                 .fillMaxWidth()
                 .height(6.dp)
                 .clip(CircleShape)
-                .background(if (Colors.isDark) Color(0x22FFFFFF) else Color(0x1C000000)),
+                .background(if (Colors.isDark) Color(0x22FFFFFF) else Color(0x1C0E1A16)),
             contentAlignment = Alignment.CenterStart,
         ) {
             Box(
@@ -1407,7 +1352,7 @@ internal fun GlassSlider(
                 )
                 .clip(CircleShape)
                 .background(Color.White)
-                .border(0.5.dp, if (Colors.isDark) Color(0x20FFFFFF) else Color(0x14000000), CircleShape),
+                .border(0.5.dp, if (Colors.isDark) Color(0x20FFFFFF) else Color(0x140E1A16), CircleShape),
         )
     }
 }
@@ -1662,7 +1607,7 @@ private fun LiveGlassPopoverOverlay(
         WindowInsets.navigationBars.getBottom(density),
         WindowInsets.ime.getBottom(density),
     ) + marginPx
-    val popoverTint = if (dark) Color(0x3D1C1C1E) else Color(0x52FFFFFF)
+    val popoverTint = Colors.glassPopover
     val menuShape = RoundedCornerShape(22.dp)
     val alignStart = alignment == Alignment.TopStart ||
             alignment == Alignment.CenterStart ||
@@ -1811,7 +1756,7 @@ internal fun <T> GlassSegmentedControl(
             val interaction = remember(value) { MutableInteractionSource() }
             val pillColor by animateColorAsState(
                 targetValue = if (active) {
-                    if (dark) Color(0x28FFFFFF) else Color.White
+                    if (dark) Color(0x28FFFFFF) else Colors.surface
                 } else {
                     Color.Transparent
                 },
@@ -2049,7 +1994,7 @@ internal fun RexAlertDialog(
     destructive: Boolean = false,
     imeAware: Boolean = false,
 ) {
-    val shape = RoundedCornerShape(38.dp)
+    val shape = RoundedCornerShape(Radius.dialog)
     val scale = remember { Animatable(0.93f) }
     val alpha = remember { Animatable(0f) }
     val scrimInteraction = remember { MutableInteractionSource() }

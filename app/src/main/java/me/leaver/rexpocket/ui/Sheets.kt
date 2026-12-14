@@ -205,7 +205,7 @@ internal fun RexModalSheet(
     imeAware: Boolean = false,
     content: @Composable () -> Unit,
 ) {
-    val sheetShape = RoundedCornerShape(34.dp)
+    val sheetShape = RoundedCornerShape(Radius.sheet)
     val density = LocalDensity.current
     val dismissThresholdPx = with(density) { 100.dp.toPx() }
     val enterOffsetPx = with(density) { 76.dp.toPx() }
@@ -347,7 +347,7 @@ internal fun RexModalSheet(
                             Modifier
                                 .size(width = 38.dp, height = 4.dp)
                                 .clip(CircleShape)
-                                .background(if (dark) Color(0x38FFFFFF) else Color(0x2E000000)),
+                                .background(if (dark) Color(0x38FFFFFF) else Color(0x2E0E1A16)),
                         )
                     }
                 }
@@ -516,9 +516,8 @@ internal fun SheetGlassCircleButton(
 ) {
     val dark = Colors.isDark
     val interaction = remember { MutableInteractionSource() }
-    val glassFill = if (dark) Color(0x291C1C1E) else Color(0x8CFFFFFF)
     val bg by animateColorAsState(
-        targetValue = if (prominent) Colors.accentFill else glassFill,
+        targetValue = if (prominent) Colors.accentFill else Colors.glassOrb,
         animationSpec = tween(160),
         label = "sheetGlassOrbBg",
     )
@@ -551,7 +550,7 @@ internal fun SheetGlassCircleButton(
             else -> Brush.linearGradient(
                 0.0f to Color(0x40FFFFFF),
                 0.50f to Color.Transparent,
-                1.0f to Color(0x0A000000),
+                1.0f to Color(0x0A0E1A16),
                 start = Offset.Zero,
                 end = Offset.Infinite,
             )
@@ -577,7 +576,7 @@ internal fun SheetGlassCircleButton(
 
             else -> Brush.linearGradient(
                 0.0f to Color(0xFFFFFFFF),
-                0.46f to Color(0x16000000),
+                0.46f to Color(0x160E1A16),
                 1.0f to Color(0xA6FFFFFF),
                 start = Offset.Zero,
                 end = Offset.Infinite,
@@ -586,7 +585,7 @@ internal fun SheetGlassCircleButton(
     }
     val shadowColor = when {
         prominent -> Colors.accent.copy(alpha = if (dark) 0.45f else 0.30f)
-        dark -> Color(0x99000000)
+        dark -> Color(0x9904060B)
         else -> Colors.shadow
     }
     val shadowElevation = when {
@@ -627,7 +626,12 @@ internal fun SheetGlassCircleButton(
                         )
                     } else {
                         Modifier
-                            .then(if (enabled) Modifier.glassPressScale(interaction, pressedScale = 0.92f) else Modifier)
+                            .then(
+                                if (enabled) Modifier.glassPressScale(
+                                    interaction,
+                                    pressedScale = 0.92f
+                                ) else Modifier
+                            )
                             .shadow(
                                 elevation = shadowElevation,
                                 shape = CircleShape,
