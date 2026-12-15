@@ -176,6 +176,22 @@ class RexModelsTest {
         assertNull(paneProgram(null, null))
     }
 
+    @Test
+    fun shellForegroundOverridesRestingStatusFromExitedAgent() {
+        for (state in listOf("idle", "done", "error")) {
+            val resting = ProgramRecord("", state, null, "antigravity", null, null, null)
+            assertEquals("zsh", paneProgram(resting, "zsh"))
+            assertEquals("fish", paneProgram(resting, "fish"))
+            assertEquals("antigravity", paneProgram(resting, "node"))
+            assertEquals("antigravity", paneProgram(resting, null))
+            assertEquals("antigravity", paneProgram(resting, "   "))
+        }
+        for (state in listOf("working", "blocked")) {
+            val active = ProgramRecord("", state, null, "antigravity", null, null, null)
+            assertEquals("antigravity", paneProgram(active, "zsh"))
+        }
+    }
+
     /** A title a program set is kept; what a shell writes there - its next command, user@host - is not. */
     @Test
     fun onlyAProgramsOwnTitleIsShown() {

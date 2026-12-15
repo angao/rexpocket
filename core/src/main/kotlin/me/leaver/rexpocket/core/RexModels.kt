@@ -321,9 +321,20 @@ fun programTitle(answer: JSONObject): String? {
     return if (programMark(owner) == ProgramMark.Shell) null else title
 }
 
-/** What a pane runs: the app a program said it is, else the foreground process. */
-fun paneProgram(status: ProgramRecord?, foreground: String?): String? =
-    status?.app?.takeIf { it.isNotBlank() } ?: foreground
+/**
+ * What a pane runs: the app a program said it is, else the foreground process. Resting status
+ * records (`idle`, `done`, `error`) can outlive the process that emitted them in OSC 7501; once
+ * the foreground has returned to a shell, show the shell instead of the exited program.
+ */
+fun paneProgram(status: ProgramRecord?, foreground: String?): String? {
+    val reported = status?.app?.takeIf { it.isNotBlank() }
+    val fg = foreground?.takeIf { it.isNotBlank() }
+    if (reported != null) {
+        val active = status.state == "working" || status.state == "blocked"
+        if (fg == null || active || programMark(fg) != ProgramMark.Shell) return reported
+    }
+    return fg
+}
 
 /**
  * The marks the app draws for a pane. A program the app knows gets its own; a shell, or nothing at

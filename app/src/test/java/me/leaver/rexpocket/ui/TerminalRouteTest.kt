@@ -5,6 +5,7 @@ import me.leaver.rexpocket.core.Phase
 import me.leaver.rexpocket.core.PocketState
 import me.leaver.rexpocket.core.SessionView
 import me.leaver.rexpocket.core.WindowInfo
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -156,5 +157,16 @@ class TerminalRouteTest {
     fun `stays on terminal while reconnecting`() {
         val state = PocketState(phase = Phase.Reconnecting, activeSessionId = null, view = null)
         assertFalse(shouldLeaveTerminal(state))
+    }
+
+    @Test
+    fun `pane title uses resolved program for default shell label and preserves custom labels`() {
+        val shellPane = BlockInfo("b1", "shell", null, null, null)
+        val customPane = BlockInfo("b2", "dispatcher", null, null, null)
+
+        assertEquals("zsh", paneTitle(shellPane, "zsh"))
+        assertEquals("shell", paneTitle(shellPane, null))
+        assertEquals("shell", paneTitle(shellPane, "   "))
+        assertEquals("dispatcher", paneTitle(customPane, "zsh"))
     }
 }

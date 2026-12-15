@@ -857,7 +857,7 @@ internal fun TermScreen(
                                     Confirm(
                                         Level.Pane,
                                         focused.id,
-                                        paneTitle(focused, status, state.programs[focused.id])
+                                        paneTitle(focused, state.programs[focused.id])
                                     )
                             }
                         }
@@ -1109,7 +1109,7 @@ internal fun TermScreen(
                                         Confirm(
                                             Level.Pane,
                                             focused.id,
-                                            paneTitle(focused, status, state.programs[focused.id])
+                                            paneTitle(focused, state.programs[focused.id])
                                         )
                                 })
                         }
@@ -1263,13 +1263,7 @@ internal fun TermScreen(
                         val number = tab.blocks.indexOf(paneActionBlock) + 1
                         ActionSheet(
                             onDismiss = { sheet = null },
-                            title = "$number  ${
-                                paneTitle(
-                                    paneActionBlock,
-                                    state.blockStatus[paneActionBlock.id],
-                                    state.programs[paneActionBlock.id]
-                                )
-                            }"
+                            title = "$number  ${paneTitle(paneActionBlock, state.programs[paneActionBlock.id])}"
                         ) {
                             Group {
                                 SheetItem(stringResource(R.string.menu_rename_pane), icon = R.drawable.ic_edit) {
@@ -1797,7 +1791,7 @@ private fun PaneBar(
                         if (on) {
                             Spacer(Modifier.width(6.dp))
                             Text(
-                                paneTitle(block, record, programs[block.id]),
+                                paneTitle(block, programs[block.id]),
                                 color = Colors.accent,
                                 fontSize = TextStyles.label,
                                 fontWeight = FontWeight.SemiBold,
@@ -2150,8 +2144,8 @@ internal fun tabProgram(window: WindowInfo, state: PocketState): String? =
     window.focusedBlock()?.id?.let { state.programs[it] }
 
 /** A pane left at the default "shell" label is named after the program running in it. */
-internal fun paneTitle(block: BlockInfo, status: ProgramRecord?, program: String? = null): String {
-    val app = status?.app?.takeIf { it.isNotBlank() } ?: program
+internal fun paneTitle(block: BlockInfo, program: String? = null): String {
+    val app = program?.takeIf { it.isNotBlank() }
     return if (block.label == "shell" && app != null) app else block.label
 }
 

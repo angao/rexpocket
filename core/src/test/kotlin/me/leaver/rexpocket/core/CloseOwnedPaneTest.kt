@@ -517,6 +517,64 @@ class CloseOwnedPaneTest {
     }
 
     @Test
+    fun removedRootStatusRecordClearsAgentAndReturnsToShell(): Unit = runBlocking {
+        FakeRexForClose(
+            sendBlockClosedEvent = true,
+            initialSessions = mapOf("session:1" to listOf("block:1")),
+            processDirectories = mapOf("block:1" to "/home/me/project"),
+        ).use { rex ->
+            val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+            val session = PocketSession(rex.endpoint)
+            try {
+                session.start(scope)
+                withTimeout(5_000) { session.state.first { it.programs["block:1"] == "zsh" } }
+                rex.reportForegroundProcess("session:1", "block:1", "node")
+                rex.reportProgramStatus("session:1", "block:1", "working", id = "", app = "antigravity")
+                withTimeout(5_000) {
+                    session.state.first {
+                        it.blockStatus["block:1"]?.app == "antigravity" && it.programs["block:1"] == "antigravity"
+                    }
+                }
+                rex.reportForegroundProcess("session:1", "block:1", "zsh")
+                rex.removeProgramStatuses("session:1", "block:1", listOf(""))
+                val settled = withTimeout(5_000) {
+                    session.state.first { it.blockStatus["block:1"] == null }
+                }
+                assertEquals("zsh", settled.programs["block:1"])
+            } finally {
+                session.stop()
+                scope.cancel()
+            }
+        }
+    }
+
+    @Test
+    fun returningToShellOverridesSurvivingRestingStatusInPrograms(): Unit = runBlocking {
+        FakeRexForClose(
+            sendBlockClosedEvent = true,
+            initialSessions = mapOf("session:1" to listOf("block:1")),
+            processDirectories = mapOf("block:1" to "/home/me/project"),
+        ).use { rex ->
+            val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+            val session = PocketSession(rex.endpoint)
+            try {
+                session.start(scope)
+                withTimeout(5_000) { session.state.first { it.programs["block:1"] == "zsh" } }
+                rex.reportForegroundProcess("session:1", "block:1", "node")
+                rex.reportProgramStatus("session:1", "block:1", "done", id = "", app = "antigravity")
+                withTimeout(5_000) { session.state.first { it.programs["block:1"] == "antigravity" } }
+                rex.reportForegroundProcess("session:1", "block:1", "zsh")
+                val settled = withTimeout(5_000) { session.state.first { it.programs["block:1"] == "zsh" } }
+                assertEquals("done", settled.blockStatus["block:1"]?.state)
+                assertEquals("antigravity", settled.blockStatus["block:1"]?.app)
+            } finally {
+                session.stop()
+                scope.cancel()
+            }
+        }
+    }
+
+    @Test
     fun removedAgentRecordDoesNotResurrectFromPendingStatusRead(): Unit = runBlocking {
         FakeRexForClose(sendBlockClosedEvent = true,
             initialSessions = mapOf("session:1" to listOf("block:1")),
@@ -1421,10 +1479,16 @@ private class FakeRexForClose(
         }
     }
 
-    fun reportProgramStatus(sid: String, block: String, state: String) {
+    fun reportProgramStatus(sid: String, block: String, state: String, id: String = "agent", app: String = "codex") {
         val event = JSONObject().put("block_id", block).put("name", "program_status_changed")
-            .put("payload", JSONObject().put("id", "agent").put("record",
-                JSONObject().put("state", state).put("app", "codex")))
+            .put("payload", JSONObject().put("id", id).put("record",
+                JSONObject().put("state", state).put("app", app)))
+        controlSockets.forEach { it.send(sessionEvent(sid, "block_event", event)) }
+    }
+
+    fun reportForegroundProcess(sid: String, block: String, name: String) {
+        val event = JSONObject().put("block_id", block).put("name", "process_changed")
+            .put("payload", JSONObject().put("foreground", JSONObject().put("name", name)))
         controlSockets.forEach { it.send(sessionEvent(sid, "block_event", event)) }
     }
 

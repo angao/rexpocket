@@ -1463,7 +1463,8 @@ class PocketSession(
                 }
                 "program_status_removed" -> {
                     val ids = body.optJSONArray("ids") ?: return
-                    val removed = (0 until ids.length()).mapNotNull { ids.optString(it).takeIf(String::isNotBlank) }
+                    val removed = (0 until ids.length()).mapNotNull { ids.opt(it) as? String }
+                    if (removed.isEmpty()) return
                     statusRecords[block] = statusRecords[block].orEmpty() - removed.toSet()
                     reported?.programRecordIds?.addAll(removed)
                 }

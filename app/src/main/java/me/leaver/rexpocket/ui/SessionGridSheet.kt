@@ -520,7 +520,7 @@ private fun TabPreviewCard(
                     }
                     window.blocks.take(3).forEach { block ->
                         val rec = state.blockStatus[block.id]
-                        val prog = paneTitle(block, rec, state.programs[block.id])
+                        val prog = paneTitle(block, state.programs[block.id])
                         val word = rec?.let { statusWord(it) }
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Dot(rec?.let { statusTint(it) } ?: themeColors.cursor.copy(alpha = 0.65f), 5.dp)

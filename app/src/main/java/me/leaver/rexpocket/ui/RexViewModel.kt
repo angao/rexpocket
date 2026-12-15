@@ -733,7 +733,7 @@ class RexViewModel(app: Application) : AndroidViewModel(app) {
         val record = st.blockStatus[block] ?: return null
         val view = st.views.values.firstOrNull { v -> v.allBlocks().any { it.id == block } } ?: return null
         val info = view.allBlocks().first { it.id == block }
-        val name = paneTitle(info, record, st.programs[block])
+        val name = paneTitle(info, record.app?.takeIf { it.isNotBlank() } ?: st.programs[block])
         val localized = AppLocales.wrap(app)
         val state =
             statusWordRes(record)?.let { localized.getString(it) } ?: localized.getString(R.string.alerts_failed)
