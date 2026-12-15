@@ -13,8 +13,9 @@ Tailscale node built into the app, or through the computer's own SSH daemon.
 | --- | --- | --- |
 | ![Home](docs/screenshots/home-en.png) | ![Terminal](docs/screenshots/terminal-en.png) | ![Terminal at night](docs/screenshots/terminal-dark-en.png) |
 
-On a tablet or in a desktop window the list stays beside the open pane - a session or a tab is
-switched without leaving the terminal it was showing, and the dock is one hand's reach wide.
+On a tablet (including OPPO Pad mini) or in a desktop window the list stays beside the open pane - a
+session or a tab is switched without leaving the terminal it was showing, and the dock is one hand's
+reach wide.
 
 | Tablet: the list beside the pane | Tablet: a sheet at the platform's width |
 | --- | --- |
