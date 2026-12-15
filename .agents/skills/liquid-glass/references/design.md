@@ -53,7 +53,7 @@ Every surface belongs to one of three distinct optical layers — **never stack 
 | `glassSheet`     | 72 % `#EFF4F2` | 62 % `#141821` | floating sheets over 32 dp cross-window blur (`glassSheetOpaque` fallback)               |
 | `glassAlert`     | 80 % `#F5FAF8` | 62 % `#141821` | compact alert dialogs over 32 dp cross-window blur (`glassSheetOpaque` fallback)         |
 | `dialogWell`     | 5 % `#0E1A16`  | 9 % `#FFFFFF`  | recessed tonal input well inside `RexAlertDialog`                                        |
-| `terminal`       | `#F7FBFA`      | `#080B12`      | the pane's own paper (`Auto` preset)                                                     |
+| `terminal`       | `#FFFFFF`      | `#0C1016`      | the pane's own paper (`Auto` preset)                                                     |
 | `key`            | 7 % `#0E1A16`  | 8 % `#FFFFFF`  | translucent key plate and borderless tonal control fill                                  |
 | `keyOn`          | 11 % `#0858CE` | 24 % `#0A62E2` | an armed, latched, or selected glass plate                                               |
 | `line`           | 8 % `#0E1A16`  | 8 % `#FFFFFF`  | `0.5.dp` hairline between rows                                                           |

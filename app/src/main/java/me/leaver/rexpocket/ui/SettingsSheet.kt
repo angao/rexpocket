@@ -1368,10 +1368,6 @@ private val DesignMode.label: Int
 private val TerminalThemePreset.label: Int
     get() = when (this) {
         TerminalThemePreset.Auto -> R.string.theme_auto
-        TerminalThemePreset.MerinoLight -> R.string.theme_merino_light
         TerminalThemePreset.SlateDark -> R.string.theme_slate_dark
-        TerminalThemePreset.PureBlack -> R.string.theme_pure_black
-        TerminalThemePreset.SolarizedLight -> R.string.theme_solarized_light
-        TerminalThemePreset.TokyoNight -> R.string.theme_tokyo_night
         TerminalThemePreset.Dracula -> R.string.theme_dracula
     }

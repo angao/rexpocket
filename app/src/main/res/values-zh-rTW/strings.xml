@@ -385,11 +385,7 @@
     <string name="cursor_force_style_hint">忽略遠端程式修改游標樣式的請求。</string>
     <string name="settings_search_hint">搜尋設定</string>
     <string name="theme_auto">跟隨外觀</string>
-    <string name="theme_merino_light">Merino 淺色</string>
     <string name="theme_slate_dark">Slate 深色</string>
-    <string name="theme_pure_black">純黑（AMOLED）</string>
-    <string name="theme_solarized_light">Solarized 淺色</string>
-    <string name="theme_tokyo_night">Tokyo Night</string>
     <string name="theme_dracula">Dracula</string>
 
     <string name="compose_toggle">訊息輸入框</string>

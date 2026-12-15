@@ -80,11 +80,7 @@ enum class DesignMode { System, Light, Dark }
 
 enum class TerminalThemePreset {
     Auto,
-    MerinoLight,
     SlateDark,
-    PureBlack,
-    SolarizedLight,
-    TokyoNight,
     Dracula,
 }
 

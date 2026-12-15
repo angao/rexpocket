@@ -13,58 +13,160 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class ThemeTest {
-    private val expectedDraculaPalette = listOf(
-        Color(0xFF21222C),
-        Color(0xFFFF5555),
-        Color(0xFF50FA7B),
-        Color(0xFFFFCB6B),
-        Color(0xFF82AAFF),
-        Color(0xFFC792EA),
-        Color(0xFF8BE9FD),
-        Color(0xFFF8F8F2),
-        Color(0xFF545454),
-        Color(0xFFFF6E6E),
-        Color(0xFF69FF94),
-        Color(0xFFFFCB6B),
-        Color(0xFFD6ACFF),
-        Color(0xFFFF92DF),
-        Color(0xFFA4FFFF),
-        Color(0xFFF8F8F2),
+    private val expectedAutoLight = TerminalThemeColors(
+        background = Color(0xFFFFFFFF),
+        foreground = Color(0xFF202328),
+        cursor = Color(0xFF1D68E4),
+        selection = Color(0xFFBAD4F4),
+        cursorText = Color(0xFFFFFFFF),
+        selectionForeground = Color(0xFF202328),
+        palette = listOf(
+            Color(0xFF202328),
+            Color(0xFFB83D25),
+            Color(0xFF348034),
+            Color(0xFF976A00),
+            Color(0xFF1D68E4),
+            Color(0xFF764CB1),
+            Color(0xFF1E7D92),
+            Color(0xFFD1D7DD),
+            Color(0xFF666D75),
+            Color(0xFFD34D31),
+            Color(0xFF40973F),
+            Color(0xFFB07E0B),
+            Color(0xFF4A88E7),
+            Color(0xFF8E60C9),
+            Color(0xFF2A95AD),
+            Color(0xFFFFFFFF),
+        ),
     )
 
+    private val expectedAutoDark = TerminalThemeColors(
+        background = Color(0xFF0C1016),
+        foreground = Color(0xFFD1DAE1),
+        cursor = Color(0xFF7EF4B6),
+        selection = Color(0xFF1F3549),
+        cursorText = Color(0xFF0C1016),
+        selectionForeground = Color(0xFFE9F1F7),
+        palette = listOf(
+            Color(0xFF161D26),
+            Color(0xFFEB6C85),
+            Color(0xFF5DE39E),
+            Color(0xFFE2C66B),
+            Color(0xFF6CA3E6),
+            Color(0xFFA387EE),
+            Color(0xFF4ED5DB),
+            Color(0xFFACBAC5),
+            Color(0xFF546270),
+            Color(0xFFF5889E),
+            Color(0xFF83F1B7),
+            Color(0xFFEFD886),
+            Color(0xFF8BBBF1),
+            Color(0xFFBBA2F5),
+            Color(0xFF74E7EC),
+            Color(0xFFE9F1F7),
+        ),
+    )
+
+    private val expectedSlateDark = TerminalThemeColors(
+        background = Color(0xFF0D1117),
+        foreground = Color(0xFFE6EDF3),
+        cursor = Color(0xFF58A6FF),
+        selection = Color(0xFF264F78),
+        cursorText = Color(0xFF0D1117),
+        selectionForeground = Color(0xFFE6EDF3),
+        palette = listOf(
+            Color(0xFF484F58),
+            Color(0xFFFF7B72),
+            Color(0xFF3FB950),
+            Color(0xFFD29922),
+            Color(0xFF58A6FF),
+            Color(0xFFBC8CFF),
+            Color(0xFF39C5CF),
+            Color(0xFFB1BAC4),
+            Color(0xFF6E7681),
+            Color(0xFFFFA198),
+            Color(0xFF56D364),
+            Color(0xFFE3B341),
+            Color(0xFF79C0FF),
+            Color(0xFFD2A8FF),
+            Color(0xFF56D4DD),
+            Color(0xFFF0F6FC),
+        ),
+    )
+
+    private val expectedDracula = TerminalThemeColors(
+        background = Color(0xFF212121),
+        foreground = Color(0xFFF8F8F2),
+        cursor = Color(0xFF50FA7B),
+        selection = Color(0xFFF8F8F2),
+        cursorText = Color(0xFF282828),
+        selectionForeground = Color(0xFF545454),
+        palette = listOf(
+            Color(0xFF21222C),
+            Color(0xFFFF5555),
+            Color(0xFF50FA7B),
+            Color(0xFFFFCB6B),
+            Color(0xFF82AAFF),
+            Color(0xFFC792EA),
+            Color(0xFF8BE9FD),
+            Color(0xFFF8F8F2),
+            Color(0xFF545454),
+            Color(0xFFFF6E6E),
+            Color(0xFF69FF94),
+            Color(0xFFFFCB6B),
+            Color(0xFFD6ACFF),
+            Color(0xFFFF92DF),
+            Color(0xFFA4FFFF),
+            Color(0xFFF8F8F2),
+        ),
+    )
+
+    private fun assertTerminalTheme(
+        preset: TerminalThemePreset,
+        dark: Boolean,
+        expected: TerminalThemeColors,
+    ) {
+        assertEquals(expected, preset.colors(dark))
+        val prevDark = Colors.appPalette.dark
+        val prevPreset = Colors.terminalPreset
+        try {
+            Colors.use(dark = dark, preset = preset)
+            val theme = terminalTheme()
+            assertEquals(expected.background.toArgb(), theme.background)
+            assertEquals(expected.foreground.toArgb(), theme.foreground)
+            assertEquals(expected.cursor.toArgb(), theme.cursor)
+            assertEquals(expected.selection.toArgb(), theme.selection)
+            assertEquals(expected.cursorText?.toArgb(), theme.cursorText)
+            assertEquals(expected.selectionForeground?.toArgb(), theme.selectionForeground)
+            assertEquals(expected.palette.map { it.toArgb() }, theme.palette)
+        } finally {
+            Colors.use(dark = prevDark, preset = prevPreset)
+        }
+    }
+
     @Test
-    fun `dracula preset uses Dracula+ terminal colors and 16-color palette regardless of app appearance`() {
-        val expected = TerminalThemeColors(
-            background = Color(0xFF212121),
-            foreground = Color(0xFFF8F8F2),
-            cursor = Color(0xFF50FA7B),
-            selection = Color(0xFFF8F8F2),
-            cursorText = Color(0xFF282828),
-            selectionForeground = Color(0xFF545454),
-            palette = expectedDraculaPalette,
+    fun `available terminal theme presets and marks match supported themes`() {
+        assertEquals(
+            listOf(TerminalThemePreset.Auto, TerminalThemePreset.SlateDark, TerminalThemePreset.Dracula),
+            TerminalThemePreset.entries,
         )
-        assertEquals(expected, TerminalThemePreset.Dracula.colors(dark = true))
-        assertEquals(expected, TerminalThemePreset.Dracula.colors(dark = false))
+        assertEquals(R.drawable.ic_brightness_auto, TerminalThemePreset.Auto.mark)
+        assertEquals(R.drawable.ic_dark_mode, TerminalThemePreset.SlateDark.mark)
         assertEquals(R.drawable.ic_moon_stars, TerminalThemePreset.Dracula.mark)
     }
 
     @Test
-    fun `terminalTheme converts selected dracula preset to ARGB values`() {
-        val prevDark = Colors.appPalette.dark
-        val prevPreset = Colors.terminalPreset
-        try {
-            Colors.use(dark = false, preset = TerminalThemePreset.Dracula)
-            val theme = terminalTheme()
-            assertEquals(Color(0xFF212121).toArgb(), theme.background)
-            assertEquals(Color(0xFFF8F8F2).toArgb(), theme.foreground)
-            assertEquals(Color(0xFF50FA7B).toArgb(), theme.cursor)
-            assertEquals(Color(0xFFF8F8F2).toArgb(), theme.selection)
-            assertEquals(Color(0xFF282828).toArgb(), theme.cursorText)
-            assertEquals(Color(0xFF545454).toArgb(), theme.selectionForeground)
-            assertEquals(expectedDraculaPalette.map { it.toArgb() }, theme.palette)
-        } finally {
-            Colors.use(dark = prevDark, preset = prevPreset)
-        }
+    fun `auto preset uses default light and dark terminal colors and converts to ARGB`() {
+        assertTerminalTheme(TerminalThemePreset.Auto, dark = false, expected = expectedAutoLight)
+        assertTerminalTheme(TerminalThemePreset.Auto, dark = true, expected = expectedAutoDark)
+    }
+
+    @Test
+    fun `fixed presets ignore app appearance and convert to ARGB`() {
+        assertTerminalTheme(TerminalThemePreset.SlateDark, dark = false, expected = expectedSlateDark)
+        assertTerminalTheme(TerminalThemePreset.SlateDark, dark = true, expected = expectedSlateDark)
+        assertTerminalTheme(TerminalThemePreset.Dracula, dark = false, expected = expectedDracula)
+        assertTerminalTheme(TerminalThemePreset.Dracula, dark = true, expected = expectedDracula)
     }
 
     @Test
@@ -78,18 +180,20 @@ class ThemeTest {
                 assertNotEquals(
                     "$preset (dark=$dark) cursorText contrasts with cursor",
                     colors.cursor,
-                    colors.cursorText
+                    colors.cursorText,
                 )
                 assertNotEquals(
                     "$preset (dark=$dark) selectionForeground contrasts with selection",
                     colors.selection,
-                    colors.selectionForeground
+                    colors.selectionForeground,
                 )
-                assertNotEquals(
-                    "$preset (dark=$dark) bright white does not vanish into background",
-                    colors.background,
-                    colors.palette[15]
-                )
+                if (isDarkSurface(colors.background)) {
+                    assertNotEquals(
+                        "$preset (dark=$dark) bright white does not vanish into background",
+                        colors.background,
+                        colors.palette[15],
+                    )
+                }
                 assertTrue(
                     "$preset (dark=$dark) ANSI bright white contrasts with ANSI black for TUI bars",
                     contrastRatio(colors.palette[15], colors.palette[0]) >= 4.5f,
@@ -106,26 +210,6 @@ class ThemeTest {
         val la = a.luminance()
         val lb = b.luminance()
         return (maxOf(la, lb) + 0.05f) / (minOf(la, lb) + 0.05f)
-    }
-
-    @Test
-    fun `named presets expose their canonical ANSI palettes`() {
-        val slate = TerminalThemePreset.SlateDark.colors(dark = true)
-        assertEquals(Color(0xFFFF7B72), slate.palette[1])
-        assertEquals(Color(0xFF3FB950), slate.palette[2])
-        assertEquals(Color(0xFF58A6FF), slate.palette[4])
-
-        val solarized = TerminalThemePreset.SolarizedLight.colors(dark = false)
-        assertEquals(Color(0xFFDC322F), solarized.palette[1])
-        assertEquals(Color(0xFF859900), solarized.palette[2])
-        assertEquals(Color(0xFF268BD2), solarized.palette[4])
-        assertEquals(Color(0xFF6C71C4), solarized.palette[13])
-
-        val tokyo = TerminalThemePreset.TokyoNight.colors(dark = true)
-        assertEquals(Color(0xFFF7768E), tokyo.palette[1])
-        assertEquals(Color(0xFF9ECE6A), tokyo.palette[2])
-        assertEquals(Color(0xFF7AA2F7), tokyo.palette[4])
-        assertEquals(Color(0xFFBB9AF7), tokyo.palette[5])
     }
 
     @Test

@@ -24,7 +24,7 @@ switched without leaving the terminal it was showing, and the dock is one hand's
 | --- | --- | --- |
 | ![Settings](docs/screenshots/settings-en.png) | ![Themes](docs/screenshots/themes-en.png) | ![Tabs](docs/screenshots/tabs-en.png) |
 
-Settings is a page per subject with a search field under the list; themes are seven terminal palettes,
+Settings is a page per subject with a search field under the list; themes are three terminal palettes,
 each shown with the colours it brings; the tabs of a session open as a grid of preview cards.
 
 | Switching panes: where that pane sits in its tab |
@@ -58,9 +58,9 @@ sends with the window, so a pane that spans two rows is drawn that way.
 - **Files and images.** Pick any file on the phone and send it to the pane you are looking at.
   Rex stores it on the computer and types its path itself, so a screenshot can go straight into an
   agent's prompt.
-- **Themes.** Seven terminal palettes - Auto, Merino Light, Slate Dark, Pure Black, Solarized Light,
-  Tokyo Night and Dracula - in Settings → Themes, each listed with the background and cursor it brings.
-  Auto follows the design mode, so the pane turns with the rest of the app.
+- **Themes.** Three terminal palettes - Auto, Slate Dark and Dracula - in Settings → Themes, each
+  listed with the background and cursor it brings. Auto follows the design mode, so the pane turns
+  with the rest of the app.
 - **A tab grid.** The tabs of a session open as a grid of cards: the program in front, the working
   directory, a line per pane with its programme and status, and what the tab is waiting for. A card
   at the end adds a tab, a long press opens the tab's own actions, and a long press on a pane in the
