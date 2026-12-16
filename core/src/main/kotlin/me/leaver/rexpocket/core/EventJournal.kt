@@ -1,5 +1,6 @@
 package me.leaver.rexpocket.core
 
+import okio.utf8Size
 import java.io.BufferedWriter
 import java.io.File
 import java.io.FileOutputStream
@@ -17,22 +18,21 @@ class EventJournal(
     private val limitBytes: Long = LIMIT_BYTES,
     private val backups: Int = BACKUPS,
 ) {
-    @Volatile private var out: BufferedWriter? = null
-    @Volatile private var written = 0L
+    private var out: BufferedWriter? = null
+    private var written = 0L
 
     /** Appends one line, rotating first when the file is full. */
     @Synchronized
     fun line(text: String) {
-        val line = "$text\n"
-        val size = line.toByteArray(Charsets.UTF_8).size.toLong()
-        val sink = writer() ?: return
+        val size = text.utf8Size() + 1L
+        var sink = writer() ?: return
         if (written + size > limitBytes) {
             rotate()
-            writer()?.let { runCatching { it.write(line); it.flush() }.onSuccess { written += size } }
-            return
+            sink = writer() ?: return
         }
         runCatching {
-            sink.write(line)
+            sink.write(text)
+            sink.write('\n'.code)
             sink.flush()
         }.onSuccess { written += size }.onFailure { close() }
     }

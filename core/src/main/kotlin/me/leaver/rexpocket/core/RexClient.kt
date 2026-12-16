@@ -1,5 +1,6 @@
 package me.leaver.rexpocket.core
 
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -34,22 +35,40 @@ private fun isRttSampleMethod(method: String): Boolean = when (method) {
     else -> false
 }
 
+private fun jsonEscapedUtf8Length(c: Char): Int = when {
+    // AOSP org.json.JSONStringer escapes every '/' as '\/' unconditionally, unlike Maven org.json.
+    c == '"' || c == '\\' || c == '/' || c == '\b' || c == '\t' || c == '\n' || c == '\r' || c == '\u000C' -> 2
+    c < ' ' -> 6
+    c.code in 0x0080..0x009F || c.code in 0x2000..0x20FF -> 6
+    c.code <= 0x007F -> 1
+    c.code <= 0x07FF -> 2
+    else -> 3
+}
+
 private fun terminalChunkEnd(text: String, start: Int, budget: Int): Int {
     require(budget > 0) { "Rex's message limit is too small for a terminal write" }
-    var high = start + minOf(budget, text.length - start)
+    val remaining = text.length - start
     // Even a JSON Unicode escape takes at most six bytes per UTF-16 unit. Small writes need no scan.
-    fun fits(end: Int) = end - start <= budget / 6 ||
-        JSONObject.quote(text.substring(start, end)).utf8Size() - 2 <= budget
-    if (!fits(high)) {
-        var low = start
-        while (low < high) {
-            val mid = high - (high - low) / 2
-            if (fits(mid)) low = mid else high = mid - 1
+    if (remaining <= budget / 6) return text.length
+    var used = 0
+    var i = start
+    while (i < text.length) {
+        val c = text[i]
+        val step: Int
+        val cost: Int
+        if (Character.isHighSurrogate(c) && i + 1 < text.length && Character.isLowSurrogate(text[i + 1])) {
+            step = 2
+            cost = 4
+        } else {
+            step = 1
+            cost = jsonEscapedUtf8Length(c)
         }
+        if (used + cost > budget) break
+        used += cost
+        i += step
     }
-    if (high < text.length && high > start && Character.isSurrogatePair(text[high - 1], text[high])) high--
-    require(high > start) { "Rex's message limit is too small for the next terminal character" }
-    return high
+    require(i > start) { "Rex's message limit is too small for the next terminal character" }
+    return i
 }
 
 /**
@@ -96,7 +115,7 @@ class RexClient(
 
     suspend fun awaitClosed(): Throwable? = finished.await()
 
-    var welcome: Welcome? = null
+    @Volatile var welcome: Welcome? = null
         private set
 
     private val srttUs = AtomicLong(0L)
@@ -128,7 +147,13 @@ class RexClient(
         // that never says hello is a failure to retry, not a cancellation.
         return try {
             withTimeoutOrNull(connectTimeoutMs) { opened.await() }
-                ?: throw RexTimeoutException("No answer from Rex within ${connectTimeoutMs / 1000}s")
+                ?: run {
+                    socket?.cancel()
+                    throw RexTimeoutException("No answer from Rex within ${connectTimeoutMs / 1000}s")
+                }
+        } catch (e: CancellationException) {
+            socket?.cancel()
+            throw e
         } catch (e: Exception) {
             throw e.explainedBy(transportFailure())
         }
@@ -151,15 +176,17 @@ class RexClient(
     internal suspend fun writeTerminal(payload: JSONObject, text: String, stillCurrent: () -> Boolean = { true }) {
         val limit = checkNotNull(welcome).maxMessageBytes
         val args = payload.getJSONObject("args")
+        args.put("data", "")
+        val baseOverhead = request("", TERMINAL_WRITE, payload).toString().utf8Size().toInt()
         var start = 0
         while (start < text.length) {
             if (!stillCurrent()) throw NotReadyException("Terminal input was cancelled by navigation")
             val id = ids.incrementAndGet().toString()
-            args.put("data", "")
-            val message = request(id, TERMINAL_WRITE, payload)
-            val budget = limit - message.toString().utf8Size().toInt()
+            val budget = limit - baseOverhead - id.length
             val end = terminalChunkEnd(text, start, budget)
-            args.put("data", text.substring(start, end))
+            val chunk = if (start == 0 && end == text.length) text else text.substring(start, end)
+            args.put("data", chunk)
+            val message = request(id, TERMINAL_WRITE, payload)
             if (!stillCurrent()) throw NotReadyException("Terminal input was cancelled by navigation")
             awaitReply(id, TERMINAL_WRITE, message, CALL_TIMEOUT_MS)
             start = end
@@ -202,25 +229,14 @@ class RexClient(
         }
     }
 
-    /**
-     * Sends a request without waiting for the reply. Input uses this: the order of keystrokes
-     * matters but their result does not, and awaiting each one would serialize a whole gesture
-     * behind the network round trip.
-     */
-    fun send(method: String, payload: JSONObject? = null): Boolean {
-        val ws = socket ?: return false
-        // Ahead of the welcome this would be sent before the hello, which ends the connection.
-        if (!opened.isCompleted || opened.isCancelled) return false
-        val id = ids.incrementAndGet().toString()
-        return ws.send(request(id, method, payload).toString())
-    }
-
     fun close() {
         if (!closed.compareAndSet(false, true)) return
         socket?.close(1000, "bye")
-        failPending(ConnectionDroppedException("Connection closed", null))
-        if (!opened.isCompleted) opened.completeExceptionally(IllegalStateException("Connection closed"))
-        finish(null)
+        terminate(
+            err = ConnectionDroppedException("Connection closed", null),
+            openedErr = IllegalStateException("Connection closed"),
+            finishErr = null,
+        )
     }
 
     /** Stop an uncertain client without leaving its outgoing WebSocket queue active. */
@@ -287,27 +303,21 @@ class RexClient(
             webSocket.close(code, reason)
         }
 
-        override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
-            val err = closedError(reason.ifBlank { "Connection closed ($code)" }, null)
-            failPending(err)
-            if (!opened.isCompleted) opened.completeExceptionally(err)
-            finish(err)
-        }
+        override fun onClosed(webSocket: WebSocket, code: Int, reason: String) =
+            terminate(closedError(reason.ifBlank { "Connection closed ($code)" }, null))
 
-        override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
-            val err = closedError(response?.message?.takeIf { it.isNotBlank() } ?: t.message ?: "Connection failed", t)
-            failPending(err)
-            if (!opened.isCompleted) opened.completeExceptionally(err)
-            finish(err)
-        }
+        override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) =
+            terminate(closedError(response?.message?.takeIf { it.isNotBlank() } ?: t.message ?: "Connection failed", t))
     }
 
     /** A connection that was up dropped; one that never opened failed for [cause]'s reason. */
     private fun closedError(message: String, cause: Throwable?): Exception =
-        if (opened.isCompleted) ConnectionDroppedException(message, cause) else IllegalStateException(message, cause)
+        if (welcome != null) ConnectionDroppedException(message, cause) else IllegalStateException(message, cause)
 
-    private fun finish(err: Throwable?) {
-        if (!finished.isCompleted) finished.complete(err)
+    private fun terminate(err: Throwable, openedErr: Throwable = err, finishErr: Throwable? = err) {
+        failPending(err)
+        if (!opened.isCompleted) opened.completeExceptionally(openedErr)
+        if (!finished.isCompleted) finished.complete(finishErr)
     }
 
     private fun failPending(err: Throwable) {

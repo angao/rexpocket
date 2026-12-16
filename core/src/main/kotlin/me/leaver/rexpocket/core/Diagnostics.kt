@@ -1,5 +1,6 @@
 package me.leaver.rexpocket.core
 
+import okio.utf8Size
 import java.io.BufferedWriter
 import java.io.File
 import java.time.Instant
@@ -75,12 +76,12 @@ class DiagnosticsSession(
         val sink = out ?: return false
         if (ended) return false
         if (clock() - startedAt > limitMillis) return refuse("the session ran its ${limitMillis / 60_000} minutes")
-        val line = "$text\n"
-        val size = line.toByteArray(Charsets.UTF_8).size.toLong()
+        val size = text.utf8Size() + 1L
         if (written + size > limitBytes) return refuse("the session filled ${limitBytes / (1024 * 1024)} MB")
         val writtenOk = runCatching {
             // Flushed per line: a crash then loses at most the line being written.
-            sink.write(line)
+            sink.write(text)
+            sink.write('\n'.code)
             sink.flush()
         }.isSuccess
         if (!writtenOk) return refuse("the file could not be written")
@@ -95,10 +96,8 @@ class DiagnosticsSession(
         if (ended) return
         ended = true
         val sink = out ?: return
-        runCatching {
-            sink.write("— session ended: $reason\n")
-            sink.close()
-        }
+        runCatching { sink.write("— session ended: $reason\n") }
+        runCatching { sink.close() }
     }
 
     private fun refuse(reason: String): Boolean {
@@ -133,6 +132,8 @@ class DiagnosticReport(
     /** Addresses, host names and labels that must not leave the phone. */
     private val secrets: List<String>,
 ) {
+    private val sortedSecrets = secrets.filter { it.length >= MIN_SECRET }.sortedByDescending { it.length }
+
     /**
      * The report, kept to [limit] characters of log when a session has run for a while: a file
      * travels happily at a few megabytes, a paste into an issue box does not.
@@ -148,12 +149,13 @@ class DiagnosticReport(
 
         // The end of the log is the part nearest the bug, so the oldest lines are what goes.
         val room = (limit - head.length - NOTE_ROOM).coerceAtLeast(0)
-        val kept = log.substring(log.length - room.coerceAtMost(log.length))
-        val dropped = log.substring(0, log.length - kept.length)
-        val lines = dropped.count { it == '\n' }
-        val from = kept.indexOf('\n').let { if (it < 0) 0 else it + 1 }
+        val cut = (log.length - room.coerceAtMost(log.length)).coerceAtLeast(0)
+        var lines = 0
+        for (i in 0 until cut) if (log[i] == '\n') lines++
+        val nextLine = log.indexOf('\n', startIndex = cut)
+        val from = if (nextLine < 0) cut else nextLine + 1
         head.appendLine("  ($lines earlier lines left out)")
-        head.append(kept.substring(from))
+        head.append(log, from, log.length)
         return head.toString()
     }
 
@@ -175,7 +177,7 @@ class DiagnosticReport(
         out = IPV6.replace(out) { maskedIpv6(it.value) }
         out = TAILNET_NAME.replace(out) { "$HIDDEN.${it.groupValues[1]}.net" }
         // Longest first: one host's address can be the start of another's.
-        for (secret in secrets.filter { it.length >= MIN_SECRET }.sortedByDescending { it.length }) {
+        for (secret in sortedSecrets) {
             out = out.replace(secret, HIDDEN, ignoreCase = true)
         }
         return out

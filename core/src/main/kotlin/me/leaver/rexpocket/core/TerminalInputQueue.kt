@@ -14,7 +14,13 @@ import java.util.concurrent.atomic.AtomicLong
  * writes to the same pane into a single RPC frame.
  */
 internal class TerminalInputQueue {
-    private class InputCall(val method: String, val payload: JSONObject) {
+    private class InputCall(
+        val method: String,
+        val payload: JSONObject?,
+        val sessionId: String? = null,
+        val blockId: String? = null,
+        val writeData: String? = null,
+    ) {
         var generation: Long = 0
         var connection: RexClient? = null
         val done = CompletableDeferred<Unit>()
@@ -28,6 +34,14 @@ internal class TerminalInputQueue {
         val call = InputCall(method, payload)
         // Bind queued input to the exact control client as well as the terminal generation.
         // An enqueue racing the old connection's final drain must never reach a new client.
+        call.connection = client
+        call.generation = generation.get()
+        channel.trySend(call)
+        return call.done
+    }
+
+    fun enqueueWrite(client: RexClient, sessionId: String, blockId: String, text: String): CompletableDeferred<Unit> {
+        val call = InputCall(TERMINAL_WRITE, payload = null, sessionId = sessionId, blockId = blockId, writeData = text)
         call.connection = client
         call.generation = generation.get()
         channel.trySend(call)
@@ -68,14 +82,16 @@ internal class TerminalInputQueue {
             val first = held ?: channel.receive()
             held = null
             val batch = arrayListOf(first)
-            if (first.isWrite()) {
-                var length = first.data().length.toLong()
+            val firstWriteData = first.writeData
+            if (firstWriteData != null) {
+                var length = firstWriteData.length.toLong()
                 while (length < limit) {
                     val next = channel.tryReceive().getOrNull() ?: break
-                    if (next.connection === first.connection && next.generation == first.generation &&
-                        next.isWrite() && next.target() == first.target()) {
+                    val nextData = next.writeData
+                    if (nextData != null && next.connection === first.connection && next.generation == first.generation &&
+                        next.sessionId == first.sessionId && next.blockId == first.blockId) {
                         batch += next
-                        length += next.data().length
+                        length += nextData.length
                     } else {
                         // A key or a paste, or another pane: it goes after this batch, in its turn.
                         held = next
@@ -89,11 +105,19 @@ internal class TerminalInputQueue {
                         isLive(client) &&
                         first.generation == generation.get()
                     if (!current()) throw NotReadyException("Terminal input was cancelled by navigation")
-                    if (first.isWrite()) {
-                        val text = if (batch.size == 1) first.data() else batch.joinToString("") { it.data() }
-                        client.writeTerminal(first.payload, text, ::current)
+                    if (firstWriteData != null) {
+                        val text = if (batch.size == 1) {
+                            firstWriteData
+                        } else {
+                            buildString { for (item in batch) append(item.writeData) }
+                        }
+                        val writePayload = JSONObject()
+                            .put("session_id", first.sessionId)
+                            .put("block_id", first.blockId)
+                            .put("args", JSONObject())
+                        client.writeTerminal(writePayload, text, ::current)
                     } else if (first.method == "client.key") {
-                        onScriptKey(client, first.method, first.payload, ::current)
+                        onScriptKey(client, first.method, first.payload!!, ::current)
                     } else {
                         client.call(first.method, first.payload)
                     }
@@ -108,10 +132,4 @@ internal class TerminalInputQueue {
             }
         }
     }
-
-    private fun InputCall.isWrite() = method == TERMINAL_WRITE
-
-    private fun InputCall.target() = payload.optString("session_id") to payload.optString("block_id")
-
-    private fun InputCall.data(): String = payload.optJSONObject("args")?.optString("data").orEmpty()
 }

@@ -59,13 +59,13 @@ class AppVersion private constructor(
     companion object {
         /** Parses a tag or a version name; null when it is not one, so nothing is offered for it. */
         fun parse(text: String): AppVersion? {
-            val trimmed = text.trim().removePrefix("v").removePrefix("V")
+            val raw = text.trim()
+            val trimmed = if (raw.startsWith('v', ignoreCase = true)) raw.substring(1) else raw
             if (trimmed.isEmpty()) return null
             val dash = trimmed.indexOf('-')
             val core = if (dash < 0) trimmed else trimmed.substring(0, dash)
             val tail = if (dash < 0) "" else trimmed.substring(dash + 1)
             val numbers = core.split('.').map { it.toIntOrNull()?.takeIf { n -> n >= 0 } ?: return null }
-            if (numbers.isEmpty()) return null
             val preRelease = if (tail.isEmpty()) emptyList() else tail.split('.', '-').filter { it.isNotEmpty() }
             return AppVersion(numbers, preRelease)
         }

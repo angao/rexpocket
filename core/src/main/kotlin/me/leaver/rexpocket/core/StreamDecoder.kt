@@ -35,11 +35,11 @@ sealed interface TerminalFeed {
  * Not thread-safe: one reader feeds it in order.
  */
 internal class StreamDecoder(nonce: ULong) {
-    private var nonceText = nonce.toString()
+    private var nonceBytes = nonce.toString().toByteArray(Charsets.US_ASCII)
 
     /** Updates the Rex APC nonce across a resumed socket without discarding buffered bytes. */
     fun updateNonce(nonce: ULong) {
-        nonceText = nonce.toString()
+        nonceBytes = nonce.toString().toByteArray(Charsets.US_ASCII)
     }
 
     private enum class Phase { Undecided, Snapshot, Output }
@@ -67,9 +67,13 @@ internal class StreamDecoder(nonce: ULong) {
         if (bytes.isEmpty()) return emptyList()
         return when (phase) {
             Phase.Output -> {
-                val out = ArrayList<TerminalFeed>(2)
-                feedOutput(bytes, 0, bytes.size, out, canReuse = true)
-                out
+                if (size == 0 && firstPotentialRex(bytes, 0, bytes.size) < 0) {
+                    listOf(TerminalFeed.Output(bytes))
+                } else {
+                    val out = ArrayList<TerminalFeed>(2)
+                    feedOutput(bytes, 0, bytes.size, out, canReuse = true)
+                    out
+                }
             }
 
             Phase.Snapshot -> feedSnapshot(bytes)
@@ -180,18 +184,19 @@ internal class StreamDecoder(nonce: ULong) {
                 out += TerminalFeed.Output(slice)
                 return
             }
-            val rest = stripRexMessages(src, from, end, hit, out, canReuse)
-            if (rest.isNotEmpty()) consume(rest)
+            val heldStart = stripRexMessages(src, from, end, hit, out, canReuse)
+            if (heldStart < end) holdRange(src, heldStart, end)
             return
         }
         append(src, from, end)
         val hit = firstPotentialRex(buffer, 0, size)
         if (hit < 0) {
             out += TerminalFeed.Output(buffer.copyOfRange(0, size))
-            size = 0
+            clearBuffer()
             return
         }
-        consume(stripRexMessages(buffer, 0, size, hit, out, canReuse = false))
+        val heldStart = stripRexMessages(buffer, 0, size, hit, out, canReuse = false)
+        holdRange(buffer, heldStart, size)
     }
 
     /** Returns the first index of `ESC _` or a trailing `ESC` in [from]..[end], or -1 if none exists. */
@@ -218,14 +223,37 @@ internal class StreamDecoder(nonce: ULong) {
         size = needed
     }
 
-    /** Keeps [rest] as the start of the next message, in the same array when there is room. */
-    private fun consume(rest: ByteArray) {
-        if (rest.size > buffer.size) buffer = rest.copyOf() else rest.copyInto(buffer, 0)
-        size = rest.size
+    private fun clearBuffer() {
+        size = 0
+        if (buffer.size > MAX_RETAINED_BUFFER) buffer = EMPTY
+    }
+
+    /** Keeps [src][[from]..[end]) as the start of the next message, reusing [buffer] when possible. */
+    private fun holdRange(src: ByteArray, from: Int, end: Int) {
+        val len = end - from
+        if (len <= 0) {
+            clearBuffer()
+            return
+        }
+        if (src === buffer) {
+            if (from > 0) buffer.copyInto(buffer, 0, from, end)
+            size = len
+            if (len <= MAX_RETAINED_BUFFER && buffer.size > MAX_RETAINED_BUFFER) {
+                buffer = buffer.copyOf(maxOf(256, len))
+            }
+            return
+        }
+        if (len > buffer.size) {
+            buffer = src.copyOfRange(from, end)
+        } else {
+            src.copyInto(buffer, 0, from, end)
+        }
+        size = len
     }
 
     /**
-     * Appends output and in-band resize events from [from]..[end] to [feeds], returning held trailing bytes.
+     * Appends output and in-band resize events from [from]..[end] to [feeds], returning the start
+     * offset of held trailing bytes (or [end] when nothing is held).
      * Avoids intermediate buffering and copies when no Rex APC is stripped.
      */
     private fun stripRexMessages(
@@ -235,7 +263,7 @@ internal class StreamDecoder(nonce: ULong) {
         firstHit: Int,
         feeds: MutableList<TerminalFeed>,
         canReuse: Boolean,
-    ): ByteArray {
+    ): Int {
         var out: java.io.ByteArrayOutputStream? = null
         var runStart = from
         var i = firstHit
@@ -248,7 +276,7 @@ internal class StreamDecoder(nonce: ULong) {
             // one of Rex's, so it waits.
             if (i + 1 >= end) {
                 emitOutput(src, runStart, i, out, feeds, canReuse)
-                return src.copyOfRange(i, end)
+                return i
             }
             if (src[i + 1] != APC) {
                 i++
@@ -271,7 +299,7 @@ internal class StreamDecoder(nonce: ULong) {
                 RexMatch.Partial -> {
                     if (end - i <= MAX_HELD) {
                         emitOutput(src, runStart, i, out, feeds, canReuse)
-                        return src.copyOfRange(i, end)
+                        return i
                     }
                     i++
                 }
@@ -283,7 +311,7 @@ internal class StreamDecoder(nonce: ULong) {
             }
         }
         emitOutput(src, runStart, end, out, feeds, canReuse)
-        return EMPTY
+        return end
     }
 
     private fun emitOutput(
@@ -312,9 +340,9 @@ internal class StreamDecoder(nonce: ULong) {
             if (buffer[i] != c) return RexMatch.NotMine
             i++
         }
-        for (c in nonceText) {
+        for (b in nonceBytes) {
             if (i >= end) return RexMatch.Partial
-            if (buffer[i] != c.code.toByte()) return RexMatch.NotMine
+            if (buffer[i] != b) return RexMatch.NotMine
             i++
         }
         if (i >= end) return RexMatch.Partial
@@ -370,6 +398,7 @@ internal class StreamDecoder(nonce: ULong) {
 
         /** A program that prints the start of a Rex message and never ends it must not stall the screen. */
         const val MAX_HELD = 64 * 1024
+        const val MAX_RETAINED_BUFFER = 4 * 1024
 
         fun readU16Le(bytes: ByteArray, at: Int): Int =
             (bytes[at].toInt() and 0xff) or ((bytes[at + 1].toInt() and 0xff) shl 8)

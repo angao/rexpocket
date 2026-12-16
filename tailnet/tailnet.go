@@ -68,6 +68,7 @@ type Node struct {
 	server        *tsnet.Server
 	proxy         net.Listener
 	proxyPassword string
+	ctx           context.Context
 	cancel        context.CancelFunc
 	closed        atomic.Bool
 }
@@ -83,7 +84,8 @@ func Start(dir, hostname, authKey string, platform Platform) (*Node, error) {
 	if err := useAppDirs(dir); err != nil {
 		return nil, err
 	}
-	n := &Node{platform: platform, proxyPassword: rand.Text()}
+	ctx, cancel := context.WithCancel(context.Background())
+	n := &Node{platform: platform, proxyPassword: rand.Text(), ctx: ctx, cancel: cancel}
 	n.server = &tsnet.Server{
 		Dir:      dir,
 		Hostname: hostname,
@@ -106,9 +108,7 @@ func Start(dir, hostname, authKey string, platform Platform) (*Node, error) {
 	proxy := n.socksServer()
 	go proxy.Serve(ln)
 
-	ctx, cancel := context.WithCancel(context.Background())
-	n.cancel = cancel
-	go n.watch(ctx)
+	go n.watch(n.ctx)
 	return n, nil
 }
 
@@ -153,11 +153,14 @@ func (n *Node) ProxyPort() int32 {
 // State is the node's state as JSON: {"backendState", "authUrl", "tailnet", "self",
 // "peers": [{"dnsName", "hostName", "ips": [...]}]}.
 func (n *Node) State() (string, error) {
+	if n.closed.Load() {
+		return "", errors.New("tailnet: node closed")
+	}
 	lc, err := n.server.LocalClient()
 	if err != nil {
 		return "", err
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	ctx, cancel := context.WithTimeout(n.ctx, 5*time.Second)
 	defer cancel()
 	st, err := lc.Status(ctx)
 	if err != nil {
@@ -170,12 +173,15 @@ func (n *Node) State() (string, error) {
 	if st.Self != nil {
 		out.Self = strings.TrimSuffix(st.Self.DNSName, ".")
 	}
-	for _, p := range st.Peer {
-		out.Peers = append(out.Peers, peer{
-			DNSName:  strings.TrimSuffix(p.DNSName, "."),
-			HostName: p.HostName,
-			IPs:      addrs(p.TailscaleIPs),
-		})
+	if len(st.Peer) > 0 {
+		out.Peers = make([]peer, 0, len(st.Peer))
+		for _, p := range st.Peer {
+			out.Peers = append(out.Peers, peer{
+				DNSName:  strings.TrimSuffix(p.DNSName, "."),
+				HostName: p.HostName,
+				IPs:      addrs(p.TailscaleIPs),
+			})
+		}
 	}
 	b, err := json.Marshal(out)
 	return string(b), err
@@ -185,6 +191,12 @@ func (n *Node) State() (string, error) {
 // "peerRelay", "derpRegionId", "derpRegionCode", "error"}. The path the ping took - direct, a peer
 // relay, or a DERP server - is the path traffic takes.
 func (n *Node) Ping(ip string, timeoutMillis int32) (string, error) {
+	if n.closed.Load() {
+		return "", errors.New("tailnet: node closed")
+	}
+	if timeoutMillis <= 0 {
+		timeoutMillis = 1000
+	}
 	addr, err := netip.ParseAddr(ip)
 	if err != nil {
 		return "", err
@@ -193,7 +205,7 @@ func (n *Node) Ping(ip string, timeoutMillis int32) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), time.Duration(timeoutMillis)*time.Millisecond)
+	ctx, cancel := context.WithTimeout(n.ctx, time.Duration(timeoutMillis)*time.Millisecond)
 	defer cancel()
 	res, err := lc.Ping(ctx, addr, tailcfg.PingDisco)
 	if err != nil {
@@ -207,6 +219,9 @@ func (n *Node) Ping(ip string, timeoutMillis int32) (string, error) {
 // netlink, so the node's own monitor only polls every few minutes; without this a switch from
 // Wi-Fi to mobile data would leave it on dead sockets until then.
 func (n *Node) NetworkChanged() {
+	if n.closed.Load() {
+		return
+	}
 	if nm, ok := n.server.Sys().NetMon.GetOK(); ok && nm != nil {
 		nm.InjectEvent()
 	}
@@ -214,7 +229,7 @@ func (n *Node) NetworkChanged() {
 	if err != nil {
 		return
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	ctx, cancel := context.WithTimeout(n.ctx, 5*time.Second)
 	defer cancel()
 	// Rebind gives magicsock fresh sockets on the new network; restun finds the new endpoints.
 	_ = lc.DebugAction(ctx, "rebind")
@@ -260,12 +275,19 @@ func (n *Node) watch(ctx context.Context) {
 			}
 			// The state, a login URL, the node itself, or the peers it can reach: each is a reason
 			// to read the status again. Engine counters are left out; they tick constantly.
-			if note.State != nil || note.BrowseToURL != nil || note.LoginFinished != nil ||
-				note.SelfChange != nil || len(note.PeersChanged) > 0 || len(note.PeersRemoved) > 0 {
+			if !n.closed.Load() && (note.State != nil || note.BrowseToURL != nil || note.LoginFinished != nil ||
+				note.SelfChange != nil || len(note.PeersChanged) > 0 || len(note.PeersRemoved) > 0) {
 				n.platform.StateChanged()
 			}
 		}
 		w.Close()
+		if ctx.Err() == nil {
+			select {
+			case <-ctx.Done():
+				return
+			case <-time.After(time.Second):
+			}
+		}
 	}
 }
 
@@ -346,7 +368,7 @@ func interfaces() ([]netmon.Interface, error) {
 		if d.Multicast {
 			flags |= net.FlagMulticast
 		}
-		var alt []net.Addr
+		alt := make([]net.Addr, 0, len(d.Addrs))
 		for _, s := range d.Addrs {
 			p, err := netip.ParsePrefix(s)
 			if err != nil {

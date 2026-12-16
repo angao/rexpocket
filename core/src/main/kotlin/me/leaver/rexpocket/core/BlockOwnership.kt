@@ -206,11 +206,7 @@ internal class BlockOwnership {
     }
 
     private fun claim(blockId: String): OwnershipDecision {
-        // One claim per pane on the wire: an answer still being waited for is not sent again.
-        if (pending == blockId) return OwnershipDecision.Idle
-        pending = blockId
-        claimTouched = false
-        claimSeen = false
+        openClaim(blockId)
         return OwnershipDecision.Claim
     }
 }

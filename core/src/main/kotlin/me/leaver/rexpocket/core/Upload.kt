@@ -67,7 +67,7 @@ data class UploadProgress(
 class FileUpload(
     private val endpoint: Endpoint,
     private val httpFactory: () -> OkHttpClient,
-    private val controlFactory: () -> RexClient = { RexClient(apiRevision = API_REVISION) },
+    private val controlFactory: () -> RexClient = { RexClient(httpFactory(), apiRevision = API_REVISION) },
     private val trace: (String) -> Unit = {},
 ) {
     /**
@@ -253,7 +253,7 @@ class FileUpload(
                     if (stream.closed.isCompleted) throw IllegalStateException("The upload connection closed")
                     delay(5)
                 }
-                if (!stream.webSocket.send(buffer.copyOf(count).toByteString())) {
+                if (!stream.webSocket.send(buffer.toByteString(0, count))) {
                     throw IllegalStateException("The upload connection closed")
                 }
                 sent += count

@@ -30,10 +30,13 @@ class AttentionLedger {
             }
         }
         // A pane that is gone, or stopped reporting, waits on no one.
-        val gone = stamps.keys.filter { it !in statuses && (knownAbsent == null || it in knownAbsent) }
-        for (block in gone) {
-            stamps.remove(block)
-            settled += block
+        val iter = stamps.entries.iterator()
+        while (iter.hasNext()) {
+            val block = iter.next().key
+            if (block !in statuses && (knownAbsent == null || block in knownAbsent)) {
+                iter.remove()
+                settled += block
+            }
         }
         return AttentionChanges(raised, settled)
     }
@@ -41,7 +44,7 @@ class AttentionLedger {
     fun pendingBlocks(): Set<String> = stamps.keys.toSet()
 
     private fun stampOf(record: ProgramRecord): String? = when (record.state) {
-        "blocked", "error" -> listOf(record.state, record.kind.orEmpty(), record.msg.orEmpty()).joinToString("\u0000")
+        "blocked", "error" -> "${record.state}\u0000${record.kind.orEmpty()}\u0000${record.msg.orEmpty()}"
         else -> null
     }
 }

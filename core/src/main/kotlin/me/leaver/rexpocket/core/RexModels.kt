@@ -12,15 +12,13 @@ data class Endpoint(
 ) {
     val viaSsh: Boolean get() = !sshUser.isNullOrBlank()
 
-    fun httpBase(): String {
-        if (viaSsh) return "http://$SSH_HOST:$SSH_PORT"
-        val scheme = if (plaintext) "http" else "https"
-        return "$scheme://${normalizedHost()}:$port"
-    }
+    fun httpBase(): String = url("http", "https")
 
-    fun ws(path: String): String {
-        if (viaSsh) return "ws://$SSH_HOST:$SSH_PORT$path"
-        val scheme = if (plaintext) "ws" else "wss"
+    fun ws(path: String): String = url("ws", "wss", path)
+
+    private fun url(plainScheme: String, tlsScheme: String, path: String = ""): String {
+        if (viaSsh) return "$plainScheme://$SSH_HOST:$SSH_PORT$path"
+        val scheme = if (plaintext) plainScheme else tlsScheme
         return "$scheme://${normalizedHost()}:$port$path"
     }
 
@@ -30,7 +28,7 @@ data class Endpoint(
 
     private fun normalizedHost(): String {
         var h = host.trim()
-        for (prefix in listOf("http://", "https://", "ws://", "wss://")) {
+        for (prefix in SCHEME_PREFIXES) {
             if (h.startsWith(prefix)) h = h.removePrefix(prefix)
         }
         h = h.trimEnd('/')
@@ -47,6 +45,7 @@ data class Endpoint(
         /** No listener lives here: the SSH socket factory turns every connection into a channel. */
         const val SSH_HOST = "127.0.0.1"
         const val SSH_PORT = 7297
+        val SCHEME_PREFIXES = arrayOf("http://", "https://", "ws://", "wss://")
     }
 }
 
@@ -172,21 +171,19 @@ data class SessionView(
         if (nextWindow != null && nextWindow.blocks.isNotEmpty()) {
             val surviving = nextWindow.blocks.mapTo(HashSet()) { it.id }
             val closedIndex = prevWindow.blocks.indexOfFirst { it.id == closedBlockId }
-            val after = (closedIndex + 1 until prevWindow.blocks.size)
-                .firstOrNull { prevWindow.blocks[it].id in surviving }
-                ?.let { prevWindow.blocks[it].id }
-            val before = (closedIndex - 1 downTo 0)
-                .firstOrNull { prevWindow.blocks[it].id in surviving }
-                ?.let { prevWindow.blocks[it].id }
-            return after ?: before ?: nextWindow.focusedBlock()?.id
+            return prevWindow.blocks.nearestMatch(closedIndex) { it.id.takeIf { id -> id in surviving } }
+                ?: nextWindow.focusedBlock()?.id
         }
         val survivingWindows = next.windows.associateBy { it.id }
-        val afterWindow = (prevWindowIndex + 1 until windows.size)
-            .firstNotNullOfOrNull { survivingWindows[windows[it].id]?.focusedBlock()?.id }
-        val beforeWindow = (prevWindowIndex - 1 downTo 0)
-            .firstNotNullOfOrNull { survivingWindows[windows[it].id]?.focusedBlock()?.id }
-        return afterWindow ?: beforeWindow ?: next.focusedBlock()?.id
+        return windows.nearestMatch(prevWindowIndex) { survivingWindows[it.id]?.focusedBlock()?.id }
+            ?: next.focusedBlock()?.id
     }
+}
+
+private inline fun <T, R : Any> List<T>.nearestMatch(fromIndex: Int, match: (T) -> R?): R? {
+    for (i in fromIndex + 1 until size) match(this[i])?.let { return it }
+    for (i in fromIndex - 1 downTo 0) match(this[i])?.let { return it }
+    return null
 }
 
 data class ProgramRecord(
@@ -197,30 +194,41 @@ data class ProgramRecord(
     val title: String?,
     val msg: String?,
     val progress: Int?,
-)
+) {
+    val isActive: Boolean get() = state == "working" || state == "blocked"
+}
 
-fun summarizeStatus(records: List<ProgramRecord>): ProgramRecord? {
+private fun statusRank(state: String): Int = when (state) {
+    "blocked" -> 0
+    "error" -> 1
+    "working" -> 2
+    "done" -> 3
+    "idle" -> 4
+    else -> 9
+}
+
+fun summarizeStatus(records: Collection<ProgramRecord>): ProgramRecord? {
     if (records.isEmpty()) return null
-    val rank = mapOf("blocked" to 0, "error" to 1, "working" to 2, "done" to 3, "idle" to 4)
-    return records.minBy { rank[it.state] ?: 9 }
+    return records.minBy { statusRank(it.state) }
+}
+
+private inline fun JSONArray?.forEachObject(action: (JSONObject) -> Unit) {
+    if (this == null) return
+    for (i in 0 until length()) {
+        optJSONObject(i)?.let(action)
+    }
 }
 
 fun parseView(obj: JSONObject): SessionView {
-    val windowsJson = obj.optJSONArray("windows") ?: JSONArray()
     val windows = buildList {
-        for (i in 0 until windowsJson.length()) {
-            val w = windowsJson.optJSONObject(i) ?: continue
+        obj.optJSONArray("windows").forEachObject { w ->
             val blocks = ArrayList<BlockInfo>()
             val placements = ArrayList<PanePlacement>()
-            val layers = w.optJSONArray("layers") ?: JSONArray()
-            for (li in 0 until layers.length()) {
-                val layer = layers.optJSONObject(li) ?: continue
+            w.optJSONArray("layers").forEachObject { layer ->
                 val bounds = layer.optJSONArray("bounds").asRect() ?: RECT_ALL
                 layer.optJSONObject("layout")?.let { collectPlacements(it, bounds, placements) }
-                val arr = layer.optJSONArray("blocks") ?: JSONArray()
-                for (bi in 0 until arr.length()) {
-                    val b = arr.optJSONObject(bi) ?: continue
-                    val id = b.optNullableString("block_id") ?: continue
+                layer.optJSONArray("blocks").forEachObject { b ->
+                    val id = b.optNullableString("block_id") ?: return@forEachObject
                     blocks.add(
                         BlockInfo(
                             id = id,
@@ -232,7 +240,7 @@ fun parseView(obj: JSONObject): SessionView {
                     )
                 }
             }
-            val id = w.optNullableString("window_id") ?: continue
+            val id = w.optNullableString("window_id") ?: return@forEachObject
             add(
                 WindowInfo(
                     id = id,
@@ -258,9 +266,8 @@ fun parseView(obj: JSONObject): SessionView {
 fun parseSessions(array: JSONArray?): List<ListedSession> {
     if (array == null) return emptyList()
     val seen = LinkedHashMap<String, ListedSession>()
-    for (i in 0 until array.length()) {
-        val o = array.optJSONObject(i) ?: continue
-        val id = o.optNullableString("session_id") ?: continue
+    array.forEachObject { o ->
+        val id = o.optNullableString("session_id") ?: return@forEachObject
         // Rex can list a session twice while one is being moved; the list is drawn with the id as
         // its key, so a repeat is a crash rather than a repeated row.
         seen[id] = ListedSession(id, o.optNullableString("label") ?: shortId(id))
@@ -268,13 +275,9 @@ fun parseSessions(array: JSONArray?): List<ListedSession> {
     return seen.values.toList()
 }
 
-fun parseProgramRecords(obj: JSONObject): List<ProgramRecord> {
-    val arr = obj.optJSONArray("records") ?: return emptyList()
-    return buildList {
-        for (i in 0 until arr.length()) {
-            val o = arr.optJSONObject(i) ?: continue
-            add(parseProgramRecord(o, o.optNullableString("id") ?: ""))
-        }
+fun parseProgramRecords(obj: JSONObject): List<ProgramRecord> = buildList {
+    obj.optJSONArray("records").forEachObject { o ->
+        add(parseProgramRecord(o, o.optNullableString("id") ?: ""))
     }
 }
 
@@ -329,9 +332,8 @@ fun programTitle(answer: JSONObject): String? {
 fun paneProgram(status: ProgramRecord?, foreground: String?): String? {
     val reported = status?.app?.takeIf { it.isNotBlank() }
     val fg = foreground?.takeIf { it.isNotBlank() }
-    if (reported != null) {
-        val active = status.state == "working" || status.state == "blocked"
-        if (fg == null || active || programMark(fg) != ProgramMark.Shell) return reported
+    if (reported != null && (fg == null || status.isActive || programMark(fg) != ProgramMark.Shell)) {
+        return reported
     }
     return fg
 }
@@ -350,15 +352,26 @@ enum class ProgramMark {
 private val SHELLS = setOf("sh", "bash", "zsh", "fish", "nu", "nushell", "dash", "ksh", "tcsh", "csh", "login", "shell")
 private val WHITESPACE = Regex("\\s+")
 
+private fun cleanProgram(program: String?): String? =
+    program?.trim()?.removePrefix("-")?.takeIf { it.isNotEmpty() }
+
+private fun String.basename(): String = substringAfterLast('/').substringAfterLast('\\')
+
+private fun String.normalizeExe(): String = lowercase().removeSuffix(".exe")
+
 /** The mark for a program name, matching full display names and leading executable words alike. */
 fun programMark(program: String?, reportedApp: String? = null): ProgramMark {
-    val trimmed = program?.trim()?.removePrefix("-")?.takeIf { it.isNotEmpty() }
-        ?: return ProgramMark.Shell
+    val trimmed = cleanProgram(program) ?: return ProgramMark.Shell
     // A program name without a path separator is the whole command line: "Claude Code" is a
     // display name, and "claude --resume" names its program in the first word only.
     if ('/' !in trimmed && '\\' !in trimmed) {
-        val full = trimmed.lowercase().removeSuffix(".exe").replace(WHITESPACE, "-")
-        val head = trimmed.split(WHITESPACE, limit = 2).first().lowercase().removeSuffix(".exe")
+        if (trimmed.none { it.isWhitespace() }) {
+            val single = trimmed.normalizeExe()
+            if (single.isEmpty()) return ProgramMark.Shell
+            return markForName(single, reportedApp) ?: ProgramMark.Other
+        }
+        val full = trimmed.normalizeExe().replace(WHITESPACE, "-")
+        val head = trimmed.split(WHITESPACE, limit = 2).first().normalizeExe()
         if (full.isEmpty() && head.isEmpty()) return ProgramMark.Shell
         return markForName(full, reportedApp)
             ?: head.takeIf { it != full }?.let { markForName(it, reportedApp) }
@@ -367,11 +380,9 @@ fun programMark(program: String?, reportedApp: String? = null): ProgramMark {
     // A path is the executable and everything after its last separator; a command line's first
     // word is the program, and the rest only matters when the path itself has spaces in it.
     val firstRaw = trimmed.split(WHITESPACE, limit = 2).first()
-    val firstToken = firstRaw.substringAfterLast('/').substringAfterLast('\\')
-        .lowercase().removeSuffix(".exe")
+    val firstToken = firstRaw.basename().normalizeExe()
     val tailBase = if ('/' in firstRaw || '\\' in firstRaw) {
-        trimmed.substringAfterLast('/').substringAfterLast('\\')
-            .lowercase().removeSuffix(".exe").replace(WHITESPACE, "-")
+        trimmed.basename().normalizeExe().replace(WHITESPACE, "-")
     } else {
         ""
     }
@@ -383,9 +394,8 @@ fun programMark(program: String?, reportedApp: String? = null): ProgramMark {
 
 /** The one fallback letter for a program, ignoring its directory and its arguments. */
 fun programInitial(program: String?): String {
-    val trimmed = program?.trim()?.removePrefix("-")?.takeIf { it.isNotEmpty() } ?: return ""
-    val firstRaw = trimmed.split(WHITESPACE, limit = 2).first()
-    return firstRaw.substringAfterLast('/').substringAfterLast('\\').take(1).uppercase()
+    val trimmed = cleanProgram(program) ?: return ""
+    return trimmed.split(WHITESPACE, limit = 2).first().basename().take(1).uppercase()
 }
 
 private fun markForName(name: String, reportedApp: String?): ProgramMark? = when (name) {

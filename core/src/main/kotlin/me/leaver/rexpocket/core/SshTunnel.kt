@@ -285,6 +285,7 @@ class SshTunnel(
             closeDetached(established, inflightSession, inflightSocket)
         }
         client?.connectionPool?.evictAll()
+        client?.dispatcher?.executorService?.shutdown()
     }
 
     private inner class ChannelSocketFactory : javax.net.SocketFactory() {
@@ -398,8 +399,8 @@ class SshTunnel(
     /** A socket whose bytes are one exec channel, enough of [Socket] for OkHttp. */
     private inner class ChannelSocket(private val tunnel: SshTunnel) : Socket() {
         @Volatile private var channel: ChannelExec? = null
-        private var input: InputStream? = null
-        private var output: OutputStream? = null
+        @Volatile private var input: InputStream? = null
+        @Volatile private var output: OutputStream? = null
         private val stderr = Stderr { text ->
             tunnel.lastFailure = SshCommandException(text)
         }
@@ -453,10 +454,11 @@ class SshTunnel(
 
         override fun close() {
             closed = true
-            channel?.disconnect()
+            val ch = channel
             channel = null
             input = null
             output = null
+            runCatching { ch?.disconnect() }
         }
 
         override fun isConnected(): Boolean = channel != null && !closed
@@ -470,7 +472,7 @@ class SshTunnel(
         override fun getLocalAddress(): InetAddress = InetAddress.getLoopbackAddress()
         override fun getLocalPort(): Int = 0
         override fun getRemoteSocketAddress(): SocketAddress =
-            InetSocketAddress(tunnel.settings.host, tunnel.settings.port)
+            InetSocketAddress.createUnresolved(tunnel.settings.host.trim('[', ']'), tunnel.settings.port)
         override fun getLocalSocketAddress(): SocketAddress = InetSocketAddress(InetAddress.getLoopbackAddress(), 0)
         override fun toString(): String = "ssh:${tunnel.settings.user}@${tunnel.settings.host}:${tunnel.settings.port}"
 
@@ -517,15 +519,19 @@ class SshTunnel(
 
         @Synchronized
         override fun write(b: Int) {
-            if (bytes.size() < limit) bytes.write(b)
-            report()
+            if (bytes.size() < limit) {
+                bytes.write(b)
+                report()
+            }
         }
 
         @Synchronized
         override fun write(b: ByteArray, off: Int, len: Int) {
             val room = limit - bytes.size()
-            if (room > 0) bytes.write(b, off, minOf(len, room))
-            report()
+            if (room > 0 && len > 0) {
+                bytes.write(b, off, minOf(len, room))
+                report()
+            }
         }
 
         @Synchronized

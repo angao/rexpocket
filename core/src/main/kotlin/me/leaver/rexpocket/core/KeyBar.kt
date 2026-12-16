@@ -311,29 +311,9 @@ fun shortcutKeyDisplayName(action: CustomKeyAction.Key): String {
     return KeyModifiers().event(action.toKeyPress()).text.ifEmpty { action.text.ifEmpty { action.code } }
 }
 
-private val REVERSE_SHIFTED = mapOf(
-    '!' to '1',
-    '@' to '2',
-    '#' to '3',
-    '$' to '4',
-    '%' to '5',
-    '^' to '6',
-    '&' to '7',
-    '*' to '8',
-    '(' to '9',
-    ')' to '0',
-    '_' to '-',
-    '+' to '=',
-    '{' to '[',
-    '}' to ']',
-    '|' to '\\',
-    ':' to ';',
-    '"' to '\'',
-    '<' to ',',
-    '>' to '.',
-    '?' to '/',
-    '~' to '`',
-)
+private val REVERSE_SHIFTED: Map<Char, Char> = SHIFTED.entries
+    .filter { (unshifted, shifted) -> unshifted != shifted }
+    .associate { (unshifted, shifted) -> shifted to unshifted }
 
 /** JSON serialization/deserialization for [KeyBarItem] lists stored in app preferences. */
 object KeyBarCodec {
@@ -385,26 +365,26 @@ object KeyBarCodec {
         return buildList(arr.length()) {
             for (i in 0 until arr.length()) {
                 val o = arr.optJSONObject(i) ?: continue
-                when (o.optString("type")) {
+                when (o.optNullableString("type")) {
                     "builtin" -> {
-                        val key = BuiltinKey.fromWireId(o.optString("key")) ?: continue
+                        val key = BuiltinKey.fromWireId(o.optNullableString("key") ?: continue) ?: continue
                         if (seenBuiltins.add(key)) add(KeyBarItem.Builtin(key))
                     }
 
                     "text" -> {
-                        val id = o.optString("id").takeIf { it.isNotBlank() } ?: continue
-                        val text = o.optString("text", "")
+                        val id = o.optNullableString("id")?.takeIf { it.isNotBlank() } ?: continue
+                        val text = o.optNullableString("text").orEmpty()
                         if (text.isEmpty() || !seenIds.add(id)) continue
-                        val label = o.optString("label").trim().ifEmpty { defaultCustomTextLabel(text) }
+                        val label = o.optNullableString("label").orEmpty().trim().ifEmpty { defaultCustomTextLabel(text) }
                         add(KeyBarItem.Custom(id = id, label = label, action = CustomKeyAction.Text(text)))
                     }
 
                     "shortcut" -> {
-                        val id = o.optString("id").takeIf { it.isNotBlank() } ?: continue
-                        val code = o.optString("code").trim().takeIf { it.isNotEmpty() } ?: continue
+                        val id = o.optNullableString("id")?.takeIf { it.isNotBlank() } ?: continue
+                        val code = o.optNullableString("code")?.trim()?.takeIf { it.isNotEmpty() } ?: continue
                         if (!seenIds.add(id)) continue
-                        val mods = formatModsWire(parseModSet(o.optString("mods", "")))
-                        val text = o.optString("text", "")
+                        val mods = formatModsWire(parseModSet(o.optNullableString("mods").orEmpty()))
+                        val text = o.optNullableString("text").orEmpty()
                         val codepoint = o.optInt("codepoint", 0)
                         val shifted = o.optBoolean("shifted", false)
                         val action = CustomKeyAction.Key(
@@ -414,7 +394,7 @@ object KeyBarCodec {
                             codepoint = codepoint,
                             shifted = shifted,
                         )
-                        val label = o.optString("label").trim().ifEmpty {
+                        val label = o.optNullableString("label").orEmpty().trim().ifEmpty {
                             defaultShortcutLabel(action.modifierSet(), shortcutKeyDisplayName(action))
                         }
                         add(KeyBarItem.Custom(id = id, label = label, action = action))

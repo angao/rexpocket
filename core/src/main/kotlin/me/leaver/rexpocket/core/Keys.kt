@@ -39,10 +39,12 @@ data class KeyModifiers(
     fun afterTextCommit(text: String): KeyModifiers = if (text.isEmpty()) this else consume()
 
     /** The modifiers for a key that carries [own] itself, such as `ctrl` for C-c, joined as Rex wants. */
-    fun mods(own: String = ""): String {
-        val held = own.split('+').filter { it.isNotEmpty() }.toSet()
-        return Mod.entries.filter { get(it) != Latch.Off || it.wire in held }.joinToString("+") { it.wire }
-    }
+    fun mods(own: String = ""): String =
+        formatMods(
+            shift = get(Mod.Shift) != Latch.Off || hasModToken(own, Mod.Shift.wire),
+            ctrl = get(Mod.Ctrl) != Latch.Off || hasModToken(own, Mod.Ctrl.wire),
+            alt = get(Mod.Alt) != Latch.Off || hasModToken(own, Mod.Alt.wire),
+        )
 
     /**
      * [press] as Rex's `client.key` wants it, with these modifiers and the ones it carries itself.
@@ -50,9 +52,10 @@ data class KeyModifiers(
      * character: shifted, with shift marked as used for it, when shift is on.
      */
     fun event(press: KeyPress, own: String = ""): KeyEvent {
-        val extra = if (press.shifted) "$own+shift" else own
-        val mods = mods(extra)
-        val shift = Mod.Shift.wire in mods.split('+')
+        val shift = press.shifted || get(Mod.Shift) != Latch.Off || hasModToken(own, Mod.Shift.wire)
+        val ctrl = get(Mod.Ctrl) != Latch.Off || hasModToken(own, Mod.Ctrl.wire)
+        val alt = get(Mod.Alt) != Latch.Off || hasModToken(own, Mod.Alt.wire)
+        val mods = formatMods(shift = shift, ctrl = ctrl, alt = alt)
         val base = press.text.lowercase()
         val text = if (base.isEmpty()) "" else if (shift) shifted(base) else base
         val consumed = if (shift && text.isNotEmpty()) Mod.Shift.wire else ""
@@ -62,6 +65,33 @@ data class KeyModifiers(
     private companion object {
         /** Two taps closer than this hold the modifier, as the platform's double tap does. */
         const val DOUBLE_TAP_MS = 320L
+
+        fun hasModToken(own: String, wire: String): Boolean {
+            if (own.isEmpty()) return false
+            if (own == wire) return true
+            var start = 0
+            while (start <= own.length) {
+                val end = own.indexOf('+', start).let { if (it < 0) own.length else it }
+                if (end - start == wire.length && own.regionMatches(start, wire, 0, wire.length)) return true
+                start = end + 1
+            }
+            return false
+        }
+
+        fun formatMods(shift: Boolean, ctrl: Boolean, alt: Boolean): String {
+            if (!shift && !ctrl && !alt) return ""
+            return buildString(16) {
+                if (shift) append(Mod.Shift.wire)
+                if (ctrl) {
+                    if (isNotEmpty()) append('+')
+                    append(Mod.Ctrl.wire)
+                }
+                if (alt) {
+                    if (isNotEmpty()) append('+')
+                    append(Mod.Alt.wire)
+                }
+            }
+        }
     }
 }
 
@@ -81,7 +111,7 @@ private fun shifted(base: String): String {
     return if (c in 'a'..'z') c.uppercase() else SHIFTED[c]?.toString() ?: base
 }
 
-private val SHIFTED = mapOf(
+internal val SHIFTED = mapOf(
     '1' to '!', '2' to '@', '3' to '#', '4' to '$', '5' to '%', '6' to '^', '7' to '&', '8' to '*', '9' to '(', '0' to ')',
     '-' to '_', '=' to '+', '[' to '{', ']' to '}', '\\' to '|', ';' to ':', '\'' to '"', ',' to '<', '.' to '>', '/' to '?', '`' to '~',
     ' ' to ' ',

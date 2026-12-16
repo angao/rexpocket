@@ -30,8 +30,15 @@ fun tailnetRoute(hostOnTailnet: Boolean, mode: TailscaleMode, builtInJoined: Boo
 fun peerFor(host: String, peers: Map<String, String>): String? =
     host.substringAfterLast('@').trim().trim('[', ']').trimEnd('.').lowercase().takeIf { it.isNotEmpty() }
         ?.let { name ->
-            peers[name] ?: peers[name.substringBefore('.')] ?: name.takeIf { it.first().isDigit() || ':' in it }
+            peers[name] ?: peers[name.substringBefore('.')] ?: name.takeIf(::isIpLiteral)
         }
+
+private fun isIpLiteral(name: String): Boolean {
+    if (':' in name) return name.all { it == ':' || it == '.' || it in '0'..'9' || it in 'a'..'f' }
+    val parts = name.split('.')
+    if (parts.size != 4) return false
+    return parts.all { p -> p.isNotEmpty() && p.all { it.isDigit() } && (p.toIntOrNull() ?: -1) in 0..255 }
+}
 
 /**
  * How this phone's tailnet traffic reaches a peer, as a disco ping saw it. Tailscale tries for a
