@@ -35,7 +35,7 @@ class MainActivity : ComponentActivity() {
         // bug that kills the app is the one worth recording), and the crash handler that writes a
         // failure into it before the app goes.
         Diagnostics.install(this)
-        if (Alerts.enabled.value) Alerts.channels(this) else Alerts.refreshExistingChannels(this)
+        if (model.alerts.value) Alerts.channels(this) else Alerts.refreshExistingChannels(this)
         // A tapped alert opens its pane; a recreated activity has already acted on its intent.
         if (savedInstanceState == null) acceptAlert(intent)
         setContent { RexPocketApp(model) }

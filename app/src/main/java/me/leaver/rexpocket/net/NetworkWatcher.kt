@@ -12,32 +12,56 @@ import me.leaver.rexpocket.diagnostics.Diagnostics
  */
 class NetworkWatcher(context: Context, private val onChange: () -> Unit) {
     private val connectivity = context.getSystemService(ConnectivityManager::class.java)
+    private val lock = Any()
     private var current: Network? = null
     private var started = false
+    private var active = false
 
     private val callback = object : ConnectivityManager.NetworkCallback() {
         override fun onAvailable(network: Network) {
-            val previous = current
-            current = network
-            Diagnostics.event(TAG, "network available (was ${previous != null})")
-            if (started && previous != network) onChange()
-            started = true
+            val shouldNotify: Boolean
+            val hadPrevious: Boolean
+            synchronized(lock) {
+                if (!active) return
+                val previous = current
+                current = network
+                hadPrevious = previous != null
+                shouldNotify = started && previous != network
+                started = true
+            }
+            Diagnostics.event(TAG, "network available (was $hadPrevious)")
+            if (shouldNotify) onChange()
         }
 
         override fun onLost(network: Network) {
-            if (current == network) current = null
+            synchronized(lock) {
+                if (!active) return
+                if (current == network) current = null
+            }
             Diagnostics.event(TAG, "network lost")
         }
     }
 
     fun start() {
-        runCatching { connectivity?.registerDefaultNetworkCallback(callback) }
+        synchronized(lock) {
+            if (active) return
+            active = true
+            started = false
+            current = null
+        }
+        val registered = runCatching { connectivity?.registerDefaultNetworkCallback(callback) }.isSuccess
+        if (!registered) synchronized(lock) { active = false }
     }
 
     fun stop() {
-        runCatching { connectivity?.unregisterNetworkCallback(callback) }
-        started = false
-        current = null
+        val wasActive = synchronized(lock) {
+            val prev = active
+            active = false
+            started = false
+            current = null
+            prev
+        }
+        if (wasActive) runCatching { connectivity?.unregisterNetworkCallback(callback) }
     }
 
     private companion object {

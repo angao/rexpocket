@@ -1,6 +1,7 @@
 package me.leaver.rexpocket.alerts
 
 import android.Manifest
+import android.annotation.SuppressLint
 import android.app.Notification
 import android.app.NotificationChannel
 import android.content.pm.PackageManager
@@ -66,6 +67,7 @@ object Alerts {
         context.stopService(Intent(context, WatchService::class.java))
     }
 
+    @SuppressLint("MissingPermission") // Checked by allowed(context) above.
     fun raise(context: Context, alert: Alert) {
         // Notifications can be turned off in system settings while alerts are on; then there is no one to tell.
         if (!allowed(context)) return
@@ -93,16 +95,9 @@ object Alerts {
             .setContentIntent(tap)
             .setAutoCancel(true)
             .build()
-        if (ContextCompat.checkSelfPermission(
-                context,
-                Manifest.permission.POST_NOTIFICATIONS
-            ) == PackageManager.PERMISSION_GRANTED ||
-            Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU
-        ) {
-            val tag = notificationTag(alert.target.hostId, alert.target.blockId)
-            NotificationManagerCompat.from(context).notify(tag, ATTENTION_ID, notification)
-            posted[tag] = alert.target
-        }
+        val tag = notificationTag(alert.target.hostId, alert.target.blockId)
+        NotificationManagerCompat.from(context).notify(tag, ATTENTION_ID, notification)
+        posted[tag] = alert.target
     }
 
     /** The pane no longer waits, or the person went to it: its alert has said what it had to. */
@@ -114,7 +109,7 @@ object Alerts {
     }
 
     fun clearHost(context: Context, hostId: String) {
-        posted.values.filter { it.hostId == hostId }.toList().forEach { settle(context, hostId, it.blockId) }
+        posted.values.filter { it.hostId == hostId }.forEach { settle(context, hostId, it.blockId) }
         tokens.revokeWhere { it.hostId == hostId }
     }
 
@@ -183,6 +178,8 @@ object Alerts {
  * connection the screens already have does, and this only keeps it alive. It ends with the task.
  */
 class WatchService : Service() {
+    private var inForeground = false
+
     override fun attachBaseContext(newBase: Context) {
         super.attachBaseContext(AppLocales.wrap(newBase))
     }
@@ -190,14 +187,28 @@ class WatchService : Service() {
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        val localized = AppLocales.wrap(applicationContext)
         if (intent?.action == Alerts.ACTION_STOP) {
             Alerts.enabled.value = false
+            // If started via startForegroundService() before startForeground() ran, satisfy the
+            // foreground contract before stopping so Android never throws ForegroundServiceDidNotStartInTimeException.
+            if (!inForeground) {
+                Alerts.channels(localized)
+                ServiceCompat.startForeground(this, WATCH_ID, buildWatchNotification(localized, ""), foregroundType())
+                inForeground = true
+            }
             stopSelf()
             return START_NOT_STICKY
         }
-        val localized = AppLocales.wrap(applicationContext)
         Alerts.channels(localized)
         val host = intent?.getStringExtra(Alerts.EXTRA_HOST).orEmpty()
+        ServiceCompat.startForeground(this, WATCH_ID, buildWatchNotification(localized, host), foregroundType())
+        inForeground = true
+        // Killed for memory, the connection is gone with the process; the app restarts it, not this.
+        return START_NOT_STICKY
+    }
+
+    private fun buildWatchNotification(localized: Context, host: String): Notification {
         val stop = PendingIntent.getService(
             this, 0, Intent(this, WatchService::class.java).setAction(Alerts.ACTION_STOP), PendingIntent.FLAG_IMMUTABLE,
         )
@@ -207,7 +218,7 @@ class WatchService : Service() {
             Intent(this, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP),
             PendingIntent.FLAG_IMMUTABLE,
         )
-        val notification = NotificationCompat.Builder(this, Alerts.CHANNEL_WATCH)
+        return NotificationCompat.Builder(this, Alerts.CHANNEL_WATCH)
             .setSmallIcon(R.drawable.ic_notifications)
             .setContentTitle(localized.getString(R.string.alerts_title))
             .setContentText(localized.getString(R.string.alerts_watching, host))
@@ -218,9 +229,6 @@ class WatchService : Service() {
             .setContentIntent(open)
             .addAction(0, localized.getString(R.string.alerts_stop), stop)
             .build()
-        ServiceCompat.startForeground(this, WATCH_ID, notification, foregroundType())
-        // Killed for memory, the connection is gone with the process; the app restarts it, not this.
-        return START_NOT_STICKY
     }
 
     // Keeping a remote terminal connection open fits none of the platform's named types; the app is

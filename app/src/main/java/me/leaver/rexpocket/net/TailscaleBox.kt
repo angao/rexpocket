@@ -26,7 +26,9 @@ import java.io.File
 import java.net.Authenticator
 import java.net.PasswordAuthentication
 import java.util.concurrent.ConcurrentHashMap
-import java.util.concurrent.Executors
+import java.util.concurrent.LinkedBlockingQueue
+import java.util.concurrent.ThreadPoolExecutor
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 
 /** Android's SOCKS Socket implementation asks the process authenticator for RFC 1929 credentials. */
@@ -92,15 +94,17 @@ class TailscaleBox(private val context: Context) {
     @Volatile private var running: TailscaleConfig? = null
     @Volatile private var port: Int = 0
 
-    /** Port of the local SOCKS5 proxy while the node runs, 0 otherwise. */
-    val proxyPort: Int get() = port
-
     private val connectivity = context.getSystemService(ConnectivityManager::class.java)
 
     /** Reads the node's state off the Go callback, one read at a time, coalescing a burst. */
-    private val reader = Executors.newSingleThreadExecutor { Thread(it, "tailnet-state").apply { isDaemon = true } }
-    private val networkResetter = Executors.newSingleThreadExecutor { Thread(it, "tailnet-net").apply { isDaemon = true } }
+    private val reader = singleThreadPool("tailnet-state")
+    private val networkResetter = singleThreadPool("tailnet-net")
     private val readPending = AtomicBoolean(false)
+
+    private fun singleThreadPool(name: String): ThreadPoolExecutor =
+        ThreadPoolExecutor(1, 1, 30L, TimeUnit.SECONDS, LinkedBlockingQueue()) {
+            Thread(it, name).apply { isDaemon = true }
+        }.apply { allowCoreThreadTimeOut(true) }
 
     /**
      * Starts the node for [config] and returns the SOCKS5 port, or reuses the running one when the
@@ -148,14 +152,7 @@ class TailscaleBox(private val context: Context) {
 
     private val _peerNames = MutableStateFlow<Set<String>>(emptySet())
 
-    /**
-     * Whether the node can route to [host] yet: a `100.x` address always, a MagicDNS name once the
-     * netmap lists that peer. The node reports Running before its first netmap arrives, and a name
-     * dialed in that gap fails in its DNS, which reaches the app as a SOCKS "general failure".
-     */
-    fun knows(host: String): Boolean = peerFor(host, peers) != null
-
-    /** Waits until [knows] says yes, for at most [timeoutMs]; true when it did. */
+    /** Waits until [host] is known by the node, for at most [timeoutMs]; true when it is. */
     suspend fun awaitPeer(host: String, timeoutMs: Long): Boolean =
         withTimeoutOrNull(timeoutMs) { _peerNames.first { peerFor(host, peers) != null } } != null
 
@@ -286,25 +283,35 @@ class TailscaleBox(private val context: Context) {
                 return@execute
             }
             if (node !== current) return@execute
-            val o = JSONObject(json)
-            val found = HashMap<String, String>()
-            val list = o.optJSONArray("peers") ?: JSONArray()
-            for (i in 0 until list.length()) {
-                val peer = list.optJSONObject(i) ?: continue
-                val first = peer.optJSONArray("ips")?.optString(0)?.takeIf { it.isNotEmpty() } ?: continue
-                peer.optString("dnsName").lowercase().takeIf { it.isNotEmpty() }?.let { found[it] = first }
-                peer.optString("hostName").lowercase().takeIf { it.isNotEmpty() }?.let { found[it] = first }
+            val parsed = runCatching {
+                val o = JSONObject(json)
+                val found = HashMap<String, String>()
+                val list = o.optJSONArray("peers") ?: JSONArray()
+                for (i in 0 until list.length()) {
+                    val peer = list.optJSONObject(i) ?: continue
+                    val first = peer.optJSONArray("ips")?.optString(0)?.takeIf { it.isNotEmpty() } ?: continue
+                    peer.optString("dnsName").lowercase().takeIf { it.isNotEmpty() }?.let { found[it] = first }
+                    peer.optString("hostName").lowercase().takeIf { it.isNotEmpty() }?.let { found[it] = first }
+                }
+                Triple(
+                    found,
+                    list.length(),
+                    TailscaleStatus(
+                        backendState = o.optString("backendState"),
+                        authUrl = o.optString("authUrl"),
+                        networkName = o.optString("tailnet"),
+                    ),
+                )
+            }.getOrElse {
+                Diagnostics.event(LOG_TAG, "failed to parse node state: ${it.message}")
+                return@execute
             }
-            val next = TailscaleStatus(
-                backendState = o.optString("backendState"),
-                authUrl = o.optString("authUrl"),
-                networkName = o.optString("tailnet"),
-            )
+            val (found, peerCount, next) = parsed
             synchronized(this@TailscaleBox) {
                 if (node !== current) return@execute
                 peers = found
                 if (next.copy(authUrl = "") != _status.value.copy(authUrl = "")) {
-                    Diagnostics.event(LOG_TAG, "node state ${next.backendState} peers=${list.length()}".trim())
+                    Diagnostics.event(LOG_TAG, "node state ${next.backendState} peers=$peerCount".trim())
                 }
                 _status.value = next
             }
@@ -319,17 +326,24 @@ class TailscaleBox(private val context: Context) {
         if (networkCallback != null) return
         val cb = object : ConnectivityManager.NetworkCallback() {
             private var last: Network? = null
+            private var lastAddresses: Set<String>? = null
 
             override fun onAvailable(network: Network) {
                 if (last != null && last != network) {
+                    lastAddresses = null
                     networkResetter.execute { resetNetwork("default network changed") }
                 }
                 last = network
             }
 
             override fun onLinkPropertiesChanged(network: Network, linkProperties: LinkProperties) {
-                if (network == last) {
-                    networkResetter.execute { resetNetwork("link properties changed") }
+                if (network != last) return
+                val addresses = linkProperties.linkAddresses.mapTo(HashSet()) { it.toString() }
+                val previous = lastAddresses
+                lastAddresses = addresses
+                // Ignore the initial delivery right after registration and DNS/route-only updates.
+                if (previous != null && previous != addresses) {
+                    networkResetter.execute { resetNetwork("link addresses changed") }
                 }
             }
         }
@@ -392,7 +406,11 @@ class TailscaleBox(private val context: Context) {
                         .put("multicast", runCatching { java.supportsMulticast() }.getOrDefault(false))
                         .put(
                             "addrs",
-                            JSONArray(link.linkAddresses.map { "${it.address.hostAddress?.substringBefore('%')}/${it.prefixLength}" }),
+                            JSONArray(
+                                link.linkAddresses.mapNotNull { la ->
+                                    la.address.hostAddress?.substringBefore('%')?.let { "$it/${la.prefixLength}" }
+                                },
+                            ),
                         ),
                 )
             }

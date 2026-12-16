@@ -30,6 +30,10 @@ class SecretBox {
     /** Encrypts [plain], returning `""` when empty and `null` when the keystore cannot seal it. */
     fun seal(plain: String): String? {
         if (plain.isEmpty()) return ""
+        return sealWith(plain, retry = true)
+    }
+
+    private fun sealWith(plain: String, retry: Boolean): String? {
         val secret = currentKey() ?: return null
         return runCatching {
             val cipher = Cipher.getInstance(TRANSFORMATION)
@@ -38,6 +42,8 @@ class SecretBox {
             val bytes = cipher.doFinal(plain.toByteArray(Charsets.UTF_8))
             PREFIX + Base64.getEncoder().encodeToString(iv + bytes)
         }.getOrElse {
+            cachedKey = null
+            if (retry) return sealWith(plain, retry = false)
             Log.e(TAG, "Could not encrypt an SSH credential", it)
             null
         }
@@ -58,6 +64,7 @@ class SecretBox {
             cipher.init(Cipher.DECRYPT_MODE, secret, GCMParameterSpec(TAG_BITS, raw, 0, IV_BYTES))
             String(cipher.doFinal(raw, IV_BYTES, raw.size - IV_BYTES), Charsets.UTF_8)
         }.getOrElse {
+            cachedKey = null
             // A file restored from another phone, or a key the system reset: ask for the credential again.
             Log.w(TAG, "Could not decrypt a saved SSH credential", it)
             null

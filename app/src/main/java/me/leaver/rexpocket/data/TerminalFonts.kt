@@ -29,22 +29,25 @@ internal fun loadBundledCjkTypeface(assets: AssetManager): Typeface =
  * monospace font's system fallback. Keeps ASCII, Latin, Box Drawing, Nerd icons, symbols and emoji
  * on the primary or system symbol fonts.
  */
-internal fun isCjkFallbackCodePoint(codePoint: Int): Boolean = when (codePoint) {
-    in 0x2E80..0x2FDF, // CJK Radicals Supplement, Kangxi Radicals
-    in 0x2FF0..0x2FFF, // Ideographic Description Characters
-    in 0x3000..0x303F, // CJK Symbols and Punctuation (。、「」《》【】)
-    in 0x3100..0x312F, // Bopomofo
-    in 0x31A0..0x31EF, // Bopomofo Extended, CJK Strokes
-    in 0x3400..0x4DBF, // CJK Unified Ideographs Extension A
-    in 0x4E00..0x9FFF, // CJK Unified Ideographs
-    in 0xF900..0xFAFF, // CJK Compatibility Ideographs
-    in 0xFE30..0xFE6F, // CJK Compatibility Forms, Small Form Variants
-    in 0xFF01..0xFF60, // Fullwidth ASCII variants and punctuation (，：；！？（）)
-    in 0xFFE0..0xFFE6, // Fullwidth symbol variants (￥)
-    in 0x20000..0x2FA1F, // CJK Unified Ideographs Extensions B–F, Compatibility Supplement
-    in 0x30000..0x323AF, // CJK Unified Ideographs Extensions G–I
-    -> true
-    else -> false
+internal fun isCjkFallbackCodePoint(codePoint: Int): Boolean {
+    if (codePoint < 0x2E80) return false
+    return when (codePoint) {
+        in 0x2E80..0x2FDF, // CJK Radicals Supplement, Kangxi Radicals
+        in 0x2FF0..0x2FFF, // Ideographic Description Characters
+        in 0x3000..0x303F, // CJK Symbols and Punctuation (。、「」《》【】)
+        in 0x3100..0x312F, // Bopomofo
+        in 0x31A0..0x31EF, // Bopomofo Extended, CJK Strokes
+        in 0x3400..0x4DBF, // CJK Unified Ideographs Extension A
+        in 0x4E00..0x9FFF, // CJK Unified Ideographs
+        in 0xF900..0xFAFF, // CJK Compatibility Ideographs
+        in 0xFE30..0xFE6F, // CJK Compatibility Forms, Small Form Variants
+        in 0xFF01..0xFF60, // Fullwidth ASCII variants and punctuation (，：；！？（）)
+        in 0xFFE0..0xFFE6, // Fullwidth symbol variants (￥)
+        in 0x20000..0x2FA1F, // CJK Unified Ideographs Extensions B–F, Compatibility Supplement
+        in 0x30000..0x323AF, // CJK Unified Ideographs Extensions G–I
+        -> true
+        else -> false
+    }
 }
 
 internal fun containsCjkFallback(text: CharSequence): Boolean {

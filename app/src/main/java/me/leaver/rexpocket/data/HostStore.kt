@@ -101,17 +101,40 @@ class HostStore(context: Context) {
     private val secrets = SecretBox()
     private val cacheLock = Any()
     private var cachedHosts: List<SavedHost>? = null
+    private var cachedSshKeys: List<SavedSshKey>? = null
     private val unopenedHostFields = HashMap<String, MutableSet<String>>()
     private val unopenedSshKeyIds = HashSet<String>()
     private val cachedSessionsByHost = HashMap<String, List<ListedSession>>()
 
+    private inline fun edit(block: android.content.SharedPreferences.Editor.() -> Unit) {
+        prefs.edit().apply(block).apply()
+    }
+
+    private inline fun <reified E : Enum<E>> getEnum(key: String, default: E): E {
+        val saved = prefs.getString(key, null) ?: return default
+        return enumValues<E>().firstOrNull { it.name == saved } ?: default
+    }
+
+    private fun readJsonArray(key: String, default: String? = null): JSONArray? {
+        val raw = prefs.getString(key, default) ?: default ?: return null
+        return runCatching { JSONArray(raw) }.getOrNull()
+    }
+
+    private inline fun JSONArray.forEachObject(action: (JSONObject) -> Unit) {
+        for (i in 0 until length()) optJSONObject(i)?.let(action)
+    }
+
+    private inline fun <T> writeJsonList(key: String, items: List<T>, encode: (T) -> JSONObject) {
+        val arr = JSONArray()
+        items.forEach { arr.put(encode(it)) }
+        edit { putString(key, arr.toString()) }
+    }
+
     private fun readJsonObjects(prefKey: String): LinkedHashMap<String, JSONObject> {
-        val raw = prefs.getString(prefKey, null) ?: return LinkedHashMap()
-        val arr = runCatching { JSONArray(raw) }.getOrNull() ?: return LinkedHashMap()
+        val arr = readJsonArray(prefKey) ?: return LinkedHashMap()
         return LinkedHashMap<String, JSONObject>(arr.length()).apply {
-            for (i in 0 until arr.length()) {
-                val o = arr.optJSONObject(i) ?: continue
-                val id = o.optString("id").takeIf { it.isNotBlank() } ?: continue
+            arr.forEachObject { o ->
+                val id = o.optString("id").takeIf { it.isNotBlank() } ?: return@forEachObject
                 put(id, o)
             }
         }
@@ -119,15 +142,13 @@ class HostStore(context: Context) {
 
     fun list(): List<SavedHost> = synchronized(cacheLock) {
         cachedHosts?.let { return it }
-        val raw = prefs.getString(KEY_HOSTS, "[]") ?: "[]"
-        val arr = runCatching { JSONArray(raw) }.getOrNull() ?: return emptyList()
+        val arr = readJsonArray(KEY_HOSTS, "[]") ?: return emptyList()
         unopenedHostFields.clear()
         val decoded = buildList {
-            for (i in 0 until arr.length()) {
-                val o = arr.optJSONObject(i) ?: continue
+            arr.forEachObject { o ->
                 val id = o.optString("id")
                 val host = o.optString("host")
-                if (id.isBlank() || host.isBlank()) continue
+                if (id.isBlank() || host.isBlank()) return@forEachObject
                 fun openField(field: String): String {
                     val cipher = o.optString(field, "")
                     val plain = secrets.open(cipher)
@@ -160,7 +181,12 @@ class HostStore(context: Context) {
     }
 
     fun upsert(host: SavedHost) = synchronized(cacheLock) {
-        val next = list().filter { it.id != host.id } + host
+        val current = list()
+        val next = if (current.any { it.id == host.id }) {
+            current.map { if (it.id == host.id) host else it }
+        } else {
+            current + host
+        }
         writeLocked(next)
     }
 
@@ -180,17 +206,11 @@ class HostStore(context: Context) {
      */
     fun cachedSessions(hostId: String): List<ListedSession> = synchronized(cacheLock) {
         cachedSessionsByHost[hostId]?.let { return it }
-        val raw = prefs.getString(sessionsKey(hostId), null)
-        val arr = raw?.let { runCatching { JSONArray(it) }.getOrNull() }
-        val parsed = if (arr == null) {
-            emptyList()
-        } else {
-            buildList(arr.length()) {
-                for (i in 0 until arr.length()) {
-                    val o = arr.optJSONObject(i) ?: continue
-                    val id = o.optString("id").takeIf { it.isNotBlank() } ?: continue
-                    add(ListedSession(id, o.optString("label")))
-                }
+        val arr = readJsonArray(sessionsKey(hostId))
+        val parsed = if (arr == null) emptyList() else buildList(arr.length()) {
+            arr.forEachObject { o ->
+                val id = o.optString("id").takeIf { it.isNotBlank() } ?: return@forEachObject
+                add(ListedSession(id, o.optString("label")))
             }
         }
         cachedSessionsByHost[hostId] = parsed
@@ -201,18 +221,14 @@ class HostStore(context: Context) {
         val snapshot = sessions.toList()
         synchronized(cacheLock) {
             cachedSessionsByHost[hostId] = snapshot
-            val arr = JSONArray()
-            snapshot.forEach { arr.put(JSONObject().put("id", it.id).put("label", it.label)) }
-            prefs.edit().putString(sessionsKey(hostId), arr.toString()).apply()
+            writeJsonList(sessionsKey(hostId), snapshot) { JSONObject().put("id", it.id).put("label", it.label) }
         }
     }
 
     fun lastSession(hostId: String): String? = prefs.getString(lastKey(hostId), null)
 
-    fun setLastSession(hostId: String, sessionId: String?) {
-        prefs.edit().apply {
-            if (sessionId.isNullOrBlank()) remove(lastKey(hostId)) else putString(lastKey(hostId), sessionId)
-        }.apply()
+    fun setLastSession(hostId: String, sessionId: String?) = edit {
+        if (sessionId.isNullOrBlank()) remove(lastKey(hostId)) else putString(lastKey(hostId), sessionId)
     }
 
     /** Host the app should reconnect to when it starts again after being killed. */
@@ -221,11 +237,9 @@ class HostStore(context: Context) {
     // Older installs only stored the host and always tried to reopen its terminal.
     fun terminalWasOpen(): Boolean = prefs.getBoolean(KEY_TERMINAL_OPEN, true)
 
-    fun setLastHost(id: String?, terminalOpen: Boolean) {
-        prefs.edit().apply {
-            putBoolean(KEY_TERMINAL_OPEN, terminalOpen)
-            if (id.isNullOrBlank()) remove(KEY_LAST_HOST) else putString(KEY_LAST_HOST, id)
-        }.apply()
+    fun setLastHost(id: String?, terminalOpen: Boolean) = edit {
+        putBoolean(KEY_TERMINAL_OPEN, terminalOpen)
+        if (id.isNullOrBlank()) remove(KEY_LAST_HOST) else putString(KEY_LAST_HOST, id)
     }
 
     fun find(id: String): SavedHost? = list().firstOrNull { it.id == id }
@@ -236,7 +250,7 @@ class HostStore(context: Context) {
     fun setMonitoringEnabled(id: String, enabled: Boolean) {
         val disabled = prefs.getStringSet("monitoring_disabled", emptySet()).orEmpty().toMutableSet()
         if (enabled) disabled.remove(id) else disabled.add(id)
-        prefs.edit().putStringSet("monitoring_disabled", disabled).apply()
+        edit { putStringSet("monitoring_disabled", disabled) }
     }
 
     /** The pane the phone last showed in [sessionId], so reopening the session goes back to it. */
@@ -250,73 +264,51 @@ class HostStore(context: Context) {
     fun setLastPane(hostId: String, sessionId: String, blockId: String, alive: Collection<String>) {
         val current = panes(hostId)
         val next = JSONObject()
-        current.keys().forEach { key -> if (key in alive) next.put(key, current.getString(key)) }
+        current.keys().forEach { key ->
+            if (key in alive) {
+                val value = current.optString(key)
+                if (value.isNotEmpty()) next.put(key, value)
+            }
+        }
         next.put(sessionId, blockId)
-        prefs.edit().putString(panesKey(hostId), next.toString()).apply()
+        edit { putString(panesKey(hostId), next.toString()) }
     }
 
     private fun panes(hostId: String): JSONObject =
-        JSONObject(prefs.getString(panesKey(hostId), null) ?: "{}")
+        runCatching { JSONObject(prefs.getString(panesKey(hostId), null) ?: "{}") }.getOrElse { JSONObject() }
 
-    fun tailscale(): TailscaleSettings {
-        val savedMode = prefs.getString(KEY_TAILSCALE_MODE, null)
-        val mode = TailscaleMode.entries.firstOrNull { it.name == savedMode } ?: TailscaleMode.BuiltIn
-        return TailscaleSettings(
-            mode = mode,
-            enabled = prefs.getBoolean(KEY_TAILSCALE_ENABLED, false),
-            hostname = prefs.getString(KEY_TAILSCALE_HOSTNAME, "").orEmpty(),
-        )
-    }
+    fun tailscale(): TailscaleSettings = TailscaleSettings(
+        mode = getEnum(KEY_TAILSCALE_MODE, TailscaleMode.BuiltIn),
+        enabled = prefs.getBoolean(KEY_TAILSCALE_ENABLED, false),
+        hostname = prefs.getString(KEY_TAILSCALE_HOSTNAME, "").orEmpty(),
+    )
 
-    fun setTailscale(settings: TailscaleSettings) {
-        prefs.edit()
-            .putString(KEY_TAILSCALE_MODE, settings.mode.name)
-            .putBoolean(KEY_TAILSCALE_ENABLED, settings.enabled)
-            .putString(KEY_TAILSCALE_HOSTNAME, settings.hostname.trim())
-            .apply()
+    fun setTailscale(settings: TailscaleSettings) = edit {
+        putString(KEY_TAILSCALE_MODE, settings.mode.name)
+        putBoolean(KEY_TAILSCALE_ENABLED, settings.enabled)
+        putString(KEY_TAILSCALE_HOSTNAME, settings.hostname.trim())
     }
 
     /** Whether the app watches the open host in the background and alerts when a program needs you. */
     fun alerts(): Boolean = prefs.getBoolean(KEY_ALERTS, false)
+    fun setAlerts(on: Boolean) = edit { putBoolean(KEY_ALERTS, on) }
 
-    fun setAlerts(on: Boolean) {
-        prefs.edit().putBoolean(KEY_ALERTS, on).apply()
-    }
+    fun designMode(): DesignMode = getEnum(KEY_DESIGN_MODE, DesignMode.System)
+    fun setDesignMode(mode: DesignMode) = edit { putString(KEY_DESIGN_MODE, mode.name) }
 
-    fun designMode(): DesignMode {
-        val saved = prefs.getString(KEY_DESIGN_MODE, null)
-        return DesignMode.entries.firstOrNull { it.name == saved } ?: DesignMode.System
-    }
+    fun terminalThemePreset(): TerminalThemePreset = getEnum(KEY_THEME_PRESET, TerminalThemePreset.Auto)
+    fun setTerminalThemePreset(preset: TerminalThemePreset) = edit { putString(KEY_THEME_PRESET, preset.name) }
 
-    fun setDesignMode(mode: DesignMode) {
-        prefs.edit().putString(KEY_DESIGN_MODE, mode.name).apply()
-    }
+    fun terminalCursor(): TerminalCursorSettings = TerminalCursorSettings(
+        style = getEnum(KEY_CURSOR_STYLE, TerminalCursorStyle.Block),
+        blink = prefs.getBoolean(KEY_CURSOR_BLINK, false),
+        forceStyle = prefs.getBoolean(KEY_CURSOR_FORCE_STYLE, false),
+    )
 
-    fun terminalThemePreset(): TerminalThemePreset {
-        val saved = prefs.getString(KEY_THEME_PRESET, null)
-        return TerminalThemePreset.entries.firstOrNull { it.name == saved } ?: TerminalThemePreset.Auto
-    }
-
-    fun setTerminalThemePreset(preset: TerminalThemePreset) {
-        prefs.edit().putString(KEY_THEME_PRESET, preset.name).apply()
-    }
-
-    fun terminalCursor(): TerminalCursorSettings {
-        val savedStyle = prefs.getString(KEY_CURSOR_STYLE, null)
-        val style = TerminalCursorStyle.entries.firstOrNull { it.name == savedStyle } ?: TerminalCursorStyle.Block
-        return TerminalCursorSettings(
-            style = style,
-            blink = prefs.getBoolean(KEY_CURSOR_BLINK, false),
-            forceStyle = prefs.getBoolean(KEY_CURSOR_FORCE_STYLE, false),
-        )
-    }
-
-    fun setTerminalCursor(settings: TerminalCursorSettings) {
-        prefs.edit()
-            .putString(KEY_CURSOR_STYLE, settings.style.name)
-            .putBoolean(KEY_CURSOR_BLINK, settings.blink)
-            .putBoolean(KEY_CURSOR_FORCE_STYLE, settings.forceStyle)
-            .apply()
+    fun setTerminalCursor(settings: TerminalCursorSettings) = edit {
+        putString(KEY_CURSOR_STYLE, settings.style.name)
+        putBoolean(KEY_CURSOR_BLINK, settings.blink)
+        putBoolean(KEY_CURSOR_FORCE_STYLE, settings.forceStyle)
     }
 
     /**
@@ -324,55 +316,39 @@ class HostStore(context: Context) {
      * screen keyboard's, and a desk keyboard already has every key on it.
      */
     fun keyBarAlways(): Boolean = prefs.getBoolean(KEY_KEY_BAR, false)
-
-    fun setKeyBarAlways(on: Boolean) {
-        prefs.edit().putBoolean(KEY_KEY_BAR, on).apply()
-    }
+    fun setKeyBarAlways(on: Boolean) = edit { putBoolean(KEY_KEY_BAR, on) }
 
     /**
      * Ordered list of keys shown in the center capsule of the key bar. On upgrades from installs
      * that only stored `keybar_shift` / `keybar_alt`, preserves those flags in the default order.
      */
     fun keyBarItems(): List<KeyBarItem> {
-        val raw = prefs.getString(KEY_KEY_BAR_ITEMS, null)
-        if (raw != null) {
-            KeyBarCodec.decode(raw)?.let { return it }
-        }
+        prefs.getString(KEY_KEY_BAR_ITEMS, null)?.let { KeyBarCodec.decode(it) }?.let { return it }
         return defaultKeyBarItems(
             includeAlt = prefs.getBoolean(KEY_KEY_BAR_ALT, false),
             includeShift = prefs.getBoolean(KEY_KEY_BAR_SHIFT, false),
         )
     }
 
-    fun setKeyBarItems(items: List<KeyBarItem>) {
-        prefs.edit().putString(KEY_KEY_BAR_ITEMS, KeyBarCodec.encode(items)).apply()
-    }
+    fun setKeyBarItems(items: List<KeyBarItem>) = edit { putString(KEY_KEY_BAR_ITEMS, KeyBarCodec.encode(items)) }
 
-    fun resetKeyBarItems() {
-        prefs.edit()
-            .remove(KEY_KEY_BAR_ITEMS)
-            .remove(KEY_KEY_BAR_SHIFT)
-            .remove(KEY_KEY_BAR_ALT)
-            .apply()
+    fun resetKeyBarItems() = edit {
+        remove(KEY_KEY_BAR_ITEMS)
+        remove(KEY_KEY_BAR_SHIFT)
+        remove(KEY_KEY_BAR_ALT)
     }
 
     /** Whether the tablet side host list is collapsed while a terminal pane is open. */
     fun sidebarCollapsed(): Boolean = prefs.getBoolean(KEY_SIDEBAR_COLLAPSED, false)
-
-    fun setSidebarCollapsed(collapsed: Boolean) {
-        prefs.edit().putBoolean(KEY_SIDEBAR_COLLAPSED, collapsed).apply()
-    }
+    fun setSidebarCollapsed(collapsed: Boolean) = edit { putBoolean(KEY_SIDEBAR_COLLAPSED, collapsed) }
 
     /** User-resized tablet sidebar width in dp, or null to use the adaptive default. */
     fun sidebarWidthDp(): Float? =
         prefs.getFloat(KEY_SIDEBAR_WIDTH_DP, -1f).takeIf { it.isFinite() && it > 0f }
 
-    fun setSidebarWidthDp(widthDp: Float?) {
-        if (widthDp == null || !widthDp.isFinite() || widthDp <= 0f) {
-            prefs.edit().remove(KEY_SIDEBAR_WIDTH_DP).apply()
-        } else {
-            prefs.edit().putFloat(KEY_SIDEBAR_WIDTH_DP, widthDp).apply()
-        }
+    fun setSidebarWidthDp(widthDp: Float?) = edit {
+        if (widthDp == null || !widthDp.isFinite() || widthDp <= 0f) remove(KEY_SIDEBAR_WIDTH_DP)
+        else putFloat(KEY_SIDEBAR_WIDTH_DP, widthDp)
     }
 
     fun fontSizeSp(): Float = when {
@@ -381,51 +357,34 @@ class HostStore(context: Context) {
         else -> DEFAULT_FONT_SIZE_SP
     }
 
-    fun setFontSizeSp(sp: Float) {
-        prefs.edit().putFloat(KEY_FONT_SIZE_SP, clampFontSizeSp(sp)).apply()
-    }
+    fun setFontSizeSp(sp: Float) = edit { putFloat(KEY_FONT_SIZE_SP, clampFontSizeSp(sp)) }
 
     fun terminalFont(): String = prefs.getString("terminal_font", null)
         ?: if (prefs.getBoolean("downloaded_font", false)) "jetbrains-mono" else SYSTEM_FONT
 
-    fun setTerminalFont(id: String) {
-        prefs.edit().putString("terminal_font", id).apply()
-    }
+    fun setTerminalFont(id: String) = edit { putString("terminal_font", id) }
 
     fun quickCommands(): List<QuickCommand> {
-        val raw = prefs.getString(KEY_QUICK_COMMANDS, null) ?: return emptyList()
-        return runCatching {
-            val arr = JSONArray(raw)
-            buildList(arr.length()) {
-                for (i in 0 until arr.length()) {
-                    val o = arr.optJSONObject(i) ?: continue
-                    val id = o.optString("id").takeIf { it.isNotBlank() } ?: continue
-                    val command = o.optString("command").takeIf { it.isNotBlank() } ?: continue
-                    val label = o.optString("label").trim().ifEmpty { QuickCommand.defaultLabel(command) }
-                    add(QuickCommand(id = id, label = label, command = command, submit = o.optBoolean("submit", true)))
-                }
+        val arr = readJsonArray(KEY_QUICK_COMMANDS) ?: return emptyList()
+        return buildList(arr.length()) {
+            arr.forEachObject { o ->
+                val id = o.optString("id").takeIf { it.isNotBlank() } ?: return@forEachObject
+                val command = o.optString("command").takeIf { it.isNotBlank() } ?: return@forEachObject
+                val label = o.optString("label").trim().ifEmpty { QuickCommand.defaultLabel(command) }
+                add(QuickCommand(id = id, label = label, command = command, submit = o.optBoolean("submit", true)))
             }
-        }.getOrDefault(emptyList())
+        }
     }
 
-    fun setQuickCommands(commands: List<QuickCommand>) {
-        val arr = JSONArray()
-        commands.forEach { cmd ->
-            arr.put(
-                JSONObject()
-                    .put("id", cmd.id)
-                    .put("label", cmd.label)
-                    .put("command", cmd.command)
-                    .put("submit", cmd.submit),
-            )
-        }
-        prefs.edit().putString(KEY_QUICK_COMMANDS, arr.toString()).apply()
+    fun setQuickCommands(commands: List<QuickCommand>) = writeJsonList(KEY_QUICK_COMMANDS, commands) { cmd ->
+        JSONObject().put("id", cmd.id).put("label", cmd.label).put("command", cmd.command).put("submit", cmd.submit)
     }
 
     fun sshKeys(): List<SavedSshKey> = synchronized(cacheLock) {
+        cachedSshKeys?.let { return it }
         val existing = readJsonObjects(KEY_SSH_KEYS)
         unopenedSshKeyIds.clear()
-        buildList(existing.size) {
+        val decoded = buildList(existing.size) {
             for ((id, o) in existing) {
                 val rawKey = o.optString("privateKey", "")
                 val privateKey = secrets.open(rawKey)
@@ -434,16 +393,23 @@ class HostStore(context: Context) {
                     continue
                 }
                 if (privateKey.isNullOrBlank()) continue
+                val rawPass = o.optString("passphrase", "")
+                val openedPass = secrets.open(rawPass)
+                if (rawPass.isNotEmpty() && openedPass == null) {
+                    unopenedSshKeyIds += id
+                }
                 add(
                     SavedSshKey(
                         id = id,
                         label = o.optString("label", "").trim().ifBlank { "SSH" },
                         privateKey = privateKey,
-                        passphrase = secrets.open(o.optString("passphrase", "")).orEmpty(),
+                        passphrase = openedPass.orEmpty(),
                     ),
                 )
             }
         }
+        if (unopenedSshKeyIds.isEmpty()) cachedSshKeys = decoded
+        decoded
     }
 
     fun setSshKeys(keys: List<SavedSshKey>) = synchronized(cacheLock) {
@@ -461,14 +427,38 @@ class HostStore(context: Context) {
 
     private fun writeSshKeysLocked(keys: List<SavedSshKey>, deletedId: String?) {
         val existingById = readJsonObjects(KEY_SSH_KEYS)
+        val priorById = cachedSshKeys?.associateBy { it.id }.orEmpty()
         val writtenIds = HashSet<String>(keys.size)
         val arr = JSONArray()
+        var allSealed = true
         keys.forEach { k ->
             writtenIds += k.id
             val old = existingById[k.id]
-            val sealedKey = secrets.seal(k.privateKey) ?: old?.optString("privateKey", "").orEmpty()
-            val sealedPass = secrets.seal(k.passphrase) ?: old?.optString("passphrase", "").orEmpty()
-            unopenedSshKeyIds.remove(k.id)
+            val prior = priorById[k.id]
+            val oldKey = old?.optString("privateKey", "").orEmpty()
+            val oldPass = old?.optString("passphrase", "").orEmpty()
+            val wasUnopened = k.id in unopenedSshKeyIds
+            var entrySealed = true
+            val sealedKey = if (prior != null && prior.privateKey == k.privateKey && oldKey.isNotEmpty()) {
+                oldKey
+            } else {
+                secrets.seal(k.privateKey) ?: run {
+                    entrySealed = false
+                    oldKey
+                }
+            }
+            val sealedPass = if (k.passphrase.isEmpty() && wasUnopened && oldPass.isNotEmpty()) {
+                entrySealed = false
+                oldPass
+            } else if (prior != null && prior.passphrase == k.passphrase && (k.passphrase.isEmpty() || oldPass.isNotEmpty())) {
+                if (k.passphrase.isEmpty()) "" else oldPass
+            } else {
+                secrets.seal(k.passphrase) ?: run {
+                    entrySealed = false
+                    oldPass
+                }
+            }
+            if (entrySealed) unopenedSshKeyIds.remove(k.id) else allSealed = false
             arr.put(
                 JSONObject()
                     .put("id", k.id)
@@ -488,17 +478,20 @@ class HostStore(context: Context) {
                 arr.put(old)
             }
         }
+        cachedSshKeys = if (allSealed && unopenedSshKeyIds.isEmpty()) keys.toList() else null
         prefs.edit().putString(KEY_SSH_KEYS, arr.toString()).apply()
     }
 
     private fun writeLocked(hosts: List<SavedHost>) {
         val existingRaw = readJsonObjects(KEY_HOSTS)
+        val priorById = cachedHosts?.associateBy { it.id }.orEmpty()
         val arr = JSONArray()
         val nextUnopened = HashMap<String, MutableSet<String>>()
         hosts.forEach { h ->
             val old = existingRaw[h.id]
+            val prior = priorById[h.id]
             val priorUnopened = unopenedHostFields[h.id]
-            fun sealField(plain: String, key: String): String {
+            fun sealField(plain: String, priorPlain: String?, key: String): String {
                 val oldSealed = old?.optString(key, "").orEmpty()
                 if (plain.isEmpty()) {
                     // Preserve ciphertext if it could not be opened when loaded (including across
@@ -508,6 +501,9 @@ class HostStore(context: Context) {
                         return oldSealed
                     }
                     return ""
+                }
+                if (prior != null && plain == priorPlain && oldSealed.isNotEmpty()) {
+                    return oldSealed
                 }
                 return secrets.seal(plain) ?: run {
                     nextUnopened.getOrPut(h.id) { HashSet() }.add(key)
@@ -523,10 +519,10 @@ class HostStore(context: Context) {
                     .put("plaintext", h.plaintext)
                     .put("viaTailscale", h.viaTailscale)
                     .put("sshUser", h.sshUser)
-                    .put("sshPassword", sealField(h.sshPassword, "sshPassword"))
+                    .put("sshPassword", sealField(h.sshPassword, prior?.sshPassword, "sshPassword"))
                     .put("sshKeyId", h.sshKeyId)
-                    .put("sshPrivateKey", sealField(h.sshPrivateKey, "sshPrivateKey"))
-                    .put("sshPassphrase", sealField(h.sshPassphrase, "sshPassphrase"))
+                    .put("sshPrivateKey", sealField(h.sshPrivateKey, prior?.sshPrivateKey, "sshPrivateKey"))
+                    .put("sshPassphrase", sealField(h.sshPassphrase, prior?.sshPassphrase, "sshPassphrase"))
                     .put("sshHostKey", h.sshHostKey)
                     .put("icon", h.icon.name),
             )
