@@ -6,7 +6,10 @@ package me.leaver.rexpocket.terminal
  */
 internal class TerminalSelection(frame: TerminalFrame, column: Int, viewportRow: Int) {
     data class Point(val column: Int, val screenRow: Int) : Comparable<Point> {
-        override fun compareTo(other: Point): Int = compareValuesBy(this, other, Point::screenRow, Point::column)
+        override fun compareTo(other: Point): Int {
+            val rowCmp = screenRow.compareTo(other.screenRow)
+            return if (rowCmp != 0) rowCmp else column.compareTo(other.column)
+        }
     }
 
     var anchor = point(frame, column, viewportRow)
@@ -71,9 +74,16 @@ internal class TerminalSelection(frame: TerminalFrame, column: Int, viewportRow:
         extent = Point(endColumn, endRow)
     }
 
-    fun move(frame: TerminalFrame, column: Int, viewportRow: Int, moveAnchor: Boolean = false) {
+    fun move(frame: TerminalFrame, column: Int, viewportRow: Int, moveAnchor: Boolean = false): Boolean {
         val next = point(frame, column, viewportRow)
-        if (moveAnchor) anchor = next else extent = next
+        if (moveAnchor) {
+            if (anchor == next) return false
+            anchor = next
+        } else {
+            if (extent == next) return false
+            extent = next
+        }
+        return true
     }
 
     fun all(frame: TerminalFrame) {

@@ -23,13 +23,11 @@ internal class TerminalFrame(
     /** The size of a cell in the terminal's pixels, which image positions and sizes are measured in; 0 before one is set. */
     val cellWidthPx: Int,
     val cellHeightPx: Int,
-    /** The Kitty images on screen, in no particular order: draw them by [TerminalImage.layer], then z. */
+    /** The Kitty images on screen, pre-sorted by ([TerminalImage.layer], [TerminalImage.z]) by [parse]. */
     val images: List<TerminalImage>,
     val flags: IntArray,
     val fg: IntArray,
     val bg: IntArray,
-    private val widths: ByteArray,
-    private val links: BooleanArray,
     private val textStart: IntArray,
     private val textLength: IntArray,
     private val text: IntArray,
@@ -44,9 +42,9 @@ internal class TerminalFrame(
     fun index(column: Int, row: Int): Int = row * columns + column
 
     /** 1 for a cell, 2 for the head of a wide one, 0 for the tail that belongs to the cell before it. */
-    fun width(index: Int): Int = widths[index].toInt()
+    fun width(index: Int): Int = (flags[index] ushr WIDTH_SHIFT) and 0x3
 
-    fun hasLink(index: Int): Boolean = links[index]
+    fun hasLink(index: Int): Boolean = flags[index] and FLAG_LINK != 0
 
     fun isBlank(index: Int): Boolean = textLength[index] == 0 || (textLength[index] == 1 && text[textStart[index]] == ' '.code)
 
@@ -123,6 +121,10 @@ internal class TerminalFrame(
         const val FLAG_FG_DEFAULT = 1 shl 7
         const val FLAG_BG_DEFAULT = 1 shl 8
         const val FLAG_WRAPPED = 1 shl 27
+        private const val FLAG_LINK = 1 shl 28
+        private const val WIDTH_SHIFT = 29
+        private const val FLAG_WIRE_MASK = 0x0FFFFFFF
+        const val DEFAULT_CELL_FLAGS = FLAG_FG_DEFAULT or FLAG_BG_DEFAULT or (1 shl WIDTH_SHIFT)
 
         const val INPUT_MOUSE = 1
         const val INPUT_ALT_SCREEN = 2
@@ -148,16 +150,18 @@ internal class TerminalFrame(
             val count = countLong.toInt()
             val background = words[5]
             val foreground = words[4]
-            val flags = IntArray(count).also { java.util.Arrays.fill(it, FLAG_FG_DEFAULT or FLAG_BG_DEFAULT) }
+            val flags = IntArray(count).also { java.util.Arrays.fill(it, DEFAULT_CELL_FLAGS) }
             val fg = IntArray(count).also { java.util.Arrays.fill(it, foreground) }
             val bg = IntArray(count).also { java.util.Arrays.fill(it, background) }
-            val widths = ByteArray(count).also { java.util.Arrays.fill(it, 1.toByte()) }
-            val links = BooleanArray(count)
             val start = IntArray(count)
             val length = IntArray(count)
             val cellCount = words[10]
             require(cellCount >= 0) { "negative cell count $cellCount" }
-            var text = IntArray(maxOf(cellCount, 16))
+            val imageCount = words[12]
+            require(imageCount >= 0) { "negative image count $imageCount" }
+            val estimatedGlyphs = (words.size.toLong() - HEADER - cellCount.toLong() * CELL_WORDS - imageCount.toLong() * IMAGE_WORDS)
+                .coerceIn(0L, Int.MAX_VALUE.toLong()).toInt()
+            var text = IntArray(maxOf(estimatedGlyphs, 16))
             var used = 0
             var at = HEADER
             repeat(cellCount) {
@@ -169,11 +173,11 @@ internal class TerminalFrame(
                 val glyphs = packed ushr 8
                 require(at + CELL_WORDS + glyphs <= words.size) { "frame ends inside a cell's text" }
                 val i = y * columns + x
-                flags[i] = words[at + 1]
+                val width = (packed and 0x3) shl WIDTH_SHIFT
+                val linkBit = if (packed and 0x10 != 0) FLAG_LINK else 0
+                flags[i] = (words[at + 1] and FLAG_WIRE_MASK) or linkBit or width
                 fg[i] = words[at + 2]
                 bg[i] = words[at + 3]
-                widths[i] = (packed and 0xf).toByte()
-                links[i] = packed and 0x10 != 0
                 if (glyphs > 0) {
                     if (used + glyphs > text.size) text = text.copyOf(maxOf(text.size * 2, used + glyphs))
                     if (glyphs == 1) {
@@ -187,9 +191,8 @@ internal class TerminalFrame(
                 }
                 at += CELL_WORDS + glyphs
             }
-            val imageCount = words[12]
-            require(imageCount >= 0 && imageCount <= (words.size - at) / IMAGE_WORDS) { "frame ends inside its images" }
-            val images = List(imageCount) { n ->
+            require(imageCount <= (words.size - at) / IMAGE_WORDS) { "frame ends inside its images" }
+            val rawImages = List(imageCount) { n ->
                 val w = at + n * IMAGE_WORDS
                 TerminalImage(
                     id = words[w],
@@ -208,6 +211,7 @@ internal class TerminalFrame(
                     sourceHeight = words[w + 14],
                 )
             }
+            val images = if (rawImages.size <= 1) rawImages else rawImages.sortedWith(IMAGE_ORDER)
             return TerminalFrame(
                 columns = columns,
                 rows = rows,
@@ -227,13 +231,13 @@ internal class TerminalFrame(
                 flags = flags,
                 fg = fg,
                 bg = bg,
-                widths = widths,
-                links = links,
                 textStart = start,
                 textLength = length,
                 text = text,
             )
         }
+
+        private val IMAGE_ORDER = compareBy<TerminalImage>({ it.layer }, { it.z })
     }
 }
 

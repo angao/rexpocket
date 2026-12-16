@@ -111,11 +111,21 @@ internal object GhosttyVt {
      */
     @JvmStatic
     fun decodePng(png: ByteArray): IntArray? {
-        val bitmap = android.graphics.BitmapFactory.decodeByteArray(png, 0, png.size) ?: return null
+        val bounds = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        android.graphics.BitmapFactory.decodeByteArray(png, 0, png.size, bounds)
+        val outWidth = bounds.outWidth
+        val outHeight = bounds.outHeight
+        // The same ceiling libghostty puts on a decoded image, checked BEFORE decoding pixels.
+        if (outWidth <= 0 || outHeight <= 0 || outWidth.toLong() * outHeight > MAX_IMAGE_PIXELS) return null
+        val opts = android.graphics.BitmapFactory.Options().apply {
+            inPreferredConfig = android.graphics.Bitmap.Config.ARGB_8888
+            inPremultiplied = false
+            inScaled = false
+        }
+        val bitmap = android.graphics.BitmapFactory.decodeByteArray(png, 0, png.size, opts) ?: return null
         return try {
             val width = bitmap.width
             val height = bitmap.height
-            // The same ceiling libghostty puts on a decoded image, checked before allocating it.
             if (width <= 0 || height <= 0 || width.toLong() * height > MAX_IMAGE_PIXELS) return null
             val out = IntArray(2 + width * height)
             out[0] = width

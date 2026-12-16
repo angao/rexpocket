@@ -88,24 +88,21 @@ internal object TerminalLinks {
         while (bottom < frame.rows - 1 && frame.wrapped(bottom)) bottom++
 
         val text = StringBuilder()
-        val rowOf = ArrayList<Int>()
-        val from = ArrayList<Int>()
-        val to = ArrayList<Int>()
+        var pressed = -1
         for (r in top..bottom) {
             for (c in 0 until frame.columns) {
                 val i = frame.index(c, r)
                 val width = frame.width(i)
                 if (width == 0) continue
+                val startIndex = text.length
                 val glyph = if (frame.isBlank(i)) " " else frame.cellText(i)
                 text.append(glyph)
-                repeat(glyph.length) {
-                    rowOf.add(r)
-                    from.add(c)
-                    to.add(c + width)
+                if (pressed < 0 && r == row && column >= c && column < c + width) {
+                    pressed = startIndex
                 }
             }
         }
-        val pressed = text.indices.firstOrNull { rowOf[it] == row && column >= from[it] && column < to[it] } ?: return null
+        if (pressed < 0) return null
         return LogicalLine(text.toString(), pressed)
     }
 

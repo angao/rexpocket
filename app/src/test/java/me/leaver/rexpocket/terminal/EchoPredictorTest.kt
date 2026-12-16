@@ -148,11 +148,9 @@ class EchoPredictorTest {
         cells: Map<Pair<Int, Int>, Char> = emptyMap(),
     ): TerminalFrame {
         val total = columns * rows
-        val flags = IntArray(total) { TerminalFrame.FLAG_FG_DEFAULT or TerminalFrame.FLAG_BG_DEFAULT }
+        val flags = IntArray(total) { TerminalFrame.DEFAULT_CELL_FLAGS }
         val fg = IntArray(total) { 0xFFFFFFFF.toInt() }
         val bg = IntArray(total) { 0xFF000000.toInt() }
-        val widths = ByteArray(total) { 1 }
-        val links = BooleanArray(total)
         val textStart = IntArray(total)
         val textLength = IntArray(total)
         val codePoints = ArrayList<Int>()
@@ -180,8 +178,6 @@ class EchoPredictorTest {
             flags = flags,
             fg = fg,
             bg = bg,
-            widths = widths,
-            links = links,
             textStart = textStart,
             textLength = textLength,
             text = codePoints.toIntArray(),

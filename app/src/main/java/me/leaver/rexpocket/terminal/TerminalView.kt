@@ -23,6 +23,7 @@ import android.view.MotionEvent
 import android.view.ScaleGestureDetector
 import android.view.View
 import android.widget.OverScroller
+import java.util.concurrent.atomic.AtomicBoolean
 import me.leaver.rexpocket.R
 import me.leaver.rexpocket.data.DEFAULT_FONT_SIZE_SP
 import me.leaver.rexpocket.data.clampFontSizeSp
@@ -57,15 +58,13 @@ internal class TerminalView(context: Context) : View(context) {
                 it.selection = null
             }
             field = value
-            removeCallbacks(predictionTick)
-            resetCursorBlink()
-            lastBlinkCursorX = -1
-            lastBlinkCursorY = -1
+            frameDirty.set(false)
+            resetTransientState()
             echoPredictor.clear()
-            // Image ids belong to one emulator; a new session's image 1 is another picture.
-            dropBitmaps()
             value?.let {
-                it.onChanged = { postInvalidateOnAnimation() }
+                it.onChanged = {
+                    if (frameDirty.compareAndSet(false, true)) postInvalidateOnAnimation()
+                }
                 it.onScrollToBottom = {
                     scroller.forceFinished(true)
                     scrollRemainder = 0f
@@ -109,6 +108,7 @@ internal class TerminalView(context: Context) : View(context) {
         set(value) {
             if (field === value) return
             field = value
+            updatePrimaryTypeface()
             measureFont()
         }
 
@@ -174,7 +174,7 @@ internal class TerminalView(context: Context) : View(context) {
 
     /** Pure overlay predictor drawn on top of libghostty-vt frames when RTT is high. */
     val echoPredictor = EchoPredictor().also {
-        it.onEchoStalled = { onEchoStalled?.invoke() }
+        it.onEchoStalled = { post { onEchoStalled?.invoke() } }
     }
 
     private val predictionTick = Runnable { invalidate() }
@@ -242,6 +242,7 @@ internal class TerminalView(context: Context) : View(context) {
     private val cjkBold = Paint(regular)
     private val cjkItalic = Paint(regular)
     private val cjkBoldItalic = Paint(regular)
+    private val allTextPaints = arrayOf(regular, bold, italic, boldItalic, cjkRegular, cjkBold, cjkItalic, cjkBoldItalic)
     private val fill = Paint()
     private val imagePaint = Paint(Paint.FILTER_BITMAP_FLAG)
     private val imageSource = Rect()
@@ -249,9 +250,11 @@ internal class TerminalView(context: Context) : View(context) {
 
     /** Decoded Kitty images, by id; a bitmap is made again only when its image's generation moves. */
     private val bitmaps = HashMap<Int, Pair<Long, Bitmap>>()
+    private var lastBitmapFrame: TerminalFrame? = null
     private val stroke = Paint(Paint.ANTI_ALIAS_FLAG)
     private val density = resources.displayMetrics.density
 
+    private val frameDirty = AtomicBoolean(false)
     private var cellWidth = 1f
     private var cellHeight = 1f
     private var baseline = 0f
@@ -264,7 +267,15 @@ internal class TerminalView(context: Context) : View(context) {
     private var lastFrameColumns = 0
     private var lastFrameRows = 0
     private val singleGlyph = CharArray(2)
-    private val glyphWidthCache = HashMap<Long, Float>(256)
+    // Open-addressed primitive table (keys > 0; 0L = empty) avoiding Long/Float boxing on every glyph.
+    private val glyphCacheKeys = LongArray(GLYPH_CACHE_SLOTS)
+    private val glyphCacheVals = FloatArray(GLYPH_CACHE_SLOTS)
+    private var glyphCacheCount = 0
+    // Frame-hoisted selection bounds (viewport rows; active when selStartRow <= selEndRow).
+    private var selStartRow = 1
+    private var selStartCol = 0
+    private var selEndRow = 0
+    private var selEndColExcl = 0
     private val scrollbarRect = RectF()
     private var gridNode: RenderNode? = null
     private var gridCacheFrame: TerminalFrame? = null
@@ -347,8 +358,6 @@ internal class TerminalView(context: Context) : View(context) {
     private var axis = Axis.None
     private var downX = 0f
     private var downY = 0f
-    private var touchColumn = 0
-    private var touchRow = 0
     private val swipeThreshold = SWIPE_DP * density
     private val handled = HashSet<Int>()
 
@@ -378,8 +387,19 @@ internal class TerminalView(context: Context) : View(context) {
                 // A fling over a program that reads the mouse or arrow keys would flood it with input.
                 val frame = currentFrame() ?: return false
                 if (axis != Axis.Vertical || frame.mouseTracking || frame.alternateScreen) return false
+                val remainingRows = if (velocityY > 0f) {
+                    frame.scrollOffset
+                } else {
+                    (frame.scrollTotal - frame.scrollVisible - frame.scrollOffset).coerceAtLeast(0)
+                }
+                if (remainingRows <= 0) return false
+                val scaledCellHeight = (cellHeight * frameScale(frame)).coerceAtLeast(1f)
+                val maxDist = (remainingRows.toFloat() * scaledCellHeight + scaledCellHeight)
+                    .coerceAtMost(FLING_RANGE.toFloat()).roundToInt()
+                val minY = if (velocityY > 0f) -maxDist else 0
+                val maxY = if (velocityY > 0f) 0 else maxDist
                 flingLast = 0
-                scroller.fling(0, 0, 0, -velocityY.toInt(), 0, 0, -FLING_RANGE, FLING_RANGE)
+                scroller.fling(0, 0, 0, -velocityY.toInt(), 0, 0, minY, maxY)
                 postInvalidateOnAnimation()
                 return true
             }
@@ -420,6 +440,7 @@ internal class TerminalView(context: Context) : View(context) {
         isFocusable = false
         isFocusableInTouchMode = false
         isLongClickable = true
+        updatePrimaryTypeface()
         measureFont()
     }
 
@@ -439,8 +460,48 @@ internal class TerminalView(context: Context) : View(context) {
 
     // ---- Layout ----------------------------------------------------------------------------
 
+    private fun clearGlyphWidthCache() {
+        if (glyphCacheCount == 0) return
+        glyphCacheKeys.fill(0L)
+        glyphCacheCount = 0
+    }
+
+    private fun lookupGlyphWidth(key: Long): Float {
+        val mask = GLYPH_CACHE_SLOTS - 1
+        var slot = ((key xor (key ushr 16)).toInt() * -1640531527) and mask
+        while (true) {
+            val k = glyphCacheKeys[slot]
+            if (k == key) return glyphCacheVals[slot]
+            if (k == 0L) return -1f
+            slot = (slot + 1) and mask
+        }
+    }
+
+    private fun storeGlyphWidth(key: Long, width: Float) {
+        if (glyphCacheCount >= GLYPH_CACHE_MAX_LOAD) clearGlyphWidthCache()
+        val mask = GLYPH_CACHE_SLOTS - 1
+        var slot = ((key xor (key ushr 16)).toInt() * -1640531527) and mask
+        while (true) {
+            val k = glyphCacheKeys[slot]
+            if (k == 0L || k == key) {
+                if (k == 0L) glyphCacheCount++
+                glyphCacheKeys[slot] = key
+                glyphCacheVals[slot] = width
+                return
+            }
+            slot = (slot + 1) and mask
+        }
+    }
+
+    private fun updatePrimaryTypeface() {
+        regular.typeface = typeface
+        bold.typeface = Typeface.create(typeface, Typeface.BOLD)
+        italic.typeface = Typeface.create(typeface, Typeface.ITALIC)
+        boldItalic.typeface = Typeface.create(typeface, Typeface.BOLD_ITALIC)
+    }
+
     private fun updateCjkFallback() {
-        glyphWidthCache.clear()
+        clearGlyphWidthCache()
         val face = cjkFallbackTypeface ?: return
         cjkRegular.typeface = face
         cjkBold.typeface = Typeface.create(face, Typeface.BOLD)
@@ -449,16 +510,10 @@ internal class TerminalView(context: Context) : View(context) {
     }
 
     private fun measureFont() {
-        glyphWidthCache.clear()
+        clearGlyphWidthCache()
         invalidateGridCache()
         val px = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, fontSizeSp, resources.displayMetrics)
-        regular.typeface = typeface
-        bold.typeface = Typeface.create(typeface, Typeface.BOLD)
-        italic.typeface = Typeface.create(typeface, Typeface.ITALIC)
-        boldItalic.typeface = Typeface.create(typeface, Typeface.BOLD_ITALIC)
-        for (paint in listOf(regular, bold, italic, boldItalic, cjkRegular, cjkBold, cjkItalic, cjkBoldItalic)) {
-            paint.textSize = px
-        }
+        for (paint in allTextPaints) paint.textSize = px
         cellWidth = regular.measureText("M").coerceAtLeast(1f)
         val metrics = regular.fontMetrics
         cellHeight = ceil(metrics.descent - metrics.ascent).coerceAtLeast(1f)
@@ -539,16 +594,21 @@ internal class TerminalView(context: Context) : View(context) {
         if (node.hasDisplayList()) canvas.drawRenderNode(node)
     }
 
-    /** Clears per-pane visual, echo-prediction, and gesture state when reusing this view for a different pane. */
-    fun resetForPaneSwitch(preview: TerminalFrame? = null) {
-        session = null
+    private fun resetTransientState() {
         clearSelection()
         removeCallbacks(predictionTick)
         resetCursorBlink()
         lastBlinkCursorX = -1
         lastBlinkCursorY = -1
-        echoPredictor.reset()
+        // Image ids belong to one emulator; a new session's image 1 is another picture.
         dropBitmaps()
+    }
+
+    /** Clears per-pane visual, echo-prediction, and gesture state when reusing this view for a different pane. */
+    fun resetForPaneSwitch(preview: TerminalFrame? = null) {
+        session = null
+        resetTransientState()
+        echoPredictor.reset()
         lastFrame = null
         previewFrame = preview
         lastFrameColumns = 0
@@ -587,6 +647,7 @@ internal class TerminalView(context: Context) : View(context) {
     // ---- Drawing ---------------------------------------------------------------------------
 
     override fun onDraw(canvas: Canvas) {
+        frameDirty.set(false)
         val frame = currentFrame()
         if (frame == null) {
             discardGridDisplayList(notify = true)
@@ -609,11 +670,12 @@ internal class TerminalView(context: Context) : View(context) {
         reportAlternateScreen(frame.alternateScreen)
         val columns = if (scale < 1f) frame.columns else min(frame.columns, ceil(width / cellWidth).toInt())
         val rows = if (scale < 1f) frame.rows else min(frame.rows, ceil(height / cellHeight).toInt())
-        val images = when {
-            frame.images.size <= 1 -> frame.images
-            else -> frame.images.sortedWith(compareBy({ it.layer }, { it.z }))
+        val images = frame.images
+        if (frame !== lastBitmapFrame && (images.isNotEmpty() || bitmaps.isNotEmpty())) {
+            keepBitmaps(images)
+            lastBitmapFrame = frame
         }
-        if (images.isNotEmpty() || bitmaps.isNotEmpty()) keepBitmaps(images)
+        prepareSelectionBounds(frame)
 
         // Reuse a hardware RenderNode for the static cell grid so cursor blinks, scrollbar fades,
         // and local echo typing replay the terminal display list on the GPU without re-walking cells.
@@ -634,13 +696,10 @@ internal class TerminalView(context: Context) : View(context) {
                 val rec = node.beginRecording(width, height)
                 try {
                     rec.drawColor(frame.background)
-                    if (scale < 1f) {
-                        rec.save()
-                        rec.scale(scale, scale)
+                    rec.withScale(scale) {
+                        for (row in 0 until rows) drawBackgrounds(rec, frame, row, columns)
+                        for (row in 0 until rows) drawText(rec, frame, row, columns)
                     }
-                    for (row in 0 until rows) drawBackgrounds(rec, frame, row, columns)
-                    for (row in 0 until rows) drawText(rec, frame, row, columns)
-                    if (scale < 1f) rec.restore()
                 } finally {
                     node.endRecording()
                 }
@@ -654,33 +713,30 @@ internal class TerminalView(context: Context) : View(context) {
         } else {
             discardGridDisplayList(notify = true)
             canvas.drawColor(frame.background)
-            if (scale < 1f) {
-                canvas.save()
-                canvas.scale(scale, scale)
+            canvas.withScale(scale) {
+                drawImages(canvas, frame, images, TerminalImage.LAYER_BELOW_BACKGROUND, scale)
+                for (row in 0 until rows) drawBackgrounds(canvas, frame, row, columns)
+                drawImages(canvas, frame, images, TerminalImage.LAYER_BELOW_TEXT, scale)
+                for (row in 0 until rows) drawText(canvas, frame, row, columns)
+                drawImages(canvas, frame, images, TerminalImage.LAYER_ABOVE_TEXT, scale)
             }
-            drawImages(canvas, frame, images, TerminalImage.LAYER_BELOW_BACKGROUND, scale)
-            for (row in 0 until rows) drawBackgrounds(canvas, frame, row, columns)
-            drawImages(canvas, frame, images, TerminalImage.LAYER_BELOW_TEXT, scale)
-            for (row in 0 until rows) drawText(canvas, frame, row, columns)
-            drawImages(canvas, frame, images, TerminalImage.LAYER_ABOVE_TEXT, scale)
-            if (scale < 1f) canvas.restore()
         }
 
-        if (scale < 1f) {
-            canvas.save()
-            canvas.scale(scale, scale)
+        canvas.withScale(scale) {
+            if (selection == null && session != null) {
+                val nowMs = SystemClock.uptimeMillis()
+                val srttMs = rttMsProvider()
+                echoPredictor.reconcile(frame, nowMs, srttMs)
+                drawPredictedEcho(canvas, frame)
+                drawCursor(canvas, frame)
+                removeCallbacks(predictionTick)
+                val delayMs = echoPredictor.nextExpiryDelayMs(nowMs, srttMs)
+                if (delayMs > 0L) postDelayed(predictionTick, delayMs)
+            } else {
+                resetCursorBlink()
+            }
+            drawHandles(canvas, frame)
         }
-        if (selection == null && session != null) {
-            echoPredictor.reconcile(frame, SystemClock.uptimeMillis(), rttMsProvider())
-            drawPredictedEcho(canvas, frame)
-            drawCursor(canvas, frame)
-            removeCallbacks(predictionTick)
-            if (echoPredictor.hasPredictions) postDelayed(predictionTick, PREDICTION_TICK_MS)
-        } else {
-            resetCursorBlink()
-        }
-        drawHandles(canvas, frame)
-        if (scale < 1f) canvas.restore()
         drawScrollbar(canvas, frame)
     }
 
@@ -736,7 +792,14 @@ internal class TerminalView(context: Context) : View(context) {
         bitmaps[image.id]?.let { (generation, bitmap) -> if (generation == image.generation) return bitmap }
         // Not here yet when the program is still sending it; the next frame asks again.
         val pixels = session?.imagePixels(image.id) ?: return null
-        val bitmap = Bitmap.createBitmap(pixels.argb, pixels.width, pixels.height, Bitmap.Config.ARGB_8888)
+        val bitmap = Bitmap.createBitmap(
+            pixels.argb,
+            0,
+            pixels.width,
+            pixels.width,
+            pixels.height,
+            Bitmap.Config.ARGB_8888,
+        )
         bitmaps.put(image.id, image.generation to bitmap)?.second?.recycle()
         return bitmap
     }
@@ -745,17 +808,48 @@ internal class TerminalView(context: Context) : View(context) {
     private fun keepBitmaps(images: List<TerminalImage>) {
         if (bitmaps.isEmpty()) return
         val shown = images.mapTo(HashSet()) { it.id }
-        val gone = bitmaps.keys.filter { it !in shown }
-        for (id in gone) bitmaps.remove(id)?.second?.recycle()
+        val iter = bitmaps.entries.iterator()
+        while (iter.hasNext()) {
+            val entry = iter.next()
+            if (entry.key !in shown) {
+                entry.value.second.recycle()
+                iter.remove()
+            }
+        }
     }
 
     private fun dropBitmaps() {
         for ((_, bitmap) in bitmaps.values) bitmap.recycle()
         bitmaps.clear()
+        lastBitmapFrame = null
     }
 
-    private fun selected(frame: TerminalFrame, column: Int, row: Int): Boolean =
-        selection?.contains(frame, column, row) == true
+    private fun prepareSelectionBounds(frame: TerminalFrame) {
+        val s = selection
+        if (s == null) {
+            selStartRow = 1
+            selEndRow = 0
+            return
+        }
+        val from = s.first
+        val to = s.last
+        selStartRow = from.screenRow - frame.scrollOffset
+        selStartCol = from.column
+        selEndRow = to.screenRow - frame.scrollOffset
+        selEndColExcl = s.endColumn(to, frame)
+    }
+
+    private fun rowSelectionStart(row: Int): Int = when {
+        row < selStartRow || row > selEndRow -> Int.MAX_VALUE
+        row == selStartRow -> selStartCol
+        else -> 0
+    }
+
+    private fun rowSelectionEnd(row: Int, columns: Int): Int = when {
+        row < selStartRow || row > selEndRow -> 0
+        row == selEndRow -> selEndColExcl
+        else -> columns
+    }
 
     private fun selectedText(): String {
         val s = selection ?: return ""
@@ -767,103 +861,164 @@ internal class TerminalView(context: Context) : View(context) {
 
     private fun x(column: Int): Float = column * cellWidth
 
+    private inline fun Canvas.withScale(scale: Float, block: () -> Unit) {
+        val scaled = scale < 1f
+        if (scaled) {
+            save()
+            scale(scale, scale)
+        }
+        try {
+            block()
+        } finally {
+            if (scaled) restore()
+        }
+    }
+
+    private fun drawCellRect(canvas: Canvas, start: Int, end: Int, top: Float, bottom: Float, color: Int) {
+        fill.color = color
+        canvas.drawRect(x(start).roundToInt().toFloat(), top, x(end).roundToInt().toFloat(), bottom, fill)
+    }
+
+    private fun flushGlyphRun(canvas: Canvas, runStart: Int, runLength: Int, runKey: Int, runColor: Int, y: Float) {
+        canvas.drawText(glyphs, 0, runLength, x(runStart), y, styledPaint(runKey, runColor))
+    }
+
+    private fun styledPaint(flags: Int, color: Int, cjk: Boolean = false): Paint =
+        paintFor(flags, cjk).also {
+            it.color = color
+            it.alpha = if (flags and TerminalFrame.FLAG_FAINT != 0) FAINT_ALPHA else 255
+        }
+
+    private inline fun drawClippedIfWide(
+        canvas: Canvas,
+        left: Float,
+        row: Int,
+        y: Float,
+        allowed: Float,
+        advance: Float,
+        draw: () -> Unit,
+    ) {
+        if (advance > allowed * 1.02f) {
+            canvas.save()
+            canvas.clipRect(left, row * cellHeight, left + allowed, (row + 1) * cellHeight)
+            canvas.scale(allowed / advance, 1f, left, y)
+            draw()
+            canvas.restore()
+        } else {
+            draw()
+        }
+    }
+
     private fun drawBackgrounds(canvas: Canvas, frame: TerminalFrame, row: Int, columns: Int) {
         val top = row * cellHeight
+        val bottom = top + cellHeight
+        val rowSelStart = rowSelectionStart(row)
+        val rowSelEnd = rowSelectionEnd(row, columns)
+        val rowBase = frame.index(0, row)
+        val flagsArr = frame.flags
+        val fgArr = frame.fg
+        val bgArr = frame.bg
+        val selColor = theme.selection
         var start = 0
         var end = 0
         var color = 0
         var open = false
-        fun flush() {
-            if (!open) return
-            fill.color = color
-            canvas.drawRect(x(start).roundToInt().toFloat(), top, x(end).roundToInt().toFloat(), top + cellHeight, fill)
-            open = false
-        }
         for (column in 0 until columns) {
-            val i = frame.index(column, row)
-            val next: Int? = when {
-                selected(frame, column, row) -> theme.selection
-                frame.flags[i] and TerminalFrame.FLAG_INVERSE != 0 -> frame.fg[i]
-                frame.flags[i] and TerminalFrame.FLAG_BG_DEFAULT != 0 -> null
-                else -> frame.bg[i]
+            val i = rowBase + column
+            val f = flagsArr[i]
+            val hasColor: Boolean
+            val nextColor: Int
+            when {
+                column >= rowSelStart && column < rowSelEnd -> {
+                    hasColor = true
+                    nextColor = selColor
+                }
+                f and TerminalFrame.FLAG_INVERSE != 0 -> {
+                    hasColor = true
+                    nextColor = fgArr[i]
+                }
+                f and TerminalFrame.FLAG_BG_DEFAULT != 0 -> {
+                    hasColor = false
+                    nextColor = 0
+                }
+                else -> {
+                    hasColor = true
+                    nextColor = bgArr[i]
+                }
             }
-            if (next == null) {
-                flush()
-            } else if (open && next == color && column == end) {
+            if (!hasColor) {
+                if (open) {
+                    drawCellRect(canvas, start, end, top, bottom, color)
+                    open = false
+                }
+            } else if (open && nextColor == color) {
                 end = column + 1
             } else {
-                flush()
+                if (open) drawCellRect(canvas, start, end, top, bottom, color)
                 start = column
                 end = column + 1
-                color = next
+                color = nextColor
                 open = true
             }
         }
-        flush()
+        if (open) drawCellRect(canvas, start, end, top, bottom, color)
     }
 
-    private fun paintFor(flags: Int, cjk: Boolean = false): Paint = if (cjk && cjkFallbackTypeface != null) {
-        when {
-            flags and TerminalFrame.FLAG_BOLD != 0 && flags and TerminalFrame.FLAG_ITALIC != 0 -> cjkBoldItalic
-            flags and TerminalFrame.FLAG_BOLD != 0 -> cjkBold
-            flags and TerminalFrame.FLAG_ITALIC != 0 -> cjkItalic
-            else -> cjkRegular
-        }
-    } else {
-        when {
-            flags and TerminalFrame.FLAG_BOLD != 0 && flags and TerminalFrame.FLAG_ITALIC != 0 -> boldItalic
-            flags and TerminalFrame.FLAG_BOLD != 0 -> bold
-            flags and TerminalFrame.FLAG_ITALIC != 0 -> italic
-            else -> regular
-        }
-    }
-
-    /** The colour a cell's text is drawn in, with what it is drawn on already settled. */
-    private fun textColor(frame: TerminalFrame, i: Int, column: Int, row: Int): Int = when {
-        selected(frame, column, row) -> theme.selectionForeground ?: theme.foreground
-        frame.flags[i] and TerminalFrame.FLAG_INVERSE != 0 -> frame.bg[i]
-        else -> frame.fg[i]
+    private fun paintFor(flags: Int, cjk: Boolean = false): Paint {
+        val base = if (cjk && cjkFallbackTypeface != null) 4 else 0
+        val boldBit = if (flags and TerminalFrame.FLAG_BOLD != 0) 1 else 0
+        val italicBit = if (flags and TerminalFrame.FLAG_ITALIC != 0) 2 else 0
+        return allTextPaints[base + boldBit + italicBit]
     }
 
     private fun drawText(canvas: Canvas, frame: TerminalFrame, row: Int, columns: Int) {
         val y = row * cellHeight + baseline
+        val rowSelStart = rowSelectionStart(row)
+        val rowSelEnd = rowSelectionEnd(row, columns)
+        val selFg = theme.selectionForeground ?: theme.foreground
+        val rowBase = frame.index(0, row)
+        val flagsArr = frame.flags
+        val fgArr = frame.fg
+        val bgArr = frame.bg
         var runStart = -1
         var runLength = 0
         var runKey = 0
         var runColor = 0
-        fun flush() {
-            if (runLength == 0) return
-            val paint = paintFor(runKey)
-            paint.color = runColor
-            paint.alpha = if (runKey and TerminalFrame.FLAG_FAINT != 0) FAINT_ALPHA else 255
-            canvas.drawText(glyphs, 0, runLength, x(runStart), y, paint)
-            runLength = 0
-        }
         for (column in 0 until columns) {
-            val i = frame.index(column, row)
+            val i = rowBase + column
             val width = frame.width(i)
             if (width == 0) continue
-            val flags = frame.flags[i]
-            val color = textColor(frame, i, column, row)
+            val flags = flagsArr[i]
+            val color = when {
+                column >= rowSelStart && column < rowSelEnd -> selFg
+                flags and TerminalFrame.FLAG_INVERSE != 0 -> bgArr[i]
+                else -> fgArr[i]
+            }
             val visible = flags and TerminalFrame.FLAG_INVISIBLE == 0 && !frame.isBlank(i)
             val point = frame.singleCodePoint(i)
             if (visible && width == 1 && point in ' '.code + 1..'~'.code) {
                 val key = flags and (TerminalFrame.FLAG_BOLD or TerminalFrame.FLAG_ITALIC or TerminalFrame.FLAG_FAINT)
                 val continues = runLength in 1 until glyphs.size && key == runKey && color == runColor && column == runStart + runLength
                 if (!continues) {
-                    flush()
+                    if (runLength > 0) {
+                        flushGlyphRun(canvas, runStart, runLength, runKey, runColor, y)
+                        runLength = 0
+                    }
                     runStart = column
                     runKey = key
                     runColor = color
                 }
                 glyphs[runLength++] = point.toChar()
             } else {
-                flush()
+                if (runLength > 0) {
+                    flushGlyphRun(canvas, runStart, runLength, runKey, runColor, y)
+                    runLength = 0
+                }
                 if (visible) drawGlyph(canvas, frame, i, column, row, color)
             }
             drawDecorations(canvas, flags, color, column, width, row)
         }
-        flush()
+        if (runLength > 0) flushGlyphRun(canvas, runStart, runLength, runKey, runColor, y)
     }
 
     /** One cell's text, squeezed into the cell if the font made it wider than the cell allows. */
@@ -875,39 +1030,24 @@ internal class TerminalView(context: Context) : View(context) {
         val cp = frame.singleCodePoint(i)
         if (cp > 0) {
             val useCjk = isCjkFallbackCodePoint(cp)
-            val paint = paintFor(flags, useCjk)
-            paint.color = color
-            paint.alpha = if (flags and TerminalFrame.FLAG_FAINT != 0) FAINT_ALPHA else 255
+            val paint = styledPaint(flags, color, useCjk)
             val count = Character.toChars(cp, singleGlyph, 0)
             val styleBits = flags and (TerminalFrame.FLAG_BOLD or TerminalFrame.FLAG_ITALIC)
             val cacheKey = (styleBits.toLong() shl 22) or (if (useCjk) (1L shl 21) else 0L) or cp.toLong()
-            val advance = glyphWidthCache[cacheKey] ?: paint.measureText(singleGlyph, 0, count).also {
-                if (glyphWidthCache.size >= MAX_GLYPH_WIDTH_CACHE) glyphWidthCache.clear()
-                glyphWidthCache[cacheKey] = it
+            var advance = lookupGlyphWidth(cacheKey)
+            if (advance < 0f) {
+                advance = paint.measureText(singleGlyph, 0, count)
+                storeGlyphWidth(cacheKey, advance)
             }
-            if (advance > allowed * 1.02f) {
-                canvas.save()
-                canvas.clipRect(left, row * cellHeight, left + allowed, (row + 1) * cellHeight)
-                canvas.scale(allowed / advance, 1f, left, y)
-                canvas.drawText(singleGlyph, 0, count, left, y, paint)
-                canvas.restore()
-            } else {
+            drawClippedIfWide(canvas, left, row, y, allowed, advance) {
                 canvas.drawText(singleGlyph, 0, count, left, y, paint)
             }
             return
         }
         val text = frame.cellText(i)
-        val paint = paintFor(flags, isCjkFallbackCodePoint(text.codePointAt(0)))
-        paint.color = color
-        paint.alpha = if (flags and TerminalFrame.FLAG_FAINT != 0) FAINT_ALPHA else 255
+        val paint = styledPaint(flags, color, isCjkFallbackCodePoint(text.codePointAt(0)))
         val advance = paint.measureText(text)
-        if (advance > allowed * 1.02f) {
-            canvas.save()
-            canvas.clipRect(left, row * cellHeight, left + allowed, (row + 1) * cellHeight)
-            canvas.scale(allowed / advance, 1f, left, y)
-            canvas.drawText(text, left, y, paint)
-            canvas.restore()
-        } else {
+        drawClippedIfWide(canvas, left, row, y, allowed, advance) {
             canvas.drawText(text, left, y, paint)
         }
     }
@@ -1048,6 +1188,11 @@ internal class TerminalView(context: Context) : View(context) {
                 repeat(steps) { active.encodeKey(key, false, 0, null)?.let(active::sendRaw) }
             }
             else -> {
+                if ((lines < 0 && frame.scrollOffset <= 0) || (lines > 0 && frame.atBottom)) {
+                    scroller.forceFinished(true)
+                    scrollRemainder = 0f
+                    return
+                }
                 active.scroll(lines)
                 lastScrollAt = SystemClock.uptimeMillis()
             }
@@ -1086,9 +1231,6 @@ internal class TerminalView(context: Context) : View(context) {
         if (event.actionMasked == MotionEvent.ACTION_DOWN) {
             downX = event.x
             downY = event.y
-            val (column, row) = cellAt(event.x, event.y)
-            touchColumn = column
-            touchRow = row
             // The pane owns the gesture: a parent that scrolls would take it from a drag along the history.
             parent?.requestDisallowInterceptTouchEvent(true)
         }
@@ -1173,10 +1315,12 @@ internal class TerminalView(context: Context) : View(context) {
             MotionEvent.ACTION_MOVE -> if (selectionDrag && event.pointerCount == 1) {
                 selectionTouchX = event.x
                 val (column, row) = cellAt(event.x, event.y)
-                current.move(frame, column, row, moveAnchor = grabbedAnchor)
+                val moved = current.move(frame, column, row, moveAnchor = grabbedAnchor)
                 updateEdgeScroll(event.y)
-                selectionMode?.invalidateContentRect()
-                invalidate()
+                if (moved) {
+                    selectionMode?.invalidateContentRect()
+                    invalidate()
+                }
             }
             MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
                 selectionDrag = false
@@ -1233,13 +1377,7 @@ internal class TerminalView(context: Context) : View(context) {
                 }
 
                 override fun onDestroyActionMode(mode: ActionMode) {
-                    if (selectionMode === mode) {
-                        stopEdgeScroll()
-                        selectionDrag = false
-                        selectionMode = null
-                        selection = null
-                        invalidate()
-                    }
+                    if (selectionMode === mode) clearSelection(finishMode = false)
                 }
 
                 override fun onGetContentRect(mode: ActionMode, view: View, outRect: Rect) {
@@ -1271,13 +1409,15 @@ internal class TerminalView(context: Context) : View(context) {
         )
     }
 
-    private fun clearSelection() {
+    private fun clearSelection(finishMode: Boolean = true) {
+        val hadState = selection != null || selectionMode != null || selectionDrag || edgeScrollDelta != 0
+        if (!hadState) return
         stopEdgeScroll()
         selectionDrag = false
         val mode = selectionMode
         selectionMode = null
         selection = null
-        mode?.finish()
+        if (finishMode) mode?.finish()
         invalidate()
     }
 
@@ -1367,12 +1507,12 @@ internal class TerminalView(context: Context) : View(context) {
         const val FAINT_ALPHA = 150
         const val PREDICTION_ALPHA = 185
         const val PREDICTION_UNDERLINE_ALPHA = 110
-        const val PREDICTION_TICK_MS = 120L
         const val CURSOR_BLINK_MS = 530L
         const val SCROLLBAR_MS = 900L
         const val COMBINING_ACCENT = Int.MIN_VALUE
         const val DELETE = 0x7f
-        const val MAX_GLYPH_WIDTH_CACHE = 2048
+        const val GLYPH_CACHE_SLOTS = 4096
+        const val GLYPH_CACHE_MAX_LOAD = 2048
     }
 }
 

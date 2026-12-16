@@ -65,13 +65,15 @@ internal class TerminalSession private constructor(
     var theme: TerminalTheme? = null
         set(value) {
             field = value
-            if (value != null) withHandle { h ->
-                GhosttyVt.nativeSetColor(h, GhosttyVt.COLOR_FOREGROUND, value.foreground)
-                GhosttyVt.nativeSetColor(h, GhosttyVt.COLOR_BACKGROUND, value.background)
-                GhosttyVt.nativeSetPalette(h, if (value.palette.isEmpty()) null else value.palette.toIntArray())
-                version++
+            if (value != null) {
+                val updated = withHandle { h ->
+                    GhosttyVt.nativeSetColor(h, GhosttyVt.COLOR_FOREGROUND, value.foreground)
+                    GhosttyVt.nativeSetColor(h, GhosttyVt.COLOR_BACKGROUND, value.background)
+                    GhosttyVt.nativeSetPalette(h, if (value.palette.isEmpty()) null else value.palette.toIntArray())
+                    version++
+                }
+                if (updated != null) onChanged?.invoke()
             }
-            onChanged?.invoke()
         }
 
     var cursorConfig: TerminalCursorConfig? = null
@@ -81,20 +83,15 @@ internal class TerminalSession private constructor(
                 return
             }
             field = value
-            if (value != null) withHandle { h ->
-                GhosttyVt.nativeSetCursorDefaults(h, value.style, value.blink)
-                version++
+            if (value != null) {
+                val updated = withHandle { h ->
+                    GhosttyVt.nativeSetCursorDefaults(h, value.style, value.blink)
+                    version++
+                }
+                if (updated != null) onChanged?.invoke()
             }
-            onChanged?.invoke()
         }
 
-    @Volatile
-    var columns = 0
-        private set
-
-    @Volatile
-    var rows = 0
-        private set
     private var cellWidthPx = 1
     private var cellHeightPx = 1
     private var requestedColumns = 0
@@ -199,8 +196,6 @@ internal class TerminalSession private constructor(
         requestedCellHeightPx = ch
         if (!remoteSized) {
             val mutated = withHandle { h ->
-                this.columns = columns
-                this.rows = rows
                 this.cellWidthPx = cw
                 this.cellHeightPx = ch
                 GhosttyVt.nativeResize(h, columns, rows, cw, ch)
@@ -239,8 +234,6 @@ internal class TerminalSession private constructor(
         val applied = withHandle { h ->
             val cw = cellWidthPx.takeIf { it > 0 } ?: requestedCellWidthPx.takeIf { it > 0 } ?: this.cellWidthPx
             val ch = cellHeightPx.takeIf { it > 0 } ?: requestedCellHeightPx.takeIf { it > 0 } ?: this.cellHeightPx
-            this.columns = columns
-            this.rows = rows
             this.cellWidthPx = cw
             this.cellHeightPx = ch
             GhosttyVt.nativeResize(h, columns, rows, cw, ch)
@@ -266,14 +259,27 @@ internal class TerminalSession private constructor(
 
     fun scroll(lines: Int) {
         if (lines == 0) return
-        withHandle { GhosttyVt.nativeScroll(it, lines).also { version++ } }
-        onChanged?.invoke()
+        val moved = withHandle { h ->
+            val frame = if (cachedVersion == version) cached else null
+            if (frame != null && ((lines < 0 && frame.scrollOffset <= 0) || (lines > 0 && frame.atBottom))) {
+                return@withHandle false
+            }
+            GhosttyVt.nativeScroll(h, lines)
+            version++
+            true
+        }
+        if (moved == true) onChanged?.invoke()
     }
 
     fun scrollToBottom() {
-        withHandle { GhosttyVt.nativeScrollToBottom(it).also { version++ } }
+        val moved = withHandle { h ->
+            if (cachedVersion == version && cached?.atBottom == true) return@withHandle false
+            GhosttyVt.nativeScrollToBottom(h)
+            version++
+            true
+        } ?: return
         onScrollToBottom?.invoke()
-        onChanged?.invoke()
+        if (moved) onChanged?.invoke()
     }
 
     /** Types text: sent as it is, and the pane follows it to the newest output. */
@@ -311,7 +317,7 @@ internal class TerminalSession private constructor(
         if (words.size < 2) return null
         val width = words[0]
         val height = words[1]
-        if (width <= 0 || height <= 0 || words.size != 2 + width * height) return null
+        if (width <= 0 || height <= 0 || width.toLong() * height != (words.size - 2).toLong()) return null
         return ImagePixels(width, height, words.copyOfRange(2, words.size))
     }
 

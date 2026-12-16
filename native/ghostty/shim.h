@@ -5,11 +5,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
-typedef void (*ApcFn)(void *, const uint8_t *, size_t);
-// Clipboard destinations (matching GhosttyClipboardLocation) and per-payload byte cap.
-#define RP_CLIPBOARD_STANDARD  0
-#define RP_CLIPBOARD_SELECTION 1
-#define RP_CLIPBOARD_PRIMARY   2
+// Maximum clipboard payload size in bytes.
 #define RP_CLIPBOARD_MAX_BYTES (512u * 1024u)
 
 // Clipboard write callback: borrowed UTF-8 text bytes; returns non-zero on success.
@@ -21,14 +17,13 @@ typedef int (*ClipboardReadFn)(void *userdata, int location, int list_only, uint
 typedef void (*PtyReplyFn)(void *userdata, const uint8_t *bytes, size_t len);
 
 typedef struct {
-  ApcFn apc;
   ClipboardWriteFn clipboard_write;
   ClipboardReadFn clipboard_read;
   PtyReplyFn pty_reply;
 } RpWriteCallbacks;
 typedef void (*RowBeginFn)(void *, uint16_t);
 typedef void (*CellFn)(void *, uint16_t, uint16_t, const uint32_t *, size_t,
-                       const uint8_t *, const uint8_t *, uint32_t, uint8_t, const uint8_t *, size_t);
+                       const uint8_t *, const uint8_t *, uint32_t, uint8_t, uint8_t);
 // One Kitty graphics placement on screen, as the render state works it out. Positions are cells of
 // the viewport (they can be negative for an image partly scrolled out); sizes and offsets are in the
 // terminal's own pixels, which are cell_width_px by cell_height_px a cell.
@@ -49,6 +44,7 @@ typedef struct {
   uint8_t cursor_style;  // GhosttyRenderStateCursorVisualStyle
   uint8_t cursor_blinking;
   uint32_t cell_width_px, cell_height_px;  // the cell size images are measured in; 0 before one is set
+  uint64_t images_generation;
 } RpFrame;
 typedef struct RpTerminal RpTerminal;
 
@@ -67,7 +63,6 @@ typedef struct RpTerminal RpTerminal;
 #define RP_INPUT_MOUSE 1
 #define RP_INPUT_ALT_SCREEN 2
 #define RP_INPUT_ALT_SCROLL 4
-#define RP_INPUT_CURSOR_APP 8
 
 typedef struct RpDecoder RpDecoder;
 
@@ -83,13 +78,15 @@ typedef struct RpDecoder RpDecoder;
 
 int rp_new(uint16_t cols, uint16_t rows, RpTerminal **out);
 int rp_decoder_new(RpDecoder **out);
-int rp_decoder_feed(RpDecoder *d, const uint8_t *bytes, size_t len);
+int rp_decoder_status(const RpDecoder *d);
+uint8_t *rp_decoder_reserve(RpDecoder *d, size_t len);
+int rp_decoder_commit(RpDecoder *d, size_t len);
 RpTerminal *rp_decoder_ready(RpDecoder *d);
 int rp_decoder_next(RpDecoder *d, int max_pages);
 void rp_decoder_free(RpDecoder *d);
 void rp_free(RpTerminal *t);
-int rp_write(RpTerminal *t, const uint8_t *bytes, size_t len, size_t *consumed,
-             const RpWriteCallbacks *callbacks, void *userdata);
+void rp_write(RpTerminal *t, const uint8_t *bytes, size_t len,
+              const RpWriteCallbacks *callbacks, void *userdata);
 int rp_resize(RpTerminal *t, uint16_t cols, uint16_t rows, uint32_t cw, uint32_t ch);
 int rp_color(RpTerminal *t, int which, const uint8_t *rgb);
 int rp_palette(RpTerminal *t, const uint8_t *rgb, size_t count);
@@ -98,7 +95,8 @@ void rp_scroll(RpTerminal *t, int32_t lines, int bottom);
 int rp_wheel(RpTerminal *t, int down, int col, int row, uint32_t cw, uint32_t ch, uint8_t *out, size_t capacity, size_t *len);
 int rp_click(RpTerminal *t, int col, int row, uint32_t cw, uint32_t ch, uint8_t *out, size_t capacity, size_t *len);
 int rp_frame(RpTerminal *t, RpFrame *frame, int force_full, int *out_dirty,
-             RowBeginFn on_row, CellFn callback, ImageFn images, void *userdata);
+             RowBeginFn on_row, CellFn callback, int images_cached, uint64_t cached_images_gen,
+             ImageFn images, void *userdata);
 
 // The decoded pixels of a stored Kitty image, borrowed until the terminal next changes.
 // GHOSTTY_NO_VALUE when there is no such image or its pixels have not all arrived.

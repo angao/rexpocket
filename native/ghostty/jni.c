@@ -21,6 +21,9 @@ typedef struct {
   Packed *row_cache;
   uint16_t cached_rows;
   int cache_valid;
+  Packed cached_images;
+  uint64_t images_gen;
+  int images_valid;
 } JniTerminal;
 
 #define FN(name) Java_me_leaver_rexpocket_terminal_GhosttyVt_##name
@@ -53,11 +56,14 @@ static bool decode_png(void *userdata, const GhosttyAllocator *allocator, const 
   bool ok = false;
   jsize words = (*env)->GetArrayLength(env, decoded);
   jint *argb = words >= 2 ? (*env)->GetIntArrayElements(env, decoded, NULL) : NULL;
+  if (!argb && words >= 2 && (*env)->ExceptionCheck(env)) (*env)->ExceptionClear(env);
   if (argb) {
     uint32_t width = (uint32_t)argb[0], height = (uint32_t)argb[1];
-    size_t count = (size_t)width * height;
+    uint64_t count64 = (uint64_t)width * (uint64_t)height;
     uint8_t *rgba = NULL;
-    if (width && height && count == (size_t)(words - 2) && (rgba = ghostty_alloc(allocator, count * 4))) {
+    if (width && height && count64 <= SIZE_MAX / 4u && count64 == (uint64_t)(words - 2) &&
+        (rgba = ghostty_alloc(allocator, (size_t)count64 * 4u))) {
+      size_t count = (size_t)count64;
       for (size_t i = 0; i < count; i++) {
         uint32_t c = (uint32_t)argb[2 + i];
         rgba[i * 4] = (uint8_t)(c >> 16);
@@ -68,7 +74,7 @@ static bool decode_png(void *userdata, const GhosttyAllocator *allocator, const 
       out->width = width;
       out->height = height;
       out->data = rgba;
-      out->data_len = count * 4;
+      out->data_len = count * 4u;
       ok = true;
     }
     (*env)->ReleaseIntArrayElements(env, decoded, argb, JNI_ABORT);
@@ -87,23 +93,32 @@ JNIEXPORT jint JNI_OnLoad(JavaVM *loaded, void *reserved) {
   if (!local) return JNI_ERR;
   vt_class = (*env)->NewGlobalRef(env, local);
   (*env)->DeleteLocalRef(env, local);
+  if (!vt_class) return JNI_ERR;
   decode_png_method = (*env)->GetStaticMethodID(env, vt_class, "decodePng", "([B)[I");
-  if (!vt_class || !decode_png_method) return JNI_ERR;
+  if (!decode_png_method) goto fail;
   jclass bridge_cls = (*env)->FindClass(env, "me/leaver/rexpocket/terminal/GhosttyVt$ClipboardBridge");
-  if (!bridge_cls) return JNI_ERR;
+  if (!bridge_cls) goto fail;
   clipboard_write_method = (*env)->GetMethodID(env, bridge_cls, "onWrite", "(I[B)Z");
   clipboard_read_method = (*env)->GetMethodID(env, bridge_cls, "onRead", "(IZ)[B");
   clipboard_reply_method = (*env)->GetMethodID(env, bridge_cls, "onReply", "([B)V");
   (*env)->DeleteLocalRef(env, bridge_cls);
-  if (!clipboard_write_method || !clipboard_read_method || !clipboard_reply_method) return JNI_ERR;
+  if (!clipboard_write_method || !clipboard_read_method || !clipboard_reply_method) goto fail;
   vm = loaded;
-  if (ghostty_sys_set(GHOSTTY_SYS_OPT_DECODE_PNG, (const void *)decode_png) != 0) return JNI_ERR;
+  if (ghostty_sys_set(GHOSTTY_SYS_OPT_DECODE_PNG, (const void *)decode_png) != 0) goto fail;
   return JNI_VERSION_1_6;
+fail:
+  (*env)->DeleteGlobalRef(env, vt_class);
+  vt_class = NULL;
+  return JNI_ERR;
 }
 
 static jbyteArray to_bytes(JNIEnv *env, const void *data, size_t len) {
   jbyteArray out = (*env)->NewByteArray(env, (jsize)len);
-  if (out && len) (*env)->SetByteArrayRegion(env, out, 0, (jsize)len, data);
+  if (!out) {
+    if ((*env)->ExceptionCheck(env)) (*env)->ExceptionClear(env);
+    return NULL;
+  }
+  if (len) (*env)->SetByteArrayRegion(env, out, 0, (jsize)len, data);
   return out;
 }
 
@@ -146,13 +161,17 @@ JNIEXPORT jint JNICALL FN(nativeDecoderFeed)(JNIEnv *env, jclass cls, jlong hand
   if (!handle || !bytes) return RP_DECODER_INVALID;
   jsize total = (*env)->GetArrayLength(env, bytes);
   if (offset < 0 || length < 0 || offset > total || length > total - offset) return RP_DECODER_INVALID;
-  if (length == 0) return rp_decoder_feed(DECODER(handle), NULL, 0);
-  // Not a critical region: decoding can call back into Java for PNG images.
-  jbyte *data = (*env)->GetByteArrayElements(env, bytes, NULL);
-  if (!data) return RP_DECODER_INVALID;
-  int r = rp_decoder_feed(DECODER(handle), (const uint8_t *)data + offset, (size_t)length);
-  (*env)->ReleaseByteArrayElements(env, bytes, data, JNI_ABORT);
-  return r;
+  RpDecoder *d = DECODER(handle);
+  int status = rp_decoder_status(d);
+  if (length == 0 || status == RP_DECODER_INVALID || status == RP_DECODER_COMPLETE) return status;
+  uint8_t *dst = rp_decoder_reserve(d, (size_t)length);
+  if (!dst) return RP_DECODER_INVALID;
+  (*env)->GetByteArrayRegion(env, bytes, offset, length, (jbyte *)dst);
+  if ((*env)->ExceptionCheck(env)) {
+    (*env)->ExceptionClear(env);
+    return RP_DECODER_INVALID;
+  }
+  return rp_decoder_commit(d, (size_t)length);
 }
 
 JNIEXPORT jlong JNICALL FN(nativeDecoderReady)(JNIEnv *env, jclass cls, jlong handle) {
@@ -187,14 +206,9 @@ JNIEXPORT void JNICALL FN(nativeFree)(JNIEnv *env, jclass cls, jlong handle) {
   JniTerminal *jt = JNI_TERM(handle);
   if (!jt) return;
   free_row_cache(jt);
+  free(jt->cached_images.words);
   rp_free(jt->term);
   free(jt);
-}
-
-// The pane's own terminal answers what a program asks of it, so APC sequences are consumed and
-// dropped here, and writing carries on after each one.
-static void ignore_apc(void *userdata, const uint8_t *bytes, size_t len) {
-  (void)userdata; (void)bytes; (void)len;
 }
 
 typedef struct {
@@ -267,44 +281,40 @@ static void jni_pty_reply(void *userdata, const uint8_t *bytes, size_t len) {
 JNIEXPORT jint JNICALL FN(nativeWrite)(JNIEnv *env, jclass cls, jlong handle, jbyteArray data,
                                        jint offset, jint length, jobject clipboard) {
   (void)cls;
-  if (!data) return GHOSTTY_INVALID_VALUE;
+  if (!handle || !data) return GHOSTTY_INVALID_VALUE;
   jsize total = (*env)->GetArrayLength(env, data);
   if (offset < 0 || length < 0 || offset > total || length > total - offset) {
     return GHOSTTY_INVALID_VALUE;
   }
+  if (length == 0) return 0;
   // Not a critical region: writing may call back into Java for PNG decoding or clipboard access.
   jbyte *bytes = (*env)->GetByteArrayElements(env, data, NULL);
-  if (!bytes) return GHOSTTY_OUT_OF_MEMORY;
+  if (!bytes) {
+    if ((*env)->ExceptionCheck(env)) (*env)->ExceptionClear(env);
+    return GHOSTTY_OUT_OF_MEMORY;
+  }
   WriteCtx ctx = {.env = env, .clipboard = clipboard};
-  RpWriteCallbacks cb = {.apc = ignore_apc};
+  RpWriteCallbacks cb = {0};
   if (clipboard) {
     cb.clipboard_write = jni_clipboard_write;
     cb.clipboard_read = jni_clipboard_read;
     cb.pty_reply = jni_pty_reply;
   }
-  const uint8_t *p = (const uint8_t *)bytes + offset;
-  size_t left = (size_t)length;
-  int r = 0;
-  while (left > 0) {
-    size_t consumed = 0;
-    r = rp_write(TERM(handle), p, left, &consumed, &cb, &ctx);
-    if (r != 0 || consumed == 0) { if (r == 0) r = GHOSTTY_INVALID_VALUE; break; }
-    p += consumed;
-    left -= consumed;
-  }
+  rp_write(TERM(handle), (const uint8_t *)bytes + offset, (size_t)length, clipboard ? &cb : NULL, &ctx);
   (*env)->ReleaseByteArrayElements(env, data, bytes, JNI_ABORT);
-  return r;
+  return 0;
 }
 
 JNIEXPORT jint JNICALL FN(nativeResize)(JNIEnv *env, jclass cls, jlong handle, jint cols, jint rows, jint cw, jint ch) {
   (void)env; (void)cls;
-  if (cols <= 0 || rows <= 0 || cols > 0xffff || rows > 0xffff) return GHOSTTY_INVALID_VALUE;
+  if (!handle || cols <= 0 || rows <= 0 || cols > 0xffff || rows > 0xffff) return GHOSTTY_INVALID_VALUE;
   return rp_resize(TERM(handle), (uint16_t)cols, (uint16_t)rows, cw > 0 ? (uint32_t)cw : 1, ch > 0 ? (uint32_t)ch : 1);
 }
 
 // which: 0 foreground, 1 background; argb's alpha is ignored.
 JNIEXPORT jint JNICALL FN(nativeSetColor)(JNIEnv *env, jclass cls, jlong handle, jint which, jint argb) {
   (void)env; (void)cls;
+  if (!handle) return GHOSTTY_INVALID_VALUE;
   uint8_t rgb[3] = {(uint8_t)(argb >> 16), (uint8_t)(argb >> 8), (uint8_t)argb};
   return rp_color(TERM(handle), which, rgb);
 }
@@ -312,13 +322,17 @@ JNIEXPORT jint JNICALL FN(nativeSetColor)(JNIEnv *env, jclass cls, jlong handle,
 // Sets default palette entries 0..n-1 (ARGB, alpha ignored); null or empty resets to built-in defaults.
 JNIEXPORT jint JNICALL FN(nativeSetPalette)(JNIEnv *env, jclass cls, jlong handle, jintArray argb) {
   (void)cls;
+  if (!handle) return GHOSTTY_INVALID_VALUE;
   if (!argb) return rp_palette(TERM(handle), NULL, 0);
   jsize len = (*env)->GetArrayLength(env, argb);
   if (len <= 0) return rp_palette(TERM(handle), NULL, 0);
   size_t count = (size_t)len > 256 ? 256 : (size_t)len;
   uint8_t rgb[256 * 3];
   jint *elems = (*env)->GetIntArrayElements(env, argb, NULL);
-  if (!elems) return GHOSTTY_OUT_OF_MEMORY;
+  if (!elems) {
+    if ((*env)->ExceptionCheck(env)) (*env)->ExceptionClear(env);
+    return GHOSTTY_OUT_OF_MEMORY;
+  }
   for (size_t i = 0; i < count; i++) {
     uint32_t c = (uint32_t)elems[i];
     rgb[i * 3] = (uint8_t)(c >> 16);
@@ -331,16 +345,19 @@ JNIEXPORT jint JNICALL FN(nativeSetPalette)(JNIEnv *env, jclass cls, jlong handl
 
 JNIEXPORT jint JNICALL FN(nativeSetCursorDefaults)(JNIEnv *env, jclass cls, jlong handle, jint style, jboolean blink) {
   (void)env; (void)cls;
+  if (!handle) return GHOSTTY_INVALID_VALUE;
   return rp_cursor_defaults(TERM(handle), style, blink ? 1 : 0);
 }
 
 JNIEXPORT void JNICALL FN(nativeScroll)(JNIEnv *env, jclass cls, jlong handle, jint lines) {
   (void)env; (void)cls;
+  if (!handle) return;
   rp_scroll(TERM(handle), lines, 0);
 }
 
 JNIEXPORT void JNICALL FN(nativeScrollToBottom)(JNIEnv *env, jclass cls, jlong handle) {
   (void)env; (void)cls;
+  if (!handle) return;
   rp_scroll(TERM(handle), 0, 1);
 }
 
@@ -354,9 +371,14 @@ JNIEXPORT void JNICALL FN(nativeScrollToBottom)(JNIEnv *env, jclass cls, jlong h
 
 static int reserve(Packed *p, size_t n) {
   if (p->failed) return 0;
-  if (p->len + n > p->cap) {
+  size_t max_words = SIZE_MAX / sizeof(int32_t);
+  if (n > max_words - p->len) { p->failed = 1; return 0; }
+  size_t needed = p->len + n;
+  if (needed > p->cap) {
     size_t cap = p->cap ? p->cap : 256;
-    while (cap < p->len + n) cap *= 2;
+    while (cap < needed) {
+      cap = (cap > max_words / 2u) ? needed : cap * 2u;
+    }
     int32_t *next = realloc(p->words, cap * sizeof(*next));
     if (!next) { p->failed = 1; return 0; }
     p->words = next;
@@ -375,8 +397,8 @@ static int push(Packed *p, const int32_t *v, size_t n) {
 typedef struct {
   JniTerminal *jt;
   const RpFrame *frame;
-  Packed images;
   Packed *active_row;
+  int images_rebuilt;
   int failed;
 } FrameOut;
 
@@ -409,10 +431,9 @@ static void on_row(void *userdata, uint16_t y) {
 
 static void on_cell(void *userdata, uint16_t x, uint16_t y, const uint32_t *graphemes, size_t count,
                     const uint8_t *fg, const uint8_t *bg, uint32_t flags, uint8_t width,
-                    const uint8_t *uri, size_t uri_len) {
-  (void)uri;
+                    uint8_t has_link) {
   // TerminalFrame.parse pre-fills the viewport with default blank cells, so omit unchanged ones.
-  if (count == 0 && width == 1 && uri_len == 0 &&
+  if (count == 0 && width == 1 && !has_link &&
       (flags & RP_CELL_STYLE_MASK) == RP_CELL_DEFAULT_STYLE &&
       (x != 0 || (flags & RP_CELL_WRAPPED) == 0)) {
     return;
@@ -427,7 +448,7 @@ static void on_cell(void *userdata, uint16_t x, uint16_t y, const uint32_t *grap
   dst[1] = (int32_t)flags;
   dst[2] = argb(fg);
   dst[3] = argb(bg);
-  dst[4] = (int32_t)((uint32_t)width | (uri_len ? 16u : 0u) | (uint32_t)count << 8);
+  dst[4] = (int32_t)((uint32_t)width | (has_link ? 16u : 0u) | (uint32_t)count << 8);
   for (size_t i = 0; i < count; i++) dst[CELL_WORDS + i] = (int32_t)graphemes[i];
   p->len += total;
   p->cell_count++;
@@ -436,7 +457,13 @@ static void on_cell(void *userdata, uint16_t x, uint16_t y, const uint32_t *grap
 // Image: id, generation (low, high), layer, z, column, row, offset x, offset y, width, height,
 // source x, y, width, height. See RpImage.
 static void on_image(void *userdata, const RpImage *image) {
-  Packed *p = &((FrameOut *)userdata)->images;
+  FrameOut *out = (FrameOut *)userdata;
+  Packed *p = &out->jt->cached_images;
+  if (!out->images_rebuilt) {
+    p->len = 0;
+    p->failed = 0;
+    out->images_rebuilt = 1;
+  }
   int32_t words[IMAGE_WORDS] = {
       (int32_t)image->image_id, (int32_t)(uint32_t)image->generation, (int32_t)(uint32_t)(image->generation >> 32),
       image->layer, image->z, image->column, image->row,
@@ -451,17 +478,26 @@ static void on_image(void *userdata, const RpImage *image) {
 JNIEXPORT jintArray JNICALL FN(nativeFrame)(JNIEnv *env, jclass cls, jlong handle) {
   (void)cls;
   JniTerminal *jt = JNI_TERM(handle);
+  if (!jt) return NULL;
   RpFrame frame;
   memset(&frame, 0, sizeof(frame));
   FrameOut out = {0};
   out.jt = jt;
   out.frame = &frame;
   int dirty = 2;
-  int r = rp_frame(jt->term, &frame, !jt->cache_valid, &dirty, on_row, on_cell, on_image, &out);
-  if (r != 0 || out.failed || out.images.failed) {
-    free(out.images.words);
+  int r = rp_frame(jt->term, &frame, !jt->cache_valid, &dirty, on_row, on_cell,
+                   jt->images_valid, jt->images_gen, on_image, &out);
+  if (r != 0 || out.failed || jt->cached_images.failed) {
     jt->cache_valid = 0;
+    jt->images_valid = 0;
+    jt->cached_images.len = 0;
+    jt->cached_images.failed = 0;
     return NULL;
+  }
+  if (!jt->images_valid || frame.images_generation != jt->images_gen) {
+    if (!out.images_rebuilt) jt->cached_images.len = 0;
+    jt->images_gen = frame.images_generation;
+    jt->images_valid = 1;
   }
   if (dirty == 2) {
     // Trim any excess cached rows if the viewport shrank.
@@ -470,18 +506,17 @@ JNIEXPORT jintArray JNICALL FN(nativeFrame)(JNIEnv *env, jclass cls, jlong handl
   }
   if (frame.rows > jt->cached_rows || (frame.rows > 0 && !jt->row_cache)) {
     free_row_cache(jt);
-    free(out.images.words);
     return NULL;
   }
   jt->cache_valid = 1;
 
-  size_t total_words = HEADER + out.images.len;
+  size_t total_words = HEADER + jt->cached_images.len;
   size_t total_cells = 0;
   for (uint16_t y = 0; y < frame.rows; y++) {
     total_words += jt->row_cache[y].len;
     total_cells += jt->row_cache[y].cell_count;
   }
-  size_t images = out.images.len / IMAGE_WORDS;
+  size_t images = jt->cached_images.len / IMAGE_WORDS;
   int32_t header[HEADER] = {
       frame.columns,
       frame.rows,
@@ -500,12 +535,29 @@ JNIEXPORT jintArray JNICALL FN(nativeFrame)(JNIEnv *env, jclass cls, jlong handl
       (int32_t)frame.cell_height_px,
       frame.cursor_blinking ? 1 : 0,
   };
-  if (total_words > 0x7fffffffu) {
-    free(out.images.words);
+  if (total_words > 0x7fffffffu) return NULL;
+  jintArray words = (*env)->NewIntArray(env, (jsize)total_words);
+  if (!words) {
+    if ((*env)->ExceptionCheck(env)) (*env)->ExceptionClear(env);
     return NULL;
   }
-  jintArray words = (*env)->NewIntArray(env, (jsize)total_words);
-  if (words) {
+  int32_t *dst = (int32_t *)(*env)->GetPrimitiveArrayCritical(env, words, NULL);
+  if (dst) {
+    memcpy(dst, header, HEADER * sizeof(int32_t));
+    size_t pos = HEADER;
+    for (uint16_t y = 0; y < frame.rows; y++) {
+      Packed *row = &jt->row_cache[y];
+      if (row->len) {
+        memcpy(dst + pos, row->words, row->len * sizeof(int32_t));
+        pos += row->len;
+      }
+    }
+    if (jt->cached_images.len) {
+      memcpy(dst + pos, jt->cached_images.words, jt->cached_images.len * sizeof(int32_t));
+    }
+    (*env)->ReleasePrimitiveArrayCritical(env, words, dst, 0);
+  } else {
+    if ((*env)->ExceptionCheck(env)) (*env)->ExceptionClear(env);
     jsize offset = 0;
     (*env)->SetIntArrayRegion(env, words, offset, HEADER, header);
     offset += HEADER;
@@ -516,18 +568,48 @@ JNIEXPORT jintArray JNICALL FN(nativeFrame)(JNIEnv *env, jclass cls, jlong handl
         offset += (jsize)row->len;
       }
     }
-    if (out.images.len) {
-      (*env)->SetIntArrayRegion(env, words, offset, (jsize)out.images.len, out.images.words);
+    if (jt->cached_images.len) {
+      (*env)->SetIntArrayRegion(env, words, offset, (jsize)jt->cached_images.len, jt->cached_images.words);
     }
   }
-  free(out.images.words);
   return words;
+}
+
+static void convert_pixels_argb(int32_t *dst, const uint8_t *px, size_t count, size_t bpp) {
+  switch (bpp) {
+    case 4:
+      for (size_t i = 0; i < count; i++) {
+        const uint8_t *s = px + i * 4;
+        dst[i] = (int32_t)((uint32_t)s[3] << 24 | (uint32_t)s[0] << 16 | (uint32_t)s[1] << 8 | s[2]);
+      }
+      break;
+    case 3:
+      for (size_t i = 0; i < count; i++) {
+        const uint8_t *s = px + i * 3;
+        dst[i] = (int32_t)(0xff000000u | (uint32_t)s[0] << 16 | (uint32_t)s[1] << 8 | s[2]);
+      }
+      break;
+    case 2:
+      for (size_t i = 0; i < count; i++) {
+        const uint8_t *s = px + i * 2;
+        uint32_t g = s[0];
+        dst[i] = (int32_t)((uint32_t)s[1] << 24 | g << 16 | g << 8 | g);
+      }
+      break;
+    default:
+      for (size_t i = 0; i < count; i++) {
+        uint32_t g = px[i];
+        dst[i] = (int32_t)(0xff000000u | g << 16 | g << 8 | g);
+      }
+      break;
+  }
 }
 
 // A stored Kitty image as [width, height, ARGB...], which is what an Android Bitmap is made from;
 // null when there is no such image or its pixels have not all arrived.
 JNIEXPORT jintArray JNICALL FN(nativeImage)(JNIEnv *env, jclass cls, jlong handle, jint image_id) {
   (void)cls;
+  if (!handle) return NULL;
   uint32_t width = 0, height = 0;
   GhosttyKittyImageFormat format = 0;
   const uint8_t *px = NULL;
@@ -540,24 +622,31 @@ JNIEXPORT jintArray JNICALL FN(nativeImage)(JNIEnv *env, jclass cls, jlong handl
   if (max_count > 0x7ffffff0u) max_count = 0x7ffffff0u;
   if (!bpp || !count64 || count64 > max_count || count64 * (uint64_t)bpp > (uint64_t)len) return NULL;
   size_t count = (size_t)count64;
-  int32_t *argb_px = malloc((count + 2) * sizeof(*argb_px));
-  if (!argb_px) return NULL;
-  argb_px[0] = (int32_t)width;
-  argb_px[1] = (int32_t)height;
-  for (size_t i = 0; i < count; i++) {
-    const uint8_t *s = px + i * bpp;
-    uint32_t r, g, b, a;
-    switch (bpp) {
-      case 4: r = s[0]; g = s[1]; b = s[2]; a = s[3]; break;
-      case 3: r = s[0]; g = s[1]; b = s[2]; a = 255; break;
-      case 2: r = g = b = s[0]; a = s[1]; break;
-      default: r = g = b = s[0]; a = 255; break;
-    }
-    argb_px[2 + i] = (int32_t)(a << 24 | r << 16 | g << 8 | b);
-  }
   jintArray out = (*env)->NewIntArray(env, (jsize)(count + 2));
-  if (out) (*env)->SetIntArrayRegion(env, out, 0, (jsize)(count + 2), argb_px);
-  free(argb_px);
+  if (!out) {
+    if ((*env)->ExceptionCheck(env)) (*env)->ExceptionClear(env);
+    return NULL;
+  }
+  int32_t *dst = (int32_t *)(*env)->GetPrimitiveArrayCritical(env, out, NULL);
+  if (dst) {
+    dst[0] = (int32_t)width;
+    dst[1] = (int32_t)height;
+    convert_pixels_argb(dst + 2, px, count, bpp);
+    (*env)->ReleasePrimitiveArrayCritical(env, out, dst, 0);
+  } else {
+    if ((*env)->ExceptionCheck(env)) (*env)->ExceptionClear(env);
+    int32_t dims[2] = {(int32_t)width, (int32_t)height};
+    (*env)->SetIntArrayRegion(env, out, 0, 2, dims);
+    int32_t chunk[1024];
+    size_t pos = 0;
+    while (pos < count) {
+      size_t n = count - pos;
+      if (n > 1024) n = 1024;
+      convert_pixels_argb(chunk, px + pos * bpp, n, bpp);
+      (*env)->SetIntArrayRegion(env, out, (jsize)(2 + pos), (jsize)n, chunk);
+      pos += n;
+    }
+  }
   return out;
 }
 
@@ -565,6 +654,7 @@ JNIEXPORT jintArray JNICALL FN(nativeImage)(JNIEnv *env, jclass cls, jlong handl
 JNIEXPORT jbyteArray JNICALL FN(nativeWheel)(JNIEnv *env, jclass cls, jlong handle, jboolean down,
                                              jint col, jint row, jint cw, jint ch) {
   (void)cls;
+  if (!handle) return NULL;
   uint8_t out[64];
   size_t len = 0;
   if (rp_wheel(TERM(handle), down, col, row, (uint32_t)cw, (uint32_t)ch, out, sizeof(out), &len) != 0) return NULL;
@@ -573,6 +663,7 @@ JNIEXPORT jbyteArray JNICALL FN(nativeWheel)(JNIEnv *env, jclass cls, jlong hand
 
 JNIEXPORT jbyteArray JNICALL FN(nativeClick)(JNIEnv *env, jclass cls, jlong handle, jint col, jint row, jint cw, jint ch) {
   (void)cls;
+  if (!handle) return NULL;
   uint8_t out[64];
   size_t len = 0;
   if (rp_click(TERM(handle), col, row, (uint32_t)cw, (uint32_t)ch, out, sizeof(out), &len) != 0) return NULL;
@@ -619,16 +710,19 @@ static size_t utf16_to_utf8(const jchar *src, jsize src_len, char *dst, size_t c
 JNIEXPORT jbyteArray JNICALL FN(nativeKey)(JNIEnv *env, jclass cls, jlong handle, jint keycode,
                                            jboolean repeat, jint meta, jstring text) {
   (void)cls;
+  if (!handle) return NULL;
   char utf8[64];
   size_t utf8_len = 0;
   if (text) {
     jsize chars_len = (*env)->GetStringLength(env, text);
     if (chars_len > 0) {
       const jchar *chars = (*env)->GetStringChars(env, text, NULL);
-      if (chars) {
-        utf8_len = utf16_to_utf8(chars, chars_len, utf8, sizeof(utf8));
-        (*env)->ReleaseStringChars(env, text, chars);
+      if (!chars) {
+        if ((*env)->ExceptionCheck(env)) (*env)->ExceptionClear(env);
+        return NULL;
       }
+      utf8_len = utf16_to_utf8(chars, chars_len, utf8, sizeof(utf8));
+      (*env)->ReleaseStringChars(env, text, chars);
     }
   }
   uint8_t out[128];
@@ -640,6 +734,7 @@ JNIEXPORT jbyteArray JNICALL FN(nativeKey)(JNIEnv *env, jclass cls, jlong handle
 // The link under a viewport cell, UTF-8; null when there is none.
 JNIEXPORT jbyteArray JNICALL FN(nativeHyperlinkAt)(JNIEnv *env, jclass cls, jlong handle, jint col, jint row) {
   (void)cls;
+  if (!handle) return NULL;
   uint8_t small[512];
   size_t len = 0;
   int r = rp_hyperlink(TERM(handle), col, row, small, sizeof(small), &len);
@@ -656,7 +751,7 @@ JNIEXPORT jbyteArray JNICALL FN(nativeHyperlinkAt)(JNIEnv *env, jclass cls, jlon
 JNIEXPORT jbyteArray JNICALL FN(nativeFormatSelection)(JNIEnv *env, jclass cls, jlong handle,
                                                        jint start_col, jint start_row, jint end_col, jint end_row) {
   (void)cls;
-  if (start_row < 0 || end_row < 0) return NULL;
+  if (!handle || start_row < 0 || end_row < 0) return NULL;
   uint8_t *ptr = NULL;
   size_t len = 0;
   int r = rp_format_selection(TERM(handle), start_col, (uint32_t)start_row, end_col, (uint32_t)end_row, &ptr, &len);
@@ -667,11 +762,15 @@ JNIEXPORT jbyteArray JNICALL FN(nativeFormatSelection)(JNIEnv *env, jclass cls, 
 
 JNIEXPORT jintArray JNICALL FN(nativeSelectOutput)(JNIEnv *env, jclass cls, jlong handle, jint col, jint row) {
   (void)cls;
-  if (row < 0) return NULL;
+  if (!handle || row < 0) return NULL;
   uint32_t bounds[4] = {0};
   if (rp_select_output(TERM(handle), col, (uint32_t)row, bounds) != 0) return NULL;
   jint out_vals[4] = {(jint)bounds[0], (jint)bounds[1], (jint)bounds[2], (jint)bounds[3]};
   jintArray out = (*env)->NewIntArray(env, 4);
-  if (out) (*env)->SetIntArrayRegion(env, out, 0, 4, out_vals);
+  if (!out) {
+    if ((*env)->ExceptionCheck(env)) (*env)->ExceptionClear(env);
+    return NULL;
+  }
+  (*env)->SetIntArrayRegion(env, out, 0, 4, out_vals);
   return out;
 }

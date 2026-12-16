@@ -43,6 +43,14 @@ internal class EchoPredictor {
 
     val hasPredictions: Boolean get() = pending.isNotEmpty()
 
+    /** Milliseconds until the oldest pending prediction expires, or -1 when nothing is pending. */
+    fun nextExpiryDelayMs(nowMs: Long, srttMs: Long): Long {
+        if (pending.isEmpty()) return -1L
+        val expiryMs = maxOf(srttMs * 3L, MIN_EXPIRY_MS)
+        val deadline = pending[0].createdAtMs + expiryMs + 1L
+        return (deadline - nowMs).coerceAtLeast(1L)
+    }
+
     fun cells(): List<Cell> = pending
 
     fun setRemoteEcho(enabled: Boolean) {
