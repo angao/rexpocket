@@ -1,16 +1,11 @@
 package me.leaver.rexpocket.ui
 
 import android.content.ClipData
-import android.content.ClipDescription
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
-import android.os.Build
-import android.os.Handler
-import android.os.Looper
-import android.os.PersistableBundle
-import android.os.SystemClock
 import android.widget.Toast
+import androidx.annotation.DrawableRes
 import androidx.annotation.StringRes
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.tween
@@ -43,17 +38,19 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
-import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
-import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.TextRange
@@ -67,7 +64,6 @@ import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.core.net.toUri
-import java.security.MessageDigest
 import kotlin.time.Duration.Companion.milliseconds
 import kotlinx.coroutines.delay
 import me.leaver.rexpocket.R
@@ -78,10 +74,12 @@ import me.leaver.rexpocket.core.Trouble
 
 // Shared UI primitives and platform helpers: buttons, fields, clipboard, links, and error text.
 
+private val CardFieldShape = RoundedCornerShape(Radius.card)
+
 /** The one action at the foot of a screen: full width, in the action colour, with tactile glass sheen. */
 @Composable
 internal fun PrimaryButton(label: String, modifier: Modifier = Modifier, enabled: Boolean = true, onClick: () -> Unit) {
-    val shape = RoundedCornerShape(50)
+    val shape = CapsuleShape
     val interaction = remember { MutableInteractionSource() }
     Box(
         modifier
@@ -106,21 +104,8 @@ internal fun PrimaryButton(label: String, modifier: Modifier = Modifier, enabled
             .then(
                 if (enabled) {
                     Modifier
-                        .background(
-                            Brush.verticalGradient(
-                                0.0f to Color(0x18FFFFFF),
-                                0.45f to Color.Transparent,
-                                1.0f to Color.Transparent,
-                            ),
-                        )
-                        .border(
-                            0.5.dp,
-                            Brush.verticalGradient(
-                                0.0f to Color(0x4DFFFFFF),
-                                1.0f to Color(0x0DFFFFFF),
-                            ),
-                            shape,
-                        )
+                        .background(ProminentTopSheenBrush)
+                        .border(0.5.dp, ProminentRimBrush, shape)
                 } else {
                     Modifier
                 },
@@ -190,8 +175,8 @@ internal fun Field(
         if (field.text != value) field = TextFieldValue(value, TextRange(value.length))
     }
     val inDialog = LocalInAlertDialog.current
-    val shape = if (singleLine) RoundedCornerShape(50) else RoundedCornerShape(Radius.card)
-    val focusBorder by animateColorAsState(
+    val shape = if (singleLine) CapsuleShape else CardFieldShape
+    val focusBorder = animateColorAsState(
         targetValue = if (focused) {
             Colors.accent.copy(alpha = 0.72f)
         } else if (inDialog) {
@@ -216,17 +201,28 @@ internal fun Field(
                 SectionHeading(hint)
             }
         }
-        val surfaceModifier = if (inDialog) {
+        val baseSurface = if (inDialog) {
             Modifier
                 .clip(shape)
                 .background(Colors.dialogWell)
-                .border(if (focused) 1.dp else 0.5.dp, focusBorder, shape)
         } else {
-            Modifier
-                .glassCard(shape = shape)
-                .then(
-                    if (focusBorder.alpha > 0.001f) Modifier.border(1.dp, focusBorder, shape) else Modifier,
+            Modifier.glassCard(shape = shape)
+        }
+        val surfaceModifier = baseSurface.drawWithContent {
+            drawContent()
+            val borderColor = focusBorder.value
+            if (borderColor.alpha > 0.001f) {
+                val strokePx = (if (focused || !inDialog) 1.dp else 0.5.dp).toPx()
+                val half = strokePx * 0.5f
+                val corner = ((if (singleLine) size.height * 0.5f else Radius.card.toPx()) - half).coerceAtLeast(0f)
+                drawRoundRect(
+                    color = borderColor,
+                    topLeft = Offset(half, half),
+                    size = Size((size.width - strokePx).coerceAtLeast(0f), (size.height - strokePx).coerceAtLeast(0f)),
+                    cornerRadius = CornerRadius(corner, corner),
+                    style = Stroke(width = strokePx),
                 )
+            }
         }
         Row(
             Modifier
@@ -308,6 +304,75 @@ internal fun Field(
 }
 
 /**
+ * Shared Liquid Glass search/filter capsule pill used across Settings, Command Palette, and
+ * Server Prompt sheets.
+ */
+@Composable
+internal fun SheetSearchBar(
+    value: String,
+    onValueChange: (String) -> Unit,
+    placeholder: String,
+    modifier: Modifier = Modifier,
+    @DrawableRes icon: Int = R.drawable.ic_search,
+    focusRequester: FocusRequester? = null,
+    imeAction: ImeAction = ImeAction.Default,
+    onDone: (() -> Unit)? = null,
+) {
+    Row(
+        modifier
+            .fillMaxWidth()
+            .height(50.dp)
+            .glassCard(CapsuleShape)
+            .padding(start = 16.dp, end = if (value.isNotEmpty()) 4.dp else 16.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Glyph(icon, Colors.muted, size = 20.dp)
+        Spacer(Modifier.width(10.dp))
+        Box(Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
+            if (value.isEmpty()) {
+                Text(
+                    placeholder,
+                    color = Colors.muted,
+                    fontSize = TextStyles.body,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            BasicTextField(
+                value = value,
+                onValueChange = onValueChange,
+                singleLine = true,
+                textStyle = TextStyle(color = Colors.ink, fontSize = TextStyles.body),
+                cursorBrush = SolidColor(Colors.accent),
+                keyboardOptions = if (imeAction != ImeAction.Default) {
+                    KeyboardOptions(imeAction = imeAction)
+                } else {
+                    KeyboardOptions.Default
+                },
+                keyboardActions = if (onDone != null) {
+                    KeyboardActions(onDone = { onDone() })
+                } else {
+                    KeyboardActions.Default
+                },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .then(if (focusRequester != null) Modifier.focusRequester(focusRequester) else Modifier),
+            )
+        }
+        if (value.isNotEmpty()) {
+            RoundButton(
+                R.drawable.ic_close,
+                stringResource(R.string.action_clear),
+                { onValueChange("") },
+                tint = Colors.muted,
+                size = 38.dp,
+                iconSize = 18.dp,
+            )
+        }
+    }
+}
+
+/**
  * Errors that survive a moment. A tailnet dial can fail once while the node comes up and be fine
  * 400 ms later; flashing that in red teaches the user to ignore the red.
  */
@@ -367,87 +432,9 @@ internal fun openLink(context: Context, url: String, copied: Int = R.string.toas
     }
 }
 
-private const val SENSITIVE_CLIPBOARD_CLEAR_MS = 45_000L
-
-private val sensitiveClipboardHandler by lazy { Handler(Looper.getMainLooper()) }
-private var pendingSensitiveClear: Runnable? = null
-private var pendingSensitiveDigest: ByteArray? = null
-private var sensitiveClipExpiresAt: Long = 0L
-
 internal fun clipboardSet(context: Context, text: String) {
-    cancelPendingSensitiveClear()
-    writeClipboard(context, text, sensitive = false)
-}
-
-private fun writeClipboard(context: Context, text: String, sensitive: Boolean) {
     val clip = context.getSystemService(ClipboardManager::class.java) ?: return
-    val data = ClipData.newPlainText("rex", text)
-    if (sensitive && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-        data.description.extras = PersistableBundle().apply {
-            putBoolean(ClipDescription.EXTRA_IS_SENSITIVE, true)
-        }
-    }
-    clip.setPrimaryClip(data)
-}
-
-/**
- * Copies sensitive material (such as an SSH private key) with Android's sensitive-clip flag and
- * clears the clipboard after [SENSITIVE_CLIPBOARD_CLEAR_MS] if the same value is still on it. Only
- * a SHA-256 digest is retained in memory so the plaintext secret is not pinned globally. On
- * Android 10+ the OS blocks clipboard reads without window focus, so
- * [clearExpiredSensitiveClipboard] finishes the cleanup as soon as the window regains input focus.
- */
-internal fun clipboardSetSensitiveWithAutoClear(context: Context, text: String) {
-    val appContext = context.applicationContext
-    writeClipboard(appContext, text, sensitive = true)
-    cancelPendingSensitiveClear()
-    pendingSensitiveDigest = sha256(text)
-    sensitiveClipExpiresAt = SystemClock.elapsedRealtime() + SENSITIVE_CLIPBOARD_CLEAR_MS
-    val clear = Runnable {
-        pendingSensitiveClear = null
-        clearExpiredSensitiveClipboard(appContext)
-    }
-    pendingSensitiveClear = clear
-    sensitiveClipboardHandler.postDelayed(clear, SENSITIVE_CLIPBOARD_CLEAR_MS)
-}
-
-private fun clearExpiredSensitiveClipboard(context: Context) {
-    val expected = pendingSensitiveDigest ?: return
-    if (SystemClock.elapsedRealtime() < sensitiveClipExpiresAt) return
-    val appContext = context.applicationContext
-    val clip = appContext.getSystemService(ClipboardManager::class.java) ?: return
-    // On Android 10+, primaryClip returns null while unfocused; keep the pending digest so the
-    // next window-focus transition clears it once clipboard access is allowed again.
-    val primary = clip.primaryClip ?: return
-    val current = primary.takeIf { it.itemCount > 0 }?.getItemAt(0)?.coerceToText(appContext)?.toString()
-    val matches = current != null && MessageDigest.isEqual(sha256(current), expected)
-    cancelPendingSensitiveClear()
-    if (!matches) return
-    clip.clearPrimaryClip()
-}
-
-private fun cancelPendingSensitiveClear() {
-    pendingSensitiveClear?.let(sensitiveClipboardHandler::removeCallbacks)
-    pendingSensitiveClear = null
-    pendingSensitiveDigest?.fill(0)
-    pendingSensitiveDigest = null
-    sensitiveClipExpiresAt = 0L
-}
-
-private fun sha256(text: String): ByteArray =
-    MessageDigest.getInstance("SHA-256").digest(text.toByteArray(Charsets.UTF_8))
-
-/**
- * Triggers deferred cleanup of an expired sensitive clipboard entry whenever the enclosing
- * Compose window (Activity, Dialog or ModalBottomSheet) regains input focus.
- */
-@Composable
-internal fun ClearExpiredClipboardOnFocus() {
-    val context = LocalContext.current
-    val focused = LocalWindowInfo.current.isWindowFocused
-    LaunchedEffect(focused) {
-        if (focused) clearExpiredSensitiveClipboard(context)
-    }
+    clip.setPrimaryClip(ClipData.newPlainText("rex", text))
 }
 
 /** Offers [text] to another app through the platform's share sheet. */

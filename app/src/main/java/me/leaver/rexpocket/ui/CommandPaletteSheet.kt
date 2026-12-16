@@ -13,8 +13,6 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -25,15 +23,10 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
-import androidx.compose.ui.focus.focusRequester
-import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.text.TextStyle
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import me.leaver.rexpocket.R
@@ -101,47 +94,12 @@ internal fun CommandPaletteSheet(
                 .fillMaxWidth()
                 .padding(start = 14.dp, end = 14.dp, top = 22.dp, bottom = 14.dp),
         ) {
-            // Search field pill matching Liquid Glass Settings search style
-            Row(
-                Modifier
-                    .fillMaxWidth()
-                    .height(50.dp)
-                    .glassCard(RoundedCornerShape(50))
-                    .padding(start = 16.dp, end = if (query.isNotEmpty()) 4.dp else 16.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Glyph(R.drawable.ic_search, Colors.muted, size = 20.dp)
-                Spacer(Modifier.width(10.dp))
-                Box(Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
-                    if (query.isEmpty()) {
-                        Text(
-                            stringResource(R.string.command_palette_search),
-                            color = Colors.muted,
-                            fontSize = TextStyles.body,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    }
-                    BasicTextField(
-                        value = query,
-                        onValueChange = { query = it },
-                        singleLine = true,
-                        textStyle = TextStyle(color = Colors.ink, fontSize = TextStyles.body),
-                        cursorBrush = SolidColor(Colors.accent),
-                        modifier = Modifier.fillMaxWidth().focusRequester(focus),
-                    )
-                }
-                if (query.isNotEmpty()) {
-                    RoundButton(
-                        R.drawable.ic_close,
-                        stringResource(R.string.action_clear),
-                        { query = "" },
-                        tint = Colors.muted,
-                        size = 38.dp,
-                        iconSize = 18.dp,
-                    )
-                }
-            }
+            SheetSearchBar(
+                value = query,
+                onValueChange = { query = it },
+                placeholder = stringResource(R.string.command_palette_search),
+                focusRequester = focus,
+            )
 
             Spacer(Modifier.height(8.dp))
 

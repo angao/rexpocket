@@ -1,7 +1,6 @@
 package me.leaver.rexpocket.ui
 
 import androidx.annotation.DrawableRes
-import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Box
@@ -13,7 +12,10 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.CacheDrawScope
+import androidx.compose.ui.draw.DrawResult
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -22,7 +24,6 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
-import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -44,6 +45,11 @@ import kotlin.math.sin
 // the program's initial for anything else. The shared plate keeps artwork legible on both
 // themes without recoloring a product icon.
 
+private val PlateTopSheenBrush = Brush.verticalGradient(
+    0.0f to Color(0x40FFFFFF),
+    0.5f to Color.Transparent,
+)
+
 /** The tile for [program], a name such as `pi` or `zsh`; null is a pane with nothing reported yet. */
 @Composable
 internal fun ProgramTile(
@@ -63,12 +69,7 @@ internal fun ProgramTile(
                         if (fullBleed) Modifier
                         else Modifier
                             .background(Colors.tile)
-                            .background(
-                                Brush.verticalGradient(
-                                    0.0f to Color(0x40FFFFFF),
-                                    0.5f to Color.Transparent,
-                                ),
-                            ),
+                            .background(PlateTopSheenBrush),
                     )
                     .border(0.5.dp, if (Colors.isDark) Color(0x14FFFFFF) else Color(0x120E1A16), shape),
                 contentAlignment = Alignment.Center,
@@ -85,7 +86,7 @@ internal fun ProgramTile(
                     is PlateArt.Tool -> {
                         val ink = Colors.tileInk
                         val accent = markAccent(art.kind)
-                        Canvas(Modifier.size(size * 0.62f)) { drawToolMark(art.kind, ink, accent) }
+                        Box(Modifier.size(size * 0.62f).drawWithCache { cacheToolMark(art.kind, ink, accent) })
                     }
                 }
             }
@@ -198,48 +199,57 @@ private fun markAccent(mark: ToolMark): Color = when (mark) {
     ToolMark.Emacs, ToolMark.Ssh, ToolMark.Top -> Color.Unspecified
 }
 
-/** Draws [mark] in a square canvas, on a 24-unit grid. */
-private fun DrawScope.drawToolMark(mark: ToolMark, ink: Color, accent: Color) {
+/** Caches [mark] geometry in a square canvas on a 24-unit grid so redraws allocate nothing. */
+private fun CacheDrawScope.cacheToolMark(mark: ToolMark, ink: Color, accent: Color): DrawResult {
     val u = size.width / 24f
-    val stroke = Stroke(width = 2f * u, cap = StrokeCap.Round, join = StrokeJoin.Round)
+    val strokePx = 2f * u
+    val stroke = Stroke(width = strokePx, cap = StrokeCap.Round, join = StrokeJoin.Round)
     fun p(x: Float, y: Float) = Offset(x * u, y * u)
-    fun line(x1: Float, y1: Float, x2: Float, y2: Float, color: Color = ink) =
-        drawLine(color, p(x1, y1), p(x2, y2), 2f * u, StrokeCap.Round)
-    fun path(color: Color = ink, build: Path.() -> Unit) = drawPath(Path().apply(build), color, style = stroke)
     val tint = if (accent == Color.Unspecified) ink else accent
-    when (mark) {
+    return when (mark) {
         // The editor's V, on a green diamond's corner.
         ToolMark.Vim -> {
-            path(tint) {
+            val diamond = Path().apply {
                 moveTo(12f * u, 2.5f * u)
                 lineTo(21.5f * u, 12f * u)
                 lineTo(12f * u, 21.5f * u)
                 lineTo(2.5f * u, 12f * u)
                 close()
             }
-            path {
+            val vee = Path().apply {
                 moveTo(8f * u, 8f * u)
                 lineTo(12f * u, 16f * u)
                 lineTo(16f * u, 8f * u)
             }
+            onDrawBehind {
+                drawPath(diamond, tint, style = stroke)
+                drawPath(vee, ink, style = stroke)
+            }
         }
         // An E in a ring.
         ToolMark.Emacs -> {
-            drawCircle(ink, 9f * u, p(12f, 12f), style = stroke)
-            path {
+            val center = p(12f, 12f)
+            val radius = 9f * u
+            val ePath = Path().apply {
                 moveTo(15f * u, 8f * u)
                 lineTo(9f * u, 8f * u)
                 lineTo(9f * u, 16f * u)
                 lineTo(15f * u, 16f * u)
             }
-            line(9f, 12f, 13.5f, 12f)
+            val barStart = p(9f, 12f)
+            val barEnd = p(13.5f, 12f)
+            onDrawBehind {
+                drawCircle(ink, radius, center, style = stroke)
+                drawPath(ePath, ink, style = stroke)
+                drawLine(ink, barStart, barEnd, strokePx, StrokeCap.Round)
+            }
         }
         // Containers stacked on a hull.
         ToolMark.Docker -> {
-            for ((x, y) in listOf(5f to 10f, 9f to 10f, 13f to 10f, 9f to 6f)) {
-                drawRoundRect(tint, p(x, y), Size(3.2f * u, 3.2f * u), CornerRadius(0.6f * u))
-            }
-            path(tint) {
+            val boxes = arrayOf(p(5f, 10f), p(9f, 10f), p(13f, 10f), p(9f, 6f))
+            val boxSize = Size(3.2f * u, 3.2f * u)
+            val boxCorner = CornerRadius(0.6f * u)
+            val hull = Path().apply {
                 moveTo(2.5f * u, 14.5f * u)
                 lineTo(19f * u, 14.5f * u)
                 quadraticTo(21f * u, 14.5f * u, 21.5f * u, 12.5f * u)
@@ -247,20 +257,27 @@ private fun DrawScope.drawToolMark(mark: ToolMark, ink: Color, accent: Color) {
                 quadraticTo(4f * u, 20f * u, 11f * u, 20f * u)
                 quadraticTo(17f * u, 20f * u, 19f * u, 14.5f * u)
             }
+            onDrawBehind {
+                for (pos in boxes) drawRoundRect(tint, pos, boxSize, boxCorner)
+                drawPath(hull, tint, style = stroke)
+            }
         }
         // A hexagon.
-        ToolMark.Node -> path(tint) {
-            for (i in 0..5) {
-                val a = (PI / 6 + i * PI / 3).toFloat()
-                val x = 12f + cos(a) * 9f
-                val y = 12f + sin(a) * 9f
-                if (i == 0) moveTo(x * u, y * u) else lineTo(x * u, y * u)
+        ToolMark.Node -> {
+            val hex = Path().apply {
+                for (i in 0..5) {
+                    val a = (PI / 6 + i * PI / 3).toFloat()
+                    val x = 12f + cos(a) * 9f
+                    val y = 12f + sin(a) * 9f
+                    if (i == 0) moveTo(x * u, y * u) else lineTo(x * u, y * u)
+                }
+                close()
             }
-            close()
+            onDrawBehind { drawPath(hex, tint, style = stroke) }
         }
         // Two interlocking hooks.
         ToolMark.Python -> {
-            path(tint) {
+            val hookA = Path().apply {
                 moveTo(12f * u, 11f * u)
                 lineTo(7f * u, 11f * u)
                 quadraticTo(4f * u, 11f * u, 4f * u, 14f * u)
@@ -274,7 +291,7 @@ private fun DrawScope.drawToolMark(mark: ToolMark, ink: Color, accent: Color) {
                 quadraticTo(18f * u, 4f * u, 18f * u, 7f * u)
                 lineTo(18f * u, 10f * u)
             }
-            path {
+            val hookB = Path().apply {
                 moveTo(12f * u, 13f * u)
                 lineTo(17f * u, 13f * u)
                 quadraticTo(20f * u, 13f * u, 20f * u, 10f * u)
@@ -283,35 +300,62 @@ private fun DrawScope.drawToolMark(mark: ToolMark, ink: Color, accent: Color) {
                 quadraticTo(15f * u, 20f * u, 12f * u, 20f * u)
                 lineTo(9f * u, 20f * u)
             }
+            onDrawBehind {
+                drawPath(hookA, tint, style = stroke)
+                drawPath(hookB, ink, style = stroke)
+            }
         }
         // A branch leaving its trunk.
         ToolMark.Git -> {
-            line(7f, 4f, 7f, 20f, tint)
-            path(tint) {
+            val trunkStart = p(7f, 4f)
+            val trunkEnd = p(7f, 20f)
+            val branch = Path().apply {
                 moveTo(17f * u, 9f * u)
                 quadraticTo(17f * u, 14f * u, 7f * u, 15f * u)
             }
-            drawCircle(tint, 2.4f * u, p(17f, 7f), style = stroke)
-            drawCircle(tint, 2.4f * u, p(7f, 4f))
-            drawCircle(tint, 2.4f * u, p(7f, 20f))
+            val r = 2.4f * u
+            val head = p(17f, 7f)
+            onDrawBehind {
+                drawLine(tint, trunkStart, trunkEnd, strokePx, StrokeCap.Round)
+                drawPath(branch, tint, style = stroke)
+                drawCircle(tint, r, head, style = stroke)
+                drawCircle(tint, r, trunkStart)
+                drawCircle(tint, r, trunkEnd)
+            }
         }
         // A remote machine: a screen with a prompt and a link.
         ToolMark.Ssh -> {
-            drawRoundRect(ink, p(3f, 4f), Size(18f * u, 13f * u), CornerRadius(2f * u), style = stroke)
-            path {
+            val screenPos = p(3f, 4f)
+            val screenSize = Size(18f * u, 13f * u)
+            val screenCorner = CornerRadius(2f * u)
+            val prompt = Path().apply {
                 moveTo(7f * u, 8.5f * u)
                 lineTo(9.5f * u, 10.5f * u)
                 lineTo(7f * u, 12.5f * u)
             }
-            line(12f, 20f, 12f, 17f)
-            line(8f, 20f, 16f, 20f)
+            val stemStart = p(12f, 20f)
+            val stemEnd = p(12f, 17f)
+            val baseStart = p(8f, 20f)
+            val baseEnd = p(16f, 20f)
+            onDrawBehind {
+                drawRoundRect(ink, screenPos, screenSize, screenCorner, style = stroke)
+                drawPath(prompt, ink, style = stroke)
+                drawLine(ink, stemStart, stemEnd, strokePx, StrokeCap.Round)
+                drawLine(ink, baseStart, baseEnd, strokePx, StrokeCap.Round)
+            }
         }
         // Bars of a meter.
         ToolMark.Top -> {
-            line(6f, 19f, 6f, 13f)
-            line(10f, 19f, 10f, 7f)
-            line(14f, 19f, 14f, 10f)
-            line(18f, 19f, 18f, 5f)
+            val b1s = p(6f, 19f); val b1e = p(6f, 13f)
+            val b2s = p(10f, 19f); val b2e = p(10f, 7f)
+            val b3s = p(14f, 19f); val b3e = p(14f, 10f)
+            val b4s = p(18f, 19f); val b4e = p(18f, 5f)
+            onDrawBehind {
+                drawLine(ink, b1s, b1e, strokePx, StrokeCap.Round)
+                drawLine(ink, b2s, b2e, strokePx, StrokeCap.Round)
+                drawLine(ink, b3s, b3e, strokePx, StrokeCap.Round)
+                drawLine(ink, b4s, b4e, strokePx, StrokeCap.Round)
+            }
         }
     }
 }

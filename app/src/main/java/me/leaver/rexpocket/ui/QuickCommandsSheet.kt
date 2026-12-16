@@ -21,10 +21,9 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.requiredWidth
-import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.selection.toggleable
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
@@ -33,9 +32,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
-import androidx.compose.ui.graphics.Brush
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
@@ -45,6 +43,7 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import kotlin.math.roundToInt
 import me.leaver.rexpocket.R
 import me.leaver.rexpocket.data.HostStore
 import me.leaver.rexpocket.data.QuickCommand
@@ -140,31 +139,12 @@ internal fun SheetScope.QuickCommandsEditor(
     )
     Spacer(Modifier.height(Space.xs))
     Group(icons = false) {
-        Row(
-            Modifier
-                .fillMaxWidth()
-                .heightIn(min = 64.dp)
-                .toggleable(value = submit, role = Role.Switch, onValueChange = { submit = it })
-                .padding(horizontal = Space.l, vertical = 10.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Column(Modifier.weight(1f)) {
-                Text(
-                    stringResource(R.string.quick_command_submit),
-                    color = Colors.ink,
-                    fontSize = TextStyles.body,
-                )
-                Spacer(Modifier.height(2.dp))
-                Text(
-                    stringResource(R.string.quick_command_submit_hint),
-                    color = Colors.muted,
-                    fontSize = TextStyles.label,
-                    lineHeight = labelLeading,
-                )
-            }
-            Spacer(Modifier.width(Space.m))
-            GlassSwitch(checked = submit)
-        }
+        SheetSwitchRow(
+            label = stringResource(R.string.quick_command_submit),
+            subtitle = stringResource(R.string.quick_command_submit_hint),
+            checked = submit,
+            onCheckedChange = { submit = it },
+        )
     }
 }
 
@@ -230,7 +210,7 @@ private fun QuickCommandRow(
     onArmDelete: () -> Unit,
     onConfirmDelete: () -> Unit,
 ) {
-    val reveal by animateFloatAsState(
+    val reveal = animateFloatAsState(
         targetValue = if (armed) 1f else 0f,
         animationSpec = spring(
             dampingRatio = Spring.DampingRatioNoBouncy,
@@ -238,7 +218,12 @@ private fun QuickCommandRow(
         ),
         label = "quickCommandDeleteReveal",
     )
-    val clamped = reveal.coerceIn(0f, 1f)
+    val showTrash by remember(armed) {
+        derivedStateOf { !armed || reveal.value < 0.99f }
+    }
+    val showDelete by remember(armed) {
+        derivedStateOf { armed || reveal.value > 0.005f }
+    }
     val actionWidth = 84.dp
     val deleteInteraction = remember { MutableInteractionSource() }
     val deleteSpoken = stringResource(R.string.quick_command_delete, cmd.label)
@@ -281,13 +266,21 @@ private fun QuickCommandRow(
                     overflow = TextOverflow.Ellipsis,
                 )
             }
-            val trashAlpha = (1f - clamped * 1.6f).coerceIn(0f, 1f)
-            if (trashAlpha > 0.01f) {
+            if (showTrash) {
                 Box(
                     Modifier
-                        .width(52.dp * (1f - clamped))
                         .clipToBounds()
-                        .graphicsLayer { alpha = trashAlpha },
+                        .layout { measurable, constraints ->
+                            val frac = (1f - reveal.value.coerceIn(0f, 1f))
+                            val targetW = (52.dp.toPx() * frac).roundToInt()
+                            val placeable = measurable.measure(constraints)
+                            layout(targetW, placeable.height) {
+                                placeable.placeRelative(targetW - placeable.width, 0)
+                            }
+                        }
+                        .graphicsLayer {
+                            alpha = (1f - reveal.value.coerceIn(0f, 1f) * 1.6f).coerceIn(0f, 1f)
+                        },
                     contentAlignment = Alignment.CenterEnd,
                 ) {
                     Box(Modifier.requiredWidth(52.dp), contentAlignment = Alignment.CenterEnd) {
@@ -303,19 +296,21 @@ private fun QuickCommandRow(
                 }
             }
         }
-        if (clamped > 0.005f) {
+        if (showDelete) {
             Box(
                 Modifier
-                    .width(actionWidth * clamped)
                     .fillMaxHeight()
                     .clipToBounds()
+                    .layout { measurable, constraints ->
+                        val frac = reveal.value.coerceIn(0f, 1f)
+                        val targetW = (actionWidth.toPx() * frac).roundToInt()
+                        val placeable = measurable.measure(constraints.copy(minWidth = targetW, maxWidth = targetW))
+                        layout(targetW, placeable.height) {
+                            placeable.placeRelative(0, 0)
+                        }
+                    }
                     .background(Colors.dangerFill)
-                    .background(
-                        Brush.verticalGradient(
-                            0.0f to Color(0x18FFFFFF),
-                            0.5f to Color.Transparent,
-                        ),
-                    )
+                    .background(ProminentTopSheenBrush)
                     .clickable(
                         interactionSource = deleteInteraction,
                         indication = LocalIndication.current,

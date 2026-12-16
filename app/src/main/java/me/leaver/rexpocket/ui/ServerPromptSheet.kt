@@ -14,12 +14,9 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.BasicTextField
-import androidx.compose.foundation.text.KeyboardActions
-import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -29,14 +26,10 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
-import androidx.compose.ui.focus.focusRequester
-import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
@@ -162,52 +155,15 @@ internal fun ServerPromptSheet(
                     prompt.multiple -> submitSelection()
                 }
             }
-            Row(
-                Modifier
-                    .fillMaxWidth()
-                    .height(50.dp)
-                    .glassCard(RoundedCornerShape(50))
-                    .padding(start = 16.dp, end = if (text.isNotEmpty()) 4.dp else 16.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Glyph(
-                    if (prompt.kind == PromptKind.Pick) R.drawable.ic_search else R.drawable.ic_edit,
-                    Colors.muted,
-                    size = 20.dp,
-                )
-                Spacer(Modifier.width(10.dp))
-                Box(Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
-                    if (text.isEmpty()) {
-                        Text(
-                            placeholder,
-                            color = Colors.muted,
-                            fontSize = TextStyles.body,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    }
-                    BasicTextField(
-                        value = text,
-                        onValueChange = { text = it },
-                        singleLine = true,
-                        textStyle = TextStyle(color = Colors.ink, fontSize = TextStyles.body),
-                        cursorBrush = SolidColor(Colors.accent),
-                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
-                        keyboardActions = KeyboardActions(onDone = { submitFromKeyboard() }),
-                        modifier = Modifier.fillMaxWidth().focusRequester(focus),
-                    )
-                }
-                if (text.isNotEmpty()) {
-                    RoundButton(
-                        R.drawable.ic_close,
-                        stringResource(R.string.action_clear),
-                        { text = "" },
-                        tint = Colors.muted,
-                        size = 38.dp,
-                        iconSize = 18.dp,
-                    )
-                }
-            }
+            SheetSearchBar(
+                value = text,
+                onValueChange = { text = it },
+                placeholder = placeholder,
+                icon = if (prompt.kind == PromptKind.Pick) R.drawable.ic_search else R.drawable.ic_edit,
+                focusRequester = focus,
+                imeAction = ImeAction.Done,
+                onDone = submitFromKeyboard,
+            )
 
             Spacer(Modifier.height(10.dp))
 
@@ -230,56 +186,50 @@ internal fun ServerPromptSheet(
                         }
                         Spacer(Modifier.height(8.dp))
                     }
-                    Column(
-                        Modifier
-                            .weight(1f, fill = false)
-                            .fillMaxWidth()
-                            .heightIn(max = 380.dp)
-                            .verticalScroll(rememberScrollState()),
-                    ) {
-                        if (filtered.isEmpty()) {
-                            Box(
-                                Modifier.fillMaxWidth().padding(vertical = 28.dp),
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                Text(
-                                    stringResource(
-                                        if (prompt.items.isEmpty()) R.string.prompt_empty
-                                        else R.string.search_none,
-                                    ),
-                                    color = Colors.muted,
-                                    fontSize = TextStyles.subhead,
-                                )
-                            }
-                        } else {
-                            Column(
-                                Modifier
-                                    .fillMaxWidth()
-                                    .glassCard(),
-                            ) {
-                                filtered.forEachIndexed { index, item ->
-                                    if (index > 0) {
-                                        Box(
-                                            Modifier
-                                                .padding(start = 56.dp)
-                                                .fillMaxWidth()
-                                                .height(0.5.dp)
-                                                .background(Colors.line),
-                                        )
-                                    }
-                                    val isChecked = item.id in selected
-                                    PromptItemRow(
-                                        item = item,
-                                        multiple = prompt.multiple,
-                                        checked = isChecked,
-                                    ) {
-                                        if (prompt.multiple) {
-                                            selected = LinkedHashSet(selected).apply {
-                                                if (!add(item.id)) remove(item.id)
-                                            }
-                                        } else {
-                                            finish(PromptReply.Items(listOf(item.id)))
+                    if (filtered.isEmpty()) {
+                        Box(
+                            Modifier.fillMaxWidth().padding(vertical = 28.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(
+                                stringResource(
+                                    if (prompt.items.isEmpty()) R.string.prompt_empty
+                                    else R.string.search_none,
+                                ),
+                                color = Colors.muted,
+                                fontSize = TextStyles.subhead,
+                            )
+                        }
+                    } else {
+                        LazyColumn(
+                            Modifier
+                                .weight(1f, fill = false)
+                                .fillMaxWidth()
+                                .heightIn(max = 380.dp)
+                                .glassCard(),
+                        ) {
+                            itemsIndexed(filtered, key = { index, item -> "${item.id}\u0000$index" }) { index, item ->
+                                if (index > 0) {
+                                    Box(
+                                        Modifier
+                                            .padding(start = 56.dp)
+                                            .fillMaxWidth()
+                                            .height(0.5.dp)
+                                            .background(Colors.line),
+                                    )
+                                }
+                                val isChecked = item.id in selected
+                                PromptItemRow(
+                                    item = item,
+                                    multiple = prompt.multiple,
+                                    checked = isChecked,
+                                ) {
+                                    if (prompt.multiple) {
+                                        selected = LinkedHashSet(selected).apply {
+                                            if (!add(item.id)) remove(item.id)
                                         }
+                                    } else {
+                                        finish(PromptReply.Items(listOf(item.id)))
                                     }
                                 }
                             }
@@ -305,7 +255,7 @@ private fun PromptSubmitCard(label: String, onClick: () -> Unit) {
             .fillMaxWidth()
             .glassPressScale(interaction, pressedScale = 0.98f)
             .heightIn(min = 50.dp)
-            .glassCard(RoundedCornerShape(50))
+            .glassCard(CapsuleShape)
             .clickable(
                 interactionSource = interaction,
                 indication = LocalIndication.current,
@@ -340,7 +290,13 @@ private fun PromptItemRow(
         Modifier
             .fillMaxWidth()
             .heightIn(min = if (!item.subtitle.isNullOrBlank()) 64.dp else 56.dp)
-            .clickable(role = Role.Button, onClick = onClick)
+            .then(
+                if (multiple) {
+                    Modifier.toggleable(value = checked, role = Role.Checkbox, onValueChange = { onClick() })
+                } else {
+                    Modifier.clickable(role = Role.Button, onClick = onClick)
+                },
+            )
             .padding(horizontal = 16.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {

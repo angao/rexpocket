@@ -3,20 +3,26 @@ package me.leaver.rexpocket.ui
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
 import me.leaver.rexpocket.R
@@ -120,25 +126,34 @@ internal fun SheetScope.TailscaleEditor(
             }
             error?.let { Text(it, color = Colors.danger, fontSize = TextStyles.label) }
             if (status.authUrl.isNotBlank()) {
-                Text(
-                    status.authUrl,
-                    color = Colors.accent,
-                    fontSize = TextStyles.label,
-                    fontFamily = FontFamily.Monospace,
-                    modifier = Modifier.combinedClickable(
-                        onClick = {
-                            openLink(
-                                context,
-                                status.authUrl,
-                                copied = R.string.tailscale_login_copied,
-                            )
-                        },
-                        onLongClick = {
-                            clipboardSet(context, status.authUrl)
-                            toast(context, R.string.tailscale_login_copied)
-                        },
-                    ),
-                )
+                Box(
+                    Modifier
+                        .heightIn(min = 48.dp)
+                        .clip(RoundedCornerShape(Radius.chip))
+                        .combinedClickable(
+                            role = Role.Button,
+                            onClick = {
+                                openLink(
+                                    context,
+                                    status.authUrl,
+                                    copied = R.string.tailscale_login_copied,
+                                )
+                            },
+                            onLongClick = {
+                                clipboardSet(context, status.authUrl)
+                                toast(context, R.string.tailscale_login_copied)
+                            },
+                        )
+                        .padding(vertical = 4.dp),
+                    contentAlignment = Alignment.CenterStart,
+                ) {
+                    Text(
+                        status.authUrl,
+                        color = Colors.accent,
+                        fontSize = TextStyles.label,
+                        fontFamily = FontFamily.Monospace,
+                    )
+                }
                 Text(
                     stringResource(R.string.tailscale_login_hint),
                     color = Colors.muted,

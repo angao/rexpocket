@@ -2,7 +2,6 @@ package me.leaver.rexpocket.ui
 
 import androidx.annotation.DrawableRes
 import androidx.annotation.StringRes
-import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -21,8 +20,8 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.Shape
@@ -190,34 +189,32 @@ internal fun TerminalTile(modifier: Modifier = Modifier, size: Dp = 36.dp) {
             .size(size)
             .clip(shape)
             .background(Colors.badge)
-            .background(
-                Brush.verticalGradient(
-                    0.0f to Color(0x18FFFFFF),
-                    0.5f to Color.Transparent,
-                ),
-            )
+            .background(ProminentTopSheenBrush)
             .border(0.5.dp, if (Colors.isDark) Color(0x14FFFFFF) else Color(0x1C0E1A16), shape),
         contentAlignment = Alignment.Center,
     ) {
         val badgeInk = Colors.badgeInk
-        Canvas(Modifier.size(size * 0.5f)) {
-            val w = this.size.width
-            val h = this.size.height
-            val stroke = (w * 0.12f).coerceAtLeast(1.5.dp.toPx())
-            val chevron = Path().apply {
-                moveTo(w * 0.12f, h * 0.24f)
-                lineTo(w * 0.42f, h * 0.5f)
-                lineTo(w * 0.12f, h * 0.76f)
-            }
-            drawPath(chevron, badgeInk, style = Stroke(stroke, cap = StrokeCap.Round, join = StrokeJoin.Round))
-            drawLine(
-                badgeInk,
-                Offset(w * 0.54f, h * 0.78f),
-                Offset(w * 0.9f, h * 0.78f),
-                stroke,
-                cap = StrokeCap.Round
-            )
-        }
+        Box(
+            Modifier
+                .size(size * 0.5f)
+                .drawWithCache {
+                    val w = this.size.width
+                    val h = this.size.height
+                    val strokePx = (w * 0.12f).coerceAtLeast(1.5.dp.toPx())
+                    val stroke = Stroke(strokePx, cap = StrokeCap.Round, join = StrokeJoin.Round)
+                    val chevron = Path().apply {
+                        moveTo(w * 0.12f, h * 0.24f)
+                        lineTo(w * 0.42f, h * 0.5f)
+                        lineTo(w * 0.12f, h * 0.76f)
+                    }
+                    val lineStart = Offset(w * 0.54f, h * 0.78f)
+                    val lineEnd = Offset(w * 0.9f, h * 0.78f)
+                    onDrawBehind {
+                        drawPath(chevron, badgeInk, style = stroke)
+                        drawLine(badgeInk, lineStart, lineEnd, strokePx, cap = StrokeCap.Round)
+                    }
+                },
+        )
     }
 }
 

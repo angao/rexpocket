@@ -13,6 +13,7 @@ import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.indication
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -20,7 +21,6 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
-import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
@@ -145,7 +145,6 @@ internal fun KeyBar(
 ) {
     val haptics = LocalHapticFeedback.current
     val scroll = rememberScrollState()
-    val pill = RoundedCornerShape(50)
     Row(
         Modifier.fillMaxWidth().padding(start = 10.dp, end = 10.dp, top = 6.dp, bottom = 4.dp),
         horizontalArrangement = Arrangement.spacedBy(GROUP_GAP, Alignment.CenterHorizontally),
@@ -153,7 +152,7 @@ internal fun KeyBar(
     ) {
         // Left utility capsule: Command Palette + Compose Input toggle (Android-native Material icons).
         Row(
-            Modifier.height(BAR_HEIGHT).floating(pill, touch = GlassTouch.Ripple).padding(horizontal = PILL_PAD),
+            Modifier.height(BAR_HEIGHT).floating(CapsuleShape, touch = GlassTouch.Ripple).padding(horizontal = PILL_PAD),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Key(
@@ -177,7 +176,7 @@ internal fun KeyBar(
                 Modifier
                     .weight(1f, fill = false)
                     .height(BAR_HEIGHT)
-                    .floating(pill, touch = GlassTouch.Ripple)
+                    .floating(CapsuleShape, touch = GlassTouch.Ripple)
                     .animateContentSize(
                         animationSpec = spring(
                             dampingRatio = 0.88f,
@@ -249,59 +248,39 @@ internal fun KeyBar(
                                         onKey(KeyPress("key_$letter", letter.code, text = letter.toString()), "ctrl")
                                     }
 
-                                    BuiltinKey.Alt, BuiltinKey.Shift -> {
-                                        val mod = b.modifier!!
-                                        val latch = mods[mod]
-                                        val description = modState(latch)
-                                        val icon = builtinKeyIcon(b)
-                                        Key(
-                                            label = builtinKeyCapLabel(b),
-                                            modifier = (if (icon != null) fixedKey else keyMod).semantics {
-                                                stateDescription = description
-                                            },
-                                            color = modInk(latch),
-                                            plate = modPlate(latch),
-                                            icon = icon,
-                                        ) { onMod(mod) }
-                                    }
-
-                                    BuiltinKey.CtrlC -> Key(
-                                        label = builtinKeyCapLabel(b),
-                                        modifier = keyMod,
-                                        color = if (busy) Colors.danger else Colors.ink,
-                                    ) { onKey(b.press!!, b.ownMods) }
-
-                                    BuiltinKey.Enter -> Key(
-                                        label = builtinKeyCapLabel(b),
-                                        modifier = fixedKey,
-                                        icon = builtinKeyIcon(b),
-                                        onLongClick = {
-                                            haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                                            onNewLine()
-                                        },
-                                    ) { onKey(b.press!!, b.ownMods) }
-
-                                    BuiltinKey.Paste -> Key(
-                                        label = builtinKeyCapLabel(b),
-                                        modifier = fixedKey,
-                                        icon = builtinKeyIcon(b),
-                                    ) { onPaste() }
-
-                                    BuiltinKey.Attach -> Key(
-                                        label = builtinKeyCapLabel(b),
-                                        modifier = fixedKey,
-                                        icon = builtinKeyIcon(b),
-                                        color = if (attachReady) Colors.ink else Colors.muted,
-                                    ) { if (attachReady) onAttach() }
-
                                     else -> {
                                         val icon = builtinKeyIcon(b)
-                                        val press = b.press!!
+                                        val mod = b.modifier
+                                        val latch = mod?.let { mods[it] }
+                                        val modDesc = latch?.let { modState(it) }
+                                        val baseMod = if (icon != null) fixedKey else keyMod
                                         Key(
                                             label = builtinKeyCapLabel(b),
-                                            modifier = if (icon != null) fixedKey else keyMod,
+                                            modifier = if (modDesc != null) {
+                                                baseMod.semantics { stateDescription = modDesc }
+                                            } else {
+                                                baseMod
+                                            },
+                                            color = when {
+                                                latch != null -> modInk(latch)
+                                                b == BuiltinKey.CtrlC && busy -> Colors.danger
+                                                b == BuiltinKey.Attach && !attachReady -> Colors.muted
+                                                else -> Colors.ink
+                                            },
+                                            plate = if (latch != null) modPlate(latch) else Colors.clear,
                                             icon = icon,
-                                        ) { onKey(press, b.ownMods) }
+                                            onLongClick = if (b == BuiltinKey.Enter) ({
+                                                haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                                onNewLine()
+                                            }) else null,
+                                        ) {
+                                            when {
+                                                mod != null -> onMod(mod)
+                                                b == BuiltinKey.Paste -> onPaste()
+                                                b == BuiltinKey.Attach -> if (attachReady) onAttach()
+                                                else -> onKey(b.press!!, b.ownMods)
+                                            }
+                                        }
                                     }
                                 }
 
@@ -323,7 +302,7 @@ internal fun KeyBar(
 
         // Right control capsule: directional stick + keyboard toggle.
         Row(
-            Modifier.height(BAR_HEIGHT).floating(pill, touch = GlassTouch.Ripple).padding(horizontal = PILL_PAD),
+            Modifier.height(BAR_HEIGHT).floating(CapsuleShape, touch = GlassTouch.Ripple).padding(horizontal = PILL_PAD),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             ArrowStick(Modifier.width(SIDE_KEY_WIDTH).height(KEY_HEIGHT)) { code -> onKey(KeyPress(code, 0), "") }
@@ -400,32 +379,39 @@ internal fun ComposeInputBar(
             Row(
                 Modifier
                     .fillMaxWidth()
-                    .horizontalScroll(rememberScrollState())
-                    .padding(bottom = 8.dp),
+                    .horizontalScroll(rememberScrollState()),
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically,
             ) {
                 for (cmd in quickCommands) {
                     val chipShape = RoundedCornerShape(Radius.chip)
                     val chipInteraction = remember(cmd.id) { MutableInteractionSource() }
                     Box(
                         Modifier
-                            .glassPressScale(chipInteraction, pressedScale = 0.95f)
-                            .clip(chipShape)
-                            .background(Colors.key)
+                            .heightIn(min = 48.dp)
                             .clickable(
                                 interactionSource = chipInteraction,
-                                indication = LocalIndication.current,
+                                indication = null,
                                 role = Role.Button,
-                            ) { onQuickCommand(cmd) }
-                            .padding(horizontal = 10.dp, vertical = 5.dp),
+                            ) { onQuickCommand(cmd) },
+                        contentAlignment = Alignment.Center,
                     ) {
-                        Text(
-                            cmd.label,
-                            color = Colors.ink,
-                            fontSize = TextStyles.label,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
+                        Box(
+                            Modifier
+                                .glassPressScale(chipInteraction, pressedScale = 0.95f)
+                                .clip(chipShape)
+                                .background(Colors.key)
+                                .indication(chipInteraction, LocalIndication.current)
+                                .padding(horizontal = 10.dp, vertical = 5.dp),
+                        ) {
+                            Text(
+                                cmd.label,
+                                color = Colors.ink,
+                                fontSize = TextStyles.label,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
                     }
                 }
             }
@@ -618,7 +604,11 @@ private fun ArrowStick(modifier: Modifier, onArrow: (String) -> Unit) {
             ) {
                 CompositionLocalProvider(LocalGlassBackdrop provides null) {
                     Box(Modifier.padding(10.dp)) {
-                        StickFace(direction, knob, deadZone)
+                        StickFace(
+                            direction = { direction },
+                            knob = { knob },
+                            deadZone = deadZone,
+                        )
                     }
                 }
             }
@@ -666,7 +656,7 @@ private fun PadKey(code: String, icon: Int, name: Int, onArrow: (String) -> Unit
     val arrow by rememberUpdatedState(onArrow)
     val haptics = LocalHapticFeedback.current
     val label = stringResource(name)
-    val pressScale by animateFloatAsState(
+    val pressScale = animateFloatAsState(
         targetValue = if (pressed) 0.92f else 1f,
         animationSpec = spring(dampingRatio = 0.65f, stiffness = 480f),
         label = "padKeyScale",
@@ -674,8 +664,9 @@ private fun PadKey(code: String, icon: Int, name: Int, onArrow: (String) -> Unit
     Box(
         Modifier
             .graphicsLayer {
-                scaleX = pressScale
-                scaleY = pressScale
+                val s = pressScale.value
+                scaleX = s
+                scaleY = s
             }
             .size(PAD_KEY).clip(RoundedCornerShape(Radius.chip))
             .background(if (pressed) Colors.keyOn else Colors.key)
@@ -738,14 +729,16 @@ internal fun stickRepeats(delta: Offset, deadZone: Float): Boolean = delta.getDi
 
 /** The stick seen from above: a ring, the quarter it points at in the action colour, and the knob. */
 @Composable
-private fun StickFace(direction: String?, knob: Offset, deadZone: Float) {
+private fun StickFace(direction: () -> String?, knob: () -> Offset, deadZone: Float) {
     val edge = Colors.edge
     val lit = Colors.accent
     val ink = Colors.ink
     Canvas(Modifier.size(STICK_FACE).liquidGlass(elevation = 8.dp)) {
+        val currentDirection = direction()
+        val currentKnob = knob()
         val r = size.minDimension / 2
-        if (direction != null) {
-            val start = when (direction) {
+        if (currentDirection != null) {
+            val start = when (currentDirection) {
                 "arrow_right" -> -45f
                 "arrow_down" -> 45f
                 "arrow_left" -> 135f
@@ -756,14 +749,14 @@ private fun StickFace(direction: String?, knob: Offset, deadZone: Float) {
         drawCircle(edge, r * 0.36f)
         // The knob follows the finger out to the rim, where the arrow repeats; it turns the action
         // colour there, so a repeat is never a surprise.
-        val distance = knob.getDistance()
+        val distance = currentKnob.getDistance()
         val reach = r * 0.62f
         val rim = deadZone * STICK_RIM
-        val travel = if (distance > 0f) knob * (minOf(distance, rim) / rim * reach / distance) else Offset.Zero
-        val repeating = direction != null && distance >= rim
+        val travel = if (distance > 0f) currentKnob * (minOf(distance, rim) / rim * reach / distance) else Offset.Zero
+        val repeating = currentDirection != null && distance >= rim
         drawCircle(edge, reach, style = Stroke(width = 1.dp.toPx()))
         drawCircle(
-            if (repeating) lit else if (direction != null) lit.copy(alpha = 0.7f) else ink,
+            if (repeating) lit else if (currentDirection != null) lit.copy(alpha = 0.7f) else ink,
             r * 0.18f,
             center + travel
         )
@@ -838,6 +831,11 @@ private fun modPlate(latch: Latch): Color = when (latch) {
     Latch.Off -> Colors.clear
 }
 
+private class CtrlKeyBounds {
+    var anchor: Rect = Rect.Zero
+    var popup: IntRect = IntRect.Zero
+}
+
 /**
  * `ctrl`: a tap turns it on for the next key, like the other modifiers. Held, it opens a grid of the
  * control chords; sliding onto one and lifting sends it, lifting anywhere else sends nothing.
@@ -847,8 +845,7 @@ private fun CtrlKey(latch: Latch, modifier: Modifier, onTap: () -> Unit, onChord
     var open by remember { mutableStateOf(false) }
     var pressed by remember { mutableStateOf(false) }
     var highlighted by remember { mutableIntStateOf(-1) }
-    var anchor by remember { mutableStateOf(Rect.Zero) }
-    var popup by remember { mutableStateOf(IntRect.Zero) }
+    val bounds = remember { CtrlKeyBounds() }
     val tap by rememberUpdatedState(onTap)
     val chord by rememberUpdatedState(onChord)
     val scope = rememberCoroutineScope()
@@ -873,6 +870,7 @@ private fun CtrlKey(latch: Latch, modifier: Modifier, onTap: () -> Unit, onChord
 
     /** The chord under a point in window coordinates, or -1 off the grid. */
     fun hit(x: Float, y: Float): Int {
+        val popup = bounds.popup
         val px = x - popup.left - pad
         val py = y - popup.top - pad
         val w = (popup.width - 2 * pad - 2 * gap) / 3
@@ -898,12 +896,12 @@ private fun CtrlKey(latch: Latch, modifier: Modifier, onTap: () -> Unit, onChord
                 val above = anchorBounds.top - popupContentSize.height - edge
                 val y = (if (above >= edge) above else anchorBounds.bottom + edge)
                     .coerceIn(edge, maxOf(edge, windowSize.height - popupContentSize.height - edge))
-                return IntOffset(x, y).also { popup = IntRect(it, popupContentSize) }
+                return IntOffset(x, y).also { bounds.popup = IntRect(it, popupContentSize) }
             }
         }
     }
 
-    val pressScale by animateFloatAsState(
+    val pressScale = animateFloatAsState(
         targetValue = if (pressed && !open) 0.93f else 1f,
         animationSpec = spring(dampingRatio = 0.65f, stiffness = 480f),
         label = "ctrlKeyScale",
@@ -912,7 +910,7 @@ private fun CtrlKey(latch: Latch, modifier: Modifier, onTap: () -> Unit, onChord
     Box(
         modifier
             .height(KEY_HEIGHT)
-            .onGloballyPositioned { anchor = it.boundsInWindow() }
+            .onGloballyPositioned { bounds.anchor = it.boundsInWindow() }
             .semantics {
                 contentDescription = label
                 stateDescription = state
@@ -920,7 +918,7 @@ private fun CtrlKey(latch: Latch, modifier: Modifier, onTap: () -> Unit, onChord
                 onClick { tap(); true }
                 onLongClick(label = chordsLabel) { open = true; true }
             }
-            .pointerInput(Unit) {
+            .pointerInput(pad, gap) {
                 awaitEachGesture {
                     val down = awaitFirstDown()
                     pressed = true
@@ -946,6 +944,7 @@ private fun CtrlKey(latch: Latch, modifier: Modifier, onTap: () -> Unit, onChord
                             }
                             if (held) {
                                 change.consume()
+                                val anchor = bounds.anchor
                                 val at = hit(change.position.x + anchor.left, change.position.y + anchor.top)
                                 if (at != highlighted && at >= 0) haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                 highlighted = at
@@ -977,8 +976,9 @@ private fun CtrlKey(latch: Latch, modifier: Modifier, onTap: () -> Unit, onChord
         Box(
             Modifier
                 .graphicsLayer {
-                    scaleX = pressScale
-                    scaleY = pressScale
+                    val s = pressScale.value
+                    scaleX = s
+                    scaleY = s
                 }
                 .clip(RoundedCornerShape(Radius.chip))
                 .background(if (pressed || open) Colors.keyOn else modPlate(latch))

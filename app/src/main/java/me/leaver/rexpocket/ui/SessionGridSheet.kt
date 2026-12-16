@@ -2,7 +2,6 @@ package me.leaver.rexpocket.ui
 
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.Spring
-import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.ExperimentalFoundationApi
@@ -41,10 +40,9 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -96,9 +94,13 @@ internal fun SessionGridSheet(
     val activeTab = view.activeWindow()
     val activeTitle = activeTab?.let { tabTitle(view, it, state) }
     val activePath = state.workingDirectory?.displayPath
-    val themeColors = Colors.terminalPreset.colors(Colors.appIsDark)
+    val themeColors = Colors.activeTerminalPreset.colors(Colors.appIsDark)
 
-    val gridBody: @Composable (Boolean) -> Unit = { blurActive ->
+    HostedModalWindow(
+        onDismissRequest = onDismiss,
+        blurRadius = 28.dp,
+        systemBarsDark = Colors.appIsDark,
+    ) { blurActive ->
         val enterScale = remember { Animatable(0.95f) }
         val enterAlpha = remember { Animatable(0f) }
         LaunchedEffect(Unit) {
@@ -139,30 +141,40 @@ internal fun SessionGridSheet(
                     ) {
                         // Adaptive multi-column grid of tab preview cards + trailing "+ New tab" card.
                         // Horizontal swipe switches between sessions with smooth GPU drag feedback.
-                        val entries: List<WindowInfo?> = view.windows + listOf(null)
-                        val rows = entries.chunked(gridColumns)
+                        val rows = remember(view.windows, gridColumns) {
+                            (view.windows + listOf(null)).chunked(gridColumns)
+                        }
                         val haptics = LocalHapticFeedback.current
                         val swipeThresholdPx = with(LocalDensity.current) { 72.dp.toPx() }
                         val maxDragVisualPx = with(LocalDensity.current) { 96.dp.toPx() }
                         val currentSessions by rememberUpdatedState(state.sessions)
                         val currentSessionId by rememberUpdatedState(state.activeSessionId)
                         val currentOpenSession by rememberUpdatedState(onOpenSession)
-                        var dragTotal by remember { mutableFloatStateOf(0f) }
-                        val animatedDragOffset by animateFloatAsState(
-                            targetValue = (dragTotal * 0.45f).coerceIn(-maxDragVisualPx, maxDragVisualPx),
-                            animationSpec = spring(
-                                dampingRatio = Spring.DampingRatioNoBouncy,
-                                stiffness = Spring.StiffnessMedium
-                            ),
-                            label = "sessionGridDrag",
-                        )
+                        val dragScope = rememberCoroutineScope()
+                        val dragOffset = remember { Animatable(0f) }
                         LazyColumn(
                             modifier = Modifier
                                 .fillMaxSize()
-                                .pointerInput(swipeThresholdPx) {
+                                .pointerInput(swipeThresholdPx, maxDragVisualPx) {
+                                    var dragTotal = 0f
+                                    fun resetDrag() {
+                                        dragTotal = 0f
+                                        dragScope.launch {
+                                            dragOffset.animateTo(
+                                                0f,
+                                                spring(
+                                                    dampingRatio = Spring.DampingRatioNoBouncy,
+                                                    stiffness = Spring.StiffnessMedium,
+                                                ),
+                                            )
+                                        }
+                                    }
                                     detectHorizontalDragGestures(
-                                        onDragStart = { dragTotal = 0f },
-                                        onDragCancel = { dragTotal = 0f },
+                                        onDragStart = {
+                                            dragTotal = 0f
+                                            dragScope.launch { dragOffset.snapTo(0f) }
+                                        },
+                                        onDragCancel = { resetDrag() },
                                         onDragEnd = {
                                             val list = currentSessions
                                             if (list.size > 1 && kotlin.math.abs(dragTotal) >= swipeThresholdPx) {
@@ -175,14 +187,16 @@ internal fun SessionGridSheet(
                                                     }
                                                 }
                                             }
-                                            dragTotal = 0f
+                                            resetDrag()
                                         },
                                         onHorizontalDrag = { _, dragAmount ->
                                             dragTotal += dragAmount
+                                            val target = (dragTotal * 0.45f).coerceIn(-maxDragVisualPx, maxDragVisualPx)
+                                            dragScope.launch { dragOffset.snapTo(target) }
                                         },
                                     )
                                 }
-                                .graphicsLayer { translationX = animatedDragOffset },
+                                .graphicsLayer { translationX = dragOffset.value },
                             contentPadding = PaddingValues(
                                 start = gridSideInset,
                                 end = gridSideInset,
@@ -251,7 +265,7 @@ internal fun SessionGridSheet(
                         Modifier
                             .weight(1f)
                             .height(50.dp)
-                            .liquidGlass(shape = RoundedCornerShape(50), elevation = 14.dp)
+                            .liquidGlass(shape = CapsuleShape, elevation = 14.dp)
                             .padding(start = 10.dp, end = 16.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
@@ -322,7 +336,7 @@ internal fun SessionGridSheet(
                     Row(
                         Modifier
                             .heightIn(min = 48.dp)
-                            .floating(RoundedCornerShape(50), touch = GlassTouch.Lift)
+                            .floating(CapsuleShape, touch = GlassTouch.Lift)
                             .clickable(
                                 interactionSource = switcherInteraction,
                                 indication = LocalIndication.current,
@@ -387,14 +401,6 @@ internal fun SessionGridSheet(
             }
         }
     }
-    val hostedBlur = LocalModalWindowBlur.current
-    if (hostedBlur != null) {
-        gridBody(hostedBlur)
-    } else {
-        RexModalWindow(onDismissRequest = onDismiss, blurRadius = 28.dp, systemBarsDark = Colors.appIsDark) {
-            gridBody(LocalModalWindowBlur.current == true)
-        }
-    }
 }
 
 @OptIn(ExperimentalFoundationApi::class)
@@ -413,8 +419,9 @@ private fun TabPreviewCard(
     val focusedBlock = window.focusedBlock()
     val directory = focusedBlock?.id?.let { state.directories[it]?.displayPath }
     val program = tabProgram(window, state)
-    val activity = window.blocks.firstNotNullOfOrNull { state.blockStatus[it.id] }
-    val busy = activity != null && (activity.state == "working" || activity.state == "blocked")
+    val activity = window.blocks.firstNotNullOfOrNull { state.blockStatus[it.id]?.takeIf { r -> r.isActive } }
+        ?: window.blocks.firstNotNullOfOrNull { state.blockStatus[it.id] }
+    val busy = activity?.isActive == true
     val dark = Colors.isDark
     val interaction = remember { MutableInteractionSource() }
     val cardShape = RoundedCornerShape(Radius.card)

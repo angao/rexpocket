@@ -11,7 +11,6 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -19,7 +18,6 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
@@ -174,10 +172,25 @@ private fun FontPreviewCard(typeface: Typeface, cjkFallbackTypeface: Typeface?, 
     val previewSize = fontSizeSp.sp
     val previewLineHeight = (previewSize.value * 1.45f).sp
     val appDark = Colors.appIsDark
-    val termColors = Colors.terminalPreset.colors(appDark)
+    val termColors = Colors.activeTerminalPreset.colors(appDark)
     val previewShape = RoundedCornerShape(Radius.card)
     val previewTint = terminalPreviewTint(termColors.background, appDark)
-    val promptColor = termColors.palette[2]
+    val line1 = remember(termColors) {
+        buildAnnotatedString {
+            withStyle(SpanStyle(color = termColors.palette[2], fontWeight = FontWeight.SemiBold)) { append("❯ ") }
+            withStyle(SpanStyle(color = termColors.foreground)) { append("Aa 0O 1l {} [] => != ->") }
+        }
+    }
+    val line2 = remember(preview, cjkFamily) {
+        buildAnnotatedString {
+            if (cjkFamily != null && containsCjkFallback(preview)) {
+                withStyle(SpanStyle(fontFamily = cjkFamily)) { append(preview) }
+            } else {
+                append(preview)
+            }
+            append("  \uE0B0 \uF07B \uE718 \uDB80\uDE4B")
+        }
+    }
     Column(
         Modifier
             .fillMaxWidth()
@@ -185,10 +198,7 @@ private fun FontPreviewCard(typeface: Typeface, cjkFallbackTypeface: Typeface?, 
             .padding(horizontal = Space.l, vertical = 14.dp),
     ) {
         Text(
-            buildAnnotatedString {
-                withStyle(SpanStyle(color = promptColor, fontWeight = FontWeight.SemiBold)) { append("❯ ") }
-                withStyle(SpanStyle(color = termColors.foreground)) { append("Aa 0O 1l {} [] => != ->") }
-            },
+            line1,
             fontFamily = family,
             fontSize = previewSize,
             lineHeight = previewLineHeight,
@@ -197,14 +207,7 @@ private fun FontPreviewCard(typeface: Typeface, cjkFallbackTypeface: Typeface?, 
         )
         Spacer(Modifier.height(Space.xs))
         Text(
-            buildAnnotatedString {
-                if (cjkFamily != null && containsCjkFallback(preview)) {
-                    withStyle(SpanStyle(fontFamily = cjkFamily)) { append(preview) }
-                } else {
-                    append(preview)
-                }
-                append("  \uE0B0 \uF07B \uE718 \uDB80\uDE4B")
-            },
+            line2,
             color = termColors.foreground.copy(alpha = 0.72f),
             fontFamily = family,
             fontSize = previewSize,
@@ -225,54 +228,24 @@ private fun FontRow(
     removeLabel: Int = R.string.terminal_font_remove,
     onSelect: () -> Unit,
 ) {
-    Row(
-        Modifier.fillMaxWidth().alpha(if (enabled) 1f else 0.65f),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Row(
-            Modifier.weight(1f).heightIn(min = 64.dp)
-                .selectable(selected = selected, enabled = enabled, role = Role.RadioButton, onClick = onSelect)
-                .padding(
-                    start = Space.l,
-                    end = if (onRemove == null) Space.l else Space.xs,
-                    top = 10.dp,
-                    bottom = 10.dp
-                ),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Column(Modifier.weight(1f)) {
-                Text(
-                    title,
-                    color = Colors.ink,
-                    fontSize = TextStyles.body,
-                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                Spacer(Modifier.height(2.dp))
-                Text(
-                    detail,
-                    color = Colors.muted,
-                    fontSize = TextStyles.label,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
+    SheetRadioRow(
+        title = title,
+        subtitle = detail,
+        selected = selected,
+        enabled = enabled,
+        onSelect = onSelect,
+        trailing = onRemove?.let { remove ->
+            {
+                RoundButton(
+                    icon = R.drawable.ic_delete,
+                    spoken = stringResource(removeLabel, title),
+                    onClick = remove,
+                    tint = Colors.muted,
+                    iconSize = 18.dp,
+                    enabled = enabled,
+                    modifier = Modifier.padding(end = Space.xs),
                 )
             }
-            if (selected) {
-                Spacer(Modifier.width(Space.m))
-                Glyph(R.drawable.ic_check, Colors.accent, size = 20.dp)
-            }
-        }
-        if (onRemove != null) {
-            RoundButton(
-                icon = R.drawable.ic_delete,
-                spoken = stringResource(removeLabel, title),
-                onClick = onRemove,
-                tint = Colors.muted,
-                iconSize = 18.dp,
-                enabled = enabled,
-                modifier = Modifier.padding(end = Space.xs),
-            )
-        }
-    }
+        },
+    )
 }

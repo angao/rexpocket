@@ -55,7 +55,9 @@ internal fun SheetScope.DiagnosticsBody(
     LaunchedEffect(capture != null) {
         while (capture != null) {
             delay(1_000)
-            capture = Diagnostics.capture(context)
+            val next = Diagnostics.capture(context)
+            capture = next
+            if (next == null) onRecordingChanged(false)
         }
     }
     fun stop() {
@@ -78,17 +80,12 @@ internal fun SheetScope.DiagnosticsBody(
         )
     }
     Group(stringResource(R.string.diagnostics_group_report)) {
-        if (running != null) {
-            SheetItem(stringResource(R.string.diagnostics_stop_share), icon = R.drawable.ic_share) {
-                stop()
-                shareReport(context, buildReport)
-            }
-        } else {
-            // No recording needed for a problem that already happened: the journal has the
-            // last few hours, and this is the report of them.
-            SheetItem(stringResource(R.string.diagnostics_share), icon = R.drawable.ic_share) {
-                shareReport(context, buildReport)
-            }
+        SheetItem(
+            stringResource(if (running != null) R.string.diagnostics_stop_share else R.string.diagnostics_share),
+            icon = R.drawable.ic_share,
+        ) {
+            if (running != null) stop()
+            shareReport(context, buildReport)
         }
         SheetItem(stringResource(R.string.diagnostics_review), icon = R.drawable.ic_eye, keepOpen = true) {
             if (buildingReview) return@SheetItem
@@ -170,8 +167,10 @@ internal fun SheetScope.ReportPreviewBody(
 
 private fun shareReport(context: Context, buildReport: BuildReport) {
     buildReport(Int.MAX_VALUE) { text ->
-        if (text == null || !Diagnostics.share(context, text)) {
-            toast(context, context.getString(R.string.diagnostics_report_failed))
+        if (text == null) {
+            toast(context, R.string.diagnostics_report_failed)
+        } else {
+            Diagnostics.shareAsync(context, text) { toast(context, R.string.diagnostics_report_failed) }
         }
     }
 }
@@ -179,10 +178,10 @@ private fun shareReport(context: Context, buildReport: BuildReport) {
 private fun copyReport(context: Context, buildReport: BuildReport, then: () -> Unit = {}) {
     buildReport(PASTE_CHARS) { text ->
         if (text == null) {
-            toast(context, context.getString(R.string.diagnostics_report_failed))
+            toast(context, R.string.diagnostics_report_failed)
         } else {
             clipboardSet(context, text)
-            toast(context, context.getString(R.string.diagnostics_copied))
+            toast(context, R.string.diagnostics_copied)
             then()
         }
     }

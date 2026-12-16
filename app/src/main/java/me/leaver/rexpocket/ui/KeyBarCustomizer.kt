@@ -71,6 +71,15 @@ import me.leaver.rexpocket.data.HostStore
 
 // Key bar customizer and custom key editor hosted inside SettingsSheet.
 
+private val ICON_ONLY_ARROW_KEYS = setOf(
+    BuiltinKey.ArrowLeft,
+    BuiltinKey.ArrowUp,
+    BuiltinKey.ArrowDown,
+    BuiltinKey.ArrowRight,
+)
+
+private val SHORTCUT_MODS = listOf(Mod.Ctrl, Mod.Alt, Mod.Shift)
+
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun SheetScope.KeyBarCustomizerBody(
@@ -169,25 +178,15 @@ internal fun SheetScope.KeyBarCustomizerBody(
     }
 
     if (confirmReset) {
-        RexAlertDialog(
-            onDismissRequest = { confirmReset = false },
+        ConfirmDialog(
+            title = stringResource(R.string.keybar_reset_confirm_title),
+            body = stringResource(R.string.keybar_reset_confirm_body),
+            confirmLabel = stringResource(R.string.keybar_reset_action),
             destructive = true,
-            title = { Text(stringResource(R.string.keybar_reset_confirm_title)) },
-            text = { Text(stringResource(R.string.keybar_reset_confirm_body)) },
-            confirmButton = {
-                GlassTextButton(
-                    onClick = {
-                        confirmReset = false
-                        onReset()
-                    },
-                ) {
-                    Text(stringResource(R.string.keybar_reset_action))
-                }
-            },
-            dismissButton = {
-                GlassTextButton(onClick = { confirmReset = false }) {
-                    Text(stringResource(R.string.action_cancel))
-                }
+            onDismiss = { confirmReset = false },
+            onConfirm = {
+                confirmReset = false
+                onReset()
             },
         )
     }
@@ -388,67 +387,82 @@ private fun RowIconButton(
 }
 
 @Composable
-private fun LibraryKeyChip(
-    key: BuiltinKey,
+private fun KeyToggleChip(
+    interactionKey: Any,
     active: Boolean,
+    bg: androidx.compose.ui.graphics.Color,
+    role: Role,
     onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    contentDescriptionText: String? = null,
+    stateDescriptionText: String? = null,
+    content: @Composable androidx.compose.foundation.layout.RowScope.() -> Unit,
 ) {
-    val interaction = remember(key) { MutableInteractionSource() }
-    val icon = builtinKeyIcon(key)
-    val capLabel = builtinKeyCapLabel(key)
-    val fullName = builtinKeyFullName(key)
-    val showLabelBesideIcon = icon != null && key !in setOf(
-        BuiltinKey.ArrowLeft,
-        BuiltinKey.ArrowUp,
-        BuiltinKey.ArrowDown,
-        BuiltinKey.ArrowRight,
-    )
-    val stateText = stringResource(if (active) R.string.keybar_visible else R.string.keybar_hidden)
-    val bg = if (active) Colors.keyOn else Colors.key
-    val tint = if (active) Colors.accent else Colors.ink
+    val interaction = remember(interactionKey) { MutableInteractionSource() }
     Row(
-        Modifier
+        modifier
             .glassPressScale(interaction, pressedScale = 0.94f)
             .height(48.dp)
-            .widthIn(min = 48.dp)
             .clip(RoundedCornerShape(Radius.chip))
             .background(bg)
             .clickable(
                 interactionSource = interaction,
                 indication = LocalIndication.current,
-                role = Role.Checkbox,
+                role = role,
                 onClick = onClick,
             )
             .semantics {
-                contentDescription = fullName
                 selected = active
-                stateDescription = stateText
-            }
-            .padding(horizontal = 12.dp),
+                if (contentDescriptionText != null) contentDescription = contentDescriptionText
+                if (stateDescriptionText != null) stateDescription = stateDescriptionText
+            },
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.Center,
+        content = content,
+    )
+}
+
+@Composable
+private fun LibraryKeyChip(
+    key: BuiltinKey,
+    active: Boolean,
+    onClick: () -> Unit,
+) {
+    val icon = builtinKeyIcon(key)
+    val capLabel = builtinKeyCapLabel(key)
+    val tint = if (active) Colors.accent else Colors.ink
+    val weight = if (active) FontWeight.SemiBold else FontWeight.Medium
+    KeyToggleChip(
+        interactionKey = key,
+        active = active,
+        bg = if (active) Colors.keyOn else Colors.key,
+        role = Role.Checkbox,
+        onClick = onClick,
+        modifier = Modifier.widthIn(min = 48.dp),
+        contentDescriptionText = builtinKeyFullName(key),
+        stateDescriptionText = stringResource(if (active) R.string.keybar_visible else R.string.keybar_hidden),
     ) {
-        if (icon != null) {
-            Glyph(icon, tint, size = 18.dp)
-            if (showLabelBesideIcon) {
-                Spacer(Modifier.width(6.dp))
+        Row(
+            Modifier.padding(horizontal = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.Center,
+        ) {
+            if (icon != null) {
+                Glyph(icon, tint, size = 18.dp)
+                if (key !in ICON_ONLY_ARROW_KEYS) {
+                    Spacer(Modifier.width(6.dp))
+                    Text(capLabel, color = tint, fontSize = TextStyles.label, fontWeight = weight, maxLines = 1)
+                }
+            } else {
                 Text(
                     capLabel,
                     color = tint,
                     fontSize = TextStyles.label,
-                    fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
+                    fontFamily = FontFamily.Monospace,
+                    fontWeight = weight,
                     maxLines = 1,
                 )
             }
-        } else {
-            Text(
-                capLabel,
-                color = tint,
-                fontSize = TextStyles.label,
-                fontFamily = FontFamily.Monospace,
-                fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
-                maxLines = 1,
-            )
         }
     }
 }
@@ -580,6 +594,18 @@ internal fun SheetScope.CustomKeyEditor(
 
     Spacer(Modifier.height(Space.m))
 
+    @Composable
+    fun CustomLabelField() {
+        Spacer(Modifier.height(Space.l))
+        Field(
+            hint = stringResource(R.string.keybar_custom_label_field),
+            value = label,
+            placeholder = defaultLabel.ifEmpty { stringResource(R.string.keybar_custom_label_placeholder) },
+            clearable = true,
+            onChange = { label = it },
+        )
+    }
+
     AnimatedContent(
         targetState = mode,
         transitionSpec = { sheetPageTransition(forward = targetState == CustomKeyMode.Shortcut) },
@@ -595,14 +621,7 @@ internal fun SheetScope.CustomKeyEditor(
                         clearable = true,
                         onChange = { textValue = it },
                     )
-                    Spacer(Modifier.height(Space.l))
-                    Field(
-                        hint = stringResource(R.string.keybar_custom_label_field),
-                        value = label,
-                        placeholder = defaultLabel.ifEmpty { stringResource(R.string.keybar_custom_label_placeholder) },
-                        clearable = true,
-                        onChange = { label = it },
-                    )
+                    CustomLabelField()
                 }
 
                 CustomKeyMode.Shortcut -> {
@@ -611,14 +630,15 @@ internal fun SheetScope.CustomKeyEditor(
                         Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(Space.s),
                     ) {
-                        for (mod in listOf(Mod.Ctrl, Mod.Alt, Mod.Shift)) {
+                        for (mod in SHORTCUT_MODS) {
                             val active = mod in shortcutMods
-                            val interaction = remember(mod) { MutableInteractionSource() }
-                            val modName = when (mod) {
-                                Mod.Ctrl -> stringResource(R.string.key_ctrl)
-                                Mod.Alt -> stringResource(R.string.key_alt)
-                                Mod.Shift -> stringResource(R.string.key_shift)
-                            }
+                            val modName = stringResource(
+                                when (mod) {
+                                    Mod.Ctrl -> R.string.key_ctrl
+                                    Mod.Alt -> R.string.key_alt
+                                    Mod.Shift -> R.string.key_shift
+                                },
+                            )
                             val modBg by animateColorAsState(
                                 targetValue = if (active) Colors.accentFill else Colors.key,
                                 animationSpec = tween(180),
@@ -629,30 +649,15 @@ internal fun SheetScope.CustomKeyEditor(
                                 animationSpec = tween(180),
                                 label = "customModInk",
                             )
-                            Box(
-                                Modifier
-                                    .weight(1f)
-                                    .glassPressScale(interaction, pressedScale = 0.94f)
-                                    .height(48.dp)
-                                    .clip(RoundedCornerShape(Radius.chip))
-                                    .background(modBg)
-                                    .clickable(
-                                        interactionSource = interaction,
-                                        indication = LocalIndication.current,
-                                        role = Role.Checkbox,
-                                        onClick = {
-                                            shortcutMods = if (active) shortcutMods - mod else shortcutMods + mod
-                                        },
-                                    )
-                                    .semantics { selected = active },
-                                contentAlignment = Alignment.Center,
+                            KeyToggleChip(
+                                interactionKey = mod,
+                                active = active,
+                                bg = modBg,
+                                role = Role.Checkbox,
+                                onClick = { shortcutMods = if (active) shortcutMods - mod else shortcutMods + mod },
+                                modifier = Modifier.weight(1f),
                             ) {
-                                Text(
-                                    modName,
-                                    color = modInk,
-                                    fontSize = TextStyles.subhead,
-                                    fontWeight = FontWeight.SemiBold,
-                                )
+                                Text(modName, color = modInk, fontSize = TextStyles.subhead, fontWeight = FontWeight.SemiBold)
                             }
                         }
                     }
@@ -681,62 +686,39 @@ internal fun SheetScope.CustomKeyEditor(
 
                     Spacer(Modifier.height(Space.l))
                     SectionHeading(stringResource(R.string.keybar_custom_special_keys))
-                    Box(
-                        Modifier
-                            .fillMaxWidth()
-                            .glassCard()
-                            .padding(Space.m),
-                    ) {
+                    Box(Modifier.fillMaxWidth().glassCard().padding(Space.m)) {
                         FlowRow(
                             horizontalArrangement = Arrangement.spacedBy(Space.s),
                             verticalArrangement = Arrangement.spacedBy(Space.s),
                         ) {
                             for (special in ShortcutSpecialKey.entries) {
                                 val active = selectedSpecial == special
-                                val interaction = remember(special) { MutableInteractionSource() }
-                                val chipBg = if (active) Colors.accentFill else Colors.key
-                                val chipInk = if (active) Colors.onAccent else Colors.ink
-                                Box(
-                                    Modifier
-                                        .glassPressScale(interaction, pressedScale = 0.94f)
-                                        .height(48.dp)
-                                        .widthIn(min = 48.dp)
-                                        .clip(RoundedCornerShape(Radius.chip))
-                                        .background(chipBg)
-                                        .clickable(
-                                            interactionSource = interaction,
-                                            indication = LocalIndication.current,
-                                            role = Role.RadioButton,
-                                            onClick = {
-                                                selectedSpecial = if (active) null else special
-                                                if (!active) shortcutChar = ""
-                                            },
-                                        )
-                                        .semantics { selected = active }
-                                        .padding(horizontal = 10.dp),
-                                    contentAlignment = Alignment.Center,
+                                KeyToggleChip(
+                                    interactionKey = special,
+                                    active = active,
+                                    bg = if (active) Colors.accentFill else Colors.key,
+                                    role = Role.RadioButton,
+                                    onClick = {
+                                        selectedSpecial = if (active) null else special
+                                        if (!active) shortcutChar = ""
+                                    },
+                                    modifier = Modifier.widthIn(min = 48.dp),
                                 ) {
                                     Text(
                                         special.label,
-                                        color = chipInk,
+                                        color = if (active) Colors.onAccent else Colors.ink,
                                         fontSize = TextStyles.label,
                                         fontFamily = FontFamily.Monospace,
                                         fontWeight = FontWeight.Medium,
                                         maxLines = 1,
+                                        modifier = Modifier.padding(horizontal = 10.dp),
                                     )
                                 }
                             }
                         }
                     }
 
-                    Spacer(Modifier.height(Space.l))
-                    Field(
-                        hint = stringResource(R.string.keybar_custom_label_field),
-                        value = label,
-                        placeholder = defaultLabel.ifEmpty { stringResource(R.string.keybar_custom_label_placeholder) },
-                        clearable = true,
-                        onChange = { label = it },
-                    )
+                    CustomLabelField()
                 }
             }
         }
@@ -764,43 +746,49 @@ private fun categoryTitle(category: KeyBarCategory): String = stringResource(
 )
 
 @Composable
-private fun builtinKeyFullName(key: BuiltinKey): String = when (key) {
-    BuiltinKey.Escape -> stringResource(R.string.key_escape)
-    BuiltinKey.Tab -> stringResource(R.string.key_tab)
-    BuiltinKey.Ctrl -> stringResource(R.string.key_ctrl)
-    BuiltinKey.CtrlC -> stringResource(R.string.key_ctrl_c)
-    BuiltinKey.Alt -> stringResource(R.string.key_alt)
-    BuiltinKey.Shift -> stringResource(R.string.key_shift)
-    BuiltinKey.Enter -> stringResource(R.string.action_enter)
-    BuiltinKey.ShiftTab -> stringResource(R.string.key_shift_tab)
-    BuiltinKey.NewLine -> stringResource(R.string.key_newline)
-    BuiltinKey.ArrowLeft -> stringResource(R.string.key_arrow_left_name)
-    BuiltinKey.ArrowUp -> stringResource(R.string.key_arrow_up_name)
-    BuiltinKey.ArrowDown -> stringResource(R.string.key_arrow_down_name)
-    BuiltinKey.ArrowRight -> stringResource(R.string.key_arrow_right_name)
-    BuiltinKey.Home -> stringResource(R.string.key_home)
-    BuiltinKey.End -> stringResource(R.string.key_end)
-    BuiltinKey.PageUp -> stringResource(R.string.key_page_up)
-    BuiltinKey.PageDown -> stringResource(R.string.key_page_down)
-    BuiltinKey.Delete -> stringResource(R.string.key_delete)
-    BuiltinKey.Paste -> stringResource(R.string.key_paste)
-    BuiltinKey.Attach -> stringResource(R.string.upload_attach)
-    else -> key.shortLabel
+private fun builtinKeyFullName(key: BuiltinKey): String {
+    val res = when (key) {
+        BuiltinKey.Escape -> R.string.key_escape
+        BuiltinKey.Tab -> R.string.key_tab
+        BuiltinKey.Ctrl -> R.string.key_ctrl
+        BuiltinKey.CtrlC -> R.string.key_ctrl_c
+        BuiltinKey.Alt -> R.string.key_alt
+        BuiltinKey.Shift -> R.string.key_shift
+        BuiltinKey.Enter -> R.string.action_enter
+        BuiltinKey.ShiftTab -> R.string.key_shift_tab
+        BuiltinKey.NewLine -> R.string.key_newline
+        BuiltinKey.ArrowLeft -> R.string.key_arrow_left_name
+        BuiltinKey.ArrowUp -> R.string.key_arrow_up_name
+        BuiltinKey.ArrowDown -> R.string.key_arrow_down_name
+        BuiltinKey.ArrowRight -> R.string.key_arrow_right_name
+        BuiltinKey.Home -> R.string.key_home
+        BuiltinKey.End -> R.string.key_end
+        BuiltinKey.PageUp -> R.string.key_page_up
+        BuiltinKey.PageDown -> R.string.key_page_down
+        BuiltinKey.Delete -> R.string.key_delete
+        BuiltinKey.Paste -> R.string.key_paste
+        BuiltinKey.Attach -> R.string.upload_attach
+        else -> return key.shortLabel
+    }
+    return stringResource(res)
 }
 
 @Composable
-private fun builtinKeyHint(key: BuiltinKey): String? = when (key) {
-    BuiltinKey.Ctrl -> stringResource(R.string.keybar_hint_ctrl)
-    BuiltinKey.CtrlC -> stringResource(R.string.keybar_hint_ctrl_c)
-    BuiltinKey.Enter -> stringResource(R.string.keybar_hint_enter)
-    BuiltinKey.CtrlD -> stringResource(R.string.keybar_hint_ctrl_d)
-    BuiltinKey.CtrlZ -> stringResource(R.string.keybar_hint_ctrl_z)
-    BuiltinKey.CtrlR -> stringResource(R.string.keybar_hint_ctrl_r)
-    BuiltinKey.CtrlL -> stringResource(R.string.keybar_hint_ctrl_l)
-    BuiltinKey.CtrlA -> stringResource(R.string.keybar_hint_ctrl_a)
-    BuiltinKey.CtrlE -> stringResource(R.string.keybar_hint_ctrl_e)
-    BuiltinKey.CtrlW -> stringResource(R.string.keybar_hint_ctrl_w)
-    BuiltinKey.CtrlU -> stringResource(R.string.keybar_hint_ctrl_u)
-    BuiltinKey.CtrlB -> stringResource(R.string.keybar_hint_ctrl_b)
-    else -> null
+private fun builtinKeyHint(key: BuiltinKey): String? {
+    val res = when (key) {
+        BuiltinKey.Ctrl -> R.string.keybar_hint_ctrl
+        BuiltinKey.CtrlC -> R.string.keybar_hint_ctrl_c
+        BuiltinKey.Enter -> R.string.keybar_hint_enter
+        BuiltinKey.CtrlD -> R.string.keybar_hint_ctrl_d
+        BuiltinKey.CtrlZ -> R.string.keybar_hint_ctrl_z
+        BuiltinKey.CtrlR -> R.string.keybar_hint_ctrl_r
+        BuiltinKey.CtrlL -> R.string.keybar_hint_ctrl_l
+        BuiltinKey.CtrlA -> R.string.keybar_hint_ctrl_a
+        BuiltinKey.CtrlE -> R.string.keybar_hint_ctrl_e
+        BuiltinKey.CtrlW -> R.string.keybar_hint_ctrl_w
+        BuiltinKey.CtrlU -> R.string.keybar_hint_ctrl_u
+        BuiltinKey.CtrlB -> R.string.keybar_hint_ctrl_b
+        else -> return null
+    }
+    return stringResource(res)
 }

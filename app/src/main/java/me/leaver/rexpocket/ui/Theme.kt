@@ -8,6 +8,7 @@ import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.material3.LocalContentColor
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.ReadOnlyComposable
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.compositionLocalOf
@@ -153,6 +154,9 @@ internal val LocalPalette = compositionLocalOf<Palette?> { null }
 /** System-bar icon polarity for the current window (follows terminal paper when full-window). */
 internal val LocalWindowSystemBarsDark = compositionLocalOf { false }
 
+/** Scoped terminal color preset provided synchronously by [RexTheme]. */
+internal val LocalTerminalPreset = compositionLocalOf<TerminalThemePreset?> { null }
+
 internal fun paletteFor(dark: Boolean): Palette = if (dark) Dark else Light
 
 /** True when [background] is dark enough that floating glass chrome over it should use the dark palette. */
@@ -282,6 +286,10 @@ object Colors {
     var terminalPreset by mutableStateOf(TerminalThemePreset.Auto)
         private set
 
+    /** Selected terminal color preset read synchronously from composition. */
+    val activeTerminalPreset: TerminalThemePreset
+        @Composable @ReadOnlyComposable get() = LocalTerminalPreset.current ?: terminalPreset
+
     internal fun use(dark: Boolean, preset: TerminalThemePreset = TerminalThemePreset.Auto) {
         val next = paletteFor(dark)
         if (appPalette != next) appPalette = next
@@ -330,6 +338,7 @@ fun RexTheme(
     CompositionLocalProvider(
         LocalAppPalette provides p,
         LocalPalette provides p,
+        LocalTerminalPreset provides themePreset,
         LocalWindowSystemBarsDark provides systemBarsDark,
         LocalIndication provides GlassPressIndication,
         LocalContentColor provides p.ink,
@@ -340,13 +349,16 @@ fun RexTheme(
 @Composable
 internal fun SystemBarAppearance(dark: Boolean) {
     val view = LocalView.current
-    SideEffect {
+    DisposableEffect(view, dark) {
         val window = (view.parent as? DialogWindowProvider)?.window
-            ?: view.context.findActivity()?.window ?: return@SideEffect
-        WindowCompat.getInsetsController(window, view).apply {
-            isAppearanceLightStatusBars = !dark
-            isAppearanceLightNavigationBars = !dark
+            ?: view.context.findActivity()?.window
+        if (window != null) {
+            WindowCompat.getInsetsController(window, view).apply {
+                isAppearanceLightStatusBars = !dark
+                isAppearanceLightNavigationBars = !dark
+            }
         }
+        onDispose {}
     }
 }
 
@@ -545,8 +557,11 @@ private val DRACULA_PLUS_PALETTE = listOf(
     Color(0xFFF8F8F2),
 )
 
-internal fun terminalTheme(dark: Boolean = Colors.appPalette.dark): TerminalTheme {
-    val c = Colors.terminalPreset.colors(dark)
+internal fun terminalTheme(
+    dark: Boolean = Colors.appPalette.dark,
+    preset: TerminalThemePreset = Colors.terminalPreset,
+): TerminalTheme {
+    val c = preset.colors(dark)
     return TerminalTheme(
         foreground = c.foreground.toArgb(),
         background = c.background.toArgb(),
