@@ -16,6 +16,7 @@ import me.leaver.rexpocket.data.FontFiles
 import me.leaver.rexpocket.data.FontImportException
 import me.leaver.rexpocket.data.HostStore
 import me.leaver.rexpocket.data.IMPORTED_FONT_PREFIX
+import me.leaver.rexpocket.data.ImportedFont
 import me.leaver.rexpocket.data.ImportedFonts
 import me.leaver.rexpocket.data.SYSTEM_FONT
 import me.leaver.rexpocket.data.TerminalFontAction
@@ -43,43 +44,58 @@ internal class TerminalFontController(
     val cjkFallbackTypeface = MutableStateFlow<Typeface?>(null)
     val terminalFont = MutableStateFlow(TerminalFontState())
 
+    private class RestoredInitial(
+        val face: Typeface?,
+        val cjkFace: Typeface?,
+        val imported: List<ImportedFont>?,
+        val savedDownloadedAvailable: Boolean,
+    )
+
     fun restore() {
         scope.launch {
             val saved = store.terminalFont()
-            val (restored, face, cjkFace) = withContext(Dispatchers.IO) {
-                val available = fontFiles.filterValues { it.available() }.keys.toSet()
-                val imported = importedFonts.list()
-                val savedImport = imported.firstOrNull { it.id == saved }
+            // Load the CJK fallback and the saved font first so the terminal renders with the
+            // chosen typeface immediately without waiting to hash every unused catalog font.
+            val initial = withContext(Dispatchers.IO) {
+                val cjkFace = loadBundledCjkTypeface(app.assets)
                 val font = FontCatalog.find(saved)
+                val imported = if (saved.startsWith(IMPORTED_FONT_PREFIX)) importedFonts.list() else null
+                val savedImport = imported?.firstOrNull { it.id == saved }
+                val savedDownloaded = font != null && !font.bundled && fontFiles[saved]?.available() == true
                 val face = runCatching {
                     when {
                         savedImport != null -> importedFonts.load(savedImport)
                         font != null && font.bundled -> bundledTypeface(app.assets, font)
-                        font != null && saved in available -> downloadedTypeface(fontFiles.getValue(saved).directory, font)
+                        font != null && savedDownloaded -> downloadedTypeface(fontFiles.getValue(saved).directory, font)
                         else -> null
                     }
                 }.getOrNull()
-                val cjkFace = loadBundledCjkTypeface(app.assets)
-                val error = when {
-                    saved == SYSTEM_FONT || face != null -> null
-                    saved.startsWith(IMPORTED_FONT_PREFIX) || font?.bundled == true -> TerminalFontError.Unreadable
-                    else -> TerminalFontError.DownloadFailed
-                }
-                Triple(
-                    TerminalFontState(
-                        selected = if (face != null) saved else SYSTEM_FONT,
-                        available = available,
-                        initializing = false,
-                        imported = imported,
-                        error = error,
-                    ),
-                    face,
-                    cjkFace,
-                )
+                RestoredInitial(face, cjkFace, imported, savedDownloaded)
             }
-            cjkFallbackTypeface.value = cjkFace
-            apply(restored.selected, face ?: Typeface.MONOSPACE)
-            terminalFont.value = restored
+            val selected = if (initial.face != null) saved else SYSTEM_FONT
+            cjkFallbackTypeface.value = initial.cjkFace
+            apply(selected, initial.face ?: Typeface.MONOSPACE)
+
+            val (available, imported) = withContext(Dispatchers.IO) {
+                val avail = fontFiles.filter { (id, files) ->
+                    if (id == saved) initial.savedDownloadedAvailable else files.available()
+                }.keys.toSet()
+                val imp = initial.imported ?: importedFonts.list()
+                avail to imp
+            }
+            val font = FontCatalog.find(saved)
+            val error = when {
+                saved == SYSTEM_FONT || initial.face != null -> null
+                saved.startsWith(IMPORTED_FONT_PREFIX) || font?.bundled == true -> TerminalFontError.Unreadable
+                else -> TerminalFontError.DownloadFailed
+            }
+            terminalFont.value = TerminalFontState(
+                selected = selected,
+                available = available,
+                initializing = false,
+                imported = imported,
+                error = error,
+            )
         }
     }
 

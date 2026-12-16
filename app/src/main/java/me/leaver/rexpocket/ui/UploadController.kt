@@ -121,8 +121,12 @@ internal class UploadController(
     }
 
     fun dismiss(epoch: Long, target: TerminalTarget?) {
-        if (!canControlUpload(epoch, target)) return
-        if (_upload.value?.running == true) cancel(epoch, target) else clear()
+        val current = _upload.value ?: return
+        if (current.running) {
+            cancel(epoch, target)
+        } else if (isCurrentTerminal(epoch)) {
+            clear()
+        }
     }
 
     private suspend fun runUpload(attempt: UploadAttempt) {

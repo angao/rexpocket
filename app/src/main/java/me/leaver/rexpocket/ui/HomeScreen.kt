@@ -3,17 +3,16 @@ package me.leaver.rexpocket.ui
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.SizeTransform
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.togetherWith
-import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.DragInteraction
-import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -48,6 +47,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.Saver
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -55,17 +55,25 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.compositeOver
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
+import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.TextStyle
@@ -74,8 +82,12 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.filterIsInstance
+import kotlinx.coroutines.launch
 import me.leaver.rexpocket.R
 import me.leaver.rexpocket.core.BlockInfo
 import me.leaver.rexpocket.core.ListedSession
@@ -115,7 +127,7 @@ private data class HomeSession(
 
 /** A pane that is working or waiting is what the eye filters on. */
 private fun PocketState.activityOf(block: BlockInfo): ProgramRecord? =
-    blockStatus[block.id]?.takeIf { it.state == "working" || it.state == "blocked" }
+    blockStatus[block.id]?.takeIf { it.isActive }
 
 /** The folds of the list, as one saveable value: which hosts and sessions are open. */
 private val StringSetSaver = Saver<Set<String>, List<String>>(
@@ -305,23 +317,124 @@ internal fun HomeScreen(
                                 else -> Spacer(Modifier.fillMaxWidth())
                             }
                         }
-                        LazyColumn(
-                            Modifier.weight(1f).fillMaxWidth(),
-                            state = listState,
-                            contentPadding = PaddingValues(
-                                start = sideInset,
-                                end = sideInset,
-                                top = if (searchOpen || onCollapseSidebar != null) 0.dp else 8.dp,
-                                // Clear of the floating controls, so the last tab can be scrolled above them.
-                                bottom = if (searchOpen) 16.dp else navBottom + 110.dp,
-                            ),
+                        val pullScope = rememberCoroutineScope()
+                        val density = LocalDensity.current
+                        val haptics = LocalHapticFeedback.current
+                        val pullTriggerPx = with(density) { 64.dp.toPx() }
+                        val pullMaxPx = with(density) { 96.dp.toPx() }
+                        val pullPx = remember { Animatable(0f) }
+                        var pullArmed by remember { mutableStateOf(false) }
+                        val currentSearchOpen by rememberUpdatedState(searchOpen)
+                        val currentOnBrowse by rememberUpdatedState(onBrowse)
+                        LaunchedEffect(searchOpen) {
+                            if (searchOpen) {
+                                pullArmed = false
+                                pullPx.snapTo(0f)
+                            }
+                        }
+                        val pullToSearch = remember(pullTriggerPx, pullMaxPx, haptics) {
+                            object : NestedScrollConnection {
+                                var rawPull = 0f
+                                var settleJob: Job? = null
+
+                                fun syncFromActiveSettle() {
+                                    if (settleJob?.isActive == true) {
+                                        settleJob?.cancel()
+                                        rawPull = pullPx.value
+                                    }
+                                }
+
+                                fun resetIfAbandoned() {
+                                    if (rawPull <= 0f) return
+                                    rawPull = 0f
+                                    pullArmed = false
+                                    settleJob?.cancel()
+                                    settleJob = pullScope.launch {
+                                        pullPx.animateTo(0f, spring(dampingRatio = 0.85f, stiffness = 420f))
+                                    }
+                                }
+
+                                override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
+                                    if (currentSearchOpen || source != NestedScrollSource.UserInput || available.y >= 0f) {
+                                        return Offset.Zero
+                                    }
+                                    syncFromActiveSettle()
+                                    if (rawPull <= 0f) return Offset.Zero
+                                    val consumedY = maxOf(available.y, -rawPull)
+                                    rawPull = (rawPull + consumedY).coerceAtLeast(0f)
+                                    pullArmed = rawPull >= pullTriggerPx
+                                    pullScope.launch(start = CoroutineStart.UNDISPATCHED) { pullPx.snapTo(rawPull) }
+                                    return Offset(0f, consumedY)
+                                }
+
+                                override fun onPostScroll(
+                                    consumed: Offset,
+                                    available: Offset,
+                                    source: NestedScrollSource,
+                                ): Offset {
+                                    if (currentSearchOpen || source != NestedScrollSource.UserInput || available.y <= 0f) {
+                                        return Offset.Zero
+                                    }
+                                    syncFromActiveSettle()
+                                    val next = (rawPull + available.y * 0.55f).coerceIn(0f, pullMaxPx)
+                                    if (rawPull < pullTriggerPx && next >= pullTriggerPx) {
+                                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    }
+                                    rawPull = next
+                                    pullArmed = rawPull >= pullTriggerPx
+                                    pullScope.launch(start = CoroutineStart.UNDISPATCHED) { pullPx.snapTo(rawPull) }
+                                    return Offset(0f, available.y)
+                                }
+
+                                override suspend fun onPreFling(available: Velocity): Velocity {
+                                    if (rawPull <= 0f) return Velocity.Zero
+                                    val shouldOpen = !currentSearchOpen && rawPull >= pullTriggerPx
+                                    rawPull = 0f
+                                    pullArmed = false
+                                    settleJob?.cancel()
+                                    if (shouldOpen) {
+                                        pullScope.launch(start = CoroutineStart.UNDISPATCHED) { pullPx.snapTo(0f) }
+                                        currentOnBrowse()
+                                        searchOpen = true
+                                        return available
+                                    }
+                                    settleJob = pullScope.launch {
+                                        pullPx.animateTo(0f, spring(dampingRatio = 0.85f, stiffness = 420f))
+                                    }
+                                    return if (available.y > 0f) Velocity(0f, available.y) else Velocity.Zero
+                                }
+                            }
+                        }
+                        LaunchedEffect(listState.isScrollInProgress, searchOpen) {
+                            if (!listState.isScrollInProgress && !searchOpen) {
+                                pullToSearch.resetIfAbandoned()
+                            }
+                        }
+                        Box(
+                            Modifier
+                                .weight(1f)
+                                .fillMaxWidth()
+                                .nestedScroll(pullToSearch),
                         ) {
+                            LazyColumn(
+                                Modifier
+                                    .fillMaxSize()
+                                    .graphicsLayer { translationY = pullPx.value * 0.55f },
+                                state = listState,
+                                contentPadding = PaddingValues(
+                                    start = sideInset,
+                                    end = sideInset,
+                                    top = if (searchOpen || onCollapseSidebar != null) 0.dp else 8.dp,
+                                    // Clear of the floating controls, so the last tab can be scrolled above them.
+                                    bottom = if (searchOpen) 16.dp else navBottom + 110.dp,
+                                ),
+                            ) {
                             rows.forEachIndexed { index, (host, sessions) ->
                                 val state = hostStates[host.id] ?: PocketState()
                                 val connected = host.id in hostStates
                                 val live = state.phase == Phase.Live
                                 val hostExpanded = host.id !in collapsedHosts || searchOpen
-                                item(key = "host-${host.id}") {
+                                item(key = "host-${host.id}", contentType = "host") {
                                     Column(Modifier.animateItem()) {
                                         if (index > 0) Spacer(Modifier.height(12.dp))
                                         HostHeader(
@@ -357,7 +470,7 @@ internal fun HomeScreen(
                                         val sessionOpening =
                                             opening?.takeIf { it.hostId == host.id && it.sessionId == row.session.id }
                                         val openingThis = sessionOpening != null
-                                        item(key = sessionKey) {
+                                        item(key = sessionKey, contentType = "session") {
                                             Box(Modifier.animateItem()) {
                                                 SessionHeader(
                                                     row = row,
@@ -378,7 +491,7 @@ internal fun HomeScreen(
                                             }
                                         }
                                         if (sessionExpanded) {
-                                            item(key = tabsRowKey(host.id, row.session.id)) {
+                                            item(key = tabsRowKey(host.id, row.session.id), contentType = "tabs") {
                                                 Column(Modifier.animateItem()) {
                                                     if (row.tabs.isEmpty()) {
                                                         EmptyTabs(
@@ -415,7 +528,7 @@ internal fun HomeScreen(
                                 }
                             }
                             if (rows.isEmpty()) {
-                                item(key = "no-matching-hosts") {
+                                item(key = "no-matching-hosts", contentType = "empty") {
                                     NotFound(
                                         text = stringResource(
                                             when {
@@ -434,14 +547,41 @@ internal fun HomeScreen(
                                     )
                                 }
                             }
-                            // The list is the only place a host is added from, so the way to add one is at
-                            // the end of it - above it, there is nothing until a host exists.
-                            if (!searchOpen) {
-                                item(key = "add-host") {
-                                    Spacer(Modifier.height(12.dp))
-                                    AddHostRow(onClick = { onBrowse(); onAddHost() })
-                                }
+                        }
+                        if (!searchOpen) {
+                            Row(
+                                Modifier
+                                    .align(Alignment.TopCenter)
+                                    .padding(top = 6.dp)
+                                    .clearAndSetSemantics {}
+                                    .graphicsLayer {
+                                        val p = (pullPx.value / pullTriggerPx).coerceIn(0f, 1f)
+                                        alpha = p
+                                        val s = 0.78f + 0.22f * p
+                                        scaleX = s
+                                        scaleY = s
+                                        translationY = pullPx.value * 0.15f - 10.dp.toPx() * (1f - p)
+                                    }
+                                    .height(40.dp)
+                                    .glassCard(CapsuleShape)
+                                    .padding(horizontal = 16.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                Glyph(
+                                    R.drawable.ic_search,
+                                    if (pullArmed) Colors.accent else Colors.muted,
+                                    size = 18.dp,
+                                )
+                                Text(
+                                    stringResource(R.string.search_hint),
+                                    color = if (pullArmed) Colors.ink else Colors.muted,
+                                    fontSize = TextStyles.label,
+                                    fontWeight = if (pullArmed) FontWeight.Medium else FontWeight.Normal,
+                                    maxLines = 1,
+                                )
                             }
+                        }
                         }
                     }
                 }
@@ -507,13 +647,13 @@ internal fun HomeScreen(
 /** The fold's chevron: down while open, turned to point right while folded. */
 @Composable
 private fun FoldChevron(expanded: Boolean) {
-    val turn by animateFloatAsState(
+    val turn = animateFloatAsState(
         targetValue = if (expanded) 0f else -90f,
         animationSpec = spring(dampingRatio = 0.82f, stiffness = 400f),
         label = "fold",
     )
     Box(Modifier.size(48.dp), contentAlignment = Alignment.Center) {
-        Glyph(R.drawable.ic_expand, Colors.muted, Modifier.rotate(turn))
+        Glyph(R.drawable.ic_expand, Colors.muted, Modifier.graphicsLayer { rotationZ = turn.value })
     }
 }
 
@@ -588,40 +728,33 @@ private fun HostStatus(
     onDismiss: (Long) -> Unit
 ) {
     val problem = rememberSettledProblem(state.phase, state.problem.takeIf { state.phase != Phase.Live })
-    if (problem != null) {
+    val notice = state.notice
+    val banner = when {
+        problem != null -> Triple(problem, R.string.action_retry_now, onRetry)
+        notice != null -> Triple(notice.problem, R.string.action_dismiss) { onDismiss(notice.id) }
+        else -> null
+    }
+    if (banner != null) {
+        val (alertProblem, actionRes, onAction) = banner
         Row(
             Modifier.fillMaxWidth().heightIn(min = 48.dp).clip(RoundedCornerShape(Radius.chip))
-                .clickable(onClick = onRetry)
+                .clickable(onClick = onAction)
                 .padding(start = KEY_TEXT, end = 12.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Text(
-                problemText(problem, state.endpointLabel),
+                problemText(alertProblem, state.endpointLabel),
                 color = Colors.danger,
                 fontSize = TextStyles.label,
-                modifier = Modifier.weight(1f)
+                modifier = Modifier.weight(1f),
             )
             Spacer(Modifier.width(12.dp))
             Text(
-                stringResource(R.string.action_retry_now),
+                stringResource(actionRes),
                 color = Colors.accent,
                 fontSize = TextStyles.label,
-                fontWeight = FontWeight.Medium
+                fontWeight = if (problem != null) FontWeight.Medium else null,
             )
-        }
-    }
-    if (problem == null) state.notice?.let { notice ->
-        Row(
-            Modifier.fillMaxWidth().heightIn(min = 48.dp).clip(RoundedCornerShape(Radius.chip))
-                .clickable { onDismiss(notice.id) }.padding(start = KEY_TEXT, end = 12.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Text(
-                problemText(notice.problem, state.endpointLabel), color = Colors.danger,
-                fontSize = TextStyles.label, modifier = Modifier.weight(1f)
-            )
-            Spacer(Modifier.width(12.dp))
-            Text(stringResource(R.string.action_dismiss), color = Colors.accent, fontSize = TextStyles.label)
         }
     }
     if (path != null) {
@@ -639,13 +772,17 @@ private fun HostStatus(
                 path.reason
             ) to Colors.danger
         }
-        Text(
-            text,
-            color = color,
-            fontSize = TextStyles.label,
-            modifier = Modifier.padding(start = KEY_TEXT - 8.dp, bottom = 4.dp).clip(RoundedCornerShape(Radius.chip))
-                .clickable(onClick = onProbe).padding(horizontal = 8.dp, vertical = 4.dp),
-        )
+        Box(
+            Modifier
+                .padding(start = KEY_TEXT - 8.dp)
+                .heightIn(min = 48.dp)
+                .clip(RoundedCornerShape(Radius.chip))
+                .clickable(role = Role.Button, onClick = onProbe)
+                .padding(horizontal = 8.dp),
+            contentAlignment = Alignment.CenterStart,
+        ) {
+            Text(text, color = color, fontSize = TextStyles.label)
+        }
     }
 }
 
@@ -855,35 +992,6 @@ private fun TabRow(
  * hosts rather than in the settings, because adding one is a thing to do to this list.
  */
 @Composable
-private fun AddHostRow(onClick: () -> Unit) {
-    val interaction = remember { MutableInteractionSource() }
-    Row(
-        Modifier
-            .fillMaxWidth()
-            .glassPressScale(interaction, pressedScale = 0.98f)
-            .heightIn(min = 56.dp)
-            .glassCard()
-            .clickable(
-                interactionSource = interaction,
-                indication = LocalIndication.current,
-                role = Role.Button,
-                onClick = onClick,
-            )
-            .padding(start = 16.dp, end = 16.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Glyph(R.drawable.ic_add, Colors.accent, size = 24.dp)
-        Spacer(Modifier.width(16.dp))
-        Text(
-            stringResource(R.string.action_add_host),
-            color = Colors.accent,
-            fontSize = TextStyles.body,
-            fontWeight = FontWeight.Medium,
-        )
-    }
-}
-
-@Composable
 private fun EmptyTabs(text: String, canOpen: Boolean, onOpen: () -> Unit) {
     Row(
         Modifier.fillMaxWidth().heightIn(min = 56.dp).glassCard()
@@ -956,7 +1064,7 @@ private fun FloatingControls(
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             Row(
-                Modifier.height(50.dp).floating(RoundedCornerShape(50), touch = GlassTouch.Ripple)
+                Modifier.height(50.dp).floating(CapsuleShape, touch = GlassTouch.Ripple)
                     .padding(horizontal = 4.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
@@ -1013,7 +1121,7 @@ private fun SearchBar(
 ) {
     Row(
         Modifier.fillMaxWidth().padding(horizontal = horizontalPadding, vertical = 8.dp).height(50.dp)
-            .glassCard(RoundedCornerShape(50)).padding(horizontal = 4.dp),
+            .glassCard(CapsuleShape).padding(horizontal = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         RoundButton(R.drawable.ic_back, stringResource(R.string.action_back), onClose, size = 42.dp)

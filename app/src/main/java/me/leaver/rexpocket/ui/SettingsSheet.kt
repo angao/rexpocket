@@ -26,10 +26,8 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
-import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -41,7 +39,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
@@ -50,7 +48,6 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.SpanStyle
-import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontStyle
@@ -64,6 +61,7 @@ import kotlinx.coroutines.delay
 import me.leaver.rexpocket.BuildConfig
 import me.leaver.rexpocket.R
 import me.leaver.rexpocket.core.KeyBarItem
+import me.leaver.rexpocket.core.Phase
 import me.leaver.rexpocket.core.PocketState
 import me.leaver.rexpocket.core.TailscaleMode
 import me.leaver.rexpocket.core.UpdateChannel
@@ -97,7 +95,7 @@ private enum class SettingsPage(val depth: Int) {
     General(1),
     Language(2),
     RemoteHosts(1),
-    SshKeys(1),
+    SshKeys(2),
     Appearance(1),
     Themes(1),
     Terminal(1),
@@ -124,7 +122,6 @@ internal fun SettingsSheet(
     sshKeys: List<SavedSshKey>,
     onSaveSshKey: (SavedSshKey) -> Unit,
     onDeleteSshKey: (String) -> Unit,
-    onManageSshKeys: () -> Unit,
     onSaveHost: (SavedHost) -> Unit,
     onDeleteHost: (String) -> Unit,
     tailscale: TailscaleSettings,
@@ -175,10 +172,7 @@ internal fun SettingsSheet(
     var page by remember { mutableStateOf(SettingsPage.Root) }
     var search by remember { mutableStateOf("") }
     var sshKeysRoute by remember { mutableStateOf<SshKeysRoute>(SshKeysRoute.List) }
-    var languageParent by remember { mutableStateOf(SettingsPage.General) }
-    var fontParent by remember { mutableStateOf(SettingsPage.Terminal) }
-    var keyBarParent by remember { mutableStateOf(SettingsPage.Keyboard) }
-    var quickCommandsParent by remember { mutableStateOf(SettingsPage.Keyboard) }
+    var subpageParent by remember { mutableStateOf(SettingsPage.Root) }
     var diagnosticsPreview by remember { mutableStateOf<String?>(null) }
     var editor by remember { mutableStateOf<SettingsEditor?>(null) }
 
@@ -187,13 +181,18 @@ internal fun SettingsSheet(
         editor = null
     }
 
+    fun openSubpage(target: SettingsPage, parent: SettingsPage) {
+        subpageParent = parent
+        editor = null
+        page = target
+    }
+
     val browseGoBack: (() -> Unit)? = when {
         page == SettingsPage.SshKeys && sshKeysRoute != SshKeysRoute.List -> ({ sshKeysRoute = SshKeysRoute.List })
         page == SettingsPage.DiagnosticsPreview -> ({ page = SettingsPage.Diagnostics })
-        page == SettingsPage.KeyBar -> ({ page = keyBarParent })
-        page == SettingsPage.QuickCommands -> ({ page = quickCommandsParent })
-        page == SettingsPage.Font -> ({ page = fontParent })
-        page == SettingsPage.Language -> ({ page = languageParent })
+        page == SettingsPage.KeyBar || page == SettingsPage.QuickCommands ||
+            page == SettingsPage.Font || page == SettingsPage.Language ||
+            page == SettingsPage.SshKeys -> ({ page = subpageParent })
         page != SettingsPage.Root -> ({ page = SettingsPage.Root })
         else -> null
     }
@@ -218,12 +217,16 @@ internal fun SettingsSheet(
             ?: stringResource(R.string.terminal_font_system)
     }
 
+    val sshKeySummary = stringResource(
+        if (sshKeys.isNotEmpty()) R.string.ssh_key_status_created else R.string.ssh_key_status_none,
+    )
+
     val pageTitle = when (page) {
         SettingsPage.Root -> stringResource(R.string.settings)
         SettingsPage.General -> stringResource(R.string.settings_group_general)
         SettingsPage.Language -> stringResource(R.string.settings_language)
         SettingsPage.RemoteHosts -> stringResource(R.string.settings_remote_hosts)
-        SettingsPage.SshKeys -> sshKeysTitle(sshKeysRoute, sshKeys)
+        SettingsPage.SshKeys -> sshKeysTitle(sshKeysRoute)
         SettingsPage.Appearance -> stringResource(R.string.settings_design)
         SettingsPage.Themes -> stringResource(R.string.settings_themes)
         SettingsPage.Terminal -> stringResource(R.string.settings_group_terminal)
@@ -247,197 +250,109 @@ internal fun SettingsSheet(
         if (page == SettingsPage.Root && query.isNotEmpty()) {
             // Instant filtered search results across all settings
             val matches = buildList<@Composable SheetScope.() -> Unit> {
-                val tailscaleLabel = stringResource(R.string.tailscale_title)
-                if (tailscaleLabel.lowercase().contains(query)) {
-                    add {
-                        CategoryNavRow(
-                            label = tailscaleLabel,
-                            icon = R.drawable.ic_tailnet,
-                            detail = tailscaleDetail,
-                            onClick = {
+                fun matchesAny(label: String, extra: List<String>) =
+                    label.lowercase().contains(query) || extra.any { it.lowercase().contains(query) }
+
+                fun nav(
+                    label: String,
+                    @DrawableRes icon: Int,
+                    detail: String? = null,
+                    count: Int? = null,
+                    extra: List<String> = emptyList(),
+                    onClick: () -> Unit,
+                ) {
+                    if (matchesAny(label, extra)) {
+                        add {
+                            CategoryNavRow(label, icon, detail = detail, count = count) {
+                                keyboard?.hide()
                                 search = ""
-                                editor = SettingsEditor.Tailscale
-                            },
-                        )
+                                onClick()
+                            }
+                        }
                     }
                 }
-                val alertsLabel = stringResource(R.string.alerts_title)
-                if (alertsLabel.lowercase().contains(query)) {
-                    add {
-                        SheetItem(
-                            alertsLabel,
-                            icon = R.drawable.ic_notifications,
-                            detail = stringResource(if (alerts) R.string.alerts_on else R.string.alerts_off),
-                            keepOpen = true,
-                            onClick = onAlerts,
-                        )
+
+                fun toggle(label: String, @DrawableRes icon: Int, detail: String, onClick: () -> Unit) {
+                    if (label.lowercase().contains(query)) {
+                        add { SheetItem(label, icon = icon, detail = detail, keepOpen = true, onClick = onClick) }
                     }
                 }
-                val languageLabel = stringResource(R.string.settings_language)
-                val languageTerms = listOf(languageLabel, "language", "语言", "語言", "english", "中文")
-                if (languageTerms.any { it.lowercase().contains(query) }) {
-                    add {
-                        CategoryNavRow(
-                            label = languageLabel,
-                            icon = R.drawable.ic_host_globe,
-                            detail = appLanguageLabel(appLanguage),
-                            onClick = {
-                                languageParent = SettingsPage.Root
-                                page = SettingsPage.Language
-                                search = ""
-                            },
-                        )
-                    }
+
+                nav(stringResource(R.string.tailscale_title), R.drawable.ic_tailnet, detail = tailscaleDetail) {
+                    editor = SettingsEditor.Tailscale
                 }
-                val designLabel = stringResource(R.string.settings_design)
-                if (designLabel.lowercase().contains(query)) {
-                    add {
-                        CategoryNavRow(
-                            label = designLabel,
-                            icon = R.drawable.ic_contrast,
-                            detail = stringResource(designMode.label),
-                            onClick = { page = SettingsPage.Appearance; search = "" },
-                        )
-                    }
-                }
-                val themesLabel = stringResource(R.string.settings_themes)
-                if (themesLabel.lowercase().contains(query)) {
-                    add {
-                        CategoryNavRow(
-                            label = themesLabel,
-                            icon = R.drawable.ic_palette,
-                            detail = stringResource(terminalThemePreset.label),
-                            onClick = { page = SettingsPage.Themes; search = "" },
-                        )
-                    }
-                }
-                val fontLabel = stringResource(R.string.terminal_font_title)
-                if (fontLabel.lowercase().contains(query)) {
-                    add {
-                        CategoryNavRow(
-                            label = fontLabel,
-                            icon = R.drawable.ic_settings,
-                            detail = fontName,
-                            onClick = {
-                                fontParent = SettingsPage.Root
-                                page = SettingsPage.Font
-                                search = ""
-                            },
-                        )
-                    }
-                }
-                val cursorLabel = stringResource(R.string.settings_cursor)
-                val cursorTerms = listOf(
-                    cursorLabel,
-                    stringResource(R.string.cursor_style),
-                    stringResource(R.string.cursor_blink),
-                    stringResource(R.string.cursor_force_style),
+                toggle(
+                    stringResource(R.string.alerts_title),
+                    R.drawable.ic_notifications,
+                    stringResource(if (alerts) R.string.alerts_on else R.string.alerts_off),
+                    onAlerts,
                 )
-                if (cursorTerms.any { it.lowercase().contains(query) }) {
-                    add {
-                        CategoryNavRow(
-                            label = cursorLabel,
-                            icon = R.drawable.ic_sessions,
-                            detail = stringResource(cursorSettings.style.label),
-                            onClick = { page = SettingsPage.Terminal; search = "" },
-                        )
-                    }
+                nav(
+                    stringResource(R.string.settings_language),
+                    R.drawable.ic_host_globe,
+                    detail = appLanguageLabel(appLanguage),
+                    extra = listOf("language", "语言", "語言", "english", "中文"),
+                ) { openSubpage(SettingsPage.Language, SettingsPage.Root) }
+                nav(stringResource(R.string.settings_design), R.drawable.ic_contrast, detail = stringResource(designMode.label)) {
+                    page = SettingsPage.Appearance
                 }
+                nav(stringResource(R.string.settings_themes), R.drawable.ic_palette, detail = stringResource(terminalThemePreset.label)) {
+                    page = SettingsPage.Themes
+                }
+                nav(stringResource(R.string.terminal_font_title), R.drawable.ic_settings, detail = fontName) {
+                    openSubpage(SettingsPage.Font, SettingsPage.Root)
+                }
+                nav(
+                    stringResource(R.string.settings_cursor),
+                    R.drawable.ic_sessions,
+                    detail = stringResource(cursorSettings.style.label),
+                    extra = listOf(
+                        stringResource(R.string.cursor_style),
+                        stringResource(R.string.cursor_blink),
+                        stringResource(R.string.cursor_force_style),
+                    ),
+                ) { page = SettingsPage.Terminal }
                 val keyBarLabel = stringResource(R.string.keybar_title)
-                if (keyBarLabel.lowercase().contains(query)) {
-                    add {
-                        SheetItem(
-                            keyBarLabel,
-                            icon = R.drawable.ic_keyboard,
-                            detail = stringResource(if (keyBar) R.string.keybar_always else R.string.keybar_auto),
-                            keepOpen = true,
-                            onClick = { onKeyBar(!keyBar) },
-                        )
-                    }
-                }
-                val customizeKeyBarLabel = stringResource(R.string.keybar_customize_title)
-                val customizeKeyBarTerms = listOf(
-                    customizeKeyBarLabel,
+                toggle(
                     keyBarLabel,
-                    "shift",
-                    "alt",
-                    "ctrl",
-                    "custom",
-                    "key",
-                    "自定义",
-                    "自訂",
-                )
-                if (customizeKeyBarTerms.any { it.lowercase().contains(query) }) {
-                    add {
-                        CategoryNavRow(
-                            label = customizeKeyBarLabel,
-                            icon = R.drawable.ic_edit,
-                            count = keyBarItems.size,
-                            onClick = {
-                                keyBarParent = SettingsPage.Root
-                                editor = null
-                                page = SettingsPage.KeyBar
-                                search = ""
-                            },
-                        )
-                    }
+                    R.drawable.ic_keyboard,
+                    stringResource(if (keyBar) R.string.keybar_always else R.string.keybar_auto),
+                ) { onKeyBar(!keyBar) }
+                nav(
+                    stringResource(R.string.keybar_customize_title),
+                    R.drawable.ic_edit,
+                    count = keyBarItems.size,
+                    extra = listOf(keyBarLabel, "shift", "alt", "ctrl", "custom", "key", "自定义", "自訂"),
+                ) { openSubpage(SettingsPage.KeyBar, SettingsPage.Root) }
+                nav(
+                    stringResource(R.string.quick_commands_title),
+                    R.drawable.ic_bolt,
+                    count = quickCommands.size.takeIf { it > 0 },
+                ) { openSubpage(SettingsPage.QuickCommands, SettingsPage.Root) }
+                nav(
+                    stringResource(R.string.diagnostics),
+                    R.drawable.ic_build,
+                    detail = stringResource(if (recording) R.string.diagnostics_state_on else R.string.diagnostics_state_off),
+                    extra = listOf(stringResource(R.string.settings_developer), "developer", "log", "开发者", "開發者"),
+                ) { page = SettingsPage.Diagnostics }
+                nav(stringResource(R.string.settings_remote_hosts), R.drawable.ic_host, count = hosts.size) {
+                    page = SettingsPage.RemoteHosts
                 }
-                val quickLabel = stringResource(R.string.quick_commands_title)
-                if (quickLabel.lowercase().contains(query)) {
-                    add {
-                        CategoryNavRow(
-                            label = quickLabel,
-                            icon = R.drawable.ic_bolt,
-                            count = quickCommands.size.takeIf { it > 0 },
-                            onClick = {
-                                quickCommandsParent = SettingsPage.Root
-                                editor = null
-                                page = SettingsPage.QuickCommands
-                                search = ""
-                            },
-                        )
-                    }
+                nav(
+                    stringResource(R.string.ssh_keys_title),
+                    R.drawable.ic_key,
+                    detail = sshKeySummary,
+                    extra = listOf("ssh", "key", "trusted", "密钥", "金鑰", "信任"),
+                ) {
+                    sshKeysRoute = SshKeysRoute.List
+                    openSubpage(SettingsPage.SshKeys, SettingsPage.Root)
                 }
-                val diagLabel = stringResource(R.string.diagnostics)
-                if (diagLabel.lowercase().contains(query)) {
-                    add {
-                        CategoryNavRow(
-                            label = diagLabel,
-                            icon = R.drawable.ic_build,
-                            detail = stringResource(if (recording) R.string.diagnostics_state_on else R.string.diagnostics_state_off),
-                            onClick = {
-                                page = SettingsPage.Diagnostics
-                                search = ""
-                            },
-                        )
-                    }
-                }
-                val hostsLabel = stringResource(R.string.settings_remote_hosts)
-                if (hostsLabel.lowercase().contains(query)) {
-                    add {
-                        CategoryNavRow(
-                            label = hostsLabel,
-                            icon = R.drawable.ic_host,
-                            count = hosts.size,
-                            onClick = { page = SettingsPage.RemoteHosts; search = "" },
-                        )
-                    }
-                }
-                val sshKeysLabel = stringResource(R.string.ssh_keys_title)
-                if (sshKeysLabel.lowercase().contains(query)) {
-                    add {
-                        CategoryNavRow(
-                            label = sshKeysLabel,
-                            icon = R.drawable.ic_key,
-                            count = sshKeys.size,
-                            onClick = {
-                                sshKeysRoute = SshKeysRoute.List
-                                page = SettingsPage.SshKeys
-                                search = ""
-                            },
-                        )
-                    }
-                }
+                nav(
+                    stringResource(R.string.settings_group_about),
+                    R.drawable.ic_info,
+                    detail = BuildConfig.VERSION_NAME,
+                    extra = listOf("about", "version", "update", "关于", "關於", "版本", "更新"),
+                ) { page = SettingsPage.About }
             }
             if (matches.isEmpty()) {
                 Text(
@@ -471,13 +386,10 @@ internal fun SettingsSheet(
                                     onClick = { page = SettingsPage.RemoteHosts },
                                 )
                                 CategoryNavRow(
-                                    label = stringResource(R.string.ssh_keys_title),
-                                    icon = R.drawable.ic_key,
-                                    count = sshKeys.size,
-                                    onClick = {
-                                        sshKeysRoute = SshKeysRoute.List
-                                        page = SettingsPage.SshKeys
-                                    },
+                                    label = stringResource(R.string.tailscale_title),
+                                    icon = R.drawable.ic_tailnet,
+                                    detail = tailscaleDetail,
+                                    onClick = { editor = SettingsEditor.Tailscale },
                                 )
                             }
                             Group {
@@ -525,13 +437,7 @@ internal fun SettingsSheet(
                         }
 
                         SettingsPage.General -> {
-                            Group(stringResource(R.string.settings_group_connection)) {
-                                CategoryNavRow(
-                                    label = stringResource(R.string.tailscale_title),
-                                    icon = R.drawable.ic_tailnet,
-                                    detail = tailscaleDetail,
-                                    onClick = { editor = SettingsEditor.Tailscale },
-                                )
+                            Group {
                                 SheetItem(
                                     label = stringResource(R.string.alerts_title),
                                     icon = R.drawable.ic_notifications,
@@ -539,16 +445,11 @@ internal fun SettingsSheet(
                                     keepOpen = true,
                                     onClick = onAlerts,
                                 )
-                            }
-                            Group {
                                 CategoryNavRow(
                                     label = stringResource(R.string.settings_language),
                                     icon = R.drawable.ic_host_globe,
                                     detail = appLanguageLabel(appLanguage),
-                                    onClick = {
-                                        languageParent = SettingsPage.General
-                                        page = SettingsPage.Language
-                                    },
+                                    onClick = { openSubpage(SettingsPage.Language, SettingsPage.General) },
                                 )
                             }
                         }
@@ -568,16 +469,12 @@ internal fun SettingsSheet(
 
                         SettingsPage.RemoteHosts -> {
                             if (hosts.isNotEmpty()) {
-                                Group(stringResource(R.string.settings_remote_hosts)) {
+                                Group(stringResource(R.string.remote_hosts_section)) {
                                     hosts.forEach { host ->
                                         val st = hostStates[host.id]
-                                        SheetItem(
-                                            label = host.label,
-                                            icon = host.icon.drawableRes,
-                                            detail = if (st == null) stringResource(R.string.host_not_connected) else phaseText(
-                                                st
-                                            ),
-                                            keepOpen = true,
+                                        RemoteHostRow(
+                                            host = host,
+                                            state = st,
                                             onClick = { editor = SettingsEditor.HostDraft(host) },
                                         )
                                     }
@@ -586,16 +483,53 @@ internal fun SettingsSheet(
                             Group {
                                 SheetItem(
                                     label = stringResource(R.string.action_add_host),
-                                    color = Colors.accent,
-                                    icon = R.drawable.ic_add,
+                                    icon = R.drawable.ic_add_circle,
                                     keepOpen = true,
                                     onClick = { editor = SettingsEditor.HostDraft(null) },
                                 )
                             }
+                            Group(icons = false) {
+                                Row(
+                                    Modifier
+                                        .fillMaxWidth()
+                                        .heightIn(min = 56.dp)
+                                        .clickable(role = Role.Button) {
+                                            sshKeysRoute = SshKeysRoute.List
+                                            openSubpage(SettingsPage.SshKeys, SettingsPage.RemoteHosts)
+                                        }
+                                        .padding(horizontal = 16.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Text(
+                                        stringResource(R.string.ssh_keys_title),
+                                        color = Colors.ink,
+                                        fontSize = TextStyles.body,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                    Spacer(Modifier.width(12.dp))
+                                    Text(
+                                        sshKeySummary,
+                                        color = Colors.muted,
+                                        fontSize = TextStyles.label,
+                                        maxLines = 1,
+                                    )
+                                    Spacer(Modifier.width(6.dp))
+                                    Glyph(R.drawable.ic_chevron_right, Colors.muted, size = 20.dp)
+                                }
+                            }
+                            Text(
+                                stringResource(R.string.ssh_key_remote_hosts_footer),
+                                color = Colors.muted,
+                                fontSize = TextStyles.label,
+                                lineHeight = labelLeading,
+                                modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+                            )
                         }
 
                         SettingsPage.Appearance -> {
-                            Group(icons = false) {
+                            Group(icons = false, selectable = true) {
                                 for (option in DesignMode.entries) {
                                     SheetItem(
                                         label = stringResource(option.label),
@@ -608,7 +542,7 @@ internal fun SettingsSheet(
                         }
 
                         SettingsPage.Themes -> {
-                            Group {
+                            Group(selectable = true) {
                                 for (preset in TerminalThemePreset.entries) {
                                     SheetItem(
                                         label = stringResource(preset.label),
@@ -634,8 +568,7 @@ internal fun SettingsSheet(
                                         .fillMaxWidth()
                                         .heightIn(min = 56.dp)
                                         .clickable(role = Role.Button) {
-                                            fontParent = SettingsPage.Terminal
-                                            page = SettingsPage.Font
+                                            openSubpage(SettingsPage.Font, SettingsPage.Terminal)
                                         }
                                         .padding(horizontal = 16.dp),
                                     verticalAlignment = Alignment.CenterVertically,
@@ -667,12 +600,12 @@ internal fun SettingsSheet(
                                     selected = cursorSettings.style,
                                     onSelect = { onCursorSettings(cursorSettings.copy(style = it)) },
                                 )
-                                CursorToggleRow(
+                                SheetSwitchRow(
                                     label = stringResource(R.string.cursor_blink),
                                     checked = cursorSettings.blink,
                                     onCheckedChange = { onCursorSettings(cursorSettings.copy(blink = it)) },
                                 )
-                                CursorToggleRow(
+                                SheetSwitchRow(
                                     label = stringResource(R.string.cursor_force_style),
                                     subtitle = stringResource(R.string.cursor_force_style_hint),
                                     checked = cursorSettings.forceStyle,
@@ -694,21 +627,13 @@ internal fun SettingsSheet(
                                     label = stringResource(R.string.keybar_customize_title),
                                     icon = R.drawable.ic_edit,
                                     count = keyBarItems.size,
-                                    onClick = {
-                                        keyBarParent = SettingsPage.Keyboard
-                                        editor = null
-                                        page = SettingsPage.KeyBar
-                                    },
+                                    onClick = { openSubpage(SettingsPage.KeyBar, SettingsPage.Keyboard) },
                                 )
                                 CategoryNavRow(
                                     label = stringResource(R.string.quick_commands_title),
                                     icon = R.drawable.ic_bolt,
                                     count = quickCommands.size.takeIf { it > 0 },
-                                    onClick = {
-                                        quickCommandsParent = SettingsPage.Keyboard
-                                        editor = null
-                                        page = SettingsPage.QuickCommands
-                                    },
+                                    onClick = { openSubpage(SettingsPage.QuickCommands, SettingsPage.Keyboard) },
                                 )
                             }
                         }
@@ -744,6 +669,7 @@ internal fun SettingsSheet(
                                 hosts = hosts,
                                 onSave = onSaveSshKey,
                                 onDelete = onDeleteSshKey,
+                                onForgetHostKey = { host -> onSaveHost(host.copy(sshHostKey = "")) },
                             )
                         }
 
@@ -835,45 +761,11 @@ internal fun SettingsSheet(
         // Bottom search bar on the root settings page
         if (page == SettingsPage.Root) {
             Spacer(Modifier.height(16.dp))
-            Row(
-                Modifier
-                    .fillMaxWidth()
-                    .height(50.dp)
-                    .glassCard(RoundedCornerShape(50))
-                    .padding(start = 16.dp, end = if (search.isNotEmpty()) 4.dp else 16.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Glyph(R.drawable.ic_search, Colors.muted, size = 20.dp)
-                Spacer(Modifier.width(10.dp))
-                Box(Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
-                    if (search.isEmpty()) {
-                        Text(
-                            stringResource(R.string.settings_search_hint),
-                            color = Colors.muted,
-                            fontSize = TextStyles.body,
-                            maxLines = 1,
-                        )
-                    }
-                    BasicTextField(
-                        value = search,
-                        onValueChange = { search = it },
-                        singleLine = true,
-                        textStyle = TextStyle(color = Colors.ink, fontSize = TextStyles.body),
-                        cursorBrush = SolidColor(Colors.accent),
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                }
-                if (search.isNotEmpty()) {
-                    RoundButton(
-                        R.drawable.ic_close,
-                        stringResource(R.string.action_clear),
-                        { search = "" },
-                        tint = Colors.muted,
-                        size = 38.dp,
-                        iconSize = 18.dp,
-                    )
-                }
-            }
+            SheetSearchBar(
+                value = search,
+                onValueChange = { search = it },
+                placeholder = stringResource(R.string.settings_search_hint),
+            )
         }
     }
 
@@ -916,9 +808,6 @@ internal fun SettingsSheet(
                         initial = activeEditor.host,
                         tailscale = tailscale,
                         existingHosts = hosts,
-                        sshKeys = sshKeys,
-                        onSaveSshKey = onSaveSshKey,
-                        onManageSshKeys = onManageSshKeys,
                         onCancel = ::closeEditor,
                         onDelete = activeEditor.host?.let { target ->
                             {
@@ -959,6 +848,74 @@ internal fun SettingsSheet(
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun RemoteHostRow(
+    host: SavedHost,
+    state: PocketState?,
+    onClick: () -> Unit,
+) {
+    val iconTint = if (state == null || state.phase == Phase.Idle) Colors.muted else phaseTint(state.phase)
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .heightIn(min = 64.dp)
+            .clickable(role = Role.Button, onClick = onClick)
+            .padding(horizontal = 16.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Glyph(host.icon.drawableRes, iconTint, size = 22.dp)
+        Spacer(Modifier.width(16.dp))
+        Column(Modifier.weight(1f)) {
+            Text(
+                host.label,
+                color = Colors.ink,
+                fontSize = TextStyles.body,
+                fontWeight = FontWeight.Medium,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Spacer(Modifier.height(2.dp))
+            Text(
+                formatHostSummaryAddress(host),
+                color = Colors.muted,
+                fontSize = TextStyles.label,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+        Spacer(Modifier.width(10.dp))
+        Text(
+            remoteHostStatusText(state),
+            color = Colors.muted,
+            fontSize = TextStyles.label,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+        Spacer(Modifier.width(6.dp))
+        Glyph(R.drawable.ic_info, Colors.muted, size = 18.dp)
+    }
+}
+
+@Composable
+private fun remoteHostStatusText(state: PocketState?): String = when (state?.phase) {
+    null -> stringResource(R.string.host_not_connected)
+    // Keep the status compact because the host's address is already shown on the left.
+    Phase.Connecting -> stringResource(R.string.status_connecting_short)
+    else -> phaseText(state)
+}
+
+private fun formatHostSummaryAddress(host: SavedHost): String {
+    val hostText = if (host.host.contains(':') && !host.host.startsWith('[')) "[${host.host}]" else host.host
+    return if (host.viaSsh) {
+        val userPrefix = host.sshUser.takeIf { it.isNotBlank() }?.let { "$it@" }.orEmpty()
+        val portSuffix = if (host.port != 22) ":${host.port}" else ""
+        "ssh://$userPrefix$hostText$portSuffix"
+    } else {
+        val scheme = if (host.plaintext) "ws" else "wss"
+        "$scheme://$hostText:${host.port}"
     }
 }
 
@@ -1019,10 +976,65 @@ private fun TerminalPreviewCard(
 ) {
     val family = remember(typeface) { FontFamily(typeface) }
     val appDark = Colors.appIsDark
-    val termColors = Colors.terminalPreset.colors(appDark)
+    val termColors = Colors.activeTerminalPreset.colors(appDark)
+    val okColor = Colors.ok
+    val amberColor = Colors.amber
     val fontSize = fontSizeSp.sp
     val lineHeight = (fontSize.value * 1.45f).sp
     val density = LocalDensity.current
+    val previewShape = RoundedCornerShape(Radius.card)
+    val previewTint = terminalPreviewTint(termColors.background, appDark)
+    val line1 = remember(termColors, okColor) {
+        buildAnnotatedString {
+            withStyle(SpanStyle(color = termColors.palette.getOrNull(6) ?: termColors.foreground.copy(alpha = 0.55f))) { append("~/rexpocket ") }
+            withStyle(SpanStyle(color = termColors.palette.getOrNull(5) ?: termColors.foreground)) { append("main ") }
+            withStyle(SpanStyle(color = termColors.palette.getOrNull(2) ?: okColor)) { append("✓") }
+        }
+    }
+    val line2 = remember(termColors) {
+        buildAnnotatedString {
+            withStyle(SpanStyle(color = termColors.palette.getOrNull(13) ?: termColors.cursor, fontWeight = FontWeight.SemiBold)) { append("$ ") }
+            withStyle(SpanStyle(color = termColors.foreground)) { append("git status") }
+        }
+    }
+    val line3 = remember(termColors, amberColor) {
+        buildAnnotatedString {
+            withStyle(SpanStyle(color = termColors.palette.getOrNull(4) ?: termColors.foreground.copy(alpha = 0.55f))) { append("-> != === ") }
+            withStyle(SpanStyle(color = termColors.palette.getOrNull(3) ?: amberColor, fontWeight = FontWeight.Bold)) { append("bold ") }
+            withStyle(SpanStyle(color = termColors.palette.getOrNull(1) ?: termColors.cursor, fontStyle = FontStyle.Italic)) { append("italic") }
+        }
+    }
+    @Composable
+    fun PreviewLine(text: androidx.compose.ui.text.AnnotatedString) {
+        Text(text, fontFamily = family, fontSize = fontSize, lineHeight = lineHeight, maxLines = 1, overflow = TextOverflow.Ellipsis)
+    }
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .glassCard(shape = previewShape, surfaceColor = previewTint)
+            .padding(horizontal = Space.l, vertical = 14.dp),
+    ) {
+        PreviewLine(line1)
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            PreviewLine(line2)
+            BlinkingPreviewCursor(
+                cursorSettings = cursorSettings,
+                color = termColors.cursor,
+                width = with(density) { (fontSize * 0.62f).toDp() },
+                height = with(density) { lineHeight.toDp() },
+            )
+        }
+        PreviewLine(line3)
+    }
+}
+
+@Composable
+private fun BlinkingPreviewCursor(
+    cursorSettings: TerminalCursorSettings,
+    color: Color,
+    width: androidx.compose.ui.unit.Dp,
+    height: androidx.compose.ui.unit.Dp,
+) {
     var blinkOn by remember { mutableStateOf(true) }
     LaunchedEffect(cursorSettings.blink, cursorSettings.style) {
         blinkOn = true
@@ -1032,102 +1044,29 @@ private fun TerminalPreviewCard(
             blinkOn = !blinkOn
         }
     }
-    val previewShape = RoundedCornerShape(Radius.card)
-    val previewTint = terminalPreviewTint(termColors.background, appDark)
-    Column(
+    Box(
         Modifier
-            .fillMaxWidth()
-            .glassCard(shape = previewShape, surfaceColor = previewTint)
-            .padding(horizontal = Space.l, vertical = 14.dp),
+            .size(width = width, height = height)
+            .graphicsLayer { alpha = if (!cursorSettings.blink || blinkOn) 1f else 0f },
     ) {
-        Text(
-            buildAnnotatedString {
-                withStyle(
-                    SpanStyle(
-                        color = termColors.palette.getOrNull(6) ?: termColors.foreground.copy(alpha = 0.55f)
-                    )
-                ) { append("~/rexpocket ") }
-                withStyle(
-                    SpanStyle(
-                        color = termColors.palette.getOrNull(5) ?: termColors.foreground
-                    )
-                ) { append("main ") }
-                withStyle(SpanStyle(color = termColors.palette.getOrNull(2) ?: Colors.ok)) { append("✓") }
-            },
-            fontFamily = family,
-            fontSize = fontSize,
-            lineHeight = lineHeight,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-        )
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Text(
-                buildAnnotatedString {
-                    withStyle(
-                        SpanStyle(
-                            color = termColors.palette.getOrNull(13) ?: termColors.cursor,
-                            fontWeight = FontWeight.SemiBold
-                        )
-                    ) { append("$ ") }
-                    withStyle(SpanStyle(color = termColors.foreground)) { append("git status") }
-                },
-                fontFamily = family,
-                fontSize = fontSize,
-                lineHeight = lineHeight,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
+        when (cursorSettings.style) {
+            TerminalCursorStyle.Block -> Box(Modifier.fillMaxSize().background(color))
+            TerminalCursorStyle.Bar -> Box(
+                Modifier
+                    .align(Alignment.CenterStart)
+                    .width(2.dp)
+                    .fillMaxHeight()
+                    .background(color),
             )
-            val cursorHeight = with(density) { lineHeight.toDp() }
-            val cursorWidth = with(density) { (fontSize * 0.62f).toDp() }
-            Box(Modifier.size(width = cursorWidth, height = cursorHeight)) {
-                if (!cursorSettings.blink || blinkOn) {
-                    when (cursorSettings.style) {
-                        TerminalCursorStyle.Block -> Box(Modifier.fillMaxSize().background(termColors.cursor))
-                        TerminalCursorStyle.Bar -> Box(
-                            Modifier
-                                .align(Alignment.CenterStart)
-                                .width(2.dp)
-                                .fillMaxHeight()
-                                .background(termColors.cursor),
-                        )
 
-                        TerminalCursorStyle.Underline -> Box(
-                            Modifier
-                                .align(Alignment.BottomStart)
-                                .fillMaxWidth()
-                                .height(2.dp)
-                                .background(termColors.cursor),
-                        )
-                    }
-                }
-            }
+            TerminalCursorStyle.Underline -> Box(
+                Modifier
+                    .align(Alignment.BottomStart)
+                    .fillMaxWidth()
+                    .height(2.dp)
+                    .background(color),
+            )
         }
-        Text(
-            buildAnnotatedString {
-                withStyle(
-                    SpanStyle(
-                        color = termColors.palette.getOrNull(4) ?: termColors.foreground.copy(alpha = 0.55f)
-                    )
-                ) { append("-> != === ") }
-                withStyle(
-                    SpanStyle(
-                        color = termColors.palette.getOrNull(3) ?: Colors.amber,
-                        fontWeight = FontWeight.Bold
-                    )
-                ) { append("bold ") }
-                withStyle(
-                    SpanStyle(
-                        color = termColors.palette.getOrNull(1) ?: termColors.cursor,
-                        fontStyle = FontStyle.Italic
-                    )
-                ) { append("italic") }
-            },
-            fontFamily = family,
-            fontSize = fontSize,
-            lineHeight = lineHeight,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-        )
     }
 }
 
@@ -1302,44 +1241,6 @@ private fun CursorShapeGlyph(style: TerminalCursorStyle, tint: Color) {
                     .background(tint),
             )
         }
-    }
-}
-
-@Composable
-private fun CursorToggleRow(
-    label: String,
-    checked: Boolean,
-    onCheckedChange: (Boolean) -> Unit,
-    subtitle: String? = null,
-) {
-    Row(
-        Modifier
-            .fillMaxWidth()
-            .heightIn(min = if (subtitle != null) 64.dp else 56.dp)
-            .toggleable(value = checked, role = Role.Switch, onValueChange = onCheckedChange)
-            .padding(horizontal = 16.dp, vertical = if (subtitle != null) 10.dp else 0.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Column(Modifier.weight(1f)) {
-            Text(
-                label,
-                color = Colors.ink,
-                fontSize = TextStyles.body,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-            if (subtitle != null) {
-                Spacer(Modifier.height(2.dp))
-                Text(
-                    subtitle,
-                    color = Colors.muted,
-                    fontSize = TextStyles.label,
-                    lineHeight = labelLeading,
-                )
-            }
-        }
-        Spacer(Modifier.width(12.dp))
-        GlassSwitch(checked = checked)
     }
 }
 

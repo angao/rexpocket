@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
@@ -37,6 +38,8 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import java.io.ByteArrayOutputStream
 import java.util.concurrent.atomic.AtomicLong
@@ -289,7 +292,8 @@ internal fun TerminalPane(
     }
 
     val appDark = Colors.appIsDark
-    val theme = remember(appDark, Colors.terminalPreset) { terminalTheme(appDark) }
+    val preset = Colors.activeTerminalPreset
+    val theme = remember(appDark, preset) { terminalTheme(appDark, preset) }
     // The keyboard types into this, not into the pane: see TerminalImeView for why the pane cannot
     // hold it itself. It sits under the terminal, so every gesture still lands on the pane, and
     // stays attached across pane/tab switches so the soft keyboard never closes mid-switch.
@@ -655,15 +659,21 @@ private fun WaitingForPane(
                 fontSize = TextStyles.label,
             )
             if (waited) {
-                Spacer(Modifier.height(Space.s))
-                Text(
-                    stringResource(R.string.action_retry_now),
-                    color = Colors.accent,
-                    fontSize = TextStyles.label,
-                    modifier = Modifier.clip(RoundedCornerShape(Radius.chip))
-                        .clickable(onClick = onRetry)
-                        .padding(horizontal = Space.m, vertical = Space.s),
-                )
+                Spacer(Modifier.height(Space.xs))
+                Box(
+                    Modifier
+                        .heightIn(min = 48.dp)
+                        .clip(RoundedCornerShape(Radius.chip))
+                        .clickable(role = Role.Button, onClick = onRetry)
+                        .padding(horizontal = Space.m),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        stringResource(R.string.action_retry_now),
+                        color = Colors.accent,
+                        fontSize = TextStyles.label,
+                    )
+                }
             }
         }
     }

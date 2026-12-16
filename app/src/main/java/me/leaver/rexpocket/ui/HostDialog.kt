@@ -26,7 +26,6 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -41,7 +40,6 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -56,7 +54,6 @@ import me.leaver.rexpocket.core.tailnetRoute
 import me.leaver.rexpocket.data.HostIcon
 import me.leaver.rexpocket.data.HostStore
 import me.leaver.rexpocket.data.SavedHost
-import me.leaver.rexpocket.data.SavedSshKey
 import me.leaver.rexpocket.data.TailscaleSettings
 
 /**
@@ -70,9 +67,6 @@ internal fun HostDialog(
     initial: SavedHost?,
     tailscale: TailscaleSettings,
     existingHosts: List<SavedHost> = emptyList(),
-    sshKeys: List<SavedSshKey> = emptyList(),
-    onSaveSshKey: (SavedSshKey) -> Unit = {},
-    onManageSshKeys: (() -> Unit)? = null,
     onDismiss: () -> Unit,
     onDelete: (() -> Unit)?,
     onSave: (SavedHost) -> Unit,
@@ -83,9 +77,6 @@ internal fun HostDialog(
             initial = initial,
             tailscale = tailscale,
             existingHosts = existingHosts,
-            sshKeys = sshKeys,
-            onSaveSshKey = onSaveSshKey,
-            onManageSshKeys = onManageSshKeys,
             onCancel = onDismiss,
             onDelete = onDelete,
             onSave = onSave,
@@ -99,9 +90,6 @@ internal fun SheetScope.HostEditor(
     initial: SavedHost?,
     tailscale: TailscaleSettings,
     existingHosts: List<SavedHost> = emptyList(),
-    sshKeys: List<SavedSshKey> = emptyList(),
-    onSaveSshKey: (SavedSshKey) -> Unit = {},
-    onManageSshKeys: (() -> Unit)? = null,
     onCancel: () -> Unit,
     onDelete: (() -> Unit)?,
     onSave: (SavedHost) -> Unit,
@@ -114,19 +102,11 @@ internal fun SheetScope.HostEditor(
     var icon by remember(draftKey) { mutableStateOf(initial?.icon ?: HostIcon.Desktop) }
     var iconPickerOpen by remember(draftKey) { mutableStateOf(false) }
     var confirmDelete by remember(draftKey) { mutableStateOf(false) }
-    var generateKeyOpen by remember(draftKey) { mutableStateOf(false) }
     var address by remember(draftKey) {
         mutableStateOf(initial?.let(::formatHostAddress) ?: "")
     }
     var sshUser by remember(draftKey) { mutableStateOf(initial?.sshUser.orEmpty()) }
     var password by remember(draftKey) { mutableStateOf(initial?.sshPassword.orEmpty()) }
-    var selectedKeyId by remember(draftKey) { mutableStateOf(initial?.sshKeyId.orEmpty()) }
-    val legacyInlineKey = remember(draftKey) {
-        initial?.takeIf { it.sshKeyId.isEmpty() && it.sshPrivateKey.isNotEmpty() }
-    }
-    var useKey by remember(draftKey) {
-        mutableStateOf(!initial?.sshKeyId.isNullOrEmpty() || legacyInlineKey != null)
-    }
     val parsed = remember(address) { HostAddressParser.parse(address) }
     val ssh = parsed?.viaSsh == true
     val duplicateHost = remember(parsed, existingHosts, initial) {
@@ -138,43 +118,33 @@ internal fun SheetScope.HostEditor(
                     existing.viaSsh == parsed.viaSsh
         }
     }
-    var exampleIndex by remember { mutableIntStateOf(0) }
-    if (initial == null && address.isEmpty()) {
-        LaunchedEffect(Unit) {
-            while (true) {
-                delay(2_600)
-                exampleIndex = (exampleIndex + 1) % ADDRESS_EXAMPLES.size
-            }
-        }
-    }
-    // The account can be in the address or in its own field; the address wins when it names one.
+    // Sync the username field whenever the address explicitly names one; direct edits in the
+    // username field then take precedence until the address user changes again.
     LaunchedEffect(parsed?.sshUser) {
         val fromAddress = parsed?.sshUser
         if (!fromAddress.isNullOrBlank() && fromAddress != sshUser) sshUser = fromAddress
     }
-    val user = parsed?.sshUser?.takeIf { it.isNotBlank() } ?: sshUser.trim()
+    val user = sshUser.trim().ifBlank { parsed?.sshUser.orEmpty() }
     val sameSshHost = initial != null && initial.viaSsh && parsed != null &&
             sameHostLiteral(initial.host, parsed.host) && initial.port == parsed.port && initial.sshUser == user
     val pinned = if (sameSshHost) initial.sshHostKey else ""
-    val selectedKey = sshKeys.firstOrNull { it.id == selectedKeyId }
-    val keepingLegacyInline = selectedKeyId.isEmpty() && legacyInlineKey != null
-    val hasKeyCredential = selectedKey != null || keepingLegacyInline
-    val identityReady = !ssh || (user.isNotBlank() && (!useKey || hasKeyCredential))
+    val identityReady = !ssh || user.isNotBlank()
     val canSave = parsed != null && identityReady
 
     fun savedHost(viaTailscale: Boolean): SavedHost? {
         val hostAddress = parsed ?: return null
         if (!identityReady) return null
+        val keepKeyBinding = password.isEmpty()
         return asSavedHost(
             initial = initial,
             label = label,
             parsed = hostAddress,
             viaTailscale = viaTailscale,
             sshUser = user,
-            sshPassword = if (!useKey) password else "",
-            sshKeyId = if (useKey && !keepingLegacyInline) selectedKeyId else "",
-            sshPrivateKey = if (useKey && keepingLegacyInline) legacyInlineKey.sshPrivateKey else "",
-            sshPassphrase = if (useKey && keepingLegacyInline) legacyInlineKey.sshPassphrase else "",
+            sshPassword = password,
+            sshKeyId = if (keepKeyBinding) initial?.sshKeyId.orEmpty() else "",
+            sshPrivateKey = if (keepKeyBinding) initial?.sshPrivateKey.orEmpty() else "",
+            sshPassphrase = if (keepKeyBinding) initial?.sshPassphrase.orEmpty() else "",
             sshHostKey = pinned,
             icon = icon,
         )
@@ -206,15 +176,9 @@ internal fun SheetScope.HostEditor(
     )
 
     Spacer(Modifier.height(12.dp))
-    Field(
-        hint = stringResource(R.string.field_address),
-        value = address,
-        autoFocus = initial == null,
-        placeholder = if (initial == null) {
-            ADDRESS_EXAMPLES[exampleIndex]
-        } else {
-            stringResource(R.string.field_address_placeholder)
-        },
+    AddressInputField(
+        address = address,
+        isNew = initial == null,
         onChange = { address = it },
     )
 
@@ -265,18 +229,23 @@ internal fun SheetScope.HostEditor(
                     tailscale.enabled,
                 ) == TailnetRoute.NeedsBuiltInJoin
             ) {
-                Text(
-                    stringResource(R.string.tailscale_need_join_host),
-                    color = Colors.amber,
-                    fontSize = TextStyles.label,
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(6.dp))
-                        .clickable {
+                Box(
+                    Modifier
+                        .heightIn(min = 48.dp)
+                        .clip(RoundedCornerShape(Radius.chip))
+                        .clickable(role = Role.Button) {
                             savedHost(viaTailscale = true)?.let(onSave)
                             onJoinTailnet()
                         }
-                        .padding(vertical = 2.dp),
-                )
+                        .padding(vertical = 4.dp),
+                    contentAlignment = Alignment.CenterStart,
+                ) {
+                    Text(
+                        stringResource(R.string.tailscale_need_join_host),
+                        color = Colors.amber,
+                        fontSize = TextStyles.label,
+                    )
+                }
             }
             if (parsed?.plaintext == true && !ssh) {
                 Text(
@@ -314,166 +283,26 @@ internal fun SheetScope.HostEditor(
 
     if (ssh) {
         Spacer(Modifier.height(16.dp))
-        GlassSegmentedControl(
-            options = listOf(
-                false to stringResource(R.string.ssh_auth_password),
-                true to stringResource(R.string.ssh_auth_key),
-            ),
-            selected = useKey,
-            onSelect = { useKey = it },
-            modifier = Modifier.fillMaxWidth(),
-        )
-
-        Spacer(Modifier.height(16.dp))
         Field(
             hint = stringResource(R.string.ssh_user),
             value = sshUser,
             onChange = { sshUser = it },
         )
-
-        if (!useKey) {
-            Spacer(Modifier.height(16.dp))
-            Field(
-                hint = stringResource(R.string.ssh_auth_password),
-                value = password,
-                password = true,
-                placeholder = stringResource(R.string.ssh_password_placeholder),
-                onChange = { password = it },
+        Spacer(Modifier.height(16.dp))
+        Field(
+            hint = stringResource(R.string.ssh_auth_password),
+            value = password,
+            password = true,
+            placeholder = stringResource(R.string.ssh_password_placeholder),
+            onChange = { password = it },
+        )
+        if (!identityReady) {
+            Text(
+                stringResource(R.string.ssh_user_required),
+                color = Colors.amber,
+                fontSize = TextStyles.label,
+                modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 8.dp),
             )
-        } else {
-            val keySummaries = rememberSshKeySummaries(sshKeys)
-            val protectedLabel = stringResource(R.string.ssh_key_protected)
-            val hasSelectableKeys = legacyInlineKey != null || sshKeys.isNotEmpty()
-            if (hasSelectableKeys) {
-                Group(
-                    label = stringResource(R.string.ssh_keys_title),
-                    icons = false,
-                    selectable = true,
-                ) {
-                    if (legacyInlineKey != null) {
-                        val active = keepingLegacyInline
-                        Row(
-                            Modifier
-                                .fillMaxWidth()
-                                .heightIn(min = 56.dp)
-                                .selectable(
-                                    selected = active,
-                                    role = Role.RadioButton,
-                                    onClick = { selectedKeyId = "" },
-                                )
-                                .padding(horizontal = 16.dp, vertical = 10.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Text(
-                                stringResource(R.string.ssh_key_loaded),
-                                color = Colors.ink,
-                                fontSize = TextStyles.body,
-                                fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
-                                modifier = Modifier.weight(1f),
-                            )
-                            if (active) {
-                                Spacer(Modifier.width(12.dp))
-                                Glyph(R.drawable.ic_check, Colors.accent, size = 20.dp)
-                            }
-                        }
-                    }
-                    for (key in sshKeys) {
-                        key(key.id) {
-                            val active = key.id == selectedKeyId
-                            val keySummary = keySummaries[key.id]
-                            val meta = sshKeyMetaLabel(
-                                summary = keySummary,
-                                protectedLabel = if (key.passphrase.isNotEmpty()) protectedLabel else null,
-                            )
-                            Row(
-                                Modifier
-                                    .fillMaxWidth()
-                                    .heightIn(min = if (meta.isNotBlank()) 64.dp else 56.dp)
-                                    .selectable(
-                                        selected = active,
-                                        role = Role.RadioButton,
-                                        onClick = { selectedKeyId = key.id },
-                                    )
-                                    .padding(horizontal = 16.dp, vertical = 10.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                Column(Modifier.weight(1f)) {
-                                    Text(
-                                        key.label,
-                                        color = Colors.ink,
-                                        fontSize = TextStyles.body,
-                                        fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                    )
-                                    if (meta.isNotBlank()) {
-                                        Spacer(Modifier.height(2.dp))
-                                        Text(
-                                            meta,
-                                            color = Colors.muted,
-                                            fontSize = TextStyles.label,
-                                            fontFamily = FontFamily.Monospace,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
-                                        )
-                                    }
-                                }
-                                if (active) {
-                                    Spacer(Modifier.width(12.dp))
-                                    Glyph(R.drawable.ic_check, Colors.accent, size = 20.dp)
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-            Group(label = if (hasSelectableKeys) null else stringResource(R.string.ssh_keys_title)) {
-                SheetItem(
-                    label = stringResource(R.string.ssh_key_generate),
-                    color = Colors.accent,
-                    icon = R.drawable.ic_add,
-                    keepOpen = true,
-                    onClick = { generateKeyOpen = true },
-                )
-                if (onManageSshKeys != null) {
-                    SheetItem(
-                        label = stringResource(R.string.ssh_key_manage),
-                        icon = R.drawable.ic_key,
-                        keepOpen = true,
-                        onClick = onManageSshKeys,
-                    )
-                }
-            }
-            if (selectedKeyId.isNotBlank() && selectedKey == null) {
-                Text(
-                    stringResource(R.string.ssh_key_missing),
-                    color = Colors.amber,
-                    fontSize = TextStyles.label,
-                    modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 8.dp),
-                )
-            }
-        }
-
-        if (!identityReady || pinned.isNotBlank()) {
-            Column(
-                Modifier.padding(start = 16.dp, end = 16.dp, top = 8.dp),
-                verticalArrangement = Arrangement.spacedBy(4.dp),
-            ) {
-                if (!identityReady) {
-                    Text(
-                        stringResource(if (user.isBlank()) R.string.ssh_user_required else R.string.ssh_identity_required),
-                        color = Colors.amber,
-                        fontSize = TextStyles.label,
-                    )
-                }
-                if (pinned.isNotBlank()) {
-                    Text(
-                        stringResource(R.string.ssh_host_key_trusted, pinned),
-                        color = Colors.muted,
-                        fontSize = TextStyles.label,
-                    )
-                }
-            }
         }
     }
 
@@ -486,37 +315,44 @@ internal fun SheetScope.HostEditor(
         )
     }
 
-    if (generateKeyOpen) {
-        GenerateSshKeyDialog(
-            initialName = label.trim().ifBlank { parsed?.host.orEmpty() },
-            onDismiss = { generateKeyOpen = false },
-            onGenerated = { generated ->
-                onSaveSshKey(generated)
-                selectedKeyId = generated.id
-                useKey = true
-                generateKeyOpen = false
-            },
-        )
-    }
-
     if (confirmDelete && onDelete != null && initial != null) {
-        RexAlertDialog(
-            onDismissRequest = { confirmDelete = false },
+        ConfirmDialog(
+            title = stringResource(R.string.confirm_delete_host, initial.label),
+            body = stringResource(R.string.confirm_delete_host_body),
+            confirmLabel = stringResource(R.string.action_delete),
             destructive = true,
-            title = { Text(stringResource(R.string.confirm_delete_host, initial.label), color = Colors.ink) },
-            text = { Text(stringResource(R.string.confirm_delete_host_body), color = Colors.muted) },
-            confirmButton = {
-                GlassTextButton(onClick = { confirmDelete = false; onDelete() }) {
-                    Text(stringResource(R.string.action_delete))
-                }
-            },
-            dismissButton = {
-                GlassTextButton(onClick = { confirmDelete = false }) {
-                    Text(stringResource(R.string.action_cancel))
-                }
-            },
+            onDismiss = { confirmDelete = false },
+            onConfirm = { confirmDelete = false; onDelete() },
         )
     }
+}
+
+@Composable
+private fun AddressInputField(
+    address: String,
+    isNew: Boolean,
+    onChange: (String) -> Unit,
+) {
+    var exampleIndex by remember { mutableIntStateOf(0) }
+    if (isNew && address.isEmpty()) {
+        LaunchedEffect(Unit) {
+            while (true) {
+                delay(2_600)
+                exampleIndex = (exampleIndex + 1) % ADDRESS_EXAMPLES.size
+            }
+        }
+    }
+    Field(
+        hint = stringResource(R.string.field_address),
+        value = address,
+        autoFocus = isNew,
+        placeholder = if (isNew) {
+            ADDRESS_EXAMPLES[exampleIndex]
+        } else {
+            stringResource(R.string.field_address_placeholder)
+        },
+        onChange = onChange,
+    )
 }
 
 /**
@@ -576,8 +412,8 @@ private fun HostIconInlineSelector(
             expanded = expanded,
             onDismissRequest = onDismiss,
             alignment = Alignment.TopStart,
-            minWidth = 176.dp,
-            maxWidth = 220.dp,
+            minWidth = 148.dp,
+            maxWidth = 176.dp,
         ) {
             Column(
                 Modifier
@@ -605,7 +441,7 @@ private fun HostIconInlineSelector(
                                 role = Role.RadioButton,
                                 onClick = { onSelect(option) },
                             )
-                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                            .padding(horizontal = 10.dp, vertical = 10.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Glyph(
@@ -613,7 +449,7 @@ private fun HostIconInlineSelector(
                             if (active) Colors.accent else Colors.ink,
                             size = 20.dp,
                         )
-                        Spacer(Modifier.width(12.dp))
+                        Spacer(Modifier.width(10.dp))
                         Text(
                             stringResource(option.labelRes),
                             color = if (active) Colors.accent else Colors.ink,
@@ -624,7 +460,7 @@ private fun HostIconInlineSelector(
                             modifier = Modifier.weight(1f),
                         )
                         if (active) {
-                            Spacer(Modifier.width(8.dp))
+                            Spacer(Modifier.width(6.dp))
                             Glyph(R.drawable.ic_check, Colors.accent, size = 18.dp)
                         }
                     }

@@ -2,24 +2,24 @@ package me.leaver.rexpocket.ui
 
 import android.content.Context
 import android.net.Uri
-import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContent
-import androidx.compose.foundation.background
-import androidx.compose.foundation.border
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.spring
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -29,25 +29,39 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.customActions
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.ByteArrayOutputStream
 import java.io.InputStream
 import me.leaver.rexpocket.R
+import me.leaver.rexpocket.core.GeneratedSshKey
 import me.leaver.rexpocket.core.SshKeyPair
 import me.leaver.rexpocket.core.SshKeySummary
 import me.leaver.rexpocket.data.HostStore
@@ -57,42 +71,12 @@ import me.leaver.rexpocket.data.SavedSshKey
 internal sealed interface SshKeysRoute {
     data object List : SshKeysRoute
     data object Import : SshKeysRoute
-    data class Detail(val keyId: String) : SshKeysRoute
 }
 
 @Composable
-internal fun sshKeysTitle(route: SshKeysRoute, keys: List<SavedSshKey>): String = when (route) {
+internal fun sshKeysTitle(route: SshKeysRoute): String = when (route) {
     SshKeysRoute.List -> stringResource(R.string.ssh_keys_title)
     SshKeysRoute.Import -> stringResource(R.string.ssh_key_import)
-    is SshKeysRoute.Detail -> keys.firstOrNull { it.id == route.keyId }?.label
-        ?: stringResource(R.string.ssh_keys_title)
-}
-
-@Composable
-internal fun SshKeysSheet(
-    keys: List<SavedSshKey>,
-    hosts: List<SavedHost>,
-    onSave: (SavedSshKey) -> Unit,
-    onDelete: (String) -> Unit,
-    onDismiss: () -> Unit,
-) {
-    var route by remember { mutableStateOf<SshKeysRoute>(SshKeysRoute.List) }
-    ActionSheet(onDismiss = onDismiss, imeAware = true, scrollKey = route) {
-        BackHandler(enabled = route != SshKeysRoute.List) { route = SshKeysRoute.List }
-        SheetHeader(
-            title = sshKeysTitle(route, keys),
-            onBack = if (route != SshKeysRoute.List) ({ route = SshKeysRoute.List }) else null,
-            onClose = { close {} },
-        )
-        SshKeysBody(
-            route = route,
-            onRouteChange = { route = it },
-            keys = keys,
-            hosts = hosts,
-            onSave = onSave,
-            onDelete = onDelete,
-        )
-    }
 }
 
 @Composable
@@ -103,16 +87,14 @@ internal fun SheetScope.SshKeysBody(
     hosts: List<SavedHost>,
     onSave: (SavedSshKey) -> Unit,
     onDelete: (String) -> Unit,
+    onForgetHostKey: (SavedHost) -> Unit,
 ) {
-    var generateOpen by remember { mutableStateOf(false) }
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val defaultName = stringResource(R.string.ssh_key_name_placeholder)
+    var generating by remember { mutableStateOf(false) }
     var confirmDelete by remember { mutableStateOf<SavedSshKey?>(null) }
-
-    val detailKey = (route as? SshKeysRoute.Detail)?.let { detail ->
-        keys.firstOrNull { it.id == detail.keyId }
-    }
-    LaunchedEffect(route, detailKey) {
-        if (route is SshKeysRoute.Detail && detailKey == null) onRouteChange(SshKeysRoute.List)
-    }
+    var confirmForgetHost by remember { mutableStateOf<SavedHost?>(null) }
 
     AnimatedContent(
         targetState = route,
@@ -121,188 +103,410 @@ internal fun SheetScope.SshKeysBody(
     ) { currentRoute ->
         Column(Modifier.fillMaxWidth()) {
             when (currentRoute) {
-                SshKeysRoute.List -> SshKeysListContent(
-                    keys = keys,
+                SshKeysRoute.List -> SshKeyOverviewContent(
+                    primaryKey = keys.firstOrNull(),
                     hosts = hosts,
-                    onGenerate = { generateOpen = true },
+                    generating = generating,
+                    onGenerate = {
+                        if (generating) return@SshKeyOverviewContent
+                        generating = true
+                        scope.launch {
+                            val generated = generateEd25519OrToast(context, defaultName, "")
+                            generating = false
+                            if (generated == null) return@launch
+                            onSave(SavedSshKey(HostStore.newId(), defaultName, generated.privateKey, ""))
+                            toast(context, R.string.ssh_key_generated)
+                        }
+                    },
                     onImport = { onRouteChange(SshKeysRoute.Import) },
-                    onOpen = { onRouteChange(SshKeysRoute.Detail(it.id)) },
                     onRequestDelete = { confirmDelete = it },
+                    onRequestForgetHost = { confirmForgetHost = it },
                 )
 
                 SshKeysRoute.Import -> SshKeyImportContent(
                     onImported = { saved ->
                         onSave(saved)
-                        onRouteChange(SshKeysRoute.Detail(saved.id))
+                        onRouteChange(SshKeysRoute.List)
                     },
                 )
+            }
+        }
+    }
 
-                is SshKeysRoute.Detail -> {
-                    val shownKey = keys.firstOrNull { it.id == currentRoute.keyId }
-                    if (shownKey != null) {
-                        SshKeyDetailContent(
-                            savedKey = shownKey,
-                            usedBy = hosts.filter { it.sshKeyId == shownKey.id },
-                            onSave = onSave,
-                            onRequestDelete = { confirmDelete = shownKey },
-                        )
-                    }
+    val deleting = confirmDelete
+    if (deleting != null) {
+        val isPrimary = keys.firstOrNull()?.id == deleting.id
+        val affectedHosts = hosts.filter { it.sshKeyId == deleting.id || (isPrimary && it.usesDefaultSshKey()) }
+        ConfirmDialog(
+            title = stringResource(R.string.ssh_key_delete_title, deleting.label),
+            confirmLabel = stringResource(R.string.ssh_key_remove),
+            destructive = true,
+            onDismiss = { confirmDelete = null },
+            onConfirm = {
+                confirmDelete = null
+                onDelete(deleting.id)
+            },
+        ) {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(stringResource(R.string.ssh_key_delete_body), color = Colors.muted)
+                if (affectedHosts.isNotEmpty()) {
+                    Text(
+                        stringResource(R.string.ssh_key_delete_affected, affectedHosts.joinToString(", ") { it.label }),
+                        color = Colors.amber,
+                        fontSize = TextStyles.label,
+                        lineHeight = labelLeading,
+                    )
                 }
             }
         }
     }
 
-    if (generateOpen) {
-        GenerateSshKeyDialog(
-            onDismiss = { generateOpen = false },
-            onGenerated = { saved ->
-                onSave(saved)
-                generateOpen = false
-                onRouteChange(SshKeysRoute.Detail(saved.id))
-            },
-        )
-    }
-
-    val deleting = confirmDelete
-    if (deleting != null) {
-        val affectedHosts = hosts.filter { it.sshKeyId == deleting.id }
-        RexAlertDialog(
-            onDismissRequest = { confirmDelete = null },
+    val forgetting = confirmForgetHost
+    if (forgetting != null) {
+        ConfirmDialog(
+            title = stringResource(R.string.ssh_trusted_host_forget_title, forgetting.label),
+            body = stringResource(R.string.ssh_trusted_host_forget_body),
+            confirmLabel = stringResource(R.string.ssh_trusted_host_forget_action),
             destructive = true,
-            title = { Text(stringResource(R.string.ssh_key_delete_title, deleting.label), color = Colors.ink) },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text(stringResource(R.string.ssh_key_delete_body), color = Colors.muted)
-                    if (affectedHosts.isNotEmpty()) {
-                        Text(
-                            stringResource(
-                                R.string.ssh_key_delete_affected,
-                                affectedHosts.joinToString(", ") { it.label }),
-                            color = Colors.amber,
-                            fontSize = TextStyles.label,
-                            lineHeight = labelLeading,
-                        )
-                    }
-                }
-            },
-            confirmButton = {
-                GlassTextButton(
-                    onClick = {
-                        confirmDelete = null
-                        onDelete(deleting.id)
-                        if (route is SshKeysRoute.Detail && route.keyId == deleting.id) {
-                            onRouteChange(SshKeysRoute.List)
-                        }
-                    },
-                ) {
-                    Text(stringResource(R.string.action_delete))
-                }
-            },
-            dismissButton = {
-                GlassTextButton(onClick = { confirmDelete = null }) {
-                    Text(stringResource(R.string.action_cancel))
-                }
+            onDismiss = { confirmForgetHost = null },
+            onConfirm = {
+                confirmForgetHost = null
+                onForgetHostKey(forgetting)
+                toast(context, R.string.ssh_trusted_host_forgotten)
             },
         )
     }
 }
 
 @Composable
-private fun SheetScope.SshKeysListContent(
-    keys: List<SavedSshKey>,
+private fun SheetScope.SshKeyOverviewContent(
+    primaryKey: SavedSshKey?,
     hosts: List<SavedHost>,
+    generating: Boolean,
     onGenerate: () -> Unit,
     onImport: () -> Unit,
-    onOpen: (SavedSshKey) -> Unit,
     onRequestDelete: (SavedSshKey) -> Unit,
+    onRequestForgetHost: (SavedHost) -> Unit,
 ) {
-    Group {
-        SheetItem(
-            label = stringResource(R.string.ssh_key_generate),
-            color = Colors.accent,
-            icon = R.drawable.ic_add,
-            keepOpen = true,
-            onClick = onGenerate,
-        )
-        SheetItem(
-            label = stringResource(R.string.ssh_key_import),
-            icon = R.drawable.ic_attach_file,
-            keepOpen = true,
-            onClick = onImport,
-        )
-    }
-    if (keys.isNotEmpty()) {
-        val protectedLabel = stringResource(R.string.ssh_key_protected)
-        val summaries = rememberSshKeySummaries(keys)
-        Group(icons = false) {
-            for (key in keys) {
-                key(key.id) {
-                    val summary = summaries[key.id]
-                    val hostCount = hosts.count { it.sshKeyId == key.id }
-                    val usageLabel = when (hostCount) {
-                        0 -> null
-                        1 -> stringResource(R.string.ssh_key_used_by_one)
-                        else -> stringResource(R.string.ssh_key_used_by_count, hostCount)
-                    }
-                    val subtitle = sshKeyMetaLabel(
-                        summary = summary,
-                        protectedLabel = if (key.passphrase.isNotEmpty()) protectedLabel else null,
-                        usageLabel = usageLabel,
-                    )
-                    Row(
-                        Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Column(
-                            Modifier
-                                .weight(1f)
-                                .heightIn(min = if (subtitle.isNotBlank()) 64.dp else 56.dp)
-                                .clickable(role = Role.Button) { onOpen(key) }
-                                .padding(start = Space.l, end = Space.xs, top = 10.dp, bottom = 10.dp),
-                            verticalArrangement = Arrangement.Center,
-                        ) {
-                            Text(
-                                key.label,
-                                color = Colors.ink,
-                                fontSize = TextStyles.body,
-                                fontWeight = FontWeight.Medium,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                            if (subtitle.isNotBlank()) {
-                                Spacer(Modifier.height(2.dp))
-                                Text(
-                                    subtitle,
-                                    color = Colors.muted,
-                                    fontSize = TextStyles.label,
-                                    fontFamily = FontFamily.Monospace,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                            }
-                        }
-                        RoundButton(
-                            icon = R.drawable.ic_delete,
-                            spoken = stringResource(R.string.action_delete),
-                            onClick = { onRequestDelete(key) },
-                            tint = Colors.muted,
-                            iconSize = 18.dp,
-                            modifier = Modifier.padding(end = Space.xs),
-                        )
-                    }
-                }
+    val context = LocalContext.current
+    if (primaryKey != null) {
+        val summary = rememberSshKeySummary(primaryKey.privateKey, primaryKey.passphrase, comment = primaryKey.label)
+        val publicKey = summary?.publicKey
+        val storedInLabel = buildString {
+            append(stringResource(R.string.ssh_key_storage_keystore))
+            if (primaryKey.passphrase.isNotEmpty()) {
+                append(" · ")
+                append(stringResource(R.string.ssh_key_protected))
             }
         }
+        Group(icons = false) {
+            if (!publicKey.isNullOrBlank()) {
+                Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 14.dp)) {
+                    Text(stringResource(R.string.ssh_key_public), color = Colors.ink, fontSize = TextStyles.body)
+                    Spacer(Modifier.height(6.dp))
+                    Text(
+                        publicKey,
+                        color = Colors.muted,
+                        fontSize = TextStyles.label,
+                        fontFamily = FontFamily.Monospace,
+                        lineHeight = labelLeading,
+                    )
+                }
+            }
+            val algorithm = summary?.algorithm
+            if (!algorithm.isNullOrBlank()) {
+                Row(
+                    Modifier.fillMaxWidth().heightIn(min = 52.dp).padding(horizontal = 16.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        stringResource(R.string.ssh_key_type),
+                        color = Colors.ink,
+                        fontSize = TextStyles.body,
+                        modifier = Modifier.weight(1f),
+                    )
+                    Spacer(Modifier.width(12.dp))
+                    Text(algorithm, color = Colors.muted, fontSize = TextStyles.body, maxLines = 1)
+                }
+            }
+            Row(
+                Modifier.fillMaxWidth().heightIn(min = 52.dp).padding(horizontal = 16.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    stringResource(R.string.ssh_key_stored_in),
+                    color = Colors.ink,
+                    fontSize = TextStyles.body,
+                    modifier = Modifier.weight(1f),
+                )
+                Spacer(Modifier.width(12.dp))
+                Text(
+                    storedInLabel,
+                    color = Colors.muted,
+                    fontSize = TextStyles.body,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            val fingerprint = summary?.fingerprint
+            if (!fingerprint.isNullOrBlank()) {
+                Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 14.dp)) {
+                    Text(stringResource(R.string.ssh_key_fingerprint), color = Colors.ink, fontSize = TextStyles.body)
+                    Spacer(Modifier.height(4.dp))
+                    Text(
+                        fingerprint,
+                        color = Colors.muted,
+                        fontSize = TextStyles.label,
+                        fontFamily = FontFamily.Monospace,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+            if (!publicKey.isNullOrBlank()) {
+                SheetItem(
+                    label = stringResource(R.string.ssh_key_copy_public),
+                    icon = R.drawable.ic_copy,
+                    keepOpen = true,
+                    onClick = {
+                        clipboardSet(context, publicKey)
+                        toast(context, R.string.ssh_key_public_copied)
+                    },
+                )
+                SheetItem(
+                    label = stringResource(R.string.ssh_key_share_public),
+                    icon = R.drawable.ic_share,
+                    keepOpen = true,
+                    onClick = { shareText(context, publicKey) },
+                )
+            }
+            SheetItem(
+                label = stringResource(R.string.ssh_key_remove),
+                icon = R.drawable.ic_delete,
+                keepOpen = true,
+                onClick = { onRequestDelete(primaryKey) },
+            )
+        }
+        Text(
+            stringResource(R.string.ssh_key_detail_footer),
+            color = Colors.muted,
+            fontSize = TextStyles.label,
+            lineHeight = labelLeading,
+            modifier = Modifier.padding(horizontal = Space.l, vertical = Space.s),
+        )
     } else {
+        Group {
+            SheetItem(
+                label = stringResource(if (generating) R.string.ssh_key_generating else R.string.ssh_key_generate),
+                color = Colors.accent,
+                icon = R.drawable.ic_add,
+                keepOpen = true,
+                onClick = onGenerate,
+            )
+            SheetItem(
+                label = stringResource(R.string.ssh_key_import),
+                icon = R.drawable.ic_attach_file,
+                keepOpen = true,
+                onClick = onImport,
+            )
+        }
         Text(
             stringResource(R.string.ssh_keys_empty),
             color = Colors.muted,
             fontSize = TextStyles.label,
             lineHeight = labelLeading,
-            modifier = Modifier.padding(horizontal = Space.l, vertical = Space.m),
+            modifier = Modifier.padding(horizontal = Space.l, vertical = Space.s),
+        )
+    }
+
+    val trustedHosts = hosts.filter { it.viaSsh && it.sshHostKey.isNotBlank() }
+    if (trustedHosts.isNotEmpty()) {
+        Group(label = stringResource(R.string.ssh_trusted_hosts_title), icons = false) {
+            for (host in trustedHosts) {
+                key(host.id) {
+                    val hostTitle = if (host.label.equals(host.host, ignoreCase = true)) {
+                        host.host
+                    } else {
+                        "${host.label} · ${host.host}"
+                    }
+                    TrustedHostSwipeRow(
+                        hostTitle = hostTitle,
+                        fingerprint = host.sshHostKey,
+                        onForget = { onRequestForgetHost(host) },
+                    )
+                }
+            }
+        }
+        Text(
+            stringResource(R.string.ssh_trusted_hosts_footer),
+            color = Colors.muted,
+            fontSize = TextStyles.label,
+            lineHeight = labelLeading,
+            modifier = Modifier.padding(horizontal = Space.l, vertical = Space.s),
         )
     }
     Spacer(Modifier.height(Space.m))
+}
+
+@Composable
+private fun TrustedHostSwipeRow(
+    hostTitle: String,
+    fingerprint: String,
+    onForget: () -> Unit,
+) {
+    val scope = rememberCoroutineScope()
+    val density = LocalDensity.current
+    val isRtl = LocalLayoutDirection.current == LayoutDirection.Rtl
+    val dir = if (isRtl) 1f else -1f
+    val actionWidth = 88.dp
+    val actionWidthPx = with(density) { actionWidth.toPx() }
+    val fullSwipePx = with(density) { 148.dp.toPx() }
+    val maxSwipePx = with(density) { 176.dp.toPx() }
+    val offsetX = remember { Animatable(0f) }
+    var revealed by remember { mutableStateOf(false) }
+    var settleJob by remember { mutableStateOf<Job?>(null) }
+    val currentOnForget by rememberUpdatedState(onForget)
+    val dangerFill = Colors.dangerFill
+    val forgetLabel = stringResource(R.string.ssh_trusted_host_forget_action)
+
+    fun settle(open: Boolean) {
+        revealed = open
+        settleJob?.cancel()
+        settleJob = scope.launch {
+            offsetX.animateTo(
+                targetValue = if (open) dir * actionWidthPx else 0f,
+                animationSpec = spring(dampingRatio = 0.85f, stiffness = 420f),
+            )
+        }
+    }
+
+    Box(
+        Modifier
+            .fillMaxWidth()
+            .clipToBounds()
+            .drawBehind {
+                val exposed = (offsetX.value * dir).coerceAtLeast(0f)
+                if (exposed > 0.5f) {
+                    drawRect(
+                        color = dangerFill,
+                        topLeft = if (isRtl) Offset.Zero else Offset(size.width - exposed, 0f),
+                        size = Size(exposed, size.height),
+                    )
+                }
+            }
+            .semantics {
+                customActions = listOf(
+                    CustomAccessibilityAction(forgetLabel) {
+                        currentOnForget()
+                        true
+                    },
+                )
+            },
+    ) {
+        Column(
+            Modifier
+                .fillMaxWidth()
+                .heightIn(min = 64.dp)
+                .graphicsLayer { translationX = offsetX.value }
+                .pointerInput(isRtl, actionWidthPx, fullSwipePx, maxSwipePx) {
+                    var dragX = 0f
+                    detectHorizontalDragGestures(
+                        onDragStart = {
+                            settleJob?.cancel()
+                            dragX = offsetX.value
+                        },
+                        onHorizontalDrag = { change, dragAmount ->
+                            val next = if (isRtl) {
+                                (dragX + dragAmount).coerceIn(0f, maxSwipePx)
+                            } else {
+                                (dragX + dragAmount).coerceIn(-maxSwipePx, 0f)
+                            }
+                            if (next != dragX) {
+                                dragX = next
+                                change.consume()
+                                scope.launch(start = CoroutineStart.UNDISPATCHED) { offsetX.snapTo(next) }
+                            }
+                        },
+                        onDragCancel = { settle(open = false) },
+                        onDragEnd = {
+                            val exposed = dragX * dir
+                            when {
+                                exposed >= fullSwipePx -> {
+                                    settle(open = false)
+                                    currentOnForget()
+                                }
+                                exposed >= actionWidthPx * 0.45f -> settle(open = true)
+                                else -> settle(open = false)
+                            }
+                        },
+                    )
+                }
+                .then(
+                    if (revealed) {
+                        Modifier.clickable { settle(open = false) }
+                    } else {
+                        Modifier
+                    },
+                )
+                .padding(horizontal = Space.l, vertical = 10.dp),
+            verticalArrangement = Arrangement.Center,
+        ) {
+            Text(
+                hostTitle,
+                color = Colors.ink,
+                fontSize = TextStyles.body,
+                fontWeight = FontWeight.Medium,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Spacer(Modifier.height(2.dp))
+            Text(
+                fingerprint,
+                color = Colors.muted,
+                fontSize = TextStyles.label,
+                fontFamily = FontFamily.Monospace,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+
+        Box(
+            Modifier
+                .align(Alignment.CenterEnd)
+                .matchParentSize(),
+            contentAlignment = Alignment.CenterEnd,
+        ) {
+            Box(
+                Modifier
+                    .width(actionWidth)
+                    .fillMaxHeight()
+                    .graphicsLayer {
+                        val exposed = (offsetX.value * dir).coerceAtLeast(0f)
+                        val shift = (actionWidthPx - exposed).coerceAtLeast(0f)
+                        translationX = if (isRtl) -shift else shift
+                    }
+                    .then(
+                        if (revealed) {
+                            Modifier.clickable(role = Role.Button) {
+                                settle(open = false)
+                                currentOnForget()
+                            }
+                        } else {
+                            Modifier
+                        },
+                    ),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    forgetLabel,
+                    color = Colors.onAccent,
+                    fontSize = TextStyles.subhead,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                )
+            }
+        }
+    }
 }
 
 @Composable
@@ -409,390 +613,33 @@ private fun SshKeyImportContent(
     Spacer(Modifier.height(Space.m))
 }
 
-@Composable
-private fun SheetScope.SshKeyDetailContent(
-    savedKey: SavedSshKey,
-    usedBy: List<SavedHost>,
-    onSave: (SavedSshKey) -> Unit,
-    onRequestDelete: () -> Unit,
-) {
-    val context = LocalContext.current
-    val scope = rememberCoroutineScope()
-    var label by remember(savedKey.id, savedKey.label) { mutableStateOf(savedKey.label) }
-    var confirmRegenerate by remember { mutableStateOf(false) }
-    var regenPassphrase by remember { mutableStateOf("") }
-    var regenerating by remember { mutableStateOf(false) }
-
-    val summary = rememberSshKeySummary(savedKey.privateKey, savedKey.passphrase, comment = savedKey.label)
-
-    Spacer(Modifier.height(Space.s))
-    Row(verticalAlignment = Alignment.Bottom, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        Box(Modifier.weight(1f)) {
-            Field(
-                hint = stringResource(R.string.ssh_key_name),
-                value = label,
-                onChange = { label = it },
-            )
-        }
-        val trimmed = label.trim()
-        if (trimmed.isNotBlank() && trimmed != savedKey.label) {
-            GlassTextButton(onClick = { onSave(savedKey.copy(label = trimmed)) }) {
-                Text(stringResource(R.string.action_save), color = Colors.accent, fontWeight = FontWeight.SemiBold)
-            }
-        }
+private suspend fun generateEd25519OrToast(context: Context, comment: String, passphrase: String): GeneratedSshKey? {
+    val generated = withContext(Dispatchers.Default) {
+        runCatching { SshKeyPair.generateEd25519(comment = comment, passphrase = passphrase) }.getOrNull()
     }
-    val statusParts = listOfNotNull(
-        if (savedKey.passphrase.isNotEmpty()) stringResource(R.string.ssh_key_protected) else null,
-        if (usedBy.isNotEmpty()) stringResource(
-            R.string.ssh_key_regenerate_affected,
-            usedBy.joinToString(", ") { it.label }) else null,
-    )
-    if (statusParts.isNotEmpty()) {
-        Spacer(Modifier.height(Space.s))
-        Text(
-            statusParts.joinToString(" · "),
-            color = Colors.muted,
-            fontSize = TextStyles.label,
-            lineHeight = labelLeading,
-        )
-    }
-    Spacer(Modifier.height(Space.m))
-    SshKeyMaterialCards(
-        publicKey = summary?.publicKey,
-        privateKey = savedKey.privateKey,
-        algorithm = summary?.algorithm,
-        fingerprint = summary?.fingerprint,
-    )
-    Group {
-        SheetItem(
-            label = stringResource(R.string.ssh_key_regenerate),
-            icon = R.drawable.ic_swap,
-            keepOpen = true,
-            onClick = {
-                regenPassphrase = ""
-                confirmRegenerate = true
-            },
-        )
-        SheetItem(
-            label = stringResource(R.string.action_delete),
-            color = Colors.danger,
-            icon = R.drawable.ic_delete,
-            keepOpen = true,
-            onClick = onRequestDelete,
-        )
-    }
-    Spacer(Modifier.height(Space.m))
-
-    if (confirmRegenerate) {
-        val effectiveLabel = label.trim().ifBlank { savedKey.label }
-        RexAlertDialog(
-            onDismissRequest = { if (!regenerating) confirmRegenerate = false },
-            destructive = true,
-            imeAware = true,
-            title = { Text(stringResource(R.string.ssh_key_regenerate_title, effectiveLabel), color = Colors.ink) },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Text(stringResource(R.string.ssh_key_regenerate_body), color = Colors.muted)
-                    if (usedBy.isNotEmpty()) {
-                        Text(
-                            stringResource(
-                                R.string.ssh_key_regenerate_affected,
-                                usedBy.joinToString(", ") { it.label }),
-                            color = Colors.amber,
-                            fontSize = TextStyles.label,
-                            lineHeight = labelLeading,
-                        )
-                    }
-                    Field(
-                        hint = stringResource(R.string.ssh_key_passphrase_optional),
-                        value = regenPassphrase,
-                        password = true,
-                        onChange = { regenPassphrase = it },
-                    )
-                }
-            },
-            confirmButton = {
-                GlassTextButton(
-                    enabled = !regenerating,
-                    onClick = {
-                        regenerating = true
-                        val secret = regenPassphrase
-                        scope.launch {
-                            val generated = withContext(Dispatchers.Default) {
-                                runCatching {
-                                    SshKeyPair.generateEd25519(comment = effectiveLabel, passphrase = secret)
-                                }.getOrNull()
-                            }
-                            regenerating = false
-                            confirmRegenerate = false
-                            if (generated == null) {
-                                toast(context, R.string.ssh_key_generate_failed)
-                                return@launch
-                            }
-                            onSave(
-                                savedKey.copy(
-                                    label = effectiveLabel,
-                                    privateKey = generated.privateKey,
-                                    passphrase = secret,
-                                ),
-                            )
-                            toast(context, R.string.ssh_key_regenerated)
-                        }
-                    },
-                ) {
-                    Text(stringResource(if (regenerating) R.string.ssh_key_generating else R.string.ssh_key_regenerate))
-                }
-            },
-            dismissButton = {
-                GlassTextButton(enabled = !regenerating, onClick = { confirmRegenerate = false }) {
-                    Text(stringResource(R.string.action_cancel))
-                }
-            },
-        )
-    }
-}
-
-/**
- * Interactive public-key and private-key cards for the key library detail sheet. Tapping either
- * card opens a copy menu; copying the private key requires explicit confirmation and uses
- * Android's sensitive-clipboard flag with automatic clearing.
- */
-@Composable
-internal fun SshKeyMaterialCards(
-    publicKey: String?,
-    privateKey: String,
-    algorithm: String? = null,
-    fingerprint: String? = null,
-    showPrivateKey: Boolean = true,
-) {
-    val context = LocalContext.current
-    var publicMenuOpen by remember { mutableStateOf(false) }
-    var privateMenuOpen by remember { mutableStateOf(false) }
-    var confirmCopyPrivate by remember { mutableStateOf(false) }
-
-    Column(verticalArrangement = Arrangement.spacedBy(Space.s)) {
-        if (!publicKey.isNullOrBlank()) {
-            KeyMaterialCard(
-                title = stringResource(R.string.ssh_key_public),
-                actionColor = Colors.accent,
-                expanded = publicMenuOpen,
-                onOpen = { publicMenuOpen = true },
-                onDismiss = { publicMenuOpen = false },
-                body = {
-                    if (!fingerprint.isNullOrBlank()) {
-                        Spacer(Modifier.height(2.dp))
-                        Text(
-                            listOfNotNull(algorithm, fingerprint).joinToString(" · "),
-                            color = Colors.muted,
-                            fontSize = TextStyles.label,
-                            fontFamily = FontFamily.Monospace,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    }
-                    Spacer(Modifier.height(6.dp))
-                    Text(
-                        publicKey,
-                        color = Colors.ink,
-                        fontSize = TextStyles.label,
-                        fontFamily = FontFamily.Monospace,
-                        maxLines = 3,
-                        overflow = TextOverflow.Ellipsis,
-                        lineHeight = labelLeading,
-                    )
-                },
-                menu = {
-                    GlassDropdownItem(
-                        label = stringResource(R.string.ssh_key_copy_public),
-                        icon = R.drawable.ic_copy,
-                        iconTint = Colors.accent,
-                    ) {
-                        publicMenuOpen = false
-                        clipboardSet(context, publicKey)
-                        toast(context, R.string.ssh_key_public_copied)
-                    }
-                    GlassDropdownItem(
-                        label = stringResource(R.string.ssh_key_copy_install_cmd),
-                        icon = R.drawable.ic_command,
-                    ) {
-                        publicMenuOpen = false
-                        clipboardSet(context, authorizedKeysInstallCommand(publicKey))
-                        toast(context, R.string.ssh_key_install_cmd_copied)
-                    }
-                },
-            )
-        }
-
-        if (showPrivateKey && privateKey.isNotBlank()) {
-            KeyMaterialCard(
-                title = stringResource(R.string.ssh_key_private),
-                actionColor = Colors.muted,
-                expanded = privateMenuOpen,
-                onOpen = { privateMenuOpen = true },
-                onDismiss = { privateMenuOpen = false },
-                body = {
-                    Spacer(Modifier.height(4.dp))
-                    Text(
-                        stringResource(R.string.ssh_key_private_masked),
-                        color = Colors.muted,
-                        fontSize = TextStyles.label,
-                    )
-                    Spacer(Modifier.height(4.dp))
-                    Text(
-                        "••••••••••••••••••••••••••••",
-                        color = Colors.muted,
-                        fontSize = TextStyles.label,
-                        fontFamily = FontFamily.Monospace,
-                        maxLines = 1,
-                    )
-                },
-                menu = {
-                    GlassDropdownItem(
-                        label = stringResource(R.string.ssh_key_copy_private),
-                        icon = R.drawable.ic_copy,
-                        iconTint = Colors.amber,
-                    ) {
-                        privateMenuOpen = false
-                        confirmCopyPrivate = true
-                    }
-                },
-            )
-        }
-    }
-
-    if (confirmCopyPrivate) {
-        RexAlertDialog(
-            onDismissRequest = { confirmCopyPrivate = false },
-            destructive = true,
-            title = { Text(stringResource(R.string.ssh_key_copy_private_title), color = Colors.ink) },
-            text = { Text(stringResource(R.string.ssh_key_copy_private_body), color = Colors.muted) },
-            confirmButton = {
-                GlassTextButton(
-                    onClick = {
-                        confirmCopyPrivate = false
-                        clipboardSetSensitiveWithAutoClear(context, privateKey)
-                        toast(context, R.string.ssh_key_private_copied)
-                    },
-                ) {
-                    Text(stringResource(R.string.ssh_key_copy_private))
-                }
-            },
-            dismissButton = {
-                GlassTextButton(onClick = { confirmCopyPrivate = false }) {
-                    Text(stringResource(R.string.action_cancel))
-                }
-            },
-        )
-    }
-}
-
-/** Dialog for generating a reusable Ed25519 key pair, shared by [SshKeysSheet] and [HostDialog]. */
-@Composable
-internal fun GenerateSshKeyDialog(
-    initialName: String = "",
-    onDismiss: () -> Unit,
-    onGenerated: (SavedSshKey) -> Unit,
-) {
-    val context = LocalContext.current
-    val scope = rememberCoroutineScope()
-    val defaultName = stringResource(R.string.ssh_key_name_placeholder)
-    var label by remember { mutableStateOf(initialName) }
-    var passphrase by remember { mutableStateOf("") }
-    var generating by remember { mutableStateOf(false) }
-
-    RexAlertDialog(
-        onDismissRequest = { if (!generating) onDismiss() },
-        imeAware = true,
-        title = { Text(stringResource(R.string.ssh_key_generate), color = Colors.ink) },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Field(
-                    hint = stringResource(R.string.ssh_key_name),
-                    value = label,
-                    autoFocus = true,
-                    placeholder = defaultName,
-                    onChange = { label = it },
-                )
-                Field(
-                    hint = stringResource(R.string.ssh_key_passphrase_optional),
-                    value = passphrase,
-                    password = true,
-                    onChange = { passphrase = it },
-                )
-            }
-        },
-        confirmButton = {
-            GlassTextButton(
-                enabled = !generating,
-                onClick = {
-                    generating = true
-                    val name = label.trim().ifBlank { defaultName }
-                    val secret = passphrase
-                    scope.launch {
-                        val generated = withContext(Dispatchers.Default) {
-                            runCatching { SshKeyPair.generateEd25519(comment = name, passphrase = secret) }.getOrNull()
-                        }
-                        generating = false
-                        if (generated == null) {
-                            toast(context, R.string.ssh_key_generate_failed)
-                            return@launch
-                        }
-                        val saved = SavedSshKey(
-                            id = HostStore.newId(),
-                            label = name,
-                            privateKey = generated.privateKey,
-                            passphrase = secret,
-                        )
-                        toast(context, R.string.ssh_key_generated)
-                        onGenerated(saved)
-                    }
-                },
-            ) {
-                Text(stringResource(if (generating) R.string.ssh_key_generating else R.string.ssh_key_generate_action))
-            }
-        },
-        dismissButton = {
-            GlassTextButton(enabled = !generating, onClick = onDismiss) {
-                Text(stringResource(R.string.action_cancel))
-            }
-        },
-    )
+    if (generated == null) toast(context, R.string.ssh_key_generate_failed)
+    return generated
 }
 
 internal const val MAX_SSH_KEY_FILE_BYTES = 64 * 1024
 private const val SSH_KEY_INSPECT_DEBOUNCE_MS = 250L
 
 @Composable
-internal fun rememberSshKeySummaries(keys: List<SavedSshKey>): Map<String, SshKeySummary?> {
-    val summaries by produceState<Map<String, SshKeySummary?>>(initialValue = emptyMap(), keys) {
-        value = withContext(Dispatchers.Default) {
-            keys.associate { key ->
-                key.id to SshKeyPair.inspect(key.privateKey, key.passphrase, comment = key.label)
-            }
-        }
-    }
-    return summaries
-}
-
-@Composable
 internal fun rememberSshKeySummary(
     privateKey: String,
     passphrase: String = "",
     comment: String = "",
-    debounceMs: Long = 0L,
 ): SshKeySummary? {
     val summary by produceState<SshKeySummary?>(
         initialValue = null,
         privateKey,
         passphrase,
         comment,
-        debounceMs,
     ) {
         if (privateKey.isBlank()) {
             value = null
             return@produceState
         }
-        if (debounceMs > 0L) delay(debounceMs)
         value = withContext(Dispatchers.Default) {
             SshKeyPair.inspect(privateKey, passphrase, comment = comment)
         }
@@ -839,46 +686,3 @@ internal fun authorizedKeysInstallCommand(publicKey: String): String {
 
 internal fun shortFingerprint(fingerprint: String): String =
     if (fingerprint.length <= 20) fingerprint else fingerprint.take(19) + "…"
-
-@Composable
-private fun KeyMaterialCard(
-    title: String,
-    actionColor: Color,
-    expanded: Boolean,
-    onOpen: () -> Unit,
-    onDismiss: () -> Unit,
-    body: @Composable () -> Unit,
-    menu: @Composable () -> Unit,
-) {
-    Box {
-        Column(
-            Modifier
-                .fillMaxWidth()
-                .glassCard()
-                .clickable(role = Role.Button, onClick = onOpen)
-                .padding(horizontal = 14.dp, vertical = 12.dp),
-        ) {
-            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                Text(
-                    title,
-                    color = Colors.ink,
-                    fontSize = TextStyles.subhead,
-                    fontWeight = FontWeight.Medium,
-                    modifier = Modifier.weight(1f),
-                )
-                Text(
-                    stringResource(R.string.ssh_key_tap_to_copy),
-                    color = actionColor,
-                    fontSize = TextStyles.label,
-                )
-            }
-            body()
-        }
-        GlassDropdownMenu(
-            expanded = expanded,
-            onDismissRequest = onDismiss,
-        ) {
-            menu()
-        }
-    }
-}

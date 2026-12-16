@@ -5,6 +5,8 @@ import android.view.inputmethod.InputMethodManager
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.annotation.DrawableRes
+import androidx.annotation.StringRes
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateDpAsState
@@ -179,7 +181,50 @@ internal data class Rename(val kind: Level, val id: String, val current: String)
 
 internal data class Confirm(val kind: Level, val id: String, val name: String)
 
-internal enum class Level { Session, Tab, Pane }
+internal enum class Level(
+    @StringRes val renameLabelRes: Int,
+    @StringRes val closeLabelRes: Int,
+    @DrawableRes val closeIconRes: Int,
+    @StringRes val confirmTitleRes: Int? = null,
+    @StringRes val confirmBodyRes: Int? = null,
+) {
+    Session(
+        R.string.menu_rename_session,
+        R.string.menu_kill_session,
+        R.drawable.ic_delete,
+        R.string.confirm_kill_session,
+        R.string.confirm_kill_session_body,
+    ),
+    Tab(
+        R.string.menu_rename_tab,
+        R.string.menu_close_tab,
+        R.drawable.ic_close,
+        R.string.confirm_close_tab,
+        R.string.confirm_close_tab_body,
+    ),
+    Pane(
+        R.string.menu_rename_pane,
+        R.string.menu_close_pane,
+        R.drawable.ic_close,
+    ),
+}
+
+@Composable
+private fun SheetScope.RenameCloseItems(
+    kind: Level,
+    id: String,
+    currentLabel: String,
+    allowClose: Boolean = true,
+    onRename: (Rename) -> Unit,
+    onClose: () -> Unit,
+) {
+    SheetItem(stringResource(kind.renameLabelRes), icon = R.drawable.ic_edit) {
+        onRename(Rename(kind, id, currentLabel))
+    }
+    if (allowClose) {
+        SheetItem(stringResource(kind.closeLabelRes), Colors.danger, icon = kind.closeIconRes, onClick = onClose)
+    }
+}
 
 /** The bottom sheet open over the terminal. */
 internal sealed interface Sheet {
@@ -516,10 +561,10 @@ internal fun TermScreen(
         composeOpen = composeOpen,
     )
 
-    val termBg = Colors.terminalPreset.colors(Colors.appIsDark).background
+    val termBg = Colors.activeTerminalPreset.colors(Colors.appIsDark).background
     val termDark = isDarkSurface(termBg)
     val terminalBackdrop = rememberTerminalBackdrop(termBg)
-    terminalBackdrop.observeTransform = { terminalOffsetY() }
+    SideEffect { terminalBackdrop.observeTransform = { terminalOffsetY() } }
     val topBarHeight = 64.dp
     var bannerHeightPx by remember { mutableIntStateOf(0) }
     val overlayTopInset = topBarHeight + with(density) { bannerHeightPx.toDp() }
@@ -661,7 +706,7 @@ internal fun TermScreen(
                 ReachableWidth {
                     KeyBar(
                         mods = mods,
-                        busy = status?.state == "working" || status?.state == "blocked",
+                        busy = status?.isActive == true,
                         imeUp = keyBarImeUp,
                         composeOpen = composeOpen,
                         onCommandPalette = { sheet = Sheet.CommandPalette },
@@ -829,56 +874,35 @@ internal fun TermScreen(
                     // elsewhere; what the key bar already carries is not repeated while it is on screen.
                     Group {
                         SheetItem(stringResource(R.string.menu_split_right), icon = R.drawable.ic_split_right) {
-                            onAct {
-                                split(
-                                    vertical = false
-                                )
-                            }
+                            onAct { split(vertical = false) }
                         }
                         SheetItem(stringResource(R.string.menu_split_below), icon = R.drawable.ic_split_below) {
-                            onAct {
-                                split(
-                                    vertical = true
-                                )
-                            }
+                            onAct { split(vertical = true) }
                         }
                         if (focused != null) {
-                            SheetItem(stringResource(R.string.menu_rename_pane), icon = R.drawable.ic_edit) {
-                                rename = Rename(Level.Pane, focused.id, focused.label)
-                            }
-                        }
-                        if (focused != null && panes.size > 1) {
-                            SheetItem(
-                                stringResource(R.string.menu_close_pane),
-                                Colors.danger,
-                                icon = R.drawable.ic_close
-                            ) {
-                                confirm =
-                                    Confirm(
-                                        Level.Pane,
-                                        focused.id,
-                                        paneTitle(focused, state.programs[focused.id])
-                                    )
-                            }
+                            RenameCloseItems(
+                                kind = Level.Pane,
+                                id = focused.id,
+                                currentLabel = focused.label,
+                                allowClose = panes.size > 1,
+                                onRename = { rename = it },
+                                onClose = { onAct { closeBlock(focused.id) } },
+                            )
                         }
                     }
                     if (view != null && tab != null) {
-                        val activeTabTitle = tabTitle(view, tab, state).text
                         Group {
-                            SheetItem(
-                                stringResource(R.string.menu_new_tab),
-                                icon = R.drawable.ic_add
-                            ) { onAct { newWindow() } }
-                            SheetItem(stringResource(R.string.menu_rename_tab), icon = R.drawable.ic_edit) {
-                                rename = Rename(Level.Tab, tab.id, tab.label)
+                            SheetItem(stringResource(R.string.menu_new_tab), icon = R.drawable.ic_add) {
+                                onAct { newWindow() }
                             }
-                            SheetItem(
-                                stringResource(R.string.menu_close_tab),
-                                Colors.danger,
-                                icon = R.drawable.ic_close
-                            ) {
-                                confirm = Confirm(Level.Tab, tab.id, activeTabTitle)
-                            }
+                            val tabDisplayName = tabTitle(view, tab, state).text
+                            RenameCloseItems(
+                                kind = Level.Tab,
+                                id = tab.id,
+                                currentLabel = tab.label,
+                                onRename = { rename = it },
+                                onClose = { confirm = Confirm(Level.Tab, tab.id, tabDisplayName) },
+                            )
                         }
                     }
                     if (settingsSheet != null) {
@@ -890,16 +914,13 @@ internal fun TermScreen(
                     }
                     if (view != null) {
                         Group {
-                            SheetItem(stringResource(R.string.menu_rename_session), icon = R.drawable.ic_edit) {
-                                rename = Rename(Level.Session, view.sessionId, view.label)
-                            }
-                            SheetItem(
-                                stringResource(R.string.menu_kill_session),
-                                Colors.danger,
-                                icon = R.drawable.ic_delete
-                            ) {
-                                confirm = Confirm(Level.Session, view.sessionId, view.label)
-                            }
+                            RenameCloseItems(
+                                kind = Level.Session,
+                                id = view.sessionId,
+                                currentLabel = view.label,
+                                onRename = { rename = it },
+                                onClose = { confirm = Confirm(Level.Session, view.sessionId, view.label) },
+                            )
                         }
                     }
                     if (quickCommandsSheet != null) {
@@ -939,270 +960,201 @@ internal fun TermScreen(
                 }
 
                 Sheet.CommandPalette -> {
-                    val quickGroup = stringResource(R.string.quick_commands_title)
-                    val navGroup = stringResource(R.string.command_group_navigation)
-                    val tabsGroup = stringResource(R.string.command_group_tabs)
-                    val panesGroup = stringResource(R.string.command_group_panes)
-                    val termGroup = stringResource(R.string.command_group_terminal)
-                    val sessionGroup = stringResource(R.string.level_session)
+                    val uploadRunning = upload?.running == true
+                    val hasQuickCommandsSheet = quickCommandsSheet != null
+                    val hasSidebarToggle = onToggleSidebar != null
+                    val hasSettingsSheet = settingsSheet != null
                     val tabTitles = view?.windows?.associate { it.id to tabTitle(view, it, state).text }.orEmpty()
-                    val commands = buildList {
-                        quickCommands.forEach { cmd ->
-                            add(
-                                PaletteCommand(
-                                    group = quickGroup,
-                                    label = cmd.label,
-                                    subtitle = cmd.command.replace('\n', ' ').takeIf { it != cmd.label },
-                                    icon = R.drawable.ic_bolt,
-                                    keywords = "snippet quick ${cmd.label} ${cmd.command}",
-                                    onRun = { runQuickCommand(cmd) },
-                                ),
-                            )
-                        }
-                        if (quickCommandsSheet != null) {
-                            add(
-                                PaletteCommand(
-                                    group = quickGroup,
-                                    label = stringResource(R.string.quick_commands_manage),
-                                    icon = R.drawable.ic_edit,
-                                    keywords = "snippet quick commands manage edit add",
-                                    onRun = { sheet = Sheet.QuickCommands },
-                                ),
-                            )
-                        }
-                        if (onToggleSidebar != null) {
-                            add(
-                                PaletteCommand(
+                    val commands = remember(
+                        context,
+                        epoch,
+                        onAct,
+                        onOpenSession,
+                        onToggleSidebar,
+                        quickCommands,
+                        hasQuickCommandsSheet,
+                        hasSidebarToggle,
+                        sidebarCollapsed,
+                        view,
+                        tab,
+                        focused,
+                        panes.size,
+                        state.sessions,
+                        state.activeSessionId,
+                        state.phase,
+                        state.owning,
+                        state.serverActions,
+                        state.programs,
+                        tabTitles,
+                        uploadRunning,
+                        hasSettingsSheet,
+                    ) {
+                        val quickGroup = context.getString(R.string.quick_commands_title)
+                        val navGroup = context.getString(R.string.command_group_navigation)
+                        val tabsGroup = context.getString(R.string.command_group_tabs)
+                        val panesGroup = context.getString(R.string.command_group_panes)
+                        val termGroup = context.getString(R.string.command_group_terminal)
+                        val sessionGroup = context.getString(R.string.level_session)
+                        val tabDetail = context.getString(R.string.level_tab)
+                        buildList {
+                            fun cmd(
+                                group: String,
+                                label: String,
+                                @DrawableRes icon: Int,
+                                keywords: String,
+                                subtitle: String? = null,
+                                detail: String? = null,
+                                danger: Boolean = false,
+                                onRun: () -> Unit,
+                            ) = add(PaletteCommand(group, label, subtitle, detail, icon, danger, keywords, onRun))
+
+                            fun cmdRes(
+                                group: String,
+                                @StringRes labelRes: Int,
+                                @DrawableRes icon: Int,
+                                keywords: String,
+                                danger: Boolean = false,
+                                onRun: () -> Unit,
+                            ) = cmd(group, context.getString(labelRes), icon, keywords, danger = danger, onRun = onRun)
+
+                            quickCommands.forEach { qc ->
+                                cmd(
+                                    quickGroup,
+                                    qc.label,
+                                    R.drawable.ic_bolt,
+                                    "snippet quick ${qc.label} ${qc.command}",
+                                    subtitle = qc.command.replace('\n', ' ').takeIf { it != qc.label },
+                                ) { runQuickCommand(qc) }
+                            }
+                            if (hasQuickCommandsSheet) {
+                                cmdRes(quickGroup, R.string.quick_commands_manage, R.drawable.ic_edit, "snippet quick commands manage edit add") {
+                                    sheet = Sheet.QuickCommands
+                                }
+                            }
+                            if (onToggleSidebar != null) {
+                                cmdRes(
                                     navGroup,
-                                    stringResource(if (sidebarCollapsed) R.string.action_show_sidebar else R.string.action_hide_sidebar),
-                                    icon = if (sidebarCollapsed) R.drawable.ic_sidebar_open else R.drawable.ic_sidebar_close,
-                                    keywords = "sidebar panel fullscreen expand collapse",
+                                    if (sidebarCollapsed) R.string.action_show_sidebar else R.string.action_hide_sidebar,
+                                    if (sidebarCollapsed) R.drawable.ic_sidebar_open else R.drawable.ic_sidebar_close,
+                                    "sidebar panel fullscreen expand collapse",
                                     onRun = onToggleSidebar,
-                                ),
-                            )
-                        }
-                        if (view != null) {
-                            add(
-                                PaletteCommand(
-                                    navGroup,
-                                    stringResource(R.string.command_tabs_overview),
-                                    icon = R.drawable.ic_sessions,
-                                    keywords = "tabs grid switcher"
-                                ) { sheet = Sheet.Navigator })
-                        }
-                        add(
-                            PaletteCommand(
-                                navGroup,
-                                stringResource(R.string.command_switch_session),
-                                icon = R.drawable.ic_swap,
-                                keywords = "sessions go to"
-                            ) { sheet = Sheet.Sessions })
-                        add(
-                            PaletteCommand(
-                                navGroup,
-                                stringResource(R.string.session_new),
-                                icon = R.drawable.ic_add,
-                                keywords = "new session shell"
-                            ) { onAct { createShell(null) } })
-                        state.sessions.filter { it.id != state.activeSessionId }.forEach { s ->
-                            add(
-                                PaletteCommand(
-                                    navGroup,
-                                    s.label,
-                                    detail = stringResource(R.string.level_session),
-                                    icon = R.drawable.ic_sessions,
-                                    keywords = "session ${s.label}"
-                                ) { onOpenSession(s.id) })
-                        }
-                        if (view != null) {
-                            add(
-                                PaletteCommand(
-                                    tabsGroup,
-                                    stringResource(R.string.menu_new_tab),
-                                    icon = R.drawable.ic_add,
-                                    keywords = "new tab window"
-                                ) { onAct { newWindow() } })
-                            if (view.windows.size > 1 && tab != null) {
-                                val idx = view.windows.indexOfFirst { it.id == tab.id }
-                                if (idx > 0) {
-                                    add(
-                                        PaletteCommand(
-                                            tabsGroup,
-                                            stringResource(R.string.command_prev_tab),
-                                            icon = R.drawable.ic_arrow_left,
-                                            keywords = "previous tab left"
-                                        ) { onAct { focusWindow(view.windows[idx - 1].id) } })
-                                }
-                                if (idx in 0 until view.windows.lastIndex) {
-                                    add(
-                                        PaletteCommand(
-                                            tabsGroup,
-                                            stringResource(R.string.command_next_tab),
-                                            icon = R.drawable.ic_arrow_right,
-                                            keywords = "next tab right"
-                                        ) { onAct { focusWindow(view.windows[idx + 1].id) } })
-                                }
-                                view.windows.filter { it.id != tab.id }.forEach { w ->
-                                    val title = tabTitles[w.id].orEmpty()
-                                    add(
-                                        PaletteCommand(
-                                            tabsGroup,
-                                            title,
-                                            detail = stringResource(R.string.level_tab),
-                                            icon = R.drawable.ic_chevron_right,
-                                            keywords = "tab $title"
-                                        ) { onAct { focusWindow(w.id) } })
+                                )
+                            }
+                            if (view != null) {
+                                cmdRes(navGroup, R.string.command_tabs_overview, R.drawable.ic_sessions, "tabs grid switcher") {
+                                    sheet = Sheet.Navigator
                                 }
                             }
-                            if (tab != null) {
-                                val activeTabTitle = tabTitles[tab.id].orEmpty()
-                                add(
-                                    PaletteCommand(
-                                        tabsGroup,
-                                        stringResource(R.string.menu_rename_tab),
-                                        icon = R.drawable.ic_edit,
-                                        keywords = "rename tab"
-                                    ) { rename = Rename(Level.Tab, tab.id, tab.label) })
-                                add(
-                                    PaletteCommand(
-                                        tabsGroup,
-                                        stringResource(R.string.menu_close_tab),
-                                        icon = R.drawable.ic_close,
-                                        danger = true,
-                                        keywords = "close tab"
-                                    ) { confirm = Confirm(Level.Tab, tab.id, activeTabTitle) })
+                            cmdRes(navGroup, R.string.command_switch_session, R.drawable.ic_swap, "sessions go to") {
+                                sheet = Sheet.Sessions
                             }
-                        }
-                        add(
-                            PaletteCommand(
-                                panesGroup,
-                                stringResource(R.string.menu_split_right),
-                                icon = R.drawable.ic_split_right,
-                                keywords = "split pane right horizontal"
-                            ) { onAct { split(vertical = false) } })
-                        add(
-                            PaletteCommand(
-                                panesGroup,
-                                stringResource(R.string.menu_split_below),
-                                icon = R.drawable.ic_split_below,
-                                keywords = "split pane below vertical"
-                            ) { onAct { split(vertical = true) } })
-                        if (focused != null) {
-                            add(
-                                PaletteCommand(
-                                    panesGroup,
-                                    stringResource(R.string.menu_rename_pane),
-                                    icon = R.drawable.ic_edit,
-                                    keywords = "rename pane"
-                                ) { rename = Rename(Level.Pane, focused.id, focused.label) })
-                        }
-                        if (focused != null && panes.size > 1) {
-                            add(
-                                PaletteCommand(
-                                    panesGroup,
-                                    stringResource(R.string.menu_close_pane),
-                                    icon = R.drawable.ic_close,
-                                    danger = true,
-                                    keywords = "close pane"
-                                ) {
-                                    confirm =
-                                        Confirm(
-                                            Level.Pane,
-                                            focused.id,
-                                            paneTitle(focused, state.programs[focused.id])
-                                        )
-                                })
-                        }
-                        add(
-                            PaletteCommand(
-                                termGroup,
-                                stringResource(R.string.compose_toggle),
-                                icon = R.drawable.ic_compose,
-                                keywords = "compose message input"
-                            ) { toggleCompose() })
-                        add(
-                            PaletteCommand(
-                                termGroup,
-                                stringResource(R.string.key_paste),
-                                icon = R.drawable.ic_paste,
-                                keywords = "paste clipboard"
-                            ) { pasteClipboard() })
-                        if (upload?.running != true) {
-                            add(
-                                PaletteCommand(
-                                    termGroup,
-                                    stringResource(R.string.upload_attach),
-                                    icon = R.drawable.ic_attach_file,
-                                    keywords = "attach upload file image"
-                                ) { filePicker.launch("*/*") })
-                        }
-                        add(
-                            PaletteCommand(
-                                termGroup,
-                                stringResource(R.string.command_scroll_top),
-                                icon = R.drawable.ic_arrow_up,
-                                keywords = "scroll top"
-                            ) { termSession?.scroll(-100_000) })
-                        add(
-                            PaletteCommand(
-                                termGroup,
-                                stringResource(R.string.command_scroll_bottom),
-                                icon = R.drawable.ic_arrow_down,
-                                keywords = "scroll bottom"
-                            ) { termSession?.scrollToBottom() })
-                        if (state.phase == Phase.Live) {
-                            add(
-                                PaletteCommand(
-                                    termGroup,
-                                    stringResource(if (state.owning) R.string.action_release else R.string.action_take_over),
-                                    icon = R.drawable.ic_host,
-                                    keywords = "take over release holder"
-                                ) {
-                                    if (state.owning) onAct { releasePane() } else onAct { takeOver() }
-                                })
-                        }
-                        if (view != null) {
-                            add(
-                                PaletteCommand(
-                                    sessionGroup,
-                                    stringResource(R.string.menu_rename_session),
-                                    icon = R.drawable.ic_edit,
-                                    keywords = "rename session"
-                                ) { rename = Rename(Level.Session, view.sessionId, view.label) })
-                            add(
-                                PaletteCommand(
-                                    sessionGroup,
-                                    stringResource(R.string.menu_kill_session),
-                                    icon = R.drawable.ic_delete,
-                                    danger = true,
-                                    keywords = "close end kill session"
-                                ) { confirm = Confirm(Level.Session, view.sessionId, view.label) })
-                        }
-                        if (settingsSheet != null) {
-                            add(
-                                PaletteCommand(
-                                    termGroup,
-                                    stringResource(R.string.settings),
-                                    icon = R.drawable.ic_settings,
-                                    keywords = "settings preferences theme font keyboard"
-                                ) { sheet = Sheet.Settings })
-                        }
-                        state.serverActions.forEach { action ->
-                            add(
-                                PaletteCommand(
-                                    group = action.category,
-                                    label = action.title,
-                                    subtitle = action.description,
-                                    icon = if (action.kind == ServerActionKind.Block) R.drawable.ic_command else R.drawable.ic_bolt,
-                                    keywords = "${action.name} ${action.keywords}",
-                                ) {
-                                    if (action.requiredArgs.isEmpty()) {
-                                        onAct { runServerAction(action) }
-                                    } else {
-                                        pendingServerAction = action
+                            cmdRes(navGroup, R.string.session_new, R.drawable.ic_add, "new session shell") {
+                                onAct { createShell(null) }
+                            }
+                            state.sessions.filter { it.id != state.activeSessionId }.forEach { s ->
+                                cmd(navGroup, s.label, R.drawable.ic_sessions, "session ${s.label}", detail = sessionGroup) {
+                                    onOpenSession(s.id)
+                                }
+                            }
+                            if (view != null) {
+                                cmdRes(tabsGroup, R.string.menu_new_tab, R.drawable.ic_add, "new tab window") {
+                                    onAct { newWindow() }
+                                }
+                                if (view.windows.size > 1 && tab != null) {
+                                    val idx = view.windows.indexOfFirst { it.id == tab.id }
+                                    if (idx > 0) {
+                                        cmdRes(tabsGroup, R.string.command_prev_tab, R.drawable.ic_arrow_left, "previous tab left") {
+                                            onAct { focusWindow(view.windows[idx - 1].id) }
+                                        }
                                     }
-                                },
-                            )
+                                    if (idx in 0 until view.windows.lastIndex) {
+                                        cmdRes(tabsGroup, R.string.command_next_tab, R.drawable.ic_arrow_right, "next tab right") {
+                                            onAct { focusWindow(view.windows[idx + 1].id) }
+                                        }
+                                    }
+                                    view.windows.filter { it.id != tab.id }.forEach { w ->
+                                        val title = tabTitles[w.id].orEmpty()
+                                        cmd(tabsGroup, title, R.drawable.ic_chevron_right, "tab $title", detail = tabDetail) {
+                                            onAct { focusWindow(w.id) }
+                                        }
+                                    }
+                                }
+                                if (tab != null) {
+                                    val activeTabTitle = tabTitles[tab.id].orEmpty()
+                                    cmdRes(tabsGroup, R.string.menu_rename_tab, R.drawable.ic_edit, "rename tab") {
+                                        rename = Rename(Level.Tab, tab.id, tab.label)
+                                    }
+                                    cmdRes(tabsGroup, R.string.menu_close_tab, R.drawable.ic_close, "close tab", danger = true) {
+                                        confirm = Confirm(Level.Tab, tab.id, activeTabTitle)
+                                    }
+                                }
+                            }
+                            cmdRes(panesGroup, R.string.menu_split_right, R.drawable.ic_split_right, "split pane right horizontal") {
+                                onAct { split(vertical = false) }
+                            }
+                            cmdRes(panesGroup, R.string.menu_split_below, R.drawable.ic_split_below, "split pane below vertical") {
+                                onAct { split(vertical = true) }
+                            }
+                            if (focused != null) {
+                                cmdRes(panesGroup, R.string.menu_rename_pane, R.drawable.ic_edit, "rename pane") {
+                                    rename = Rename(Level.Pane, focused.id, focused.label)
+                                }
+                            }
+                            if (focused != null && panes.size > 1) {
+                                cmdRes(panesGroup, R.string.menu_close_pane, R.drawable.ic_close, "close pane", danger = true) {
+                                    onAct { closeBlock(focused.id) }
+                                }
+                            }
+                            cmdRes(termGroup, R.string.compose_toggle, R.drawable.ic_compose, "compose message input") {
+                                toggleCompose()
+                            }
+                            cmdRes(termGroup, R.string.key_paste, R.drawable.ic_paste, "paste clipboard") {
+                                pasteClipboard()
+                            }
+                            if (!uploadRunning) {
+                                cmdRes(termGroup, R.string.upload_attach, R.drawable.ic_attach_file, "attach upload file image") {
+                                    filePicker.launch("*/*")
+                                }
+                            }
+                            cmdRes(termGroup, R.string.command_scroll_top, R.drawable.ic_arrow_up, "scroll top") {
+                                termSession?.scroll(-100_000)
+                            }
+                            cmdRes(termGroup, R.string.command_scroll_bottom, R.drawable.ic_arrow_down, "scroll bottom") {
+                                termSession?.scrollToBottom()
+                            }
+                            if (state.phase == Phase.Live) {
+                                cmdRes(
+                                    termGroup,
+                                    if (state.owning) R.string.action_release else R.string.action_take_over,
+                                    R.drawable.ic_host,
+                                    "take over release holder",
+                                ) { if (state.owning) onAct { releasePane() } else onAct { takeOver() } }
+                            }
+                            if (view != null) {
+                                cmdRes(sessionGroup, R.string.menu_rename_session, R.drawable.ic_edit, "rename session") {
+                                    rename = Rename(Level.Session, view.sessionId, view.label)
+                                }
+                                cmdRes(sessionGroup, R.string.menu_kill_session, R.drawable.ic_delete, "close end kill session", danger = true) {
+                                    confirm = Confirm(Level.Session, view.sessionId, view.label)
+                                }
+                            }
+                            if (hasSettingsSheet) {
+                                cmdRes(termGroup, R.string.settings, R.drawable.ic_settings, "settings preferences theme font keyboard") {
+                                    sheet = Sheet.Settings
+                                }
+                            }
+                            state.serverActions.forEach { action ->
+                                cmd(
+                                    action.category,
+                                    action.title,
+                                    if (action.kind == ServerActionKind.Block) R.drawable.ic_command else R.drawable.ic_bolt,
+                                    "${action.name} ${action.keywords}",
+                                    subtitle = action.description,
+                                ) {
+                                    if (action.requiredArgs.isEmpty()) onAct { runServerAction(action) }
+                                    else pendingServerAction = action
+                                }
+                            }
                         }
                     }
                     CommandPaletteSheet(
@@ -1245,14 +1197,13 @@ internal fun TermScreen(
                         val title = tabTitle(view, tabActionWindow, state).text
                         ActionSheet(onDismiss = { sheet = null }, title = title) {
                             Group {
-                                SheetItem(stringResource(R.string.menu_rename_tab), icon = R.drawable.ic_edit) {
-                                    rename = Rename(Level.Tab, tabActionWindow.id, tabActionWindow.label)
-                                }
-                                SheetItem(
-                                    stringResource(R.string.menu_close_tab),
-                                    Colors.danger,
-                                    icon = R.drawable.ic_close
-                                ) { confirm = Confirm(Level.Tab, tabActionWindow.id, title) }
+                                RenameCloseItems(
+                                    kind = Level.Tab,
+                                    id = tabActionWindow.id,
+                                    currentLabel = tabActionWindow.label,
+                                    onRename = { rename = it },
+                                    onClose = { confirm = Confirm(Level.Tab, tabActionWindow.id, title) },
+                                )
                             }
                         }
                     }
@@ -1261,19 +1212,17 @@ internal fun TermScreen(
                 is Sheet.PaneActions -> {
                     if (tab != null && paneActionBlock != null) {
                         val number = tab.blocks.indexOf(paneActionBlock) + 1
-                        ActionSheet(
-                            onDismiss = { sheet = null },
-                            title = "$number  ${paneTitle(paneActionBlock, state.programs[paneActionBlock.id])}"
-                        ) {
+                        val title = paneTitle(paneActionBlock, state.programs[paneActionBlock.id])
+                        ActionSheet(onDismiss = { sheet = null }, title = "$number  $title") {
                             Group {
-                                SheetItem(stringResource(R.string.menu_rename_pane), icon = R.drawable.ic_edit) {
-                                    rename = Rename(Level.Pane, paneActionBlock.id, paneActionBlock.label)
-                                }
-                                SheetItem(
-                                    stringResource(R.string.menu_close_pane),
-                                    Colors.danger,
-                                    icon = R.drawable.ic_close
-                                ) { confirm = Confirm(Level.Pane, paneActionBlock.id, paneActionBlock.label) }
+                                RenameCloseItems(
+                                    kind = Level.Pane,
+                                    id = paneActionBlock.id,
+                                    currentLabel = paneActionBlock.label,
+                                    allowClose = panes.size > 1,
+                                    onRename = { rename = it },
+                                    onClose = { onAct { closeBlock(paneActionBlock.id) } },
+                                )
                             }
                         }
                     }
@@ -1317,99 +1266,58 @@ internal fun TermScreen(
                         }
                     }
                 }
-                RexAlertDialog(
-                    onDismissRequest = { rename = null },
+                ConfirmDialog(
+                    title = stringResource(target.kind.renameLabelRes),
+                    confirmLabel = stringResource(R.string.action_save),
                     imeAware = true,
-                    title = {
-                        Text(
-                            when (target.kind) {
-                                Level.Tab -> stringResource(R.string.menu_rename_tab)
-                                Level.Pane -> stringResource(R.string.menu_rename_pane)
-                                Level.Session -> stringResource(R.string.menu_rename_session)
-                            },
-                            color = Colors.ink,
-                        )
-                    },
-                    text = {
-                        Column(
-                            Modifier.fillMaxWidth(),
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.spacedBy(12.dp),
-                        ) {
-                            if (target.kind != Level.Session) {
-                                Text(
-                                    stringResource(R.string.rename_restore_default_hint),
-                                    color = Colors.muted,
-                                    fontSize = TextStyles.label,
-                                    lineHeight = labelLeading,
-                                    textAlign = TextAlign.Center,
-                                )
-                            }
-                            Field(
-                                value = text,
-                                autoFocus = true,
-                                placeholder = stringResource(R.string.field_name),
-                                clearable = true,
-                                imeAction = ImeAction.Done,
-                                onDone = submit,
-                                onChange = { text = it },
+                    confirmEnabled = canSave,
+                    onDismiss = { rename = null },
+                    onConfirm = submit,
+                ) {
+                    Column(
+                        Modifier.fillMaxWidth(),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        if (target.kind != Level.Session) {
+                            Text(
+                                stringResource(R.string.rename_restore_default_hint),
+                                color = Colors.muted,
+                                fontSize = TextStyles.label,
+                                lineHeight = labelLeading,
+                                textAlign = TextAlign.Center,
                             )
                         }
-                    },
-                    confirmButton = {
-                        GlassTextButton(enabled = canSave, onClick = submit) {
-                            Text(stringResource(R.string.action_save))
-                        }
-                    },
-                    dismissButton = {
-                        GlassTextButton(onClick = { rename = null }) {
-                            Text(stringResource(R.string.action_cancel))
-                        }
-                    },
-                )
+                        Field(
+                            value = text,
+                            autoFocus = true,
+                            placeholder = stringResource(R.string.field_name),
+                            clearable = true,
+                            imeAction = ImeAction.Done,
+                            onDone = submit,
+                            onChange = { text = it },
+                        )
+                    }
+                }
             }
 
             confirm?.let { target ->
-                RexAlertDialog(
-                    onDismissRequest = { confirm = null },
+                val titleRes = target.kind.confirmTitleRes ?: return@let
+                val bodyRes = target.kind.confirmBodyRes ?: return@let
+                ConfirmDialog(
+                    title = stringResource(titleRes, target.name),
+                    body = stringResource(bodyRes),
+                    confirmLabel = stringResource(R.string.action_close),
                     destructive = true,
-                    title = {
-                        Text(
+                    onDismiss = { confirm = null },
+                    onConfirm = {
+                        confirm = null
+                        onAct {
                             when (target.kind) {
-                                Level.Tab -> stringResource(R.string.confirm_close_tab, target.name)
-                                Level.Pane -> stringResource(R.string.confirm_close_pane, target.name)
-                                Level.Session -> stringResource(R.string.confirm_kill_session, target.name)
-                            },
-                            color = Colors.ink,
-                        )
-                    },
-                    text = {
-                        Text(
-                            when (target.kind) {
-                                Level.Tab -> stringResource(R.string.confirm_close_tab_body)
-                                Level.Pane -> stringResource(R.string.confirm_close_pane_body)
-                                Level.Session -> stringResource(R.string.confirm_kill_session_body)
-                            },
-                            color = Colors.muted,
-                        )
-                    },
-                    confirmButton = {
-                        GlassTextButton(onClick = {
-                            confirm = null
-                            onAct {
-                                when (target.kind) {
-                                    Level.Tab -> closeWindow(target.id)
-                                    Level.Pane -> closeBlock(target.id)
-                                    Level.Session -> destroySession()
-                                }
+                                Level.Tab -> closeWindow(target.id)
+                                Level.Session -> destroySession()
+                                Level.Pane -> closeBlock(target.id)
                             }
-                        }) {
-                            Text(stringResource(R.string.action_close))
-                        }
-                    },
-                    dismissButton = {
-                        GlassTextButton(onClick = { confirm = null }) {
-                            Text(stringResource(R.string.action_cancel))
                         }
                     },
                 )
@@ -1420,48 +1328,31 @@ internal fun TermScreen(
                     mutableStateOf(action.requiredArgs.associate { it.name to "" })
                 }
                 val ready = action.requiredArgs.all { !values[it.name].isNullOrBlank() }
-                RexAlertDialog(
-                    onDismissRequest = { pendingServerAction = null },
+                ConfirmDialog(
+                    title = action.title,
+                    confirmLabel = stringResource(R.string.action_run),
                     imeAware = true,
-                    title = { Text(action.title, color = Colors.ink) },
-                    text = {
-                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                            action.requiredArgs.forEachIndexed { index, arg ->
-                                Field(
-                                    hint = arg.name,
-                                    value = values[arg.name].orEmpty(),
-                                    autoFocus = index == 0,
-                                ) { next ->
-                                    values = values + (arg.name to next)
-                                }
-                                if (!arg.description.isNullOrBlank()) {
-                                    Text(
-                                        arg.description.orEmpty(),
-                                        color = Colors.muted,
-                                        fontSize = TextStyles.label,
-                                    )
-                                }
+                    confirmEnabled = ready,
+                    onDismiss = { pendingServerAction = null },
+                    onConfirm = {
+                        pendingServerAction = null
+                        val trimmed = values.mapValues { (_, v) -> v.trim() }
+                        onAct { runServerAction(action, trimmed) }
+                    },
+                ) {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        action.requiredArgs.forEachIndexed { index, arg ->
+                            Field(
+                                hint = arg.name,
+                                value = values[arg.name].orEmpty(),
+                                autoFocus = index == 0,
+                            ) { next -> values = values + (arg.name to next) }
+                            if (!arg.description.isNullOrBlank()) {
+                                Text(arg.description.orEmpty(), color = Colors.muted, fontSize = TextStyles.label)
                             }
                         }
-                    },
-                    confirmButton = {
-                        GlassTextButton(
-                            enabled = ready,
-                            onClick = {
-                                pendingServerAction = null
-                                val trimmed = values.mapValues { (_, v) -> v.trim() }
-                                onAct { runServerAction(action, trimmed) }
-                            },
-                        ) {
-                            Text(stringResource(R.string.action_run))
-                        }
-                    },
-                    dismissButton = {
-                        GlassTextButton(onClick = { pendingServerAction = null }) {
-                            Text(stringResource(R.string.action_cancel))
-                        }
-                    },
-                )
+                    }
+                }
             }
         }
     }
@@ -1512,7 +1403,7 @@ private fun SessionTopBar(
                 dampingRatio = Spring.DampingRatioNoBouncy,
                 stiffness = Spring.StiffnessMediumLow,
             )
-            val leadGap by animateDpAsState(
+            val leadGap = animateDpAsState(
                 targetValue = if (sidebarCollapsed) 0.dp else 4.dp,
                 animationSpec = spring(
                     dampingRatio = Spring.DampingRatioNoBouncy,
@@ -1532,7 +1423,7 @@ private fun SessionTopBar(
                     onClick = onToggleSidebar,
                 )
             }
-            if (leadGap > 0.dp) Spacer(Modifier.width(leadGap))
+            Box(Modifier.layout { _, _ -> layout(leadGap.value.roundToPx(), 0) {} })
         }
         val titleInteraction = remember { MutableInteractionSource() }
         Row(
@@ -1541,7 +1432,7 @@ private fun SessionTopBar(
                 .padding(horizontal = 8.dp)
                 .height(50.dp)
                 .liquidGlass(
-                    shape = RoundedCornerShape(50),
+                    shape = CapsuleShape,
                     elevation = 14.dp,
                     touch = if (view != null) GlassTouch.Lift else GlassTouch.None,
                 )
@@ -1753,7 +1644,7 @@ private fun PaneBar(
         horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         Row(
-            Modifier.weight(1f, fill = false).floating(RoundedCornerShape(50), touch = GlassTouch.Ripple)
+            Modifier.weight(1f, fill = false).floating(CapsuleShape, touch = GlassTouch.Ripple)
                 .horizontalScroll(scroll)
                 .padding(horizontal = 4.dp),
             verticalAlignment = Alignment.CenterVertically,
@@ -1762,7 +1653,7 @@ private fun PaneBar(
                 val interactions = remember(block.id) { MutableInteractionSource() }
                 val on = block.id == focused?.id
                 val record = status[block.id]
-                val busy = record?.state == "working" || record?.state == "blocked"
+                val busy = record?.isActive == true
                 Box(
                     Modifier.height(44.dp)
                         .combinedClickable(
@@ -1776,12 +1667,11 @@ private fun PaneBar(
                         .padding(vertical = 4.dp, horizontal = 2.dp),
                     contentAlignment = Alignment.Center,
                 ) {
-                    val chipShape = RoundedCornerShape(50)
                     Row(
                         Modifier
                             .glassPressScale(interactions, pressedScale = 0.94f)
                             .fillMaxHeight()
-                            .clip(chipShape)
+                            .clip(CapsuleShape)
                             .then(if (on) Modifier.background(Colors.keyOn) else Modifier)
                             .indication(interactions, LocalIndication.current)
                             .padding(horizontal = if (on) 10.dp else 8.dp),
@@ -1872,32 +1762,16 @@ private fun UploadPill(
                 )
             }
         }
-        when {
-            status.phase == UploadPhase.Failed -> {
-                if (status.retryable) {
-                    GlassTextButton(onClick = onRetry) {
-                        Text(
-                            stringResource(R.string.action_retry),
-                            color = Colors.accent,
-                            fontSize = TextStyles.label
-                        )
-                    }
-                }
-                GlassTextButton(onClick = onDismiss) {
-                    Text(
-                        stringResource(R.string.action_dismiss),
-                        color = Colors.muted,
-                        fontSize = TextStyles.label
-                    )
-                }
+        if (status.phase == UploadPhase.Failed && status.retryable) {
+            GlassTextButton(onClick = onRetry) {
+                Text(stringResource(R.string.action_retry), color = Colors.accent, fontSize = TextStyles.label)
             }
-
+        }
+        when {
             failed -> GlassTextButton(onClick = onDismiss) {
                 Text(stringResource(R.string.action_dismiss), color = Colors.muted, fontSize = TextStyles.label)
             }
-
-            done -> Unit
-            else -> GlassTextButton(onClick = onCancel) {
+            !done -> GlassTextButton(onClick = onCancel) {
                 Text(stringResource(R.string.action_cancel), color = Colors.muted, fontSize = TextStyles.label)
             }
         }

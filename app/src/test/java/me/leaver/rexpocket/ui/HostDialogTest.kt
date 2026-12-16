@@ -159,6 +159,12 @@ class HostDialogTest {
         val fromPassword = resolveSshCredentials(passwordHost, library)
         assertEquals("pw", fromPassword.password)
         assertNull(fromPassword.privateKey)
+
+        val defaultKeyHost = libraryHost.copy(sshKeyId = "", sshPrivateKey = "", sshPassword = "")
+        val fromDefault = resolveSshCredentials(defaultKeyHost, library)
+        assertEquals("LIB_KEY", fromDefault.privateKey)
+        assertEquals("secret", fromDefault.passphrase)
+        assertNull(fromDefault.password)
     }
 
     @Test
