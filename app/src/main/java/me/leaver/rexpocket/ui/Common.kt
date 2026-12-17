@@ -25,16 +25,23 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicSecureTextField
 import androidx.compose.foundation.text.BasicTextField
-import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.text.input.KeyboardActionHandler
+import androidx.compose.foundation.text.input.TextFieldLineLimits
+import androidx.compose.foundation.text.input.TextFieldState
+import androidx.compose.foundation.text.input.TextObfuscationMode
+import androidx.compose.foundation.text.input.clearText
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -58,9 +65,6 @@ import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
-import androidx.compose.ui.text.input.PasswordVisualTransformation
-import androidx.compose.ui.text.input.TextFieldValue
-import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.core.net.toUri
@@ -129,6 +133,59 @@ internal fun PrimaryButton(label: String, modifier: Modifier = Modifier, enabled
 }
 
 /**
+ * Bridges a controlled [value] / [onChange] pair to a [TextFieldState] while preserving IME
+ * composition and resyncing when [onChange] clamps or rejects an edit (e.g. single-key shortcut).
+ */
+@Composable
+internal fun rememberSyncedTextFieldState(
+    value: String,
+    onChange: (String) -> Unit,
+    selectAllOnInit: Boolean = false,
+): TextFieldState {
+    val state = remember {
+        TextFieldState(
+            initialText = value,
+            initialSelection = if (selectAllOnInit) TextRange(0, value.length) else TextRange(value.length),
+        )
+    }
+    val latestValue by rememberUpdatedState(value)
+    val latestOnChange by rememberUpdatedState(onChange)
+    var lastEmitted by remember { mutableStateOf(value) }
+    LaunchedEffect(state) {
+        snapshotFlow { state.text.toString() }
+            .collect { current ->
+                if (current != lastEmitted) {
+                    lastEmitted = current
+                    if (current != latestValue) {
+                        latestOnChange(current)
+                    }
+                }
+            }
+    }
+    // Wait until snapshotFlow has forwarded the user's edit through onChange before reconciling;
+    // if onChange clamped or rejected the edit, value still differs from state.text.
+    LaunchedEffect(value, lastEmitted) {
+        val current = state.text.toString()
+        if (current != value && current == lastEmitted) {
+            state.edit {
+                val prevSelection = selection
+                replace(0, length, value)
+                selection = if (current.isEmpty()) {
+                    TextRange(value.length)
+                } else {
+                    TextRange(
+                        prevSelection.start.coerceIn(0, value.length),
+                        prevSelection.end.coerceIn(0, value.length),
+                    )
+                }
+            }
+            lastEmitted = value
+        }
+    }
+    return state
+}
+
+/**
  * Unified Liquid Glass input field:
  * - Single-line uses a full-capsule (`RoundedCornerShape(50)`); multiline uses `Radius.card`.
  * - Inside [ConfirmDialog] ([LocalInAlertDialog]): renders as a recessed soft tonal well (`48 dp`)
@@ -152,14 +209,7 @@ internal fun Field(
     onChange: (String) -> Unit,
 ) {
     // With autoFocus the field opens focused with its text selected, so a rename can be typed over.
-    var field by remember {
-        mutableStateOf(
-            TextFieldValue(
-                value,
-                if (autoFocus) TextRange(0, value.length) else TextRange(value.length),
-            ),
-        )
-    }
+    val state = rememberSyncedTextFieldState(value = value, onChange = onChange, selectAllOnInit = autoFocus)
     var focused by remember { mutableStateOf(false) }
     val focus = remember { FocusRequester() }
     val keyboard = LocalSoftwareKeyboardController.current
@@ -167,21 +217,6 @@ internal fun Field(
         LaunchedEffect(Unit) {
             focus.requestFocus()
             keyboard?.show()
-        }
-    }
-    // Written outside composition: setting state while composing makes the field lose a tap's focus.
-    // Keyed on both value and field.text so clamping/rejecting an edit in onChange resyncs the box.
-    LaunchedEffect(value, field.text) {
-        if (field.text != value) {
-            val selection = if (field.text.isEmpty()) {
-                TextRange(value.length)
-            } else {
-                TextRange(
-                    field.selection.start.coerceIn(0, value.length),
-                    field.selection.end.coerceIn(0, value.length),
-                )
-            }
-            field = TextFieldValue(value, selection)
         }
     }
     val inDialog = LocalInAlertDialog.current
@@ -197,7 +232,7 @@ internal fun Field(
         animationSpec = tween(140),
         label = "fieldBorder",
     )
-    val showClear = clearable && singleLine && field.text.isNotEmpty()
+    val showClear = clearable && singleLine && state.text.isNotEmpty()
     Column(Modifier.fillMaxWidth()) {
         if (!hint.isNullOrBlank()) {
             if (inDialog) {
@@ -262,7 +297,7 @@ internal fun Field(
                 Modifier.weight(1f),
                 contentAlignment = if (singleLine) Alignment.CenterStart else Alignment.TopStart,
             ) {
-                if (placeholder != null && field.text.isEmpty()) {
+                if (placeholder != null && state.text.isEmpty()) {
                     Text(
                         placeholder,
                         style = inputTextStyle.copy(color = Colors.muted),
@@ -270,38 +305,49 @@ internal fun Field(
                         overflow = TextOverflow.Ellipsis,
                     )
                 }
-                BasicTextField(
-                    value = field,
-                    onValueChange = {
-                        field = it
-                        onChange(it.text)
-                    },
-                    textStyle = inputTextStyle,
-                    cursorBrush = SolidColor(Colors.accent),
-                    singleLine = singleLine,
-                    minLines = minLines,
-                    visualTransformation = if (password) PasswordVisualTransformation() else VisualTransformation.None,
-                    keyboardOptions = KeyboardOptions(
-                        keyboardType = if (password) KeyboardType.Password else KeyboardType.Text,
-                        imeAction = imeAction,
-                    ),
-                    keyboardActions = if (onDone != null) {
-                        KeyboardActions(onDone = { onDone() })
-                    } else {
-                        KeyboardActions.Default
-                    },
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .focusRequester(focus)
-                        .onFocusChanged { focused = it.isFocused },
-                )
+                val fieldModifier = Modifier
+                    .fillMaxWidth()
+                    .focusRequester(focus)
+                    .onFocusChanged { focused = it.isFocused }
+                val keyboardAction = onDone?.let { done -> KeyboardActionHandler { done() } }
+                if (password) {
+                    BasicSecureTextField(
+                        state = state,
+                        textStyle = inputTextStyle,
+                        cursorBrush = SolidColor(Colors.accent),
+                        textObfuscationMode = TextObfuscationMode.Hidden,
+                        keyboardOptions = KeyboardOptions(
+                            keyboardType = KeyboardType.Password,
+                            imeAction = imeAction,
+                        ),
+                        onKeyboardAction = keyboardAction,
+                        modifier = fieldModifier,
+                    )
+                } else {
+                    BasicTextField(
+                        state = state,
+                        textStyle = inputTextStyle,
+                        cursorBrush = SolidColor(Colors.accent),
+                        lineLimits = if (singleLine) {
+                            TextFieldLineLimits.SingleLine
+                        } else {
+                            TextFieldLineLimits.MultiLine(minHeightInLines = minLines)
+                        },
+                        keyboardOptions = KeyboardOptions(
+                            keyboardType = KeyboardType.Text,
+                            imeAction = imeAction,
+                        ),
+                        onKeyboardAction = keyboardAction,
+                        modifier = fieldModifier,
+                    )
+                }
             }
             if (showClear) {
                 RoundButton(
                     icon = R.drawable.ic_close,
                     spoken = stringResource(R.string.action_clear),
                     onClick = {
-                        field = TextFieldValue("")
+                        state.clearText()
                         onChange("")
                     },
                     tint = Colors.muted,
@@ -328,6 +374,7 @@ internal fun SheetSearchBar(
     imeAction: ImeAction = ImeAction.Default,
     onDone: (() -> Unit)? = null,
 ) {
+    val state = rememberSyncedTextFieldState(value = value, onChange = onValueChange)
     Row(
         modifier
             .fillMaxWidth()
@@ -349,9 +396,8 @@ internal fun SheetSearchBar(
                 )
             }
             BasicTextField(
-                value = value,
-                onValueChange = onValueChange,
-                singleLine = true,
+                state = state,
+                lineLimits = TextFieldLineLimits.SingleLine,
                 textStyle = TextStyle(color = Colors.ink, fontSize = TextStyles.body),
                 cursorBrush = SolidColor(Colors.accent),
                 keyboardOptions = if (imeAction != ImeAction.Default) {
@@ -359,11 +405,7 @@ internal fun SheetSearchBar(
                 } else {
                     KeyboardOptions.Default
                 },
-                keyboardActions = if (onDone != null) {
-                    KeyboardActions(onDone = { onDone() })
-                } else {
-                    KeyboardActions.Default
-                },
+                onKeyboardAction = onDone?.let { done -> KeyboardActionHandler { done() } },
                 modifier = Modifier
                     .fillMaxWidth()
                     .then(if (focusRequester != null) Modifier.focusRequester(focusRequester) else Modifier),

@@ -31,6 +31,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.input.TextFieldLineLimits
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
@@ -429,12 +430,12 @@ internal fun ComposeInputBar(
                     overflow = TextOverflow.Ellipsis,
                 )
             }
+            val state = rememberSyncedTextFieldState(value = text, onChange = onTextChange)
             BasicTextField(
-                value = text,
-                onValueChange = onTextChange,
+                state = state,
                 textStyle = TextStyle(color = Colors.ink, fontSize = TextStyles.body),
                 cursorBrush = SolidColor(Colors.accent),
-                maxLines = 4,
+                lineLimits = TextFieldLineLimits.MultiLine(maxHeightInLines = 4),
                 modifier = Modifier.fillMaxWidth().focusRequester(focusRequester),
             )
         }

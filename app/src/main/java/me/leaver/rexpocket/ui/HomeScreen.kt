@@ -49,6 +49,7 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.input.TextFieldLineLimits
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
@@ -1837,6 +1838,7 @@ private fun SearchBar(
     onClose: () -> Unit,
     horizontalPadding: Dp,
 ) {
+    val state = rememberSyncedTextFieldState(value = query, onChange = onQuery)
     val focus = remember { FocusRequester() }
     val keyboard = LocalSoftwareKeyboardController.current
     LaunchedEffect(Unit) {
@@ -1859,9 +1861,8 @@ private fun SearchBar(
                 )
             }
             BasicTextField(
-                value = query,
-                onValueChange = onQuery,
-                singleLine = true,
+                state = state,
+                lineLimits = TextFieldLineLimits.SingleLine,
                 textStyle = TextStyle(color = Colors.ink, fontSize = TextStyles.body),
                 cursorBrush = SolidColor(Colors.accent),
                 modifier = Modifier.fillMaxWidth().focusRequester(focus),
