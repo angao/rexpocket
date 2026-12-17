@@ -126,7 +126,10 @@ data class GeneratedSshKey(
     val publicKey: String,
     val fingerprint: String,
     val algorithm: String,
-)
+) {
+    override fun toString(): String =
+        "GeneratedSshKey(privateKey=<redacted>, publicKey=$publicKey, fingerprint=$fingerprint, algorithm=$algorithm)"
+}
 
 /** Public metadata derived from an OpenSSH or PEM private key without persisting duplicates. */
 data class SshKeySummary(

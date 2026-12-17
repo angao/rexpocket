@@ -168,17 +168,25 @@ class EventJournalTest {
 
     private fun journal(limit: Long = 1_000) = EventJournal(File(temp.root, "recent.log"), limitBytes = limit)
 
-    @Test fun aLineIsThereAtOnce() {
+    @Test fun subsequentLinesAreBatchedUntilFlushOrThreshold() {
         val journal = journal()
+        val file = File(temp.root, "recent.log")
         journal.line("first")
-
-        assertEquals("first\n", File(temp.root, "recent.log").readText())
+        assertEquals("first\n", file.readText())
+        journal.line("second")
+        // Second line stays buffered until explicit flush or threshold.
+        assertEquals("first\n", file.readText())
+        journal.flush()
+        assertEquals("first\nsecond\n", file.readText())
+        repeat(16) { journal.line("b$it") }
+        assertTrue(file.readText().endsWith("b15\n"))
     }
 
     /** It cannot grow without a bound: the file is rotated to `.1`, and only that one is kept. */
     @Test fun theJournalRotatesAndKeepsOneBackup() {
         val journal = journal(limit = 24)
         for (i in 1..10) journal.line("line $i")
+        journal.flush()
 
         val current = File(temp.root, "recent.log")
         val backup = File(temp.root, "recent.log.1")
@@ -253,5 +261,26 @@ class DiagnosticsSectionsTest {
         ).text()
         assertFalse(text.contains("my-secret-box"))
         assertTrue(text.contains("<hidden>"))
+    }
+
+    @Test fun multiSectionTruncationCountsDroppedLinesAcrossSections() {
+        val report = DiagnosticReport(
+            "Title",
+            emptyList(),
+            listOf(
+                ReportSection("first", listOf("alpha-00000000000000000000-1", "alpha-00000000000000000000-2")),
+                ReportSection("empty", emptyList()),
+                ReportSection("second", listOf("beta-1", "beta-2")),
+            ),
+            emptyList(),
+        )
+        // Header is "Title\n\n\n" (8 chars). NOTE_ROOM is 64.
+        // Total non-empty lines = 6 ("first:", "alpha-1", "alpha-2", "second:", "beta-1", "beta-2").
+        // Limit 92 -> room = 84, trimmedRoom = 20. Keeps only "  beta-2\n" (9 chars) or "  beta-1\n  beta-2\n" (18 chars).
+        val text = report.text(limit = 92)
+        assertTrue(text.contains("  beta-1\n"))
+        assertTrue(text.contains("  beta-2\n"))
+        assertFalse(text.contains("alpha-"))
+        assertTrue(text.contains("(4 earlier lines left out)"))
     }
 }

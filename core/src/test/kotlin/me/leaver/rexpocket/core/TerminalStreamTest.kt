@@ -1,10 +1,12 @@
 package me.leaver.rexpocket.core
 
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
@@ -396,6 +398,223 @@ class TerminalStreamTest {
                 stream.close()
             }
             assertTrue("expected stream to stop after MAX_ATTEMPTS", failed)
+        }
+    }
+
+    @Test
+    fun overflowForcesFreshRestartWithoutResuming() = runBlocking {
+        val token = ByteArray(16) { 9 }
+        val welcome = ByteArray(32).apply {
+            this[0] = 0x81.toByte()
+            token.copyInto(this, 1)
+        }.toByteString()
+        val snapshot = ByteArray(20).apply {
+            "GHOSTSNP".toByteArray().copyInto(this, 0)
+            this[10] = 6
+        }
+        val opcodes = CopyOnWriteArrayList<Int>()
+        val tickets = AtomicInteger(0)
+        val firstDelivered = CompletableDeferred<Unit>()
+        val burstSent = CompletableDeferred<Unit>()
+        val freshOutput = CompletableDeferred<Unit>()
+
+        fun listener(conn: Int) = object : WebSocketListener() {
+            override fun onMessage(webSocket: WebSocket, bytes: ByteString) {
+                opcodes += bytes[0].toInt() and 0xff
+                webSocket.send(welcome)
+                if (conn == 1) {
+                    webSocket.send(snapshot.toByteString())
+                    Thread {
+                        runCatching {
+                            runBlocking { withTimeout(5_000) { firstDelivered.await() } }
+                            // Exceed maxQueuedFrames = 2 while the collector is blocked.
+                            repeat(6) { idx -> webSocket.send("frame-$idx".toByteArray().toByteString()) }
+                            burstSent.complete(Unit)
+                        }
+                    }.start()
+                } else {
+                    webSocket.send((snapshot + "fresh".toByteArray()).toByteString())
+                }
+            }
+
+            override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
+                webSocket.close(code, reason)
+            }
+        }
+
+        MockWebServer().use { server ->
+            server.enqueue(MockResponse().withWebSocketUpgrade(listener(1)).setHeader("Sec-WebSocket-Protocol", TerminalStream.PROTOCOL))
+            server.enqueue(MockResponse().withWebSocketUpgrade(listener(2)).setHeader("Sec-WebSocket-Protocol", TerminalStream.PROTOCOL))
+            val stream = TerminalStream(
+                Endpoint(server.hostName, server.port, plaintext = true),
+                { RexClient.defaultHttp() },
+            ) {
+                tickets.incrementAndGet()
+                Base64.getUrlEncoder().encodeToString(ByteArray(16) { 2 })
+            }.apply {
+                maxQueuedFrames = 2
+            }
+            val outputs = CopyOnWriteArrayList<String>()
+            val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+            val job = scope.launch {
+                stream.feeds().collect { feed ->
+                    if (feed is TerminalFeed.Snapshot && firstDelivered.complete(Unit)) {
+                        withTimeout(5_000) { burstSent.await() }
+                        delay(100)
+                    } else if (feed is TerminalFeed.Output) {
+                        val s = feed.bytes.decodeToString()
+                        outputs += s
+                        if (s == "fresh") freshOutput.complete(Unit)
+                    }
+                }
+            }
+            try {
+                withTimeout(10_000) { freshOutput.await() }
+                assertEquals("overflow must reconnect with HELLO (0x01), not RESUME (0x02)", listOf(0x01, 0x01), opcodes)
+                assertEquals(2, tickets.get())
+                assertEquals(listOf("fresh"), outputs)
+            } finally {
+                stream.close()
+                job.cancel()
+                scope.cancel()
+            }
+        }
+    }
+
+    @Test
+    fun externalCollectorCancellationPropagatesWithoutRestarting() = runBlocking {
+        val welcome = ByteArray(32).apply {
+            this[0] = 0x81.toByte()
+            ByteArray(16) { 7 }.copyInto(this, 1)
+        }.toByteString()
+        val snapshot = ByteArray(20).apply {
+            "GHOSTSNP".toByteArray().copyInto(this, 0)
+            this[10] = 6
+        }
+        val tickets = AtomicInteger(0)
+        val firstDelivered = CompletableDeferred<Unit>()
+        val listener = object : WebSocketListener() {
+            override fun onMessage(webSocket: WebSocket, bytes: ByteString) {
+                webSocket.send(welcome)
+                webSocket.send(snapshot.toByteString())
+            }
+
+            override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
+                webSocket.close(code, reason)
+            }
+        }
+        MockWebServer().use { server ->
+            server.enqueue(MockResponse().withWebSocketUpgrade(listener).setHeader("Sec-WebSocket-Protocol", TerminalStream.PROTOCOL))
+            server.enqueue(MockResponse().withWebSocketUpgrade(listener).setHeader("Sec-WebSocket-Protocol", TerminalStream.PROTOCOL))
+            val stream = TerminalStream(
+                Endpoint(server.hostName, server.port, plaintext = true),
+                { RexClient.defaultHttp() },
+            ) {
+                tickets.incrementAndGet()
+                Base64.getUrlEncoder().encodeToString(ByteArray(16) { 4 })
+            }
+            val caught = CompletableDeferred<Throwable?>()
+            val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+            val job = scope.launch {
+                try {
+                    stream.feeds().collect { feed ->
+                        if (feed is TerminalFeed.Snapshot) firstDelivered.complete(Unit)
+                    }
+                    caught.complete(null)
+                } catch (e: Throwable) {
+                    caught.complete(e)
+                    throw e
+                }
+            }
+            try {
+                withTimeout(10_000) { firstDelivered.await() }
+                // Wait briefly so the producer is parked inside `for (frame in socket.frames)`.
+                delay(50)
+                job.cancelAndJoin()
+                val error = withTimeout(5_000) { caught.await() }
+                assertTrue("expected CancellationException, got $error", error is CancellationException)
+                assertTrue(job.isCancelled)
+                delay(450)
+                assertEquals("external cancellation must not restart the stream", 1, tickets.get())
+            } finally {
+                stream.close()
+                scope.cancel()
+            }
+        }
+    }
+
+    @Test
+    fun overflowFollowedByCollectorCancellationDoesNotRestart() = runBlocking {
+        val welcome = ByteArray(32).apply {
+            this[0] = 0x81.toByte()
+            ByteArray(16) { 8 }.copyInto(this, 1)
+        }.toByteString()
+        val snapshot = ByteArray(20).apply {
+            "GHOSTSNP".toByteArray().copyInto(this, 0)
+            this[10] = 6
+        }
+        val tickets = AtomicInteger(0)
+        val firstDelivered = CompletableDeferred<Unit>()
+        val burstSent = CompletableDeferred<Unit>()
+        val listener = object : WebSocketListener() {
+            override fun onMessage(webSocket: WebSocket, bytes: ByteString) {
+                webSocket.send(welcome)
+                webSocket.send(snapshot.toByteString())
+                Thread {
+                    runCatching {
+                        runBlocking { withTimeout(5_000) { firstDelivered.await() } }
+                        repeat(6) { idx -> webSocket.send("frame-$idx".toByteArray().toByteString()) }
+                        burstSent.complete(Unit)
+                    }
+                }.start()
+            }
+
+            override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
+                webSocket.close(code, reason)
+            }
+        }
+        MockWebServer().use { server ->
+            server.enqueue(MockResponse().withWebSocketUpgrade(listener).setHeader("Sec-WebSocket-Protocol", TerminalStream.PROTOCOL))
+            server.enqueue(MockResponse().withWebSocketUpgrade(listener).setHeader("Sec-WebSocket-Protocol", TerminalStream.PROTOCOL))
+            val stream = TerminalStream(
+                Endpoint(server.hostName, server.port, plaintext = true),
+                { RexClient.defaultHttp() },
+            ) {
+                tickets.incrementAndGet()
+                Base64.getUrlEncoder().encodeToString(ByteArray(16) { 6 })
+            }.apply {
+                maxQueuedFrames = 2
+            }
+            val caught = CompletableDeferred<Throwable?>()
+            val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+            val job = scope.launch {
+                try {
+                    stream.feeds().collect { feed ->
+                        if (feed is TerminalFeed.Snapshot) {
+                            firstDelivered.complete(Unit)
+                            CompletableDeferred<Unit>().await()
+                        }
+                    }
+                    caught.complete(null)
+                } catch (e: Throwable) {
+                    caught.complete(e)
+                    throw e
+                }
+            }
+            try {
+                withTimeout(10_000) { burstSent.await() }
+                // Cancel before the 300ms overflow backoff elapses.
+                delay(50)
+                job.cancelAndJoin()
+                val error = withTimeout(5_000) { caught.await() }
+                assertTrue("expected CancellationException, got $error", error is CancellationException)
+                assertTrue(job.isCancelled)
+                delay(450)
+                assertEquals("cancelled collector must not reconnect after overflow", 1, tickets.get())
+            } finally {
+                stream.close()
+                scope.cancel()
+            }
         }
     }
 

@@ -144,4 +144,19 @@ class AppUpdateTest {
         assertTrue(huge > p2)
         assertNull(AppVersion.parse("1.-2.0"))
     }
+
+    @Test
+    fun `the feed ignores json null fields instead of treating them as text`() {
+        val releases = AppRelease.parseFeed(
+            feed(
+                """{"tag_name":null,"prerelease":false,"draft":false,"assets":[]}""",
+                """{"tag_name":"v1.0.0","prerelease":false,"draft":false,"assets":[{"name":null,"browser_download_url":null,"size":1,"digest":null}]}""",
+                """{"tag_name":"v1.1.0","prerelease":false,"draft":false,"assets":[{"name":"RexPocket.apk","browser_download_url":"https://example.test/app.apk","size":10,"digest":null}]}""",
+            ),
+        )
+        assertEquals(listOf("v1.0.0", "v1.1.0"), releases.map { it.tag })
+        assertNull(releases[0].apk)
+        assertEquals("https://example.test/app.apk", releases[1].apk?.url)
+        assertNull(releases[1].apk?.sha256)
+    }
 }

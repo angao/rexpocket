@@ -19,8 +19,25 @@ import java.net.Proxy
 
 class RexClientTest {
     @Test
-    fun plainClientHasNoProxy() {
-        assertNull(RexClient.defaultHttp().proxy)
+    fun plainClientHasNoProxyAndRaisedPerHostLimit() {
+        val client = RexClient.defaultHttp()
+        assertNull(client.proxy)
+        assertTrue(client.dispatcher.maxRequestsPerHost >= 32)
+    }
+
+    @Test
+    fun chunkPastePreservesEscapedCharactersAndSurrogatePairs() {
+        val client = RexClient()
+        val template = JSONObject().put("event", JSONObject().put("type", "paste").put("payload", JSONObject().put("text", "")))
+        // Mix ASCII, control chars (escaped as \u0001), slashes (escaped as \/), and surrogate-pair emoji.
+        val text = ("a/\u0001\uD83D\uDE80").repeat(8_000)
+        val chunks = client.chunkPaste(template, text)
+        assertTrue("expected multiple chunks, got ${chunks.size}", chunks.size > 1)
+        assertEquals(text, chunks.joinToString(""))
+        for (chunk in chunks) {
+            assertTrue("chunk ended with unpaired high surrogate", !Character.isHighSurrogate(chunk.last()))
+            assertTrue("chunk started with unpaired low surrogate", !Character.isLowSurrogate(chunk.first()))
+        }
     }
 
     @Test

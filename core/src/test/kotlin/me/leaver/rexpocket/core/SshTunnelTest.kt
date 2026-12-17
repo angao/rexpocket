@@ -10,6 +10,7 @@ import org.json.JSONObject
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Assume.assumeTrue
 import org.junit.Test
@@ -83,6 +84,51 @@ class SshTunnelTest {
         val quiet = mutableListOf<String>()
         SshTunnel.Stderr { quiet += it }.write("a login shell said hello\n".toByteArray())
         assertTrue(quiet.isEmpty())
+
+        // Runtime socket errors mentioning dial-stdio or no such file must not be treated as a missing binary.
+        for (nonMissing in listOf(
+            "dial-stdio: connect: no such file or directory\n",
+            "no such file or directory\n",
+            "rex __internal dial-stdio: broken pipe\n",
+        )) {
+            val seen = mutableListOf<String>()
+            SshTunnel.Stderr { seen += it }.write(nonMissing.toByteArray())
+            assertTrue("unexpected missing-rex match for: $nonMissing", seen.isEmpty())
+        }
+    }
+
+    @Test
+    fun sshCredentialsAndGeneratedKeyRedactSecretsInToString() {
+        val creds = SshCredentials(password = "p@ss", privateKey = "PRIV-KEY", passphrase = "secret-pass")
+        val credsText = creds.toString()
+        assertFalse(credsText.contains("p@ss"))
+        assertFalse(credsText.contains("PRIV-KEY"))
+        assertFalse(credsText.contains("secret-pass"))
+        assertTrue(credsText.contains("<redacted>"))
+
+        val settingsText = SshSettings(host = "box", user = "dev", credentials = creds).toString()
+        assertFalse(settingsText.contains("p@ss"))
+        assertFalse(settingsText.contains("PRIV-KEY"))
+        assertFalse(settingsText.contains("secret-pass"))
+
+        val key = GeneratedSshKey(
+            privateKey = "SUPER-SECRET-PEM",
+            publicKey = "ssh-ed25519 AAAA",
+            fingerprint = "SHA256:fp",
+            algorithm = "Ed25519",
+        )
+        val keyText = key.toString()
+        assertFalse(keyText.contains("SUPER-SECRET-PEM"))
+        assertTrue(keyText.contains("<redacted>"))
+        assertTrue(keyText.contains("SHA256:fp"))
+    }
+
+    @Test
+    fun closedTunnelRefusesToCreateHttpClient() {
+        val tunnel = SshTunnel(SshSettings(host = "127.0.0.1", port = 22, user = "test"))
+        tunnel.close()
+        val error = runCatching { tunnel.http() }.exceptionOrNull()
+        assertTrue("expected SshException after close, got $error", error is SshException)
     }
 
     @Test
@@ -373,6 +419,33 @@ class SshTunnelTest {
         assertFalse(fromExplicit.publicKey!!.contains('\n'))
         assertFalse(fromExplicit.publicKey.contains('\r'))
         assertTrue(fromExplicit.publicKey.endsWith(" a  b"))
+    }
+
+    @Test
+    fun keyboardInteractiveAllowsMfaWordsInHostPrefixAndRejectsMfaOrChangePrompts() {
+        val hidden = booleanArrayOf(false)
+        for (prompt in listOf(
+            "dev@code-server's password: ",
+            "(user@code-server) Password: ",
+            "alice@vscode-box's password: ",
+            "ops@token-host's password: ",
+            "Password: ",
+        )) {
+            val auth = SshTunnel.Passwords(password = "s3cr3t", passphrase = null)
+            assertArrayEquals(prompt, arrayOf("s3cr3t"), auth.promptKeyboardInteractive("d", "", "", arrayOf(prompt), hidden))
+            // Single-use: a second prompt round must be rejected.
+            assertNull(auth.promptKeyboardInteractive("d", "", "", arrayOf(prompt), hidden))
+        }
+
+        val auth = SshTunnel.Passwords(password = "s3cr3t", passphrase = null)
+        assertArrayEquals(emptyArray<String>(), auth.promptKeyboardInteractive("d", "", "", emptyArray(), booleanArrayOf()))
+        assertNull(auth.promptKeyboardInteractive("d", "", "", arrayOf("Password: "), booleanArrayOf(true)))
+        assertNull(auth.promptKeyboardInteractive("d", "", "", arrayOf("Verification code: "), hidden))
+        assertNull(auth.promptKeyboardInteractive("d", "", "", arrayOf("New password: "), hidden))
+        assertNull(auth.promptKeyboardInteractive("d", "", "", arrayOf("Current password: "), hidden))
+        assertNull(auth.promptKeyboardInteractive("d", "", "", arrayOf("OTP password: "), hidden))
+        assertNull(auth.promptKeyboardInteractive("d", "Token Auth", "", arrayOf("Password: "), hidden))
+        assertNull(auth.promptKeyboardInteractive("d", "", "Enter OTP", arrayOf("Password: "), hidden))
     }
 
     private fun sshString(bytes: ByteArray): ByteArray =

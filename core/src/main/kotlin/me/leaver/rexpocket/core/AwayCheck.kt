@@ -27,6 +27,15 @@ class AwayCheck {
     }
 
     /**
+     * The node already found its paths again while the app was away; computes [network] only when
+     * away so callers skip unnecessary network lookups while foregrounded.
+     */
+    @Synchronized
+    fun resetIfAway(network: () -> String?) {
+        if (away) leftOn = network()
+    }
+
+    /**
      * The app is back on [network]. Without a matching [leave] nothing is known about the node's
      * paths, so they count as changed. No network at all is left to the callback that will see one
      * come back.

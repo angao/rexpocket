@@ -6,11 +6,12 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeoutOrNull
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -20,6 +21,10 @@ import okhttp3.WebSocketListener
 import okio.ByteString
 import okio.ByteString.Companion.toByteString
 import java.util.Base64
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicLong
+import kotlin.coroutines.EmptyCoroutineContext
 
 /**
  * One terminal's bytes from Rex: a WebSocket on `/api/data` carrying a `GHOSTSNP` snapshot of the
@@ -44,6 +49,8 @@ class TerminalStream(
     @Volatile private var active: WebSocket? = null
     @Volatile private var stopped = false
     internal var clockNs: () -> Long = System::nanoTime
+    internal var maxQueuedBytes: Long = MAX_QUEUED_BYTES
+    internal var maxQueuedFrames: Int = MAX_QUEUED_FRAMES
 
     /** Wakes a wait between attempts, and cuts an attempt short; see [retryNow]. */
     private val wake = Channel<Unit>(Channel.CONFLATED)
@@ -63,8 +70,13 @@ class TerminalStream(
      * unanswered, half a minute later. Nothing is lost or shown twice.
      */
     fun reconnectNow() {
-        active?.cancel()
+        cancelSocket(active)
         wake.trySend(Unit)
+    }
+
+    private fun cancelSocket(ws: WebSocket?) {
+        if (ws == null) return
+        Dispatchers.IO.dispatch(EmptyCoroutineContext) { ws.cancel() }
     }
 
     /**
@@ -87,8 +99,8 @@ class TerminalStream(
                         opening.await()
                     } catch (e: Throwable) {
                         opened.getAndSet(null)?.let { orphan ->
-                            orphan.frames.close()
-                            if (stopped) orphan.webSocket.close(CLOSE_NORMAL, "bye") else orphan.webSocket.cancel()
+                            orphan.frames.cancel()
+                            if (stopped) orphan.webSocket.close(CLOSE_NORMAL, "bye") else cancelSocket(orphan.webSocket)
                             active = null
                         }
                         throw e
@@ -122,6 +134,7 @@ class TerminalStream(
                 pause(backoff(attempt))
                 continue
             }
+            resumeToken = socket.token
             disconnectedAtNs = 0L
             trace("stream open after ${elapsed(openedAt)}ms (resumed at $received)")
             val existing = decoder
@@ -131,17 +144,31 @@ class TerminalStream(
                 existing.apply { updateNonce(socket.nonce) }
             }
             try {
-                for (frame in socket.frames) {
-                    when (frame) {
-                        is Frame.Bytes -> {
-                            // A stream that carries bytes is a stream that worked: what failed
-                            // before it must not count against how often this one may start over.
-                            attempt = 0
-                            received += frame.bytes.size
-                            for (feed in activeDecoder.feed(frame.bytes)) emit(feed)
+                try {
+                    for (frame in socket.frames) {
+                        if (socket.overflowed.get()) {
+                            throw DroppedStream("Terminal stream buffer overflow", restart = true)
                         }
-                        is Frame.Closed -> throw frame.cause ?: DroppedStream("The terminal stream ended")
+                        when (frame) {
+                            is Frame.Bytes -> {
+                                socket.queuedBytes.addAndGet(-frame.bytes.size.toLong())
+                                socket.queuedFrames.decrementAndGet()
+                                // A stream that carries bytes is a stream that worked: what failed
+                                // before it must not count against how often this one may start over.
+                                attempt = 0
+                                received += frame.bytes.size
+                                for (feed in activeDecoder.feed(frame.bytes)) emit(feed)
+                            }
+                            is Frame.Closed -> throw frame.cause ?: DroppedStream("The terminal stream ended")
+                        }
                     }
+                } catch (e: CancellationException) {
+                    // frames.cancel() on overflow cancels the channel with a CancellationException
+                    // while this collector coroutine itself is still active.
+                    if (!socket.overflowed.get() || !currentCoroutineContext().isActive) throw e
+                }
+                if (socket.overflowed.get()) {
+                    throw DroppedStream("Terminal stream buffer overflow", restart = true)
                 }
             } catch (e: CancellationException) {
                 // The screen stopped collecting: not a failure, and not worth reconnecting.
@@ -149,6 +176,10 @@ class TerminalStream(
             } catch (e: DroppedStream) {
                 trace("stream dropped after ${elapsed(openedAt)}ms at $received bytes: ${e.message}")
                 if (stopped) return@flow
+                if (e.restart) {
+                    resumeToken = null
+                    received = 0L
+                }
                 if (e.fatal) throw e
                 if (disconnectedAtNs == 0L && received > 0L) disconnectedAtNs = clockNs()
                 if (++attempt > MAX_ATTEMPTS) throw e
@@ -161,10 +192,10 @@ class TerminalStream(
                 // A drop asked for by reconnectNow is retried at once: its wake is still pending.
                 pause(backoff(attempt))
             } finally {
-                // Close frames first so any backpressured OkHttp reader thread unblocks immediately.
-                socket.frames.close()
+                // Cancel frames first so queued buffers are dropped immediately.
+                socket.frames.cancel()
                 // A deliberate stop ends the stream; a drop keeps it waiting for a resume.
-                if (stopped) socket.webSocket.close(CLOSE_NORMAL, "bye") else socket.webSocket.cancel()
+                if (stopped) socket.webSocket.close(CLOSE_NORMAL, "bye") else cancelSocket(socket.webSocket)
                 active = null
             }
         }
@@ -193,16 +224,20 @@ class TerminalStream(
         val hello = handshake()
         if (stopped) throw StreamClosed()
         val welcome = CompletableDeferred<Connected>()
-        // Bounded to cap peak memory under PTY floods while staying well above normal bursts.
-        val frames = Channel<Frame>(FRAME_BUFFER_CAPACITY)
+        // Unbounded channel guarded by strict byte + frame counters so OkHttp's reader thread never
+        // blocks inside runBlocking (which would stall WebSocket Pong reading and trigger ping timeouts).
+        val frames = Channel<Frame>(Channel.UNLIMITED)
+        val queuedBytes = AtomicLong(0L)
+        val queuedFrames = AtomicInteger(0)
+        val overflowed = AtomicBoolean(false)
         val request = Request.Builder()
             .url(endpoint.ws("/api/data"))
             .header("Sec-WebSocket-Protocol", PROTOCOL)
             .build()
-        val ws = httpFactory().newWebSocket(request, listener(hello, welcome, frames))
+        val ws = httpFactory().newWebSocket(request, listener(hello, welcome, frames, queuedBytes, queuedFrames, overflowed))
         active = ws
         if (stopped) {
-            frames.close()
+            frames.cancel()
             ws.close(CLOSE_NORMAL, "bye")
             active = null
             throw StreamClosed()
@@ -211,13 +246,13 @@ class TerminalStream(
             return withTimeoutOrNull(HANDSHAKE_MS) { welcome.await() }
                 ?: throw RexTimeoutException("No answer from Rex within ${HANDSHAKE_MS / 1000}s")
         } catch (e: CancellationException) {
-            frames.close()
-            ws.cancel()
+            frames.cancel()
+            cancelSocket(ws)
             active = null
             throw e
         } catch (e: Exception) {
-            frames.close()
-            ws.cancel()
+            frames.cancel()
+            cancelSocket(ws)
             active = null
             // Only a refusal that names the token or the stream means it is gone; anything else,
             // and Rex still holds the stream for a resume.
@@ -233,10 +268,26 @@ class TerminalStream(
         hello: ByteArray,
         welcome: CompletableDeferred<Connected>,
         frames: Channel<Frame>,
+        queuedBytes: AtomicLong,
+        queuedFrames: AtomicInteger,
+        overflowed: AtomicBoolean,
     ) = object : WebSocketListener() {
-        private fun deliver(frame: Frame) {
-            if (frames.trySend(frame).isSuccess) return
-            runCatching { runBlocking { frames.send(frame) } }
+        private fun deliver(webSocket: WebSocket, frame: Frame) {
+            if (overflowed.get()) return
+            if (frame is Frame.Bytes) {
+                val nextBytes = queuedBytes.addAndGet(frame.bytes.size.toLong())
+                val nextFrames = queuedFrames.incrementAndGet()
+                if (nextBytes > maxQueuedBytes || nextFrames > maxQueuedFrames) {
+                    if (overflowed.compareAndSet(false, true)) {
+                        queuedBytes.addAndGet(-frame.bytes.size.toLong())
+                        queuedFrames.decrementAndGet()
+                        frames.cancel()
+                        cancelSocket(webSocket)
+                    }
+                    return
+                }
+            }
+            frames.trySend(frame)
         }
 
         override fun onOpen(webSocket: WebSocket, response: Response) {
@@ -244,11 +295,11 @@ class TerminalStream(
         }
 
         override fun onMessage(webSocket: WebSocket, bytes: ByteString) {
+            if (overflowed.get()) return
             if (!welcome.isCompleted) {
                 when (val answer = parseWelcome(bytes.toByteArray())) {
                     is Welcome.Ok -> {
-                        resumeToken = answer.token
-                        welcome.complete(Connected(webSocket, answer.nonce, frames))
+                        welcome.complete(Connected(webSocket, answer.token, answer.nonce, frames, queuedBytes, queuedFrames, overflowed))
                     }
                     is Welcome.Rejected -> welcome.completeExceptionally(
                         DroppedStream(
@@ -261,7 +312,7 @@ class TerminalStream(
                 }
                 return
             }
-            deliver(Frame.Bytes(bytes.toByteArray()))
+            deliver(webSocket, Frame.Bytes(bytes.toByteArray()))
         }
 
         override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
@@ -271,12 +322,12 @@ class TerminalStream(
         override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
             val dropped = DroppedStream(describe(code, reason), fatal = code == CLOSE_BLOCK_CLOSED)
             if (!welcome.isCompleted) welcome.completeExceptionally(dropped)
-            deliver(Frame.Closed(dropped))
+            deliver(webSocket, Frame.Closed(dropped))
         }
 
         override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
             if (!welcome.isCompleted) welcome.completeExceptionally(t)
-            deliver(Frame.Closed(t))
+            deliver(webSocket, Frame.Closed(t))
         }
     }
 
@@ -319,7 +370,15 @@ class TerminalStream(
 
     private fun elapsed(since: Long): Long = (clockNs() - since) / 1_000_000
 
-    private class Connected(val webSocket: WebSocket, val nonce: ULong, val frames: Channel<Frame>)
+    private class Connected(
+        val webSocket: WebSocket,
+        val token: ByteString,
+        val nonce: ULong,
+        val frames: Channel<Frame>,
+        val queuedBytes: AtomicLong,
+        val queuedFrames: AtomicInteger,
+        val overflowed: AtomicBoolean,
+    )
 
     private sealed interface Frame {
         class Bytes(val bytes: ByteArray) : Frame
@@ -358,7 +417,8 @@ class TerminalStream(
 
         private const val MAX_ATTEMPTS = 5
         private const val HANDSHAKE_MS = 15_000L
-        private const val FRAME_BUFFER_CAPACITY = 512
+        private const val MAX_QUEUED_FRAMES = 4_096
+        private const val MAX_QUEUED_BYTES = 16L * 1024 * 1024
         /** After a long gap, jumping straight to a fresh GHOSTSNP avoids draining stale scrollback. */
         private const val LONG_OFFLINE_SNAPSHOT_MS = 25_000L
 
@@ -389,4 +449,4 @@ class TerminalStream(
  * The stream ended. [fatal] when connecting again cannot help, such as a pane that closed;
  * [restart] when the resume token is spent and a new stream is the only way forward.
  */
-class DroppedStream(message: String, val fatal: Boolean = false, val restart: Boolean = true) : Exception(message)
+class DroppedStream(message: String, val fatal: Boolean = false, val restart: Boolean = false) : Exception(message)

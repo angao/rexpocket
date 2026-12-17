@@ -5,7 +5,6 @@ import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.first
-import kotlinx.coroutines.withTimeoutOrNull
 import java.util.concurrent.atomic.AtomicReference
 
 /**
@@ -46,6 +45,7 @@ internal class PaneSizeSync(initial: TermSize = TermSize(80, 24, 8, 16)) {
     suspend fun run(
         attached: StateFlow<Boolean>,
         canResize: () -> Boolean,
+        awaitCanResize: suspend () -> Unit = { wake.receive() },
         sendResize: suspend (TermSize) -> Unit,
     ) {
         var appliedVersion = 0L
@@ -54,7 +54,7 @@ internal class PaneSizeSync(initial: TermSize = TermSize(80, 24, 8, 16)) {
             // A released pane is the desktop's, at the desktop's size. Sending ours would resize it
             // behind the user's back, which is the one thing release promises not to do.
             if (!canResize()) {
-                withTimeoutOrNull(RELEASE_WAIT_MS) { wake.receive() }
+                awaitCanResize()
                 continue
             }
             if (appliedVersion != current.version) {
@@ -80,8 +80,5 @@ internal class PaneSizeSync(initial: TermSize = TermSize(80, 24, 8, 16)) {
     private companion object {
         /** Wait before a resize Rex turned down is sent again. */
         const val RESIZE_RETRY_MS = 1_000L
-
-        /** How often a released pane looks again at whether it may resume sizing itself. */
-        const val RELEASE_WAIT_MS = 250L
     }
 }

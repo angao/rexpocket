@@ -6,6 +6,7 @@ import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.withTimeoutOrNull
+import okhttp3.Dispatcher
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.Response
@@ -30,7 +31,7 @@ private fun isRttSampleMethod(method: String): Boolean = when (method) {
     TERMINAL_INPUT_MODE,
     "session.list",
     "data.connect",
-    "com.superlogical.terminal.status",
+    "com.superlogical.terminal.program_status",
     -> true
     else -> false
 }
@@ -193,6 +194,23 @@ class RexClient(
         }
     }
 
+    /** Splits [text] so each `block.event` paste JSON frame stays within [Welcome.maxMessageBytes]. */
+    internal fun chunkPaste(template: JSONObject, text: String): List<String> {
+        val limit = welcome?.maxMessageBytes ?: 65_536
+        val baseOverhead = request("99999999", "block.event", template).toString().utf8Size().toInt()
+        val budget = limit - baseOverhead
+        require(budget > 0) { "Paste frame overhead ($baseOverhead) exceeds maxMessageBytes ($limit)" }
+        if (text.length <= budget / 6) return listOf(text)
+        val out = ArrayList<String>()
+        var start = 0
+        while (start < text.length) {
+            val end = terminalChunkEnd(text, start, budget)
+            out.add(text.substring(start, end))
+            start = end
+        }
+        return out
+    }
+
     private suspend fun awaitReply(id: String, method: String, msg: JSONObject, timeoutMs: Long): ControlReply {
         if (closed.get()) throw ConnectionDroppedException("Connection closed", null)
         val ws = socket ?: throw IllegalStateException("Not connected to Rex")
@@ -230,7 +248,15 @@ class RexClient(
     }
 
     fun close() {
-        if (!closed.compareAndSet(false, true)) return
+        if (!fenceClose()) return
+        finishClose()
+    }
+
+    fun isClosed(): Boolean = closed.get()
+
+    internal fun fenceClose(): Boolean = closed.compareAndSet(false, true)
+
+    internal fun finishClose() {
         socket?.close(1000, "bye")
         terminate(
             err = ConnectionDroppedException("Connection closed", null),
@@ -259,7 +285,7 @@ class RexClient(
                     "client",
                     JSONObject()
                         .put("kind", "app")
-                        .put("platform", "other")
+                        .put("platform", "android")
                         .put("name", client.name)
                         .put("version", client.version),
                 )
@@ -303,11 +329,15 @@ class RexClient(
             webSocket.close(code, reason)
         }
 
-        override fun onClosed(webSocket: WebSocket, code: Int, reason: String) =
+        override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
+            closed.set(true)
             terminate(closedError(reason.ifBlank { "Connection closed ($code)" }, null))
+        }
 
-        override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) =
+        override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
+            closed.set(true)
             terminate(closedError(response?.message?.takeIf { it.isNotBlank() } ?: t.message ?: "Connection failed", t))
+        }
     }
 
     /** A connection that was up dropped; one that never opened failed for [cause]'s reason. */
@@ -331,16 +361,19 @@ class RexClient(
          * [socksPort] is the loopback port of the app's own Tailscale inbound. OkHttp hands a SOCKS5
          * proxy the hostname unresolved, so a tailnet name is resolved by Tailscale itself.
          */
-        fun defaultHttp(socksPort: Int = 0): OkHttpClient = OkHttpClient.Builder()
-            .connectTimeout(10, TimeUnit.SECONDS)
-            .readTimeout(0, TimeUnit.MILLISECONDS)
-            .pingInterval(30, TimeUnit.SECONDS)
-            .apply {
-                if (socksPort > 0) {
-                    proxy(Proxy(Proxy.Type.SOCKS, InetSocketAddress("127.0.0.1", socksPort)))
+        fun defaultHttp(socksPort: Int = 0, base: OkHttpClient? = null): OkHttpClient =
+            (base?.newBuilder() ?: OkHttpClient.Builder().dispatcher(Dispatcher().apply { maxRequestsPerHost = 32 }))
+                .connectTimeout(10, TimeUnit.SECONDS)
+                .readTimeout(0, TimeUnit.MILLISECONDS)
+                .pingInterval(30, TimeUnit.SECONDS)
+                .apply {
+                    if (socksPort > 0) {
+                        proxy(Proxy(Proxy.Type.SOCKS, InetSocketAddress("127.0.0.1", socksPort)))
+                    } else {
+                        proxy(null)
+                    }
                 }
-            }
-            .build()
+                .build()
 
         /** A client whose sockets are exec channels on [tunnel], so Rex is reached over SSH. */
         fun forSsh(

@@ -20,6 +20,9 @@ class EventJournal(
 ) {
     private var out: BufferedWriter? = null
     private var written = 0L
+    private var pendingFlushLines = 0
+    private var lastFlushNs = 0L
+    private var hasFlushed = false
 
     /** Appends one line, rotating first when the file is full. */
     @Synchronized
@@ -33,8 +36,28 @@ class EventJournal(
         runCatching {
             sink.write(text)
             sink.write('\n'.code)
-            sink.flush()
+            pendingFlushLines++
+            val now = System.nanoTime()
+            if (!hasFlushed || pendingFlushLines >= FLUSH_LINES || now - lastFlushNs >= FLUSH_INTERVAL_NS) {
+                sink.flush()
+                pendingFlushLines = 0
+                lastFlushNs = now
+                hasFlushed = true
+            }
         }.onSuccess { written += size }.onFailure { close() }
+    }
+
+    /** Flushes any buffered lines to disk. */
+    @Synchronized
+    fun flush() {
+        val sink = out ?: return
+        if (pendingFlushLines == 0) return
+        runCatching {
+            sink.flush()
+            pendingFlushLines = 0
+            lastFlushNs = System.nanoTime()
+            hasFlushed = true
+        }.onFailure { close() }
     }
 
     /**
@@ -44,6 +67,7 @@ class EventJournal(
     @Synchronized
     fun tail(maxLines: Int): List<String> {
         if (maxLines <= 0) return emptyList()
+        flush()
         val newest = runCatching { file.readLines() }.getOrDefault(emptyList())
         if (newest.size >= maxLines) return newest.takeLast(maxLines)
         val older = ArrayList<String>()
@@ -86,11 +110,14 @@ class EventJournal(
     private fun close() {
         val sink = out ?: return
         out = null
+        pendingFlushLines = 0
         runCatching { sink.close() }
     }
 
     private companion object {
         const val LIMIT_BYTES = 1L * 1024 * 1024
         const val BACKUPS = 1
+        const val FLUSH_LINES = 16
+        const val FLUSH_INTERVAL_NS = 1_000_000_000L
     }
 }

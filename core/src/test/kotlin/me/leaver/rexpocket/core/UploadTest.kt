@@ -1,7 +1,11 @@
 package me.leaver.rexpocket.core
 
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import okhttp3.WebSocket
 import okhttp3.WebSocketListener
 import okhttp3.mockwebserver.Dispatcher
@@ -118,10 +122,46 @@ class UploadTest {
             file.delete()
         }
     }
+
+    @Test
+    fun cancellingAnUploadBeforeHalfCloseReportsCanceledAndRethrows() = runBlocking {
+        MockRex(revision = 11, holdBeginReply = true).use { rex ->
+            val file = File.createTempFile("rexpocket-upload", ".txt").apply { writeText("cancel me") }
+            try {
+                val phases = mutableListOf<UploadPhase>()
+                val cancelled = CompletableDeferred<CancellationException>()
+                val job = launch(Dispatchers.IO) {
+                    try {
+                        FileUpload(
+                            rex.endpoint,
+                            { RexClient.defaultHttp() },
+                            { RexClient(apiRevision = FileUpload.API_REVISION) },
+                        ).upload("session:test", "block:test", file, "notes.txt") {
+                            synchronized(phases) { phases += it.phase }
+                        }
+                    } catch (e: CancellationException) {
+                        cancelled.complete(e)
+                        throw e
+                    }
+                }
+                withTimeout(5_000) { rex.began.await() }
+                job.cancel()
+                withTimeout(5_000) { cancelled.await() }
+                assertTrue(job.isCancelled)
+                assertEquals(UploadPhase.Canceled, synchronized(phases) { phases.last() })
+            } finally {
+                file.delete()
+            }
+        }
+    }
 }
 
 /** A Rex that reserves uploads and takes their bytes, enough to prove the client's side of it. */
-private class MockRex(private val revision: Int, private val closeCode: Int = 1000) : AutoCloseable {
+private class MockRex(
+    private val revision: Int,
+    private val closeCode: Int = 1000,
+    private val holdBeginReply: Boolean = false,
+) : AutoCloseable {
     val server = MockWebServer()
     val began = CompletableDeferred<JSONObject>()
     val received = ByteArrayOutputStream()
@@ -171,9 +211,11 @@ private class MockRex(private val revision: Int, private val closeCode: Int = 10
                         )
                         FileUpload.UPLOAD_BEGIN -> {
                             began.complete(message.getJSONObject("payload"))
-                            webSocket.send(
-                                response(id, JSONObject().put("ticket", ticketText).put("expires_in_ms", 60_000)),
-                            )
+                            if (!holdBeginReply) {
+                                webSocket.send(
+                                    response(id, JSONObject().put("ticket", ticketText).put("expires_in_ms", 60_000)),
+                                )
+                            }
                         }
                         else -> webSocket.send(
                             JSONObject().put("type", "response").put("id", id).put(

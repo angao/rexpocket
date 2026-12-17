@@ -175,9 +175,7 @@ class CorePropertyTest {
                                     OwnershipDecision.Claim,
                                     decision
                                 )
-                                modelPending = block
-                                modelTouched = false
-                                modelSeen = false
+                                // onOwnerChanged does not open pending; callers openClaim under the ownership lock.
                             }
                         } else {
                             assertEquals("trial=$trial step=$step takeover yields", OwnershipDecision.Yield, decision)

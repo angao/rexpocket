@@ -122,7 +122,7 @@ data class AppRelease(
                 for (i in 0 until releases.length()) {
                     val release = releases.optJSONObject(i) ?: continue
                     if (release.optBoolean("draft")) continue
-                    val tag = release.optString("tag_name")
+                    val tag = release.optNullableString("tag_name") ?: continue
                     val version = AppVersion.parse(tag) ?: continue
                     add(
                         AppRelease(
@@ -140,15 +140,15 @@ data class AppRelease(
             val assets = release.optJSONArray("assets") ?: return null
             for (i in 0 until assets.length()) {
                 val asset = assets.optJSONObject(i) ?: continue
-                val name = asset.optString("name")
+                val name = asset.optNullableString("name") ?: continue
                 if (!name.endsWith(".apk")) continue
-                val url = asset.optString("browser_download_url")
+                val url = asset.optNullableString("browser_download_url") ?: continue
                 if (url.isEmpty()) continue
                 return UpdateApk(
                     name = name,
                     url = url,
                     size = asset.optLong("size"),
-                    sha256 = asset.optString("digest").takeIf { it.startsWith("sha256:") },
+                    sha256 = asset.optNullableString("digest")?.takeIf { it.startsWith("sha256:") },
                 )
             }
             return null

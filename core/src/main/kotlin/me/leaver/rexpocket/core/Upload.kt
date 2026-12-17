@@ -2,9 +2,7 @@ package me.leaver.rexpocket.core
 
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
-import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -143,8 +141,8 @@ class FileUpload(
             if (sent != size) throw IllegalStateException("The file changed during the upload")
 
             // Past this point Rex may insert the path even if the answer never arrives.
-            progress(UploadPhase.Finishing, sent)
             if (!stream.webSocket.send(ByteString.EMPTY)) throw IllegalStateException("The upload connection closed")
+            progress(UploadPhase.Finishing, sent)
             val close = withTimeoutOrNull(CONFIRM_MS) { stream.closed.await() }
                 ?: throw IllegalStateException("Rex did not confirm the upload in time")
             return if (close.code == CLOSE_NORMAL) {
@@ -158,12 +156,13 @@ class FileUpload(
                 )
             }
         } catch (e: CancellationException) {
-            return if (phase == UploadPhase.Finishing) {
+            if (phase == UploadPhase.Finishing) {
                 progress(UploadPhase.Uncertain, size, UNCERTAIN)
             } else {
                 phase = UploadPhase.Canceled
-                report(onProgress, UploadProgress(UploadPhase.Canceled))
+                onProgress(UploadProgress(UploadPhase.Canceled))
             }
+            throw e
         } catch (e: Exception) {
             trace("upload $phase failed: ${e.javaClass.simpleName}: ${e.message}")
             return if (phase == UploadPhase.Finishing) {
@@ -173,10 +172,8 @@ class FileUpload(
             }
         } finally {
             // A normal close before the half-close is Rex's cancellation; no path is inserted.
-            withContext(NonCancellable) {
-                runCatching { data?.close(CLOSE_NORMAL, "canceled") }
-                runCatching { control?.close() }
-            }
+            runCatching { data?.close(CLOSE_NORMAL, "canceled") }
+            runCatching { control?.close() }
         }
     }
 
@@ -248,10 +245,12 @@ class FileUpload(
                 val count = input.read(buffer)
                 if (count < 0) break
                 if (count == 0) continue
+                var waitMs = 5L
                 while (stream.webSocket.queueSize() > IN_FLIGHT) {
                     // A dead socket never drains its queue; OkHttp's pings finish the deferred.
                     if (stream.closed.isCompleted) throw IllegalStateException("The upload connection closed")
-                    delay(5)
+                    delay(waitMs)
+                    waitMs = (waitMs + 5L).coerceAtMost(25L)
                 }
                 if (!stream.webSocket.send(buffer.toByteString(0, count))) {
                     throw IllegalStateException("The upload connection closed")

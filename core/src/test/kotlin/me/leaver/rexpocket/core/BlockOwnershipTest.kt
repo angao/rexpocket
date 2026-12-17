@@ -113,6 +113,27 @@ class BlockOwnershipTest {
     }
 
     @Test
+    fun onOwnerChangedDoesNotOpenAPendingClaimBeforeTakePaneLocked() {
+        val ownership = BlockOwnership()
+        ownership.seed(mapOf(block to desk))
+        assertEquals(
+            OwnershipDecision.Claim,
+            ownership.onOwnerChanged(
+                me, block, shown = true, released = false,
+                change(owner = null, previous = desk, reason = OwnerReason.Disown),
+            ),
+        )
+        // Because onOwnerChanged does not mutate pending, a concurrent/subsequent onShown is not
+        // blocked until the caller acquires ownership and calls openClaim.
+        assertEquals(OwnershipDecision.Claim, ownership.onShown(me, block, released = false))
+        ownership.abandonClaim(block)
+        ownership.openClaim(block)
+        assertEquals(OwnershipDecision.Idle, ownership.onShown(me, block, released = false))
+        ownership.abandonClaim(block)
+        assertEquals(OwnershipDecision.Claim, ownership.onShown(me, block, released = false))
+    }
+
+    @Test
     fun aPaneThisPhoneLostTheClaimOnIsTakenAgain() {
         val ownership = BlockOwnership()
         ownership.seed(mapOf(block to me))

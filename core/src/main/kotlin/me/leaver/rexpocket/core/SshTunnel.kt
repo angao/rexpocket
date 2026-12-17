@@ -6,6 +6,7 @@ import com.jcraft.jsch.HostKeyRepository
 import com.jcraft.jsch.JSch
 import com.jcraft.jsch.JSchException
 import com.jcraft.jsch.Session
+import com.jcraft.jsch.UIKeyboardInteractive
 import com.jcraft.jsch.UserInfo
 import kotlinx.coroutines.Dispatchers
 import okhttp3.OkHttpClient
@@ -34,7 +35,10 @@ data class SshCredentials(
     val privateKey: String? = null,
     /** The passphrase of [privateKey], when it has one. */
     val passphrase: String? = null,
-)
+) {
+    override fun toString(): String =
+        "SshCredentials(password=${password?.let { "<redacted>" }}, privateKey=${privateKey?.let { "<redacted>" }}, passphrase=${passphrase?.let { "<redacted>" }})"
+}
 
 /**
  * A host reached by SSH instead of a Rex port. [hostKey] is the `SHA256:...` fingerprint the person
@@ -105,20 +109,26 @@ class SshTunnel(
     @Volatile private var lastFailure: SshException? = null
     @Volatile private var client: OkHttpClient? = null
 
-    private fun httpClient(): OkHttpClient = client ?: synchronized(this) {
-        client ?: OkHttpClient.Builder()
-            .socketFactory(ChannelSocketFactory())
-            // Each Rex connection is its own exec channel; a pooled one is a channel whose remote
-            // command may already have ended, so there is nothing worth keeping between requests.
-            .connectionPool(okhttp3.ConnectionPool(0, 1, TimeUnit.NANOSECONDS))
-            .connectTimeout(CONNECT_TIMEOUT_MS.toLong(), TimeUnit.MILLISECONDS)
-            .readTimeout(0, TimeUnit.MILLISECONDS)
-            .writeTimeout(0, TimeUnit.MILLISECONDS)
-            .pingInterval(30, TimeUnit.SECONDS)
-            // A failure here is the host's answer, not a flaky route: the app retries on its own.
-            .retryOnConnectionFailure(false)
-            .build()
-            .also { client = it }
+    private fun httpClient(): OkHttpClient {
+        if (closed.get()) throw SshException("The SSH connection is closed")
+        return client ?: synchronized(this) {
+            if (closed.get()) throw SshException("The SSH connection is closed")
+            client ?: OkHttpClient.Builder()
+                .socketFactory(ChannelSocketFactory())
+                // Each Rex connection is its own exec channel; a pooled one is a channel whose remote
+                // command may already have ended, so there is nothing worth keeping between requests.
+                .connectionPool(okhttp3.ConnectionPool(0, 1, TimeUnit.NANOSECONDS))
+                .connectTimeout(CONNECT_TIMEOUT_MS.toLong(), TimeUnit.MILLISECONDS)
+                .readTimeout(0, TimeUnit.MILLISECONDS)
+                .writeTimeout(0, TimeUnit.MILLISECONDS)
+                // Keep WebSocket pings enabled alongside JSch serverAliveInterval so a hung remote
+                // `rex` exec channel (or FileUpload backpressure) is detected even while SSH stays up.
+                .pingInterval(30, TimeUnit.SECONDS)
+                // A failure here is the host's answer, not a flaky route: the app retries on its own.
+                .retryOnConnectionFailure(false)
+                .build()
+                .also { client = it }
+        }
     }
 
     /** The client every Rex connection over this SSH host uses. */
@@ -183,7 +193,10 @@ class SshTunnel(
 
     /** Connects when there is no live session. Callers hold [lock]. */
     private fun connectLocked(): Session {
-        session.get()?.takeIf { it.isConnected }?.let { return it }
+        session.get()?.takeIf { it.isConnected }?.let {
+            lastFailure = null
+            return it
+        }
         session.getAndSet(null)?.let { runCatching { it.disconnect() } }
         if (closed.get()) throw SshException("The SSH connection is closed")
 
@@ -191,58 +204,73 @@ class SshTunnel(
         hostKey = null
         lastFailure = null
         val jsch = JSch()
-        val credentials = settings.credentials
-        if (!credentials.privateKey.isNullOrBlank()) {
-            val passphrase = credentials.passphrase?.takeIf { it.isNotEmpty() }?.toByteArray(Charsets.UTF_8)
-            try {
-                jsch.addIdentity("rexpocket", credentials.privateKey.toByteArray(Charsets.UTF_8), null, passphrase)
-            } catch (e: JSchException) {
-                throw SshAuthException("The private key could not be read: ${e.message}", e).also { lastFailure = it }
-            }
-        }
-        val next = jsch.getSession(settings.user, settings.host, settings.port)
-        next.setConfig("StrictHostKeyChecking", "yes")
-        // Only the methods this host has a credential for. A password-only host would otherwise
-        // spend its retry budget on public keys it does not have and disconnect the connection.
-        next.setConfig(
-            "PreferredAuthentications",
-            when {
-                !credentials.privateKey.isNullOrBlank() && !credentials.password.isNullOrEmpty() ->
-                    "publickey,password,keyboard-interactive"
-                !credentials.privateKey.isNullOrBlank() -> "publickey"
-                !credentials.password.isNullOrEmpty() -> "password,keyboard-interactive"
-                else -> "" // JSch tries SSH none authentication before these fallback methods.
-            },
-        )
-        next.setHostKeyRepository(HostKeys())
-        next.setSocketFactory(TunnelSocketFactory(generation))
-        next.setServerAliveInterval(SERVER_ALIVE_INTERVAL_MS)
-        next.setServerAliveCountMax(SERVER_ALIVE_COUNT_MAX)
-        if (!credentials.password.isNullOrEmpty()) {
-            next.setPassword(credentials.password.toByteArray(Charsets.UTF_8))
-            next.setUserInfo(Passwords(credentials.password, credentials.passphrase))
-        }
         val startedAt = System.nanoTime()
-        connectingSession.set(next)
-        try {
-            if (resetGeneration.get() != generation || closed.get()) {
-                throw SshException("The SSH session was reset")
+        val next = try {
+            val credentials = settings.credentials
+            if (!credentials.privateKey.isNullOrBlank()) {
+                val keyBytes = credentials.privateKey.toByteArray(Charsets.UTF_8)
+                val passphrase = credentials.passphrase?.takeIf { it.isNotEmpty() }?.toByteArray(Charsets.UTF_8)
+                try {
+                    jsch.addIdentity("rexpocket", keyBytes, null, passphrase)
+                } catch (e: JSchException) {
+                    throw SshAuthException("The private key could not be read: ${e.message}", e).also { lastFailure = it }
+                } finally {
+                    keyBytes.fill(0)
+                    passphrase?.fill(0)
+                }
             }
-            next.connect(CONNECT_TIMEOUT_MS)
-        } catch (e: JSchException) {
-            val seen = hostKey
-            runCatching { next.disconnect() }
-            if (seen != null && seen != settings.hostKey) {
-                trace("ssh: ${settings.host}: host key ${if (settings.hostKey == null) "not confirmed" else "changed"}")
-                throw SshHostKeyException(seen, changed = !settings.hostKey.isNullOrBlank()).also { lastFailure = it }
+            val candidate = jsch.getSession(settings.user, settings.host, settings.port)
+            candidate.setConfig("StrictHostKeyChecking", "yes")
+            // Only the methods this host has a credential for. A password-only host would otherwise
+            // spend its retry budget on public keys it does not have and disconnect the connection.
+            candidate.setConfig(
+                "PreferredAuthentications",
+                when {
+                    !credentials.privateKey.isNullOrBlank() && !credentials.password.isNullOrEmpty() ->
+                        "publickey,password,keyboard-interactive"
+                    !credentials.privateKey.isNullOrBlank() -> "publickey"
+                    !credentials.password.isNullOrEmpty() -> "password,keyboard-interactive"
+                    else -> "" // JSch tries SSH none authentication before these fallback methods.
+                },
+            )
+            candidate.setHostKeyRepository(HostKeys())
+            candidate.setSocketFactory(TunnelSocketFactory(generation))
+            candidate.setServerAliveInterval(SERVER_ALIVE_INTERVAL_MS)
+            candidate.setServerAliveCountMax(SERVER_ALIVE_COUNT_MAX)
+            if (!credentials.password.isNullOrEmpty()) {
+                val passwordBytes = credentials.password.toByteArray(Charsets.UTF_8)
+                try {
+                    candidate.setPassword(passwordBytes)
+                } finally {
+                    passwordBytes.fill(0)
+                }
+                candidate.setUserInfo(Passwords(credentials.password, credentials.passphrase))
             }
-            val failure = classify(e)
-            trace("ssh: ${settings.user}@${settings.host}:${settings.port} failed after ${elapsed(startedAt)}ms: ${failure.message}")
-            lastFailure = failure
-            throw failure
+            connectingSession.set(candidate)
+            try {
+                if (resetGeneration.get() != generation || closed.get()) {
+                    throw SshException("The SSH session was reset")
+                }
+                candidate.connect(CONNECT_TIMEOUT_MS)
+            } catch (e: JSchException) {
+                val seen = hostKey
+                runCatching { candidate.disconnect() }
+                if (seen != null && seen != settings.hostKey) {
+                    trace("ssh: ${settings.host}: host key ${if (settings.hostKey == null) "not confirmed" else "changed"}")
+                    throw SshHostKeyException(seen, changed = !settings.hostKey.isNullOrBlank()).also { lastFailure = it }
+                }
+                val failure = classify(e)
+                trace("ssh: ${settings.user}@${settings.host}:${settings.port} failed after ${elapsed(startedAt)}ms: ${failure.message}")
+                lastFailure = failure
+                throw failure
+            } finally {
+                candidate.setUserInfo(null)
+                connectingSession.compareAndSet(candidate, null)
+                connectingSocket.set(null)
+            }
+            candidate
         } finally {
-            connectingSession.compareAndSet(next, null)
-            connectingSocket.set(null)
+            runCatching { jsch.removeAllIdentity() }
         }
         session.set(next)
         if (resetGeneration.get() != generation || closed.get()) {
@@ -257,6 +285,7 @@ class SshTunnel(
         val channel = session.openChannel("exec") as ChannelExec
         channel.setCommand(REMOTE_COMMAND)
         channel.setErrStream(stderr)
+        lastFailure = null
         channel.connect(timeoutMs)
         return channel
     }
@@ -284,8 +313,11 @@ class SshTunnel(
         detachSessions()?.let { (established, inflightSession, inflightSocket) ->
             closeDetached(established, inflightSession, inflightSocket)
         }
-        client?.connectionPool?.evictAll()
-        client?.dispatcher?.executorService?.shutdown()
+        val existing = synchronized(this) {
+            client.also { client = null }
+        }
+        existing?.connectionPool?.evictAll()
+        existing?.dispatcher?.executorService?.shutdown()
     }
 
     private inner class ChannelSocketFactory : javax.net.SocketFactory() {
@@ -365,21 +397,52 @@ class SshTunnel(
         override fun getHostKey(host: String?, type: String?): Array<HostKey> = emptyArray()
     }
 
-    private class Passwords(private val password: String?, private val passphrase: String?) : UserInfo {
+    internal class Passwords(
+        private val password: String?,
+        private val passphrase: String?,
+    ) : UserInfo, UIKeyboardInteractive {
+        private var used = false
+
         override fun getPassphrase(): String? = passphrase
         override fun getPassword(): String? = password
         override fun promptPassword(message: String?): Boolean = !password.isNullOrEmpty()
         override fun promptPassphrase(message: String?): Boolean = !passphrase.isNullOrEmpty()
         override fun promptYesNo(message: String?): Boolean = false
         override fun showMessage(message: String?) = Unit
+
+        override fun promptKeyboardInteractive(
+            destination: String?,
+            name: String?,
+            instruction: String?,
+            prompt: Array<out String>?,
+            echo: BooleanArray?,
+        ): Array<String>? {
+            val pwd = password?.takeIf { it.isNotEmpty() } ?: return null
+            val prompts = prompt ?: return emptyArray()
+            if (prompts.isEmpty()) return emptyArray()
+            if (used || prompts.size != 1 || echo?.getOrNull(0) != false) return null
+            val rawPrompt = prompts[0]
+            // Strip OpenSSH PAM's leading "user@host's " or "(user@host) " prefix so hostnames like "code-server" are not rejected.
+            val promptLabel = rawPrompt.substringAfterLast("'s ").substringAfterLast(") ")
+            val isPasswordPrompt = PASSWORD_PROMPT.containsMatchIn(promptLabel)
+            val isSensitiveOrMfa = MFA_OR_CHANGE_PROMPT.containsMatchIn(promptLabel) ||
+                (!name.isNullOrBlank() && MFA_OR_CHANGE_PROMPT.containsMatchIn(name)) ||
+                (!instruction.isNullOrBlank() && MFA_OR_CHANGE_PROMPT.containsMatchIn(instruction))
+            if (!isPasswordPrompt || isSensitiveOrMfa) return null
+            used = true
+            return arrayOf(pwd)
+        }
     }
 
     /** The command a phone runs over SSH to reach the server on that machine. */
     companion object {
         const val CONNECT_TIMEOUT_MS = 20_000
         const val CHANNEL_OPEN_TIMEOUT_MS = 5_000
-        private const val SERVER_ALIVE_INTERVAL_MS = 15_000
-        private const val SERVER_ALIVE_COUNT_MAX = 3
+        private const val SERVER_ALIVE_INTERVAL_MS = 30_000
+        private const val SERVER_ALIVE_COUNT_MAX = 2
+        private val PASSWORD_PROMPT = Regex("\\b(?:password|passphrase)\\b", RegexOption.IGNORE_CASE)
+        private val MFA_OR_CHANGE_PROMPT =
+            Regex("\\b(?:one-time|otp|verification|token|code|new|current)\\b", RegexOption.IGNORE_CASE)
 
         /**
          * `rex server install` puts the binary in `~/.local/bin`, which a non-interactive shell does
@@ -458,7 +521,9 @@ class SshTunnel(
             channel = null
             input = null
             output = null
-            runCatching { ch?.disconnect() }
+            if (ch != null) {
+                Dispatchers.IO.dispatch(EmptyCoroutineContext) { runCatching { ch.disconnect() } }
+            }
         }
 
         override fun isConnected(): Boolean = channel != null && !closed
@@ -552,8 +617,7 @@ class SshTunnel(
 /** What a remote shell says when it cannot find or run the Rex binary. */
 private fun looksLikeMissingRex(lower: String): Boolean =
     lower.contains("rex was not found") || lower.contains("command not found") ||
-        lower.contains("no such file") || lower.contains("unknown command") ||
-        lower.contains("dial-stdio") || lower.contains("unknown flag")
+        lower.contains("unknown command") || lower.contains("unknown flag")
 
 /** JSch's Android-usable Ed25519, wired in before any connection is made. */
 private val jschConfigured = AtomicBoolean(false)

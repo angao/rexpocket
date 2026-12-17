@@ -79,7 +79,6 @@ class DiagnosticsSession(
         val size = text.utf8Size() + 1L
         if (written + size > limitBytes) return refuse("the session filled ${limitBytes / (1024 * 1024)} MB")
         val writtenOk = runCatching {
-            // Flushed per line: a crash then loses at most the line being written.
             sink.write(text)
             sink.write('\n'.code)
             sink.flush()
@@ -144,28 +143,51 @@ class DiagnosticReport(
         head.appendLine()
         for (fact in facts) head.appendLine("${fact.label}: ${masked(fact.value)}")
         head.appendLine()
-        val log = log()
-        if (head.length + log.length <= limit) return head.append(log).toString()
-
-        // The end of the log is the part nearest the bug, so the oldest lines are what goes.
-        val room = (limit - head.length - NOTE_ROOM).coerceAtLeast(0)
-        val cut = (log.length - room.coerceAtMost(log.length)).coerceAtLeast(0)
-        var lines = 0
-        for (i in 0 until cut) if (log[i] == '\n') lines++
-        val nextLine = log.indexOf('\n', startIndex = cut)
-        val from = if (nextLine < 0) cut else nextLine + 1
-        head.appendLine("  ($lines earlier lines left out)")
-        head.append(log, from, log.length)
+        if (sections.all { it.lines.isEmpty() }) {
+            val empty = "events:\n  (none)\n"
+            return if (head.length + empty.length <= limit) head.append(empty).toString() else head.toString()
+        }
+        if (limit == Int.MAX_VALUE) {
+            return head.append(log(sections)).toString()
+        }
+        // Select and mask only from the tail so megabytes of discarded history are never regex-scanned.
+        val room = (limit - head.length).coerceAtLeast(0)
+        val trimmedRoom = (limit - head.length - NOTE_ROOM).coerceAtLeast(0)
+        val rawLines = ArrayList<Pair<String, Boolean>>()
+        for (section in sections) {
+            if (section.lines.isEmpty()) continue
+            rawLines.add("${section.name}:" to true)
+            for (line in section.lines) rawLines.add(line to false)
+        }
+        val kept = ArrayDeque<String>()
+        var keptLen = 0
+        var dropped = 0
+        var exceeded = false
+        for (i in rawLines.lastIndex downTo 0) {
+            val (raw, isHeader) = rawLines[i]
+            val formatted = if (isHeader) "$raw\n" else "  ${masked(raw)}\n"
+            if (keptLen + formatted.length > room) {
+                exceeded = true
+                // Re-trim if we just crossed the full budget and now need NOTE_ROOM for the banner.
+                while (kept.isNotEmpty() && keptLen > trimmedRoom) {
+                    keptLen -= kept.removeFirst().length
+                    dropped++
+                }
+                dropped++
+                // Remaining earlier lines would also be dropped; count them directly without masking.
+                dropped += i
+                break
+            }
+            kept.addFirst(formatted)
+            keptLen += formatted.length
+        }
+        if (exceeded && dropped > 0) head.appendLine("  ($dropped earlier lines left out)")
+        for (line in kept) head.append(line)
         return head.toString()
     }
 
-    private fun log(): String = buildString {
-        if (sections.all { it.lines.isEmpty() }) {
-            appendLine("events:")
-            appendLine("  (none)")
-            return@buildString
-        }
-        for (section in sections) {
+    private fun log(list: List<ReportSection>): String = buildString {
+        for (section in list) {
             if (section.lines.isEmpty()) continue
             appendLine("${section.name}:")
             for (line in section.lines) appendLine("  ${masked(line)}")

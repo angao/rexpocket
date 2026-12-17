@@ -153,7 +153,9 @@ internal class BlockOwnership {
             // else - another client let go, or this client lost the claim - leaves it free to take.
             val ownDisown = change.previous == me && change.reason != OwnerReason.Lost &&
                 change.reason != OwnerReason.Disconnect
-            return if (ownDisown) OwnershipDecision.Idle else claim(blockId)
+            // Do not open the claim here: onOwnerChanged runs outside PocketSession's ownership
+            // lock, so the caller acquires ownership and calls openClaim in takePaneLocked.
+            return if (ownDisown) OwnershipDecision.Idle else OwnershipDecision.Claim
         }
         // Another client took the pane: hand it back rather than fight for it, as the desktop does
         // when the phone takes one of its panes.
