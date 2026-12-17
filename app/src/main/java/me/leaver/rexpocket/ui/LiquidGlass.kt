@@ -1,7 +1,6 @@
 package me.leaver.rexpocket.ui
 
 import android.graphics.Paint
-import android.graphics.Shader
 import android.view.WindowManager
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.animateColorAsState
@@ -105,7 +104,11 @@ import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.graphics.drawscope.ContentDrawScope
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
+import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.graphics.drawscope.withTransform
+import androidx.compose.ui.graphics.layer.CompositingStrategy
+import androidx.compose.ui.graphics.layer.GraphicsLayer
+import androidx.compose.ui.graphics.layer.drawLayer
 import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
@@ -120,6 +123,7 @@ import androidx.compose.ui.node.DrawModifierNode
 import androidx.compose.ui.node.ModifierNodeElement
 import androidx.compose.ui.node.currentValueOf
 import androidx.compose.ui.node.invalidateDraw
+import androidx.compose.ui.node.requireGraphicsContext
 import androidx.compose.ui.platform.InspectorInfo
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
@@ -139,6 +143,7 @@ import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.DpOffset
 import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
@@ -147,20 +152,21 @@ import androidx.compose.ui.window.DialogWindowProvider
 import androidx.core.view.WindowCompat
 import com.kyant.backdrop.Backdrop
 import com.kyant.backdrop.BackdropEffectScope
+import com.kyant.backdrop.RuntimeShader
 import com.kyant.backdrop.RuntimeShaderCache
 import com.kyant.backdrop.backdrops.LayerBackdrop
-import com.kyant.backdrop.backdrops.emptyBackdrop
 import com.kyant.backdrop.backdrops.layerBackdrop
 import com.kyant.backdrop.backdrops.rememberLayerBackdrop
 import com.kyant.backdrop.drawBackdrop
 import com.kyant.backdrop.effects.blur
-import com.kyant.backdrop.effects.effect
 import com.kyant.backdrop.effects.lens
+import com.kyant.backdrop.effects.runtimeShaderEffect
 import com.kyant.backdrop.effects.vibrancy
 import com.kyant.backdrop.highlight.Highlight
 import com.kyant.backdrop.highlight.HighlightStyle
 import com.kyant.backdrop.shadow.Shadow
 import kotlin.math.abs
+import kotlin.math.ceil
 import kotlin.math.roundToInt
 import kotlin.math.sqrt
 import kotlin.math.tanh
@@ -473,12 +479,12 @@ private fun BackdropEffectScope.liquidWave(state: LiquidTouchState) {
     if (t >= 1f) return
     val o = state.origin
     val band = GLASS_WAVE_BAND.toPx()
-    val shader = obtainRuntimeShader("RexLiquidWave", LIQUID_WAVE_SHADER)
-    shader.setFloatUniform("origin", o.x + padding, o.y + padding)
-    shader.setFloatUniform("radius", band + farthestCornerDistance(o, size.width, size.height) * t)
-    shader.setFloatUniform("band", band)
-    shader.setFloatUniform("amplitude", GLASS_WAVE_AMPLITUDE.toPx() * (1f - t))
-    effect(android.graphics.RenderEffect.createRuntimeShaderEffect(shader, "content"))
+    runtimeShaderEffect("RexLiquidWave", LIQUID_WAVE_SHADER, "content") {
+        setFloatUniform("origin", o.x + padding, o.y + padding)
+        setFloatUniform("radius", band + farthestCornerDistance(o, size.width, size.height) * t)
+        setFloatUniform("band", band)
+        setFloatUniform("amplitude", GLASS_WAVE_AMPLITUDE.toPx() * (1f - t))
+    }
 }
 
 private const val RIM_NORMAL_SKSL = """
@@ -522,10 +528,10 @@ private fun Outline.cornerRadius(): Float = when (this) {
 private data class LiquidRimStyle(
     override val color: Color,
     override val blendMode: BlendMode,
-    private val bounce: Float,
-    private val falloff: Float = 2f,
+    val bounce: Float,
+    val falloff: Float = 2f,
 ) : HighlightStyle {
-    override fun DrawScope.createShader(shape: Shape, runtimeShaderCache: RuntimeShaderCache): Shader {
+    override fun DrawScope.createShader(shape: Shape, runtimeShaderCache: RuntimeShaderCache): RuntimeShader {
         // HighlightNode already applies style.color.alpha via paint.color, so the shader outputs
         // opaque premultiplied color modulated only by the directional rim intensity.
         val opaque = color.copy(alpha = 1f)
@@ -533,7 +539,7 @@ private data class LiquidRimStyle(
         val shader = runtimeShaderCache.obtainRuntimeShader("RexLiquidRim", LIQUID_RIM_SHADER)
         shader.setFloatUniform("size", size.width, size.height)
         shader.setFloatUniform("radius", radius)
-        shader.setColorUniform("color", opaque.toArgb())
+        shader.setColorUniform("color", opaque)
         shader.setFloatUniform("light", RIM_LIGHT.x, RIM_LIGHT.y)
         shader.setFloatUniform("falloff", falloff)
         shader.setFloatUniform("bounce", bounce)
@@ -657,11 +663,18 @@ private fun Modifier.glassVolume(shape: Shape, dark: Boolean, press: () -> Float
     }
 }
 
+@Composable
+private fun rememberLiquidTouchState(enabled: Boolean): LiquidTouchState? {
+    if (!enabled) return null
+    val scope = rememberCoroutineScope()
+    return remember(scope) { LiquidTouchState(scope) }
+}
+
 /**
  * Liquid Glass orb for controls that sit on an already-frosted sheet (Back, Close, Cancel, Confirm):
  * the same key-lit rim, inner volume, soft floating shadow and [GlassTouch.Lift] physics as floating
- * chrome, over a transparent backdrop - it never samples or blurs what is behind it, so a sheet
- * never stacks glass on glass.
+ * chrome, drawn directly without [drawBackdrop] or `emptyBackdrop` so it never allocates extra
+ * offscreen backdrop layers or stacks glass on glass.
  */
 @Composable
 internal fun Modifier.glassOrb(
@@ -671,49 +684,92 @@ internal fun Modifier.glassOrb(
     lift: Boolean,
 ): Modifier {
     val dark = Colors.isDark
-    val shape = CircleShape
-    val touchState = if (lift) {
-        val touchScope = rememberCoroutineScope()
-        remember(touchScope) { LiquidTouchState(touchScope) }
-    } else {
-        null
-    }
-    val clear = emptyBackdrop()
+    val touchState = rememberLiquidTouchState(lift)
     val currentFill = rememberUpdatedState(fill)
     val rim = if (dark) ChromeRimDark else ChromeRimLight
+    val baseHighlightAlpha = if (dark) 0.85f else 0.72f
+    val shadowRadius = if (dark) 16.dp else 14.dp
+    val rimShader = remember { android.graphics.RuntimeShader(LIQUID_RIM_SHADER) }
     return this
         .then(if (touchState != null) Modifier.liquidTouchInput(touchState, lift = true) else Modifier)
-        .drawBackdrop(
-            backdrop = clear,
-            shape = { shape },
-            effects = {},
-            highlight = {
-                val p = touchState?.press?.value ?: 0f
-                Highlight(
-                    width = 0.6.dp,
-                    blurRadius = 0.35.dp,
-                    alpha = ((if (dark) 0.85f else 0.72f) * (1f + 0.5f * p)).coerceAtMost(1f),
-                    style = rim,
-                )
-            },
-            shadow = {
-                Shadow(
-                    radius = if (dark) 16.dp else 14.dp,
-                    offset = DpOffset(0.dp, 5.dp),
-                    color = shadowColor,
-                    alpha = shadowAlpha,
-                )
-            },
-            innerShadow = { null },
-            layerBlock = if (touchState != null) {
-                { liquidLift(touchState) }
+        .then(if (touchState != null) Modifier.graphicsLayer { liquidLift(touchState) } else Modifier)
+        .drawWithCache {
+            val radius = size.minDimension * 0.5f
+            val cx = size.width * 0.5f
+            val cy = size.height * 0.5f
+            val dyPx = 5.dp.toPx()
+            val effectiveShadowAlpha = (shadowColor.alpha * shadowAlpha).coerceIn(0f, 1f)
+            val clipPath = android.graphics.Path().apply {
+                addCircle(cx, cy, radius, android.graphics.Path.Direction.CW)
+            }
+            val shadowPaint = if (radius > 0f && effectiveShadowAlpha > 0f) {
+                Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                    style = Paint.Style.FILL
+                    color = shadowColor.copy(alpha = effectiveShadowAlpha).toArgb()
+                    maskFilter = android.graphics.BlurMaskFilter(
+                        shadowRadius.toPx(),
+                        android.graphics.BlurMaskFilter.Blur.NORMAL,
+                    )
+                }
             } else {
                 null
-            },
-            onDrawSurface = { drawRect(currentFill.value()) },
-        )
-        .clip(shape)
-        .glassVolume(shape, dark) { touchState?.press?.value ?: 0f }
+            }
+            onDrawBehind {
+                if (shadowPaint != null) {
+                    drawIntoCanvas { canvas ->
+                        val native = canvas.nativeCanvas
+                        native.save()
+                        native.clipOutPath(clipPath)
+                        native.drawCircle(cx, cy + dyPx, radius, shadowPaint)
+                        native.restore()
+                    }
+                }
+            }
+        }
+        .clip(CircleShape)
+        .drawBehind { drawRect(currentFill.value()) }
+        .glassVolume(CircleShape, dark) { touchState?.press?.value ?: 0f }
+        .drawWithCache {
+            val radius = size.minDimension * 0.5f
+            val cx = size.width * 0.5f
+            val cy = size.height * 0.5f
+            rimShader.setFloatUniform("size", size.width, size.height)
+            rimShader.setFloatUniform("radius", radius)
+            rimShader.setColorUniform("color", rim.color.copy(alpha = 1f).toArgb())
+            rimShader.setFloatUniform("light", RIM_LIGHT.x, RIM_LIGHT.y)
+            rimShader.setFloatUniform("falloff", rim.falloff)
+            rimShader.setFloatUniform("bounce", rim.bounce)
+            val rimPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                style = Paint.Style.STROKE
+                strokeWidth = ceil(0.6.dp.toPx().coerceAtMost(radius)) * 2f
+                maskFilter = android.graphics.BlurMaskFilter(
+                    0.35.dp.toPx(),
+                    android.graphics.BlurMaskFilter.Blur.NORMAL,
+                )
+                blendMode = if (rim.blendMode == BlendMode.Plus) {
+                    android.graphics.BlendMode.PLUS
+                } else {
+                    android.graphics.BlendMode.SRC_OVER
+                }
+                shader = rimShader
+            }
+            var cachedAlphaByte = -1
+            onDrawWithContent {
+                drawContent()
+                if (radius > 0f) {
+                    val p = touchState?.press?.value ?: 0f
+                    val highlightAlpha = (baseHighlightAlpha * (1f + 0.5f * p)).coerceAtMost(1f)
+                    val alphaByte = (rim.color.alpha * highlightAlpha * 255f).roundToInt().coerceIn(0, 255)
+                    if (alphaByte != cachedAlphaByte) {
+                        cachedAlphaByte = alphaByte
+                        rimPaint.alpha = alphaByte
+                    }
+                    drawIntoCanvas { canvas ->
+                        canvas.nativeCanvas.drawCircle(cx, cy, radius, rimPaint)
+                    }
+                }
+            }
+        }
 }
 
 /** Active Kyant0 [Backdrop] sampled by floating Liquid Glass controls in the current window. */
@@ -879,31 +935,37 @@ internal fun rememberTerminalBackdrop(baseColor: Color): TerminalBackdrop {
  * cutout seam that bleeds through semi-transparent fills on bright backgrounds; clipping out
  * [shape] keeps the frosted interior optically uniform.
  */
+private const val MAX_SHADOW_LAYER_PX = 4096
+
 internal fun Modifier.outerGlassShadow(
     shape: Shape,
     dark: Boolean,
-): Modifier = this then OuterGlassShadowElement(shape, dark)
+    cached: Boolean = false,
+): Modifier = this then OuterGlassShadowElement(shape, dark, cached)
 
 private data class OuterGlassShadowElement(
     val shape: Shape,
     val dark: Boolean,
+    val cached: Boolean,
 ) : ModifierNodeElement<OuterGlassShadowNode>() {
-    override fun create() = OuterGlassShadowNode(shape, dark)
+    override fun create() = OuterGlassShadowNode(shape, dark, cached)
 
     override fun update(node: OuterGlassShadowNode) {
-        node.update(shape, dark)
+        node.update(shape, dark, cached)
     }
 
     override fun InspectorInfo.inspectableProperties() {
         name = "outerGlassShadow"
         properties["shape"] = shape
         properties["dark"] = dark
+        properties["cached"] = cached
     }
 }
 
 private class OuterGlassShadowNode(
     private var shape: Shape,
     private var dark: Boolean,
+    private var cached: Boolean,
 ) : Modifier.Node(), DrawModifierNode {
     private var lastSize = Size.Unspecified
     private var lastLayoutDirection: LayoutDirection? = null
@@ -920,27 +982,76 @@ private class OuterGlassShadowNode(
     private var cachedRx = 0f
     private var cachedRy = 0f
     private var cachedDyPx = 0f
+    private var cachedPadPx = 0
+    private var shadowLayer: GraphicsLayer? = null
+    private var layerRecorded = false
 
-    fun update(shape: Shape, dark: Boolean) {
-        if (this.shape != shape || this.dark != dark) {
+    private fun ensureLayer(): GraphicsLayer? {
+        if (!cached || !isAttached) return null
+        return shadowLayer ?: requireGraphicsContext().createGraphicsLayer().apply {
+            compositingStrategy = CompositingStrategy.Offscreen
+        }.also { shadowLayer = it }
+    }
+
+    private fun releaseLayer() {
+        shadowLayer?.let { layer ->
+            requireGraphicsContext().releaseGraphicsLayer(layer)
+            shadowLayer = null
+        }
+        layerRecorded = false
+    }
+
+    private fun drawShadow(native: android.graphics.Canvas, contentW: Float, contentH: Float, offset: Float) {
+        native.save()
+        if (offset != 0f) native.translate(offset, offset)
+        native.clipOutPath(cachedPath)
+        native.translate(0f, cachedDyPx)
+        if (cachedRounded) {
+            native.drawRoundRect(0f, 0f, contentW, contentH, cachedRx, cachedRy, cachedPaint)
+        } else {
+            native.drawPath(cachedPath, cachedPaint)
+        }
+        native.restore()
+    }
+
+    override fun onAttach() {
+        ensureLayer()
+        layerRecorded = false
+        dirty = true
+    }
+
+    override fun onDetach() {
+        releaseLayer()
+    }
+
+    fun update(shape: Shape, dark: Boolean, cached: Boolean) {
+        if (this.shape != shape || this.dark != dark || this.cached != cached) {
+            val cacheChanged = this.cached != cached
             this.shape = shape
             this.dark = dark
+            this.cached = cached
+            if (cacheChanged) {
+                if (cached) ensureLayer() else releaseLayer()
+            }
             dirty = true
             invalidateDraw()
         }
     }
 
     override fun ContentDrawScope.draw() {
-        if (lastPaintDark != dark || lastPaintDensity != density) {
+        val paintChanged = lastPaintDark != dark || lastPaintDensity != density
+        if (paintChanged) {
             val radiusPx = (if (dark) 24.dp else 18.dp).toPx()
             cachedDyPx = 6.dp.toPx()
+            cachedPadPx = ceil(radiusPx * 2f).toInt()
             val shadowColor = if (dark) Color(0x5204060B) else Color(0x1A0E1A16)
             cachedPaint.color = shadowColor.toArgb()
             cachedPaint.maskFilter = android.graphics.BlurMaskFilter(radiusPx, android.graphics.BlurMaskFilter.Blur.NORMAL)
             lastPaintDark = dark
             lastPaintDensity = density
         }
-        if (dirty || size != lastSize || layoutDirection != lastLayoutDirection || density != lastDensity) {
+        val geometryChanged = dirty || size != lastSize || layoutDirection != lastLayoutDirection || density != lastDensity
+        if (geometryChanged) {
             cachedPath.rewind()
             val outline = shape.createOutline(size, layoutDirection, this)
             val rounded = outline as? Outline.Rounded
@@ -977,17 +1088,31 @@ private class OuterGlassShadowNode(
             lastDensity = density
             dirty = false
         }
-        drawIntoCanvas { canvas ->
-            val native = canvas.nativeCanvas
-            native.save()
-            native.clipOutPath(cachedPath)
-            native.translate(0f, cachedDyPx)
-            if (cachedRounded) {
-                native.drawRoundRect(0f, 0f, size.width, size.height, cachedRx, cachedRy, cachedPaint)
+        val contentW = size.width
+        val contentH = size.height
+        if (contentW > 0f && contentH > 0f) {
+            val pad = cachedPadPx
+            val layerW = ceil(contentW).toInt() + pad * 2
+            val layerH = ceil(contentH).toInt() + pad * 2 + ceil(cachedDyPx).toInt()
+            val layer = if (cached && layerW <= MAX_SHADOW_LAYER_PX && layerH <= MAX_SHADOW_LAYER_PX) {
+                ensureLayer()
             } else {
-                native.drawPath(cachedPath, cachedPaint)
+                null
             }
-            native.restore()
+            if (layer != null) {
+                val padF = pad.toFloat()
+                if (paintChanged || geometryChanged || !layerRecorded) {
+                    layer.record(IntSize(layerW, layerH)) {
+                        drawIntoCanvas { canvas -> drawShadow(canvas.nativeCanvas, contentW, contentH, padF) }
+                    }
+                    layerRecorded = true
+                }
+                translate(-padF, -padF) {
+                    drawLayer(layer)
+                }
+            } else {
+                drawIntoCanvas { canvas -> drawShadow(canvas.nativeCanvas, contentW, contentH, 0f) }
+            }
         }
         drawContent()
     }
@@ -1040,13 +1165,7 @@ internal fun Modifier.liquidGlass(
     val dark = Colors.isDark
     val lift = touch == GlassTouch.Lift
     val liveBackdrop = LocalGlassBackdrop.current
-    val touchState = if (lift || (touch != GlassTouch.None && liveBackdrop != null)) {
-        val touchScope = rememberCoroutineScope()
-        remember(touchScope) { LiquidTouchState(touchScope) }
-    } else {
-        null
-    }
-    val touchInput = if (touchState != null) Modifier.liquidTouchInput(touchState, lift) else Modifier
+    val touchState = rememberLiquidTouchState(lift || (touch != GlassTouch.None && liveBackdrop != null))
     if (liveBackdrop == null) {
         // Popups without a live backdrop: render a crisp high-opacity frosted pill without running
         // GPU blur/lens refraction over a flat solid color.
@@ -1054,7 +1173,7 @@ internal fun Modifier.liquidGlass(
         val rim = glassSheetRimBrush(dark)
         val sheen = if (dark) GlassSheenDark else GlassSheenLight
         return this
-            .then(touchInput)
+            .then(if (touchState != null) Modifier.liquidTouchInput(touchState, lift) else Modifier)
             .then(if (lift && touchState != null) Modifier.graphicsLayer { liquidLift(touchState) } else Modifier)
             .then(
                 if (elevation > 0.dp) {
@@ -1074,14 +1193,11 @@ internal fun Modifier.liquidGlass(
             .background(sheen)
             .border(0.5.dp, rim, shape)
     }
-    val tint = surfaceColor ?: Colors.glassFill
-    val shadowAlpha = if (dark) 0.48f else 0.11f
-    val shadowColor = Color.Black
-    val highlightStyle: HighlightStyle = if (dark) ChromeRimDark else ChromeRimLight
-
-    val currentTint = rememberUpdatedState(tint)
+    val currentTint = rememberUpdatedState(surfaceColor ?: Colors.glassFill)
+    val rim = if (dark) ChromeRimDark else ChromeRimLight
+    val baseHighlightAlpha = if (dark) 0.85f else 0.72f
     return this
-        .then(touchInput)
+        .then(if (touchState != null) Modifier.liquidTouchInput(touchState, lift) else Modifier)
         .drawBackdrop(
             backdrop = liveBackdrop,
             shape = { shape },
@@ -1102,31 +1218,28 @@ internal fun Modifier.liquidGlass(
                 Highlight(
                     width = 0.6.dp,
                     blurRadius = 0.35.dp,
-                    alpha = ((if (dark) 0.85f else 0.72f) * (1f + 0.5f * p)).coerceAtMost(1f),
-                    style = highlightStyle,
+                    alpha = (baseHighlightAlpha * (1f + 0.5f * p)).coerceAtMost(1f),
+                    style = rim,
                 )
             },
-            shadow = {
-                if (elevation > 0.dp) {
+            shadow = if (elevation > 0.dp) {
+                {
                     Shadow(
                         radius = maxOf(elevation, if (dark) 18.dp else 16.dp),
                         offset = DpOffset(0.dp, if (dark) 5.dp else 4.dp),
-                        color = shadowColor,
-                        alpha = shadowAlpha,
+                        color = Color.Black,
+                        alpha = if (dark) 0.48f else 0.11f,
                     )
-                } else {
-                    null
                 }
+            } else {
+                null
             },
-            innerShadow = { null },
             layerBlock = if (lift && touchState != null) {
                 { liquidLift(touchState) }
             } else {
                 null
             },
-            onDrawSurface = {
-                drawRect(currentTint.value)
-            },
+            onDrawSurface = { drawRect(currentTint.value) },
         )
         .clip(shape)
         .border(0.5.dp, if (dark) Color(0x0DFFFFFF) else Color(0x100E1A16), shape)
@@ -2112,7 +2225,7 @@ internal fun ConfirmDialog(
                         scaleY = scale.value
                         this.alpha = alpha.value
                     }
-                    .outerGlassShadow(shape = shape, dark = dark)
+                    .outerGlassShadow(shape = shape, dark = dark, cached = true)
                     .clip(shape)
                     .background(fill)
                     .border(0.5.dp, rim, shape)

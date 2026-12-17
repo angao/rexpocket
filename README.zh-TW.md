@@ -152,7 +152,7 @@ App 會把最近幾小時的日誌留在手機上，所以問題發生之後再�
 
 ## 建置
 
-需要 JDK 17 和 Android SDK（platform 37.1）。
+需要 JDK 17 和 Android SDK（platform 37.2）。
 
 ```sh
 ./gradlew :core:test :app:assembleDebug

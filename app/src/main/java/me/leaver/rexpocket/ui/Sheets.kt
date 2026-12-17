@@ -343,7 +343,7 @@ internal fun RexModalSheet(
                             alpha = enterAlpha.value
                             transformOrigin = TransformOrigin(0.5f, 1f)
                         }
-                        .outerGlassShadow(shape = sheetShape, dark = dark)
+                        .outerGlassShadow(shape = sheetShape, dark = dark, cached = true)
                         .clip(sheetShape)
                         .background(containerFill)
                         .border(0.5.dp, rim, sheetShape)
@@ -451,6 +451,7 @@ internal fun ActionSheet(
             Modifier
                 .fillMaxWidth()
                 .smoothSheetHeight()
+                .graphicsLayer()
                 .verticalScroll(scrollState)
                 .padding(14.dp),
         ) {
