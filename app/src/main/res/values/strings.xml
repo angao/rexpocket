@@ -141,7 +141,7 @@
     <string name="menu_rename_session">Rename session</string>
     <string name="menu_rename_pane">Rename pane</string>
     <string name="menu_close_pane">Close pane</string>
-    <string name="menu_kill_session">End session</string>
+    <string name="menu_kill_session">Close session</string>
 
     <string name="pane_reading">Reading the screen…</string>
     <string name="pane_no_picture">No picture yet</string>

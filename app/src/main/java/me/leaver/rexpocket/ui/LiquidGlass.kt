@@ -1437,9 +1437,12 @@ internal fun GlassDropdownMenu(
     alignment: Alignment = Alignment.TopEnd,
     minWidth: Dp = 164.dp,
     maxWidth: Dp = 248.dp,
+    overlay: SheetOverlayState? = null,
     content: @Composable ColumnScope.() -> Unit,
 ) {
-    val overlay = checkNotNull(LocalSheetOverlay.current) { "GlassDropdownMenu requires an enclosing RexModalSheet" }
+    val resolvedOverlay = overlay ?: checkNotNull(LocalSheetOverlay.current) {
+        "GlassDropdownMenu requires an enclosing RexModalSheet or explicit overlay"
+    }
     val currentOnDismiss by rememberUpdatedState(onDismissRequest)
     val currentContent by rememberUpdatedState(content)
     val currentAlignment by rememberUpdatedState(alignment)
@@ -1501,9 +1504,9 @@ internal fun GlassDropdownMenu(
 
     BackHandler(enabled = mounted) { if (currentExpanded) currentOnDismiss() }
 
-    DisposableEffect(overlay, entryId, mounted) {
+    DisposableEffect(resolvedOverlay, entryId, mounted) {
         if (mounted) {
-            overlay.put(entryId) {
+            resolvedOverlay.put(entryId) {
                 LiveGlassPopoverOverlay(
                     anchor = { liveAnchor ?: anchorRef[0] },
                     alignment = currentAlignment,
@@ -1517,7 +1520,7 @@ internal fun GlassDropdownMenu(
                     content = { currentContent() },
                 )
             }
-            onDispose { overlay.remove(entryId) }
+            onDispose { resolvedOverlay.remove(entryId) }
         } else {
             onDispose {}
         }

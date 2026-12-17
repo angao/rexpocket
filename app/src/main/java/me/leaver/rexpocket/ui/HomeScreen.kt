@@ -11,8 +11,10 @@ import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.indication
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.interaction.DragInteraction
@@ -21,6 +23,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -56,6 +59,7 @@ import androidx.compose.runtime.State
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -66,12 +70,13 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.graphics.graphicsLayer
@@ -140,6 +145,10 @@ private val KEY_TEXT = 64.dp
 
 private val TILE = 36.dp
 
+/** Outer corner radius for home tab cards (matches iOS 26 grouped inset rows). */
+private val TAB_CARD_RADIUS = 24.dp
+private val TabCardShape = RoundedCornerShape(TAB_CARD_RADIUS)
+
 /** One session of a host, with the tabs the phone knows of; [view] is null until it is loaded. */
 private data class HomeSession(
     val session: ListedSession,
@@ -192,7 +201,17 @@ internal data class HomeActions(
     val onRefresh: () -> Unit = {},
     val onRenameSession: (hostId: String, sessionId: String, label: String) -> Unit = { _, _, _ -> },
     val onCloseSession: (hostId: String, sessionId: String) -> Unit = { _, _ -> },
+    val onRenameTab: (hostId: String, sessionId: String, windowId: String, label: String) -> Unit = { _, _, _, _ -> },
+    val onCloseTab: (hostId: String, sessionId: String, windowId: String) -> Unit = { _, _, _ -> },
 )
+
+private sealed interface HomeDialog {
+    data class SessionMenu(val hostId: String, val sessionId: String) : HomeDialog
+    data class RenameSession(val hostId: String, val sessionId: String, val currentLabel: String) : HomeDialog
+    data class CloseSession(val hostId: String, val sessionId: String, val label: String) : HomeDialog
+    data class RenameTab(val hostId: String, val sessionId: String, val windowId: String, val currentLabel: String) : HomeDialog
+    data class CloseTab(val hostId: String, val sessionId: String, val windowId: String, val title: String) : HomeDialog
+}
 
 @Composable
 internal fun HomeScreen(
@@ -211,8 +230,7 @@ internal fun HomeScreen(
 ) {
     var menuHost by remember { mutableStateOf<SavedHost?>(null) }
     var hostFilterOpen by remember { mutableStateOf(false) }
-    var renamingSession by remember { mutableStateOf<Triple<String, String, String>?>(null) }
-    var closingSession by remember { mutableStateOf<Triple<String, String, String>?>(null) }
+    var dialog by remember { mutableStateOf<HomeDialog?>(null) }
     // What the person was looking at survives the window being rebuilt under it, which a resize in
     // a free-form window does: the search stays open on its query, and the folds stay folded.
     var searchOpen by rememberSaveable { mutableStateOf(false) }
@@ -258,6 +276,7 @@ internal fun HomeScreen(
         val pull = rememberHomePullToRefresh(listState, searchOpen, actions.onRefresh)
         val navBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
         val listBackdrop = rememberGlassBackdrop(baseColor = Colors.bg)
+        val popoverOverlay = remember { SheetOverlayState() }
         BoxWithConstraints(Modifier.fillMaxSize()) {
             val sideInset = if (contentMaxWidth != Dp.Unspecified && maxWidth > contentMaxWidth) {
                 (maxWidth - contentMaxWidth) / 2 + PAGE
@@ -317,12 +336,10 @@ internal fun HomeScreen(
                                 collapsedSessions = if (expanded) collapsedSessions + key else collapsedSessions - key
                             },
                             onMenuHost = { menuHost = it },
-                            onRenameRequest = { hostId, sessionId, label ->
-                                renamingSession = Triple(hostId, sessionId, label)
-                            },
-                            onCloseRequest = { hostId, sessionId, label ->
-                                closingSession = Triple(hostId, sessionId, label)
-                            },
+                            dialog = dialog,
+                            popoverOverlay = popoverOverlay,
+                            onDialog = { dialog = it },
+                            onDismissDialog = { target -> if (dialog == target) dialog = null },
                             onResetFilters = {
                                 actions.onBrowse()
                                 hostFilter = hostFilter.copy(mode = HostFilterMode.All)
@@ -352,6 +369,15 @@ internal fun HomeScreen(
                     )
                 }
             }
+            if (popoverOverlay.entries.isNotEmpty()) {
+                CompositionLocalProvider(LocalGlassBackdrop provides listBackdrop) {
+                    popoverOverlay.entries.forEach { entry ->
+                        key(entry.id) {
+                            entry.content()
+                        }
+                    }
+                }
+            }
         }
     }
 
@@ -362,10 +388,8 @@ internal fun HomeScreen(
         hostFilterOpen = hostFilterOpen,
         onHostFilterChange = { hostFilter = it },
         onDismissHostFilter = { hostFilterOpen = false },
-        renamingSession = renamingSession,
-        onDismissRename = { renamingSession = null },
-        closingSession = closingSession,
-        onDismissClose = { closingSession = null },
+        dialog = dialog,
+        onDismissDialog = { target -> if (dialog == target) dialog = null },
         menuHost = menuHost,
         onDismissMenu = { menuHost = null },
         actions = actions,
@@ -638,8 +662,10 @@ private fun HomeHostList(
     onToggleHostCollapse: (String, Boolean) -> Unit,
     onToggleSessionCollapse: (String, Boolean) -> Unit,
     onMenuHost: (SavedHost) -> Unit,
-    onRenameRequest: (String, String, String) -> Unit,
-    onCloseRequest: (String, String, String) -> Unit,
+    dialog: HomeDialog?,
+    popoverOverlay: SheetOverlayState,
+    onDialog: (HomeDialog) -> Unit,
+    onDismissDialog: (HomeDialog) -> Unit,
     onResetFilters: () -> Unit,
     actions: HomeActions,
 ) {
@@ -698,27 +724,63 @@ private fun HomeHostList(
                         opening?.takeIf { it.hostId == host.id && it.sessionId == row.session.id }
                     val openingThis = sessionOpening != null
                     item(key = sessionKey, contentType = "session") {
+                        val activeMenu = dialog as? HomeDialog.SessionMenu
+                        val menuExpanded = activeMenu?.hostId == host.id && activeMenu.sessionId == row.session.id
                         Box(Modifier.animateItem()) {
-                            SwipeableSessionRow(
-                                enabled = live && !searchOpen,
-                                onRename = { onRenameRequest(host.id, row.session.id, row.session.label) },
-                                onClose = { onCloseRequest(host.id, row.session.id, row.session.label) },
+                            SessionHeader(
+                                row = row,
+                                live = live,
+                                opening = openingThis,
+                                expanded = sessionExpanded,
+                                onToggle = {
+                                    if (row.view == null) {
+                                        actions.onOpenSession(host, row.session.id)
+                                    } else {
+                                        actions.onBrowse()
+                                        onToggleSessionCollapse(sessionKey, sessionExpanded)
+                                    }
+                                },
+                                onLongClick = {
+                                    actions.onBrowse()
+                                    onDialog(HomeDialog.SessionMenu(host.id, row.session.id))
+                                },
+                                onRename = {
+                                    onDialog(HomeDialog.RenameSession(host.id, row.session.id, row.session.label))
+                                },
+                                onClose = {
+                                    onDialog(HomeDialog.CloseSession(host.id, row.session.id, row.session.label))
+                                },
+                                onNewTab = { actions.onNewTab(host, row.session.id) },
+                            )
+                            GlassDropdownMenu(
+                                expanded = menuExpanded,
+                                onDismissRequest = { if (activeMenu != null) onDismissDialog(activeMenu) },
+                                overlay = popoverOverlay,
+                                alignment = Alignment.TopStart,
+                                minWidth = 148.dp,
+                                maxWidth = 224.dp,
                             ) {
-                                SessionHeader(
-                                    row = row,
-                                    live = live,
-                                    opening = openingThis,
-                                    expanded = sessionExpanded,
-                                    onToggle = {
-                                        if (row.view == null) {
-                                            actions.onOpenSession(host, row.session.id)
-                                        } else {
-                                            actions.onBrowse()
-                                            onToggleSessionCollapse(sessionKey, sessionExpanded)
-                                        }
-                                    },
-                                    onNewTab = { actions.onNewTab(host, row.session.id) },
-                                )
+                                Column(
+                                    Modifier.width(IntrinsicSize.Max).padding(horizontal = 6.dp),
+                                    verticalArrangement = Arrangement.spacedBy(2.dp),
+                                ) {
+                                    SessionPopoverItem(
+                                        label = stringResource(R.string.menu_rename_session),
+                                        icon = R.drawable.ic_edit,
+                                        color = Colors.ink,
+                                        onClick = {
+                                            onDialog(HomeDialog.RenameSession(host.id, row.session.id, row.session.label))
+                                        },
+                                    )
+                                    SessionPopoverItem(
+                                        label = stringResource(R.string.menu_kill_session),
+                                        icon = R.drawable.ic_close,
+                                        color = Colors.danger,
+                                        onClick = {
+                                            onDialog(HomeDialog.CloseSession(host.id, row.session.id, row.session.label))
+                                        },
+                                    )
+                                }
                             }
                         }
                     }
@@ -743,8 +805,15 @@ private fun HomeHostList(
                                         state = state,
                                         opening = sessionOpening,
                                         open = detail && live && selectedHostId == host.id && state.activeSessionId == row.session.id,
+                                        swipeEnabled = live && !searchOpen,
                                         onOpen = { windowId ->
                                             actions.onOpenTab(host, row.session.id, windowId)
+                                        },
+                                        onRenameTab = { windowId, label ->
+                                            onDialog(HomeDialog.RenameTab(host.id, row.session.id, windowId, label))
+                                        },
+                                        onCloseTab = { windowId, title ->
+                                            onDialog(HomeDialog.CloseTab(host.id, row.session.id, windowId, title))
                                         },
                                     )
                                 }
@@ -822,10 +891,8 @@ private fun HomeOverlays(
     hostFilterOpen: Boolean,
     onHostFilterChange: (HostFilter) -> Unit,
     onDismissHostFilter: () -> Unit,
-    renamingSession: Triple<String, String, String>?,
-    onDismissRename: () -> Unit,
-    closingSession: Triple<String, String, String>?,
-    onDismissClose: () -> Unit,
+    dialog: HomeDialog?,
+    onDismissDialog: (HomeDialog) -> Unit,
     menuHost: SavedHost?,
     onDismissMenu: () -> Unit,
     actions: HomeActions,
@@ -841,45 +908,100 @@ private fun HomeOverlays(
         )
     }
 
-    renamingSession?.let { (hostId, sessionId, currentLabel) ->
-        var text by remember(hostId, sessionId) { mutableStateOf(currentLabel) }
-        val trimmed = text.trim()
-        val submit = {
-            if (trimmed.isNotEmpty() && trimmed != currentLabel) actions.onRenameSession(hostId, sessionId, trimmed)
-            onDismissRename()
+    when (val active = dialog) {
+        is HomeDialog.SessionMenu, null -> Unit
+        is HomeDialog.RenameSession -> {
+            var text by remember(active.hostId, active.sessionId) { mutableStateOf(active.currentLabel) }
+            val trimmed = text.trim()
+            val canSave = trimmed.isNotEmpty() && trimmed != active.currentLabel
+            val submit = {
+                if (canSave) actions.onRenameSession(active.hostId, active.sessionId, trimmed)
+                onDismissDialog(active)
+            }
+            ConfirmDialog(
+                title = stringResource(R.string.menu_rename_session),
+                confirmLabel = stringResource(R.string.action_save),
+                imeAware = true,
+                confirmEnabled = trimmed.isNotEmpty(),
+                onDismiss = { onDismissDialog(active) },
+                onConfirm = submit,
+            ) {
+                Field(
+                    value = text,
+                    autoFocus = true,
+                    placeholder = stringResource(R.string.field_name),
+                    clearable = true,
+                    imeAction = ImeAction.Done,
+                    onDone = submit,
+                    onChange = { text = it },
+                )
+            }
         }
-        ConfirmDialog(
-            title = stringResource(R.string.menu_rename_session),
-            confirmLabel = stringResource(R.string.action_save),
-            imeAware = true,
-            confirmEnabled = trimmed.isNotEmpty(),
-            onDismiss = onDismissRename,
-            onConfirm = submit,
-        ) {
-            Field(
-                value = text,
-                autoFocus = true,
-                placeholder = stringResource(R.string.field_name),
-                clearable = true,
-                imeAction = ImeAction.Done,
-                onDone = submit,
-                onChange = { text = it },
+        is HomeDialog.CloseSession -> {
+            ConfirmDialog(
+                title = stringResource(R.string.confirm_kill_session, active.label),
+                body = stringResource(R.string.confirm_kill_session_body),
+                confirmLabel = stringResource(R.string.action_close),
+                destructive = true,
+                onDismiss = { onDismissDialog(active) },
+                onConfirm = {
+                    onDismissDialog(active)
+                    actions.onCloseSession(active.hostId, active.sessionId)
+                },
             )
         }
-    }
-
-    closingSession?.let { (hostId, sessionId, label) ->
-        ConfirmDialog(
-            title = stringResource(R.string.confirm_kill_session, label),
-            body = stringResource(R.string.confirm_kill_session_body),
-            confirmLabel = stringResource(R.string.action_close),
-            destructive = true,
-            onDismiss = onDismissClose,
-            onConfirm = {
-                onDismissClose()
-                actions.onCloseSession(hostId, sessionId)
-            },
-        )
+        is HomeDialog.RenameTab -> {
+            var text by remember(active.hostId, active.sessionId, active.windowId) { mutableStateOf(active.currentLabel) }
+            val trimmed = text.trim()
+            val canSave = trimmed != active.currentLabel
+            val submit = {
+                if (canSave) actions.onRenameTab(active.hostId, active.sessionId, active.windowId, trimmed)
+                onDismissDialog(active)
+            }
+            ConfirmDialog(
+                title = stringResource(R.string.menu_rename_tab),
+                confirmLabel = stringResource(R.string.action_save),
+                imeAware = true,
+                confirmEnabled = canSave,
+                onDismiss = { onDismissDialog(active) },
+                onConfirm = submit,
+            ) {
+                Column(
+                    Modifier.fillMaxWidth(),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    Text(
+                        stringResource(R.string.rename_restore_default_hint),
+                        color = Colors.muted,
+                        fontSize = TextStyles.label,
+                        textAlign = TextAlign.Center,
+                    )
+                    Field(
+                        value = text,
+                        autoFocus = true,
+                        placeholder = stringResource(R.string.field_name),
+                        clearable = true,
+                        imeAction = ImeAction.Done,
+                        onDone = submit,
+                        onChange = { text = it },
+                    )
+                }
+            }
+        }
+        is HomeDialog.CloseTab -> {
+            ConfirmDialog(
+                title = stringResource(R.string.confirm_close_tab, active.title),
+                body = stringResource(R.string.confirm_close_tab_body),
+                confirmLabel = stringResource(R.string.action_close),
+                destructive = true,
+                onDismiss = { onDismissDialog(active) },
+                onConfirm = {
+                    onDismissDialog(active)
+                    actions.onCloseTab(active.hostId, active.sessionId, active.windowId)
+                },
+            )
+        }
     }
 
     menuHost?.let { host ->
@@ -1047,35 +1169,80 @@ private fun HostStatus(
     }
 }
 
-/**
- * A session under its host, as the reference writes it: a quiet group label with its tab count, the
- * plus that makes a tab in it, and the fold. A blue dot says something in it is working.
- */
 @Composable
-private fun SwipeableSessionRow(
+private fun SessionPopoverItem(
+    label: String,
+    icon: Int,
+    color: Color,
+    onClick: () -> Unit,
+) {
+    val interaction = remember { MutableInteractionSource() }
+    val itemShape = RoundedCornerShape(14.dp)
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .glassPressScale(interaction, pressedScale = 0.96f)
+            .heightIn(min = 48.dp)
+            .clip(itemShape)
+            .clickable(
+                interactionSource = interaction,
+                indication = LocalIndication.current,
+                role = Role.Button,
+                onClick = onClick,
+            )
+            .padding(horizontal = 14.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        Glyph(icon, color, size = 19.dp)
+        Text(
+            label,
+            color = color,
+            fontSize = TextStyles.body,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+    }
+}
+
+/** Reveals circular rename and close buttons on the exposed canvas when swiping a tab row. */
+@Composable
+private fun SwipeableTabRow(
     enabled: Boolean,
+    detached: Boolean,
+    shape: Shape,
+    surfaceColor: Color,
+    onProgress: (Float) -> Unit,
     onRename: () -> Unit,
     onClose: () -> Unit,
     content: @Composable () -> Unit,
 ) {
-    val renameLabel = stringResource(R.string.menu_rename_session)
-    val closeLabel = stringResource(R.string.menu_kill_session)
+    val renameLabel = stringResource(R.string.menu_rename_tab)
+    val closeLabel = stringResource(R.string.menu_close_tab)
     val scope = rememberCoroutineScope()
     val density = LocalDensity.current
     val isRtl = LocalLayoutDirection.current == LayoutDirection.Rtl
     val dir = if (isRtl) 1f else -1f
-    val buttonWidth = 48.dp
-    val actionsWidthPx = with(density) { (buttonWidth * 2 + 6.dp).toPx() }
+    val buttonSize = 48.dp
+    val actionsWidthPx = with(density) { (buttonSize * 2 + 10.dp + 12.dp + 2.dp).toPx() }
     val offsetX = remember { Animatable(0f) }
     var settleJob by remember { mutableStateOf<Job?>(null) }
     val currentRename by rememberUpdatedState(onRename)
     val currentClose by rememberUpdatedState(onClose)
+    val currentOnProgress by rememberUpdatedState(onProgress)
 
     LaunchedEffect(enabled, isRtl, actionsWidthPx) {
         if (!enabled || offsetX.value * dir < 0f || abs(offsetX.value) > actionsWidthPx) {
             settleJob?.cancel()
             offsetX.snapTo(0f)
         }
+    }
+
+    LaunchedEffect(enabled, dir, actionsWidthPx) {
+        snapshotFlow {
+            if (!enabled || actionsWidthPx <= 0f) 0f
+            else (offsetX.value * dir / actionsWidthPx).coerceIn(0f, 1f)
+        }.collect { currentOnProgress(it) }
     }
 
     fun settle(open: Boolean) {
@@ -1092,7 +1259,6 @@ private fun SwipeableSessionRow(
     Box(
         Modifier
             .fillMaxWidth()
-            .then(if (enabled) Modifier.clipToBounds() else Modifier)
             .semantics {
                 if (enabled) {
                     customActions = listOf(
@@ -1103,69 +1269,44 @@ private fun SwipeableSessionRow(
             },
     ) {
         if (revealed) {
-            val chipShape = RoundedCornerShape(Radius.chip)
-            val renameInteraction = remember { MutableInteractionSource() }
-            val closeInteraction = remember { MutableInteractionSource() }
             Row(
                 Modifier
                     .align(Alignment.CenterEnd)
-                    .padding(end = 2.dp),
-                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    .padding(end = 2.dp)
+                    .graphicsLayer {
+                        val p = if (actionsWidthPx > 0f) (offsetX.value * dir / actionsWidthPx).coerceIn(0f, 1f) else 0f
+                        val s = 0.72f + 0.28f * p
+                        scaleX = s
+                        scaleY = s
+                        alpha = (p * 1.4f).coerceIn(0f, 1f)
+                    },
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Box(
-                    Modifier
-                        .size(width = buttonWidth, height = 48.dp)
-                        .glassPressScale(renameInteraction, pressedScale = 0.94f)
-                        .clickable(
-                            interactionSource = renameInteraction,
-                            indication = null,
-                            role = Role.Button,
-                            onClickLabel = renameLabel,
-                        ) {
-                            settle(false)
-                            currentRename()
-                        },
-                    contentAlignment = Alignment.Center,
+                SwipeActionCircle(
+                    icon = R.drawable.ic_edit,
+                    label = renameLabel,
+                    fill = Colors.accentFill,
+                    size = buttonSize,
                 ) {
-                    Box(
-                        Modifier
-                            .size(width = buttonWidth, height = 40.dp)
-                            .clip(chipShape)
-                            .background(Colors.accentFill)
-                            .indication(renameInteraction, GlassPressIndication),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Glyph(R.drawable.ic_edit, Colors.onAccent, size = 18.dp)
-                    }
+                    settle(false)
+                    currentRename()
                 }
-                Box(
-                    Modifier
-                        .size(width = buttonWidth, height = 48.dp)
-                        .glassPressScale(closeInteraction, pressedScale = 0.94f)
-                        .clickable(
-                            interactionSource = closeInteraction,
-                            indication = null,
-                            role = Role.Button,
-                            onClickLabel = closeLabel,
-                        ) {
-                            settle(false)
-                            currentClose()
-                        },
-                    contentAlignment = Alignment.Center,
+                SwipeActionCircle(
+                    icon = R.drawable.ic_close,
+                    label = closeLabel,
+                    fill = Colors.dangerFill,
+                    size = buttonSize,
                 ) {
-                    Box(
-                        Modifier
-                            .size(width = buttonWidth, height = 40.dp)
-                            .clip(chipShape)
-                            .background(Colors.dangerFill)
-                            .indication(closeInteraction, GlassPressIndication),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Glyph(R.drawable.ic_delete, Colors.onAccent, size = 18.dp)
-                    }
+                    settle(false)
+                    currentClose()
                 }
             }
+        }
+        val surfaceModifier = if (detached) {
+            Modifier.glassCard(shape = shape, surfaceColor = surfaceColor)
+        } else {
+            Modifier
         }
         Box(
             Modifier
@@ -1174,7 +1315,7 @@ private fun SwipeableSessionRow(
                     if (enabled) {
                         Modifier
                             .graphicsLayer { translationX = offsetX.value }
-                            .background(Colors.bg)
+                            .then(surfaceModifier)
                             .pointerInput(isRtl, actionsWidthPx) {
                                 var dragX = 0f
                                 detectHorizontalDragGestures(
@@ -1196,7 +1337,7 @@ private fun SwipeableSessionRow(
                                 )
                             }
                     } else {
-                        Modifier
+                        surfaceModifier
                     },
                 ),
         ) {
@@ -1206,14 +1347,52 @@ private fun SwipeableSessionRow(
 }
 
 @Composable
+private fun SwipeActionCircle(
+    icon: Int,
+    label: String,
+    fill: Color,
+    size: Dp,
+    onClick: () -> Unit,
+) {
+    val interaction = remember { MutableInteractionSource() }
+    Box(
+        Modifier
+            .size(size)
+            .glassPressScale(interaction, pressedScale = 0.92f)
+            .clip(CircleShape)
+            .background(fill)
+            .indication(interaction, GlassPressIndication)
+            .clickable(
+                interactionSource = interaction,
+                indication = null,
+                role = Role.Button,
+                onClickLabel = label,
+                onClick = onClick,
+            ),
+        contentAlignment = Alignment.Center,
+    ) {
+        Glyph(icon, Colors.onAccent, size = 20.dp)
+    }
+}
+
+/**
+ * A session under its host, as the reference writes it: a quiet group label with its tab count, the
+ * plus that makes a tab in it, and the fold. Long-pressing opens its action sheet when live.
+ */
+@Composable
 private fun SessionHeader(
     row: HomeSession,
     live: Boolean,
     opening: Boolean,
     expanded: Boolean,
     onToggle: () -> Unit,
+    onLongClick: () -> Unit,
+    onRename: () -> Unit,
+    onClose: () -> Unit,
     onNewTab: () -> Unit,
 ) {
+    val renameLabel = stringResource(R.string.menu_rename_session)
+    val closeLabel = stringResource(R.string.menu_kill_session)
     val tabs = row.view?.windows?.size ?: 0
     val detail = when {
         opening -> stringResource(R.string.session_opening)
@@ -1223,7 +1402,18 @@ private fun SessionHeader(
     }
     Row(
         Modifier.fillMaxWidth().heightIn(min = 48.dp).clip(RoundedCornerShape(Radius.chip))
-            .clickable(onClick = onToggle)
+            .combinedClickable(
+                onClick = onToggle,
+                onLongClick = if (live) onLongClick else null,
+            )
+            .semantics {
+                if (live) {
+                    customActions = listOf(
+                        CustomAccessibilityAction(renameLabel) { onRename(); true },
+                        CustomAccessibilityAction(closeLabel) { onClose(); true },
+                    )
+                }
+            }
             .padding(start = KEY_MARK),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -1272,27 +1462,78 @@ private fun TabCard(
     opening: Opening?,
     /** True for the session whose tab the pane beside the list is showing. */
     open: Boolean,
+    swipeEnabled: Boolean,
     onOpen: (String) -> Unit,
+    onRenameTab: (windowId: String, currentLabel: String) -> Unit,
+    onCloseTab: (windowId: String, title: String) -> Unit,
 ) {
-    Column(Modifier.fillMaxWidth().glassCard()) {
+    val cardBg = Colors.cardGlass.compositeOver(Colors.bg)
+    val swipeProgress = remember(row.session.id) { mutableStateMapOf<String, Float>() }
+    val anySwiped by remember(row.session.id) { derivedStateOf { swipeProgress.values.any { it > 0.001f } } }
+    val lastIndex = row.tabs.lastIndex
+    Column(if (anySwiped) Modifier.fillMaxWidth() else Modifier.fillMaxWidth().glassCard(TabCardShape)) {
         row.tabs.forEachIndexed { index, window ->
             key(window.id) {
+                val cur = swipeProgress[window.id] ?: 0f
+                val prev = if (index > 0) swipeProgress[row.tabs[index - 1].id] ?: 0f else 0f
+                val next = if (index < lastIndex) swipeProgress[row.tabs[index + 1].id] ?: 0f else 0f
+                val topSplit = if (index == 0) 1f else maxOf(cur, prev)
+                val botSplit = if (index == lastIndex) 1f else maxOf(cur, next)
                 if (index > 0) {
-                    Box(Modifier.padding(start = KEY_TEXT).fillMaxWidth().height(0.5.dp).background(Colors.line))
+                    Box(
+                        Modifier
+                            .padding(start = KEY_TEXT, end = KEY_MARK)
+                            .fillMaxWidth()
+                            .height(0.5.dp)
+                            .alpha((1f - topSplit).coerceIn(0f, 1f))
+                            .background(Colors.line),
+                    )
                 }
+                val rowShape = if (anySwiped) {
+                    val topBase = TAB_CARD_RADIUS * topSplit
+                    val botBase = TAB_CARD_RADIUS * botSplit
+                    val pillRadius = 36.dp
+                    val topRadius = topBase + (pillRadius - topBase) * cur
+                    val botRadius = botBase + (pillRadius - botBase) * cur
+                    RoundedCornerShape(
+                        topStart = topRadius,
+                        topEnd = topRadius,
+                        bottomStart = botRadius,
+                        bottomEnd = botRadius,
+                    )
+                } else {
+                    TabCardShape
+                }
+                val title = row.view?.let { tabTitle(it, window, state) } ?: TabTitle(window.label)
                 val activity = window.blocks.firstNotNullOfOrNull { state.activityOf(it) }
                 val focusedBlockId = window.focusedBlock()?.id
                 val directory = focusedBlockId?.let { state.directories[it]?.displayPath }
-                TabRow(
-                    title = row.view?.let { tabTitle(it, window, state) } ?: TabTitle(window.label),
-                    directory = directory,
-                    window = window,
-                    state = state,
-                    activity = activity,
-                    opening = opening?.blocks(Opening.Existing(hostId, row.session.id, window.id)) == true,
-                    open = open && window.id == state.view?.activeWindowId,
-                    onOpen = { onOpen(window.id) },
-                )
+                val tabOpening = opening?.blocks(Opening.Existing(hostId, row.session.id, window.id)) == true
+                DisposableEffect(window.id) {
+                    onDispose { swipeProgress.remove(window.id) }
+                }
+                SwipeableTabRow(
+                    enabled = swipeEnabled && !tabOpening,
+                    detached = anySwiped,
+                    shape = rowShape,
+                    surfaceColor = cardBg,
+                    onProgress = { p ->
+                        if (p <= 0.001f) swipeProgress.remove(window.id) else swipeProgress[window.id] = p
+                    },
+                    onRename = { onRenameTab(window.id, window.label) },
+                    onClose = { onCloseTab(window.id, title.text) },
+                ) {
+                    TabRow(
+                        title = title,
+                        directory = directory,
+                        window = window,
+                        state = state,
+                        activity = activity,
+                        opening = tabOpening,
+                        open = open && window.id == state.view?.activeWindowId,
+                        onOpen = { onOpen(window.id) },
+                    )
+                }
             }
         }
     }
@@ -1320,16 +1561,7 @@ private fun TabRow(
     val waiting = activity?.state == "blocked"
     // The working directory rides beside the title when it says something the title does not.
     val inlinePath = directory?.takeIf { !title.fromDirectory && !title.text.contains(it) }
-    val secondaryText = buildList {
-        if (window.blocks.size > 1) add(
-            pluralStringResource(
-                R.plurals.pane_count,
-                window.blocks.size,
-                window.blocks.size
-            )
-        )
-        activity?.let { statusWord(it) }?.let { add(it) }
-    }.joinToString(" · ")
+    val secondaryText = activity?.let { statusWord(it) }.orEmpty()
 
     Box(
         Modifier.fillMaxWidth()
@@ -1348,7 +1580,7 @@ private fun TabRow(
             )
         }
         Row(
-            Modifier.fillMaxWidth().heightIn(min = 64.dp)
+            Modifier.fillMaxWidth().heightIn(min = 56.dp)
                 .padding(start = KEY_MARK, end = 12.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
@@ -1411,7 +1643,7 @@ private fun TabRow(
 @Composable
 private fun EmptyTabs(text: String, canOpen: Boolean, onOpen: () -> Unit) {
     Row(
-        Modifier.fillMaxWidth().heightIn(min = 56.dp).glassCard()
+        Modifier.fillMaxWidth().heightIn(min = 56.dp).glassCard(TabCardShape)
             .clickable(enabled = canOpen, onClick = onOpen).padding(start = KEY_MARK, end = 16.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {

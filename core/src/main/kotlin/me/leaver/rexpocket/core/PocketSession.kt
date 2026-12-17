@@ -773,9 +773,9 @@ class PocketSession(
     }
 
     /** Closes a tab and every pane in it. Closing a session's last tab destroys the session. */
-    suspend fun closeWindow(windowId: String) {
-        val sid = requireSession()
-        val windows = _state.value.view?.takeIf { it.sessionId == sid }?.windows
+    suspend fun closeWindow(windowId: String, sessionId: String? = null) {
+        val sid = sessionId ?: requireSession()
+        val windows = (_state.value.views[sid] ?: _state.value.view?.takeIf { it.sessionId == sid })?.windows
         if (windows != null && windows.size == 1 && windows[0].id == windowId) {
             destroySession(sid)
             return
@@ -810,8 +810,8 @@ class PocketSession(
         rpc("session.set_label", sessionPayload(sid).put("label", label))
     }
 
-    suspend fun renameWindow(label: String, windowId: String) {
-        val sid = requireSession()
+    suspend fun renameWindow(label: String, windowId: String, sessionId: String? = null) {
+        val sid = sessionId ?: requireSession()
         rpc("session.set_window_label", sessionPayload(sid).put("window_id", windowId).put("label", label))
     }
 

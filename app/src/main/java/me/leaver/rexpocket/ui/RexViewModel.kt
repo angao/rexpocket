@@ -1349,14 +1349,11 @@ class RexViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    /** Renames a session on [hostId] without switching the active terminal to it. */
-    fun renameSessionOnHost(hostId: String, sessionId: String, label: String) {
-        val trimmed = label.trim()
-        if (trimmed.isEmpty()) return
+    private fun runOnHost(hostId: String, block: suspend PocketSession.() -> Unit) {
         val s = connections[hostId]?.session ?: return
         viewModelScope.launch {
             try {
-                s.renameSession(trimmed, sessionId)
+                s.block()
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -1365,19 +1362,24 @@ class RexViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    /** Closes/destroys a session on [hostId] without switching the active terminal to it. */
-    fun destroySessionOnHost(hostId: String, sessionId: String) {
-        val s = connections[hostId]?.session ?: return
-        viewModelScope.launch {
-            try {
-                s.destroySession(sessionId)
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                s.note(e.toProblem())
-            }
-        }
+    /** Renames a session on [hostId] without switching the active terminal to it. */
+    fun renameSessionOnHost(hostId: String, sessionId: String, label: String) {
+        val trimmed = label.trim()
+        if (trimmed.isEmpty()) return
+        runOnHost(hostId) { renameSession(trimmed, sessionId) }
     }
+
+    /** Closes/destroys a session on [hostId] without switching the active terminal to it. */
+    fun destroySessionOnHost(hostId: String, sessionId: String) =
+        runOnHost(hostId) { destroySession(sessionId) }
+
+    /** Renames a tab on [hostId] without switching the active terminal to it; blank restores default. */
+    fun renameWindowOnHost(hostId: String, sessionId: String, windowId: String, label: String) =
+        runOnHost(hostId) { renameWindow(label.trim(), windowId, sessionId) }
+
+    /** Closes a tab on [hostId] without switching the active terminal to it. */
+    fun closeWindowOnHost(hostId: String, sessionId: String, windowId: String) =
+        runOnHost(hostId) { closeWindow(windowId, sessionId) }
 
     fun setFontSizeSp(sp: Float) {
         val clamped = clampFontSizeSp(sp)

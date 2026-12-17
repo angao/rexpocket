@@ -302,6 +302,8 @@ private fun HomePaneHost(
             onRefresh = model::refreshAllHosts,
             onRenameSession = model::renameSessionOnHost,
             onCloseSession = model::destroySessionOnHost,
+            onRenameTab = model::renameWindowOnHost,
+            onCloseTab = model::closeWindowOnHost,
         )
     }
     HomeScreen(
