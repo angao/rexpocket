@@ -95,8 +95,8 @@ The launcher icon is a frameless obsidian Liquid Glass terminal mark: an adaptiv
 vector layers in `res/drawable` (a near-black atmospheric background with a subtle diagonal glass
 sheen, a floating `>` prompt and glowing `_` cursor pill with no inner box, plus a one-tint
 monochrome layer for themed icons). All foreground geometry stays inside the 66 dp safe circle so
-circles and squircles never clip it. Release (`src/main/res`) uses deep obsidian (`#05070C`) with a
-restrained sapphire glint and a Dracula emerald cursor (`#50FA7B`); Dev (`src/dev/res`) overrides
+circles and squircles never clip it. Release (`src/main/res`) uses neutral obsidian black (`#070708`) with a
+restrained silver-graphite glint and a bright emerald cursor (`#5CFF8D`–`#B8FFCC`); Dev (`src/dev/res`) overrides
 the same layers with deep carbon black (`#090705`), a warm amber glint and cursor (`#F59E0B`), plus
 a centered smoked `DEV` capsule (mirrored in its monochrome layer) so side-by-side installs stay
 unmistakable at a glance.

@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- Release launcher background: deep obsidian-black Liquid Glass canvas with subtle sapphire/cyan glint. -->
+<!-- Release launcher background: neutral obsidian-black Liquid Glass canvas with subtle silver glint. -->
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:aapt="http://schemas.android.com/aapt"
     android:width="108dp"
@@ -9,7 +9,7 @@
     <path
         android:pathData="M0,0h108v108h-108z"
         android:fillColor="@color/ic_bg" />
-    <!-- Restrained top-left sapphire glass reflection -->
+    <!-- Restrained top-left neutral glass reflection -->
     <path android:pathData="M0,0h108v108h-108z">
         <aapt:attr name="android:fillColor">
             <gradient
@@ -17,13 +17,13 @@
                 android:centerX="19.4"
                 android:centerY="15.1"
                 android:gradientRadius="69.1">
-                <item android:offset="0.0" android:color="#572563EB" />
-                <item android:offset="0.48" android:color="#290D2259" />
-                <item android:offset="1.0" android:color="#0005070C" />
+                <item android:offset="0.0" android:color="#26FFFFFF" />
+                <item android:offset="0.45" android:color="#0E808084" />
+                <item android:offset="1.0" android:color="#00070708" />
             </gradient>
         </aapt:attr>
     </path>
-    <!-- Whisper of deep slate-cyan bottom-right bounce -->
+    <!-- Whisper of deep graphite bottom-right bounce -->
     <path android:pathData="M0,0h108v108h-108z">
         <aapt:attr name="android:fillColor">
             <gradient
@@ -31,8 +31,8 @@
                 android:centerX="90.7"
                 android:centerY="92.9"
                 android:gradientRadius="62.6">
-                <item android:offset="0.0" android:color="#380E7490" />
-                <item android:offset="1.0" android:color="#0005070C" />
+                <item android:offset="0.0" android:color="#1A52525B" />
+                <item android:offset="1.0" android:color="#00070708" />
             </gradient>
         </aapt:attr>
     </path>
@@ -45,8 +45,8 @@
                 android:startY="0"
                 android:endX="67"
                 android:endY="67">
-                <item android:offset="0.0" android:color="#21FFFFFF" />
-                <item android:offset="0.30" android:color="#08DCEBFF" />
+                <item android:offset="0.0" android:color="#1AFFFFFF" />
+                <item android:offset="0.32" android:color="#06FFFFFF" />
                 <item android:offset="1.0" android:color="#00FFFFFF" />
             </gradient>
         </aapt:attr>

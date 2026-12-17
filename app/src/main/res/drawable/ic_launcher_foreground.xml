@@ -14,8 +14,8 @@
                 android:centerX="45.5"
                 android:centerY="54.0"
                 android:gradientRadius="14.5">
-                <item android:offset="0.0" android:color="#3360A5FA" />
-                <item android:offset="1.0" android:color="#0060A5FA" />
+                <item android:offset="0.0" android:color="#1FFFFFFF" />
+                <item android:offset="1.0" android:color="#00FFFFFF" />
             </gradient>
         </aapt:attr>
     </path>
@@ -26,9 +26,9 @@
                 android:centerX="62.4"
                 android:centerY="64.0"
                 android:gradientRadius="15.5">
-                <item android:offset="0.0" android:color="#7050FA7B" />
-                <item android:offset="0.55" android:color="#1F50FA7B" />
-                <item android:offset="1.0" android:color="#0050FA7B" />
+                <item android:offset="0.0" android:color="#945CFF8A" />
+                <item android:offset="0.55" android:color="#2E5CFF8A" />
+                <item android:offset="1.0" android:color="#005CFF8A" />
             </gradient>
         </aapt:attr>
     </path>
@@ -47,8 +47,8 @@
                 android:endX="52"
                 android:endY="66">
                 <item android:offset="0.0" android:color="#FFFFFFFF" />
-                <item android:offset="0.70" android:color="#FFEAF3FF" />
-                <item android:offset="1.0" android:color="#FFC8E0FA" />
+                <item android:offset="0.70" android:color="#FFF2F2F4" />
+                <item android:offset="1.0" android:color="#FFD8D8DC" />
             </gradient>
         </aapt:attr>
     </path>
@@ -62,15 +62,15 @@
                 android:startY="61.4"
                 android:endX="70.6"
                 android:endY="66.6">
-                <item android:offset="0.0" android:color="#FF46F576" />
-                <item android:offset="1.0" android:color="#FF8CFFAD" />
+                <item android:offset="0.0" android:color="#FF5CFF8D" />
+                <item android:offset="1.0" android:color="#FFB8FFCC" />
             </gradient>
         </aapt:attr>
     </path>
     <!-- Subtle glass specular highlight on the cursor pill -->
     <path
         android:pathData="M57.0,62.2H67.8"
-        android:strokeColor="#73FFFFFF"
+        android:strokeColor="#A6FFFFFF"
         android:strokeWidth="0.75"
         android:strokeLineCap="round" />
 </vector>
