@@ -102,6 +102,10 @@ kotlin {
     }
 }
 
+composeCompiler {
+    stabilityConfigurationFiles.add(layout.projectDirectory.file("compose_compiler_config.conf"))
+}
+
 // libghostty-vt, the official Ghostty terminal library, built from the revision pinned in
 // native/ghostty/source.json together with the JNI layer beside it: see tools/build-ghostty.py.
 // The library lands in src/main/jniLibs, which is not tracked.

@@ -172,7 +172,17 @@ internal fun Field(
     // Written outside composition: setting state while composing makes the field lose a tap's focus.
     // Keyed on both value and field.text so clamping/rejecting an edit in onChange resyncs the box.
     LaunchedEffect(value, field.text) {
-        if (field.text != value) field = TextFieldValue(value, TextRange(value.length))
+        if (field.text != value) {
+            val selection = if (field.text.isEmpty()) {
+                TextRange(value.length)
+            } else {
+                TextRange(
+                    field.selection.start.coerceIn(0, value.length),
+                    field.selection.end.coerceIn(0, value.length),
+                )
+            }
+            field = TextFieldValue(value, selection)
+        }
     }
     val inDialog = LocalInAlertDialog.current
     val shape = if (singleLine) CapsuleShape else CardFieldShape
@@ -229,7 +239,7 @@ internal fun Field(
                 .fillMaxWidth()
                 .heightIn(min = if (inDialog) 48.dp else 50.dp)
                 .then(surfaceModifier)
-                .pointerInput(Unit) {
+                .pointerInput(focus, keyboard) {
                     detectTapGestures {
                         focus.requestFocus()
                         keyboard?.show()

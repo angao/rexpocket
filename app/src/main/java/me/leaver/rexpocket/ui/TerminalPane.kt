@@ -2,7 +2,9 @@ package me.leaver.rexpocket.ui
 
 import android.content.ClipData
 import android.content.ClipboardManager
+import android.content.ComponentCallbacks2
 import android.content.Context
+import android.content.res.Configuration
 import android.graphics.Typeface
 import android.os.Build
 import android.os.Handler
@@ -43,6 +45,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import java.io.ByteArrayOutputStream
 import java.util.concurrent.atomic.AtomicLong
+import kotlin.coroutines.EmptyCoroutineContext
 import kotlin.time.Duration.Companion.milliseconds
 import kotlin.time.Duration.Companion.seconds
 import kotlinx.coroutines.CancellationException
@@ -134,7 +137,7 @@ internal fun TerminalPane(
 ) {
     val context = LocalContext.current
     // Pre-fetch ClipboardManager on the main thread so its internal Handler binds to the main
-    // looper and primaryClip can be read synchronously from Dispatchers.Default.
+    // looper; primaryClip is read on demand only when OSC 52 fires.
     val clipboardManager = remember(context) { context.getSystemService(ClipboardManager::class.java) }
     val mainHandler = remember { Handler(Looper.getMainLooper()) }
     // Replaced when Rex sends a new snapshot: a reconnect, or a pane whose stream started over.
@@ -313,6 +316,20 @@ internal fun TerminalPane(
     LaunchedEffect(hardwareKeyboard) {
         if (hardwareKeyboard && !keyboard.hasFocus()) pane.requestFocus()
     }
+    DisposableEffect(context, pane) {
+        val callbacks = object : ComponentCallbacks2 {
+            override fun onTrimMemory(level: Int) {
+                if (level >= ComponentCallbacks2.TRIM_MEMORY_BACKGROUND) pane.trimMemory()
+            }
+
+            override fun onConfigurationChanged(newConfig: Configuration) = Unit
+
+            @Deprecated("Deprecated in Java")
+            override fun onLowMemory() = pane.trimMemory()
+        }
+        context.applicationContext.registerComponentCallbacks(callbacks)
+        onDispose { context.applicationContext.unregisterComponentCallbacks(callbacks) }
+    }
     // A tap on the pane is a tap on its text: it raises the keyboard, which the pane never asks for
     // itself - it is no text editor, and its input connection would answer with no text type at all.
     SideEffect {
@@ -367,14 +384,13 @@ internal fun TerminalPane(
     DisposableEffect(epoch, sessionId, blockId) {
         pane.previewFrame = previewFrame
         onDispose {
-            val frame = sessionState.value?.frame() ?: pane.snapshotFrame()
+            val frame = sessionState.value?.latestFrame() ?: pane.snapshotFrame()
             if (frame != null && blockId.isNotEmpty()) TerminalFrameCache.put(blockId, frame)
             input.flush()
             sessionState.value?.let { s ->
                 if (pane.session === s) pane.session = null
-                s.transport = null
-                s.clipboard = null
-                s.close()
+                s.detach()
+                Dispatchers.Default.dispatch(EmptyCoroutineContext, Runnable { s.close() })
             }
             sessionState.value = null
             currentOnSession.value(null)

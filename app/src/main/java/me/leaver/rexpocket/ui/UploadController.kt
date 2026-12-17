@@ -151,6 +151,13 @@ internal class UploadController(
                 }
             }
         } catch (e: CancellationException) {
+            if (isCurrentUpload(attempt)) {
+                val current = _upload.value
+                clear()
+                if (current?.phase == UploadPhase.Finishing) {
+                    _upload.value = current.copy(phase = UploadPhase.Uncertain, retryable = false)
+                }
+            }
             throw e
         } catch (e: Exception) {
             if (isCurrentUpload(attempt)) {

@@ -36,9 +36,23 @@ class ActivityOwnerGateTest {
     fun replacementCanTakeOverFinishingOwnerBeforeOnDestroy() {
         val gate = ActivityOwnerGate<String>()
         assertTrue(gate.claim("finishing"))
-        assertTrue(gate.claim("relaunch") { it == "finishing" })
+        assertTrue(gate.claim("relaunch", canReplace = { it == "finishing" }))
         assertSame("relaunch", gate.current)
         gate.release("finishing")
         assertSame("relaunch", gate.current)
+    }
+
+    @Test
+    fun onReplaceRunsOnlyWhenAnotherOwnerIsReplacedAfterCurrentUpdates() {
+        val gate = ActivityOwnerGate<String>()
+        val replaced = mutableListOf<Pair<String, String?>>()
+        assertTrue(gate.claim("first", onReplace = { replaced += it to gate.current }))
+        assertTrue(gate.claim("first", canReplace = { true }, onReplace = { replaced += it to gate.current }))
+        assertFalse(gate.claim("refused", canReplace = { false }, onReplace = { replaced += it to gate.current }))
+        assertTrue(replaced.isEmpty())
+
+        assertTrue(gate.claim("second", canReplace = { it == "first" }, onReplace = { replaced += it to gate.current }))
+        assertSame("second", gate.current)
+        org.junit.Assert.assertEquals(listOf("first" to "second"), replaced)
     }
 }

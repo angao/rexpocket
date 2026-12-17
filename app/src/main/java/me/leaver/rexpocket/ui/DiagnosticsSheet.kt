@@ -15,6 +15,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
@@ -47,7 +48,9 @@ internal fun SheetScope.DiagnosticsBody(
     val context = LocalContext.current
     var capture by remember { mutableStateOf(Diagnostics.capture(context)) }
     var buildingReview by remember { mutableStateOf(false) }
+    var starting by remember { mutableStateOf(false) }
     var active by remember { mutableStateOf(true) }
+    val currentOnRecordingChanged by rememberUpdatedState(onRecordingChanged)
     DisposableEffect(Unit) {
         onDispose { active = false }
     }
@@ -57,13 +60,13 @@ internal fun SheetScope.DiagnosticsBody(
             delay(1_000)
             val next = Diagnostics.capture(context)
             capture = next
-            if (next == null) onRecordingChanged(false)
+            if (next == null) currentOnRecordingChanged(false)
         }
     }
     fun stop() {
         Diagnostics.stop(context, "stopped by the person")
         capture = null
-        onRecordingChanged(false)
+        currentOnRecordingChanged(false)
     }
 
     val running = capture
@@ -118,10 +121,17 @@ internal fun SheetScope.DiagnosticsBody(
                 icon = R.drawable.ic_add_circle,
                 keepOpen = true
             ) {
-                Diagnostics.start(context)
-                capture = Diagnostics.capture(context)
-                onRecordingChanged(true)
-                toast(context, R.string.diagnostics_started)
+                if (starting) return@SheetItem
+                starting = true
+                Diagnostics.start(context) { started ->
+                    starting = false
+                    val next = started ?: Diagnostics.capture(context)
+                    val isRunning = next != null
+                    currentOnRecordingChanged(isRunning)
+                    if (!active) return@start
+                    capture = next
+                    if (isRunning) toast(context, R.string.diagnostics_started)
+                }
             }
         }
     }
@@ -152,14 +162,19 @@ internal fun SheetScope.ReportPreviewBody(
             modifier = Modifier.padding(horizontal = 16.dp),
         )
         Spacer(Modifier.height(8.dp))
+        val chunks = remember(text) { chunkReportText(text) }
         Box(Modifier.fillMaxWidth().glassCard().padding(14.dp)) {
             SelectionContainer {
-                Text(
-                    text,
-                    color = Colors.ink,
-                    fontFamily = FontFamily.Monospace,
-                    fontSize = TextStyles.label,
-                )
+                Column {
+                    chunks.forEach { chunk ->
+                        Text(
+                            chunk,
+                            color = Colors.ink,
+                            fontFamily = FontFamily.Monospace,
+                            fontSize = TextStyles.label,
+                        )
+                    }
+                }
             }
         }
     }
@@ -191,6 +206,46 @@ private fun copyReport(context: Context, buildReport: BuildReport, then: () -> U
 private fun elapsed(capture: Diagnostics.Capture): String {
     val seconds = ((System.currentTimeMillis() - capture.startedAt) / 1_000).coerceAtLeast(0)
     return "${seconds / 60}:${(seconds % 60).toString().padStart(2, '0')}"
+}
+
+/**
+ * Splits [text] on newline boundaries into ~[maxChars] chunks so `SelectionContainer` over a
+ * `Column` of `Text` nodes never splits words or doubles newlines on copy, and falls back to
+ * surrogate-safe slicing only for a single line longer than [maxChars].
+ */
+internal fun chunkReportText(text: String, maxChars: Int = 2048): List<String> {
+    if (text.length <= maxChars) return listOf(text)
+    val lines = text.split('\n')
+    val out = ArrayList<String>()
+    val buf = StringBuilder()
+    var hasLines = false
+    fun flush() {
+        if (hasLines) {
+            out.add(buf.toString())
+            buf.setLength(0)
+            hasLines = false
+        }
+    }
+    for (line in lines) {
+        if (line.length > maxChars) {
+            flush()
+            var start = 0
+            while (start < line.length) {
+                var end = (start + maxChars).coerceAtMost(line.length)
+                if (end < line.length && Character.isHighSurrogate(line[end - 1])) end--
+                if (end <= start) end = (start + 2).coerceAtMost(line.length)
+                out.add(line.substring(start, end))
+                start = end
+            }
+            continue
+        }
+        if (hasLines && buf.length + 1 + line.length > maxChars) flush()
+        if (hasLines) buf.append('\n')
+        buf.append(line)
+        hasLines = true
+    }
+    flush()
+    return out
 }
 
 /** A recording can be megabytes; a paste into an issue box cannot. */

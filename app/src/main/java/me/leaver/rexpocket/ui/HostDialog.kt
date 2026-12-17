@@ -80,8 +80,22 @@ internal fun HostDialog(
             onCancel = onDismiss,
             onDelete = onDelete,
             onSave = onSave,
-            onJoinTailnet = onJoinTailnet,
+            onJoinTailnet = { _ -> onJoinTailnet() },
         )
+    }
+}
+
+internal data class HostEditorDraft(
+    val label: String,
+    val icon: HostIcon,
+    val address: String,
+    val sshUser: String,
+    val password: String,
+    val lastAppliedAddressUser: String?,
+) {
+    override fun toString(): String {
+        val redactedPassword = if (password.isEmpty()) "" else "[REDACTED]"
+        return "HostEditorDraft(label=$label, icon=$icon, address=$address, sshUser=$sshUser, password=$redactedPassword, lastAppliedAddressUser=$lastAppliedAddressUser)"
     }
 }
 
@@ -90,23 +104,38 @@ internal fun SheetScope.HostEditor(
     initial: SavedHost?,
     tailscale: TailscaleSettings,
     existingHosts: List<SavedHost> = emptyList(),
+    initialDraft: HostEditorDraft? = null,
     onCancel: () -> Unit,
     onDelete: (() -> Unit)?,
     onSave: (SavedHost) -> Unit,
-    onJoinTailnet: () -> Unit,
+    onJoinTailnet: (unsavedDraft: HostEditorDraft?) -> Unit,
 ) {
     val focusManager = LocalFocusManager.current
     val keyboard = LocalSoftwareKeyboardController.current
     val draftKey = initial?.id
-    var label by remember(draftKey) { mutableStateOf(initial?.label ?: "") }
-    var icon by remember(draftKey) { mutableStateOf(initial?.icon ?: HostIcon.Desktop) }
+    var label by remember(draftKey, initialDraft) {
+        mutableStateOf(initialDraft?.label ?: initial?.label ?: "")
+    }
+    var icon by remember(draftKey, initialDraft) {
+        mutableStateOf(initialDraft?.icon ?: initial?.icon ?: HostIcon.Desktop)
+    }
     var iconPickerOpen by remember(draftKey) { mutableStateOf(false) }
     var confirmDelete by remember(draftKey) { mutableStateOf(false) }
-    var address by remember(draftKey) {
-        mutableStateOf(initial?.let(::formatHostAddress) ?: "")
+    var address by remember(draftKey, initialDraft) {
+        mutableStateOf(initialDraft?.address ?: initial?.let(::formatHostAddress) ?: "")
     }
-    var sshUser by remember(draftKey) { mutableStateOf(initial?.sshUser.orEmpty()) }
-    var password by remember(draftKey) { mutableStateOf(initial?.sshPassword.orEmpty()) }
+    var sshUser by remember(draftKey, initialDraft) {
+        mutableStateOf(initialDraft?.sshUser ?: initial?.sshUser.orEmpty())
+    }
+    var password by remember(draftKey, initialDraft) {
+        mutableStateOf(initialDraft?.password ?: initial?.sshPassword.orEmpty())
+    }
+    var lastAppliedAddressUser by remember(draftKey, initialDraft) {
+        mutableStateOf(
+            if (initialDraft != null) initialDraft.lastAppliedAddressUser
+            else initial?.let { HostAddressParser.parse(formatHostAddress(it))?.sshUser },
+        )
+    }
     val parsed = remember(address) { HostAddressParser.parse(address) }
     val ssh = parsed?.viaSsh == true
     val duplicateHost = remember(parsed, existingHosts, initial) {
@@ -118,11 +147,14 @@ internal fun SheetScope.HostEditor(
                     existing.viaSsh == parsed.viaSsh
         }
     }
-    // Sync the username field whenever the address explicitly names one; direct edits in the
+    // Sync the username field whenever the address explicitly names a new one; direct edits in the
     // username field then take precedence until the address user changes again.
     LaunchedEffect(parsed?.sshUser) {
-        val fromAddress = parsed?.sshUser
-        if (!fromAddress.isNullOrBlank() && fromAddress != sshUser) sshUser = fromAddress
+        val fromAddress = parsed?.sshUser?.takeIf { it.isNotBlank() }
+        if (fromAddress != null && fromAddress != lastAppliedAddressUser) {
+            sshUser = fromAddress
+        }
+        lastAppliedAddressUser = fromAddress
     }
     val user = sshUser.trim().ifBlank { parsed?.sshUser.orEmpty() }
     val sameSshHost = initial != null && initial.viaSsh && parsed != null &&
@@ -149,6 +181,15 @@ internal fun SheetScope.HostEditor(
             icon = icon,
         )
     }
+
+    fun currentDraft(): HostEditorDraft = HostEditorDraft(
+        label = label,
+        icon = icon,
+        address = address,
+        sshUser = sshUser,
+        password = password,
+        lastAppliedAddressUser = lastAppliedAddressUser,
+    )
 
     SheetActionHeader(
         title = if (initial == null) {
@@ -234,8 +275,13 @@ internal fun SheetScope.HostEditor(
                         .heightIn(min = 48.dp)
                         .clip(RoundedCornerShape(Radius.chip))
                         .clickable(role = Role.Button) {
-                            savedHost(viaTailscale = true)?.let(onSave)
-                            onJoinTailnet()
+                            val saved = savedHost(viaTailscale = true)
+                            if (saved != null) {
+                                onSave(saved)
+                                onJoinTailnet(null)
+                            } else {
+                                onJoinTailnet(currentDraft())
+                            }
                         }
                         .padding(vertical = 4.dp),
                     contentAlignment = Alignment.CenterStart,

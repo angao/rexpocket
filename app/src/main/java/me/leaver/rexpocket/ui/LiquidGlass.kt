@@ -1,6 +1,7 @@
 package me.leaver.rexpocket.ui
 
 import android.graphics.LinearGradient
+import android.graphics.Paint
 import android.graphics.Shader
 import android.os.Build
 import android.view.WindowManager
@@ -88,6 +89,7 @@ import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.geometry.isSimple
 import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -260,7 +262,7 @@ private class GlassPressNode(
         val g = glow.value
         val w = wave.value
         if (g > 0.002f || w < 1f) {
-            val palette = currentValueOf(LocalPalette) ?: Colors.appPalette
+            val palette = currentValueOf(LocalPalette)
             drawLiquidPressLight(origin, g, w, palette)
         }
         drawContent()
@@ -574,16 +576,6 @@ private val ChromeRimLight = LiquidRimStyle(
     blendMode = BlendMode.SrcOver,
     bounce = 0.5f,
 )
-private val CardRimDark = LiquidRimStyle(
-    color = Color.White.copy(alpha = 0.42f),
-    blendMode = BlendMode.Plus,
-    bounce = 0.28f,
-)
-private val CardRimLight = LiquidRimStyle(
-    color = Color.White,
-    blendMode = BlendMode.SrcOver,
-    bounce = 0.5f,
-)
 
 private const val LIQUID_VOLUME_SHADER = """
 uniform float2 size;
@@ -621,6 +613,9 @@ private fun volumeGradient(width: Float, height: Float, lit: Color, caustic: Col
  */
 @Composable
 private fun Modifier.glassVolume(shape: Shape, dark: Boolean, press: () -> Float): Modifier {
+    // Skia caches the compiled RuntimeEffect; keeping one RuntimeShader per modifier instance
+    // avoids reallocating across recompositions or resizes and preserves uniform state so idle
+    // frames make zero uniform updates or SkShader snapshots.
     val runtime = remember {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             android.graphics.RuntimeShader(LIQUID_VOLUME_SHADER)
@@ -630,42 +625,56 @@ private fun Modifier.glassVolume(shape: Shape, dark: Boolean, press: () -> Float
     }
     return this.drawWithCache {
         val outline = shape.createOutline(size, layoutDirection, this)
-        val path = androidx.compose.ui.graphics.Path().apply { addOutline(outline) }.asAndroidPath()
+        val uniformRadius = if (outline is Outline.Rounded && outline.roundRect.isSimple) {
+            outline.roundRect.topLeftCornerRadius.x
+        } else {
+            Float.NaN
+        }
+        val path = if (outline is Outline.Rectangle || !uniformRadius.isNaN()) {
+            null
+        } else {
+            androidx.compose.ui.graphics.Path().apply { addOutline(outline) }.asAndroidPath()
+        }
+        val radius = outline.cornerRadius()
         val band = GLASS_VOLUME_BAND.toPx()
         val lit = Color.White.copy(alpha = if (dark) 0.06f else 0.30f)
         val caustic = Color.White.copy(alpha = if (dark) 0.14f else 0.55f)
-        val paint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
-            style = android.graphics.Paint.Style.STROKE
+        val litArgb = lit.toArgb()
+        val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.STROKE
             strokeWidth = band * 2f
             maskFilter = android.graphics.BlurMaskFilter(band * 1.2f, android.graphics.BlurMaskFilter.Blur.NORMAL)
         }
+        var cachedAlpha = caustic.alpha
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && runtime != null) {
             runtime.setFloatUniform("size", size.width, size.height)
-            runtime.setFloatUniform("radius", outline.cornerRadius())
+            runtime.setFloatUniform("radius", radius)
             runtime.setFloatUniform("light", RIM_LIGHT.x, RIM_LIGHT.y)
-            runtime.setColorUniform("lit", lit.toArgb())
+            runtime.setColorUniform("lit", litArgb)
             runtime.setColorUniform("caustic", caustic.toArgb())
             paint.shader = runtime
-        }
-        var cachedAlpha = caustic.alpha
-        var cachedGradient = if (runtime == null) {
-            volumeGradient(size.width, size.height, lit, caustic).also { paint.shader = it }
         } else {
-            null
+            paint.shader = volumeGradient(size.width, size.height, lit, caustic)
         }
         onDrawBehind {
-            val boost = 1f + 0.6f * press()
-            val alphaNow = (caustic.alpha * boost).coerceIn(0f, 1f)
+            val alphaNow = (caustic.alpha * (1f + 0.6f * press())).coerceIn(0f, 1f)
             if (alphaNow != cachedAlpha) {
                 cachedAlpha = alphaNow
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && runtime != null) {
                     runtime.setColorUniform("caustic", caustic.copy(alpha = alphaNow).toArgb())
+                    paint.shader = runtime
                 } else {
-                    cachedGradient = volumeGradient(size.width, size.height, lit, caustic.copy(alpha = alphaNow))
-                    paint.shader = cachedGradient
+                    paint.shader = volumeGradient(size.width, size.height, lit, caustic.copy(alpha = alphaNow))
                 }
             }
-            drawIntoCanvas { it.nativeCanvas.drawPath(path, paint) }
+            drawIntoCanvas { canvas ->
+                val native = canvas.nativeCanvas
+                when {
+                    !uniformRadius.isNaN() -> native.drawRoundRect(0f, 0f, size.width, size.height, uniformRadius, uniformRadius, paint)
+                    outline is Outline.Rectangle -> native.drawRect(0f, 0f, size.width, size.height, paint)
+                    path != null -> native.drawPath(path, paint)
+                }
+            }
         }
     }
 }
@@ -678,7 +687,7 @@ private fun Modifier.glassVolume(shape: Shape, dark: Boolean, press: () -> Float
  */
 @Composable
 internal fun Modifier.glassOrb(
-    fill: Color,
+    fill: () -> Color,
     shadowColor: Color,
     shadowAlpha: Float,
     lift: Boolean,
@@ -723,7 +732,7 @@ internal fun Modifier.glassOrb(
             } else {
                 null
             },
-            onDrawSurface = { drawRect(currentFill.value) },
+            onDrawSurface = { drawRect(currentFill.value()) },
         )
         .clip(shape)
         .glassVolume(shape, dark) { touchState?.press?.value ?: 0f }
@@ -731,9 +740,6 @@ internal fun Modifier.glassOrb(
 
 /** Active Kyant0 [Backdrop] sampled by floating Liquid Glass controls in the current window. */
 internal val LocalGlassBackdrop = compositionLocalOf<Backdrop?> { null }
-
-/** Optional Kyant0 [Backdrop] sampled by grouped glass cards (e.g. atmospheric Home canvas). */
-internal val LocalCardBackdrop = compositionLocalOf<Backdrop?> { null }
 
 /**
  * In-window overlay registry hosted by [RexModalSheet] so floating popovers ([GlassDropdownMenu])
@@ -790,8 +796,8 @@ internal fun Modifier.glassBackdropSource(backdrop: LayerBackdrop): Modifier =
 @Stable
 internal class TerminalBackdrop(initialBaseColor: Color) : Backdrop {
     var baseColor by mutableStateOf(initialBaseColor)
-    var terminalView: TerminalView? = null
-    var terminalCoordinates: LayoutCoordinates? = null
+    var terminalView by mutableStateOf<TerminalView?>(null)
+    var terminalCoordinates by mutableStateOf<LayoutCoordinates?>(null)
     var gridVersion by mutableLongStateOf(0L)
 
     /** Optional snapshot-state reader (e.g. IME insets) observed in lockstep with terminal translationY. */
@@ -925,10 +931,14 @@ private class OuterGlassShadowNode(
     private var lastSize = Size.Unspecified
     private var lastLayoutDirection: LayoutDirection? = null
     private var lastDensity = Float.NaN
+    private var lastPaintDark: Boolean? = null
+    private var lastPaintDensity = Float.NaN
     private var dirty = true
 
-    private var cachedPath: android.graphics.Path? = null
-    private var cachedPaint: android.graphics.Paint? = null
+    private val cachedPath = android.graphics.Path()
+    private val cachedPaint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+        style = android.graphics.Paint.Style.FILL
+    }
     private var cachedRounded = false
     private var cachedRx = 0f
     private var cachedRy = 0f
@@ -944,41 +954,66 @@ private class OuterGlassShadowNode(
     }
 
     override fun ContentDrawScope.draw() {
-        if (dirty || size != lastSize || layoutDirection != lastLayoutDirection || density != lastDensity) {
-            val outline = shape.createOutline(size, layoutDirection, this)
-            cachedPath = androidx.compose.ui.graphics.Path().apply { addOutline(outline) }.asAndroidPath()
-            val rounded = outline as? Outline.Rounded
-            cachedRounded = rounded != null
-            cachedRx = rounded?.roundRect?.topLeftCornerRadius?.x ?: 0f
-            cachedRy = rounded?.roundRect?.topLeftCornerRadius?.y ?: 0f
+        if (lastPaintDark != dark || lastPaintDensity != density) {
             val radiusPx = (if (dark) 24.dp else 18.dp).toPx()
             cachedDyPx = 6.dp.toPx()
             val shadowColor = if (dark) Color(0x5204060B) else Color(0x1A0E1A16)
-            cachedPaint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
-                color = shadowColor.toArgb()
-                style = android.graphics.Paint.Style.FILL
-                maskFilter = android.graphics.BlurMaskFilter(radiusPx, android.graphics.BlurMaskFilter.Blur.NORMAL)
+            cachedPaint.color = shadowColor.toArgb()
+            cachedPaint.maskFilter = android.graphics.BlurMaskFilter(radiusPx, android.graphics.BlurMaskFilter.Blur.NORMAL)
+            lastPaintDark = dark
+            lastPaintDensity = density
+        }
+        if (dirty || size != lastSize || layoutDirection != lastLayoutDirection || density != lastDensity) {
+            cachedPath.rewind()
+            val outline = shape.createOutline(size, layoutDirection, this)
+            val rounded = outline as? Outline.Rounded
+            val rr = rounded?.roundRect
+            val simple = rr != null &&
+                rr.topLeftCornerRadius == rr.topRightCornerRadius &&
+                rr.topLeftCornerRadius == rr.bottomRightCornerRadius &&
+                rr.topLeftCornerRadius == rr.bottomLeftCornerRadius
+            cachedRounded = simple
+            if (simple) {
+                cachedRx = rr.topLeftCornerRadius.x
+                cachedRy = rr.topLeftCornerRadius.y
+                cachedPath.addRoundRect(0f, 0f, size.width, size.height, cachedRx, cachedRy, android.graphics.Path.Direction.CW)
+            } else if (rr != null) {
+                cachedPath.addRoundRect(
+                    0f,
+                    0f,
+                    size.width,
+                    size.height,
+                    floatArrayOf(
+                        rr.topLeftCornerRadius.x,
+                        rr.topLeftCornerRadius.y,
+                        rr.topRightCornerRadius.x,
+                        rr.topRightCornerRadius.y,
+                        rr.bottomRightCornerRadius.x,
+                        rr.bottomRightCornerRadius.y,
+                        rr.bottomLeftCornerRadius.x,
+                        rr.bottomLeftCornerRadius.y,
+                    ),
+                    android.graphics.Path.Direction.CW,
+                )
+            } else {
+                cachedPath.set(androidx.compose.ui.graphics.Path().apply { addOutline(outline) }.asAndroidPath())
             }
             lastSize = size
             lastLayoutDirection = layoutDirection
             lastDensity = density
             dirty = false
         }
-        val path = cachedPath
-        val paint = cachedPaint
-        if (path != null && paint != null) {
-            drawIntoCanvas { canvas ->
-                val native = canvas.nativeCanvas
-                native.save()
-                native.clipOutPath(path)
-                native.translate(0f, cachedDyPx)
-                if (cachedRounded) {
-                    native.drawRoundRect(0f, 0f, size.width, size.height, cachedRx, cachedRy, paint)
-                } else {
-                    native.drawPath(path, paint)
-                }
-                native.restore()
+        drawIntoCanvas { canvas ->
+            val native = canvas.nativeCanvas
+            native.save()
+            native.clipOutPath(cachedPath)
+            native.translate(0f, cachedDyPx)
+            if (cachedRounded) {
+                native.drawRoundRect(0f, 0f, size.width, size.height, cachedRx, cachedRy, cachedPaint)
+            } else {
+                native.drawPath(cachedPath, cachedPaint)
             }
+            native.restore()
         }
         drawContent()
     }
@@ -1019,17 +1054,18 @@ internal fun Modifier.liquidGlass(
     touch: GlassTouch = GlassTouch.None,
 ): Modifier {
     val dark = Colors.isDark
-    val touchState = if (touch == GlassTouch.None) {
-        null
-    } else {
+    val lift = touch == GlassTouch.Lift
+    val liveBackdrop = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) LocalGlassBackdrop.current else null
+    val touchState = if (lift || (touch != GlassTouch.None && liveBackdrop != null)) {
         val touchScope = rememberCoroutineScope()
         remember(touchScope) { LiquidTouchState(touchScope) }
+    } else {
+        null
     }
-    val lift = touch == GlassTouch.Lift
     val touchInput = if (touchState != null) Modifier.liquidTouchInput(touchState, lift) else Modifier
-    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) {
-        // API 28–30 lacks RenderEffect blur: render a crisp high-opacity frosted pill so unblurred
-        // content underneath never clashes with floating labels or icons.
+    if (liveBackdrop == null) {
+        // API 28–30 or popups without a live backdrop: render a crisp high-opacity frosted pill
+        // without running GPU blur/lens refraction over a flat solid color.
         val fill = surfaceColor?.takeIf { it.alpha >= 0.90f } ?: Colors.glassFillSolid
         val rim = remember(dark) { glassSheetRimBrush(dark) }
         val sheen = remember(dark) { glassSheenBrush(dark) }
@@ -1054,12 +1090,7 @@ internal fun Modifier.liquidGlass(
             .background(sheen)
             .border(0.5.dp, rim, shape)
     }
-    val liveBackdrop = LocalGlassBackdrop.current
-    val backdrop = liveBackdrop ?: run {
-        val fallbackBg = Colors.bg
-        rememberCanvasBackdrop { drawRect(fallbackBg) }
-    }
-    val tint = surfaceColor ?: if (liveBackdrop != null) Colors.glassFill else Colors.glassFillSolid
+    val tint = surfaceColor ?: Colors.glassFill
     val shadowAlpha = if (dark) 0.48f else 0.11f
     val shadowColor = Color.Black
     val highlightStyle: HighlightStyle = if (dark) ChromeRimDark else ChromeRimLight
@@ -1068,7 +1099,7 @@ internal fun Modifier.liquidGlass(
     return this
         .then(touchInput)
         .drawBackdrop(
-            backdrop = backdrop,
+            backdrop = liveBackdrop,
             shape = { shape },
             effects = {
                 val p = touchState?.press?.value ?: 0f
@@ -1120,11 +1151,9 @@ internal fun Modifier.liquidGlass(
 
 /**
  * Translucent Liquid Glass card surface for grouped lists, settings sections, search bars, and tiles:
- * - When [LocalCardBackdrop] is present (e.g. Home screen over atmospheric canvas): uses Kyant0's
- *   real `drawBackdrop` with `vibrancy()`, soft blur, curved-edge bevel refraction, directional
- *   Fresnel specular highlight, and wide airy shadow.
- * - Inside modal sheets (where cross-window blur is already active behind the sheet): renders a
- *   clean luminous frosted card with a whisper-thin hairline so grouped rows sit crisply on glass.
+ * - Outside modal sheets/dialogs: renders a frosted card with [outerGlassShadow] and directional hairline rim.
+ * - Inside modal sheets/dialogs (where cross-window blur is already active behind the sheet): renders a
+ *   clean flat frosted card with a whisper-thin hairline so grouped rows sit crisply on glass.
  */
 @Composable
 internal fun Modifier.glassCard(
@@ -1133,47 +1162,16 @@ internal fun Modifier.glassCard(
 ): Modifier {
     val dark = Colors.isDark
     val tint = surfaceColor ?: Colors.cardGlass
-    val cardBackdrop = LocalCardBackdrop.current
-    if (cardBackdrop != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-        val shadowColor = Color.Black
-        val currentTint = rememberUpdatedState(tint)
+    val insideSheet = LocalSheetOverlay.current != null ||
+        LocalInAlertDialog.current ||
+        LocalModalWindowBlur.current != null
+    if (!insideSheet) {
+        val rim = remember(dark) { glassSheetRimBrush(dark) }
         return this
-            .drawBackdrop(
-                backdrop = cardBackdrop,
-                shape = { shape },
-                effects = {
-                    vibrancy()
-                    blur(14.dp.toPx())
-                    lens(
-                        refractionHeight = 10.dp.toPx(),
-                        refractionAmount = 16.dp.toPx(),
-                        depthEffect = false,
-                        chromaticAberration = false,
-                    )
-                },
-                highlight = {
-                    Highlight(
-                        width = 0.5.dp,
-                        blurRadius = 0.35.dp,
-                        alpha = if (dark) 0.45f else 0.55f,
-                        style = if (dark) CardRimDark else CardRimLight,
-                    )
-                },
-                shadow = {
-                    Shadow(
-                        radius = 16.dp,
-                        offset = DpOffset(0.dp, 4.dp),
-                        color = shadowColor,
-                        alpha = if (dark) 0.32f else 0.065f,
-                    )
-                },
-                innerShadow = { null },
-                onDrawSurface = {
-                    drawRect(currentTint.value)
-                },
-            )
+            .outerGlassShadow(shape = shape, dark = dark)
             .clip(shape)
-            .border(0.5.dp, if (dark) Color(0x0AFFFFFF) else Color(0x0D0E1A16), shape)
+            .background(tint)
+            .border(0.5.dp, rim, shape)
     }
     val sheetCardFill = surfaceColor ?: Colors.sheetCard
     val borderColor = if (dark) Color(0x0DFFFFFF) else Color(0x0E0E1A16)
@@ -1262,15 +1260,21 @@ internal fun ApplyWindowBlur(
         val window = (view.parent as? DialogWindowProvider)?.window
         if (window != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             val params = window.attributes
+            var changed = false
             if (enabled) {
-                window.addFlags(WindowManager.LayoutParams.FLAG_BLUR_BEHIND)
+                if (params.flags and WindowManager.LayoutParams.FLAG_BLUR_BEHIND == 0) {
+                    params.flags = params.flags or WindowManager.LayoutParams.FLAG_BLUR_BEHIND
+                    changed = true
+                }
                 if (params.blurBehindRadius != radiusPx) {
                     params.blurBehindRadius = radiusPx
-                    window.attributes = params
+                    changed = true
                 }
-            } else {
-                window.clearFlags(WindowManager.LayoutParams.FLAG_BLUR_BEHIND)
+            } else if (params.flags and WindowManager.LayoutParams.FLAG_BLUR_BEHIND != 0) {
+                params.flags = params.flags and WindowManager.LayoutParams.FLAG_BLUR_BEHIND.inv()
+                changed = true
             }
+            if (changed) window.attributes = params
         }
         onDispose {}
     }
@@ -1495,22 +1499,22 @@ internal fun GlassDropdownMenu(
     val currentMinWidth by rememberUpdatedState(minWidth)
     val currentMaxWidth by rememberUpdatedState(maxWidth)
     val currentExpanded by rememberUpdatedState(expanded)
-    val anchorRef = remember { arrayOfNulls<Rect>(1) }
-    var mounted by remember { mutableStateOf(expanded) }
-    var liveAnchor by remember { mutableStateOf<Rect?>(null) }
-
-    // Capture the parent anchor Box's coordinates in the enclosing window root without triggering
-    // recomposition while closed during scrolling; publish to snapshot state only while mounted
-    // so rotation, window resize, or IME animations reposition open popovers immediately.
-    Box(
-        Modifier.onGloballyPositioned { coords ->
-            val rect = coords.parentLayoutCoordinates?.boundsInRoot()
-            anchorRef[0] = rect
-            if (mounted && liveAnchor != rect) liveAnchor = rect
-        },
-    )
 
     if (overlay != null) {
+        val anchorRef = remember { arrayOfNulls<Rect>(1) }
+        var mounted by remember { mutableStateOf(expanded) }
+        var liveAnchor by remember { mutableStateOf<Rect?>(null) }
+
+        // Capture the parent anchor Box's coordinates in the enclosing window root without triggering
+        // recomposition while closed during scrolling; publish to snapshot state only while mounted
+        // so rotation, window resize, or IME animations reposition open popovers immediately.
+        Box(
+            Modifier.onGloballyPositioned { coords ->
+                val rect = coords.parentLayoutCoordinates?.boundsInRoot()
+                anchorRef[0] = rect
+                if (mounted && liveAnchor != rect) liveAnchor = rect
+            },
+        )
         val entryId = remember { Any() }
         val scale = remember { Animatable(0.36f) }
         val alpha = remember { Animatable(0f) }
@@ -1549,7 +1553,7 @@ internal fun GlassDropdownMenu(
             }
         }
 
-        BackHandler(enabled = expanded) { currentOnDismiss() }
+        BackHandler(enabled = mounted) { if (currentExpanded) currentOnDismiss() }
 
         DisposableEffect(overlay, entryId, mounted) {
             if (mounted) {
@@ -1679,36 +1683,23 @@ private fun LiveGlassPopoverOverlay(
     content: @Composable ColumnScope.() -> Unit,
 ) {
     val dark = Colors.isDark
-    val density = LocalDensity.current
-    val layoutDirection = LocalLayoutDirection.current
     val dismissInteraction = remember { MutableInteractionSource() }
-    val marginPx = with(density) { 12.dp.roundToPx() }
-    val safeLeftPx = maxOf(
-        WindowInsets.systemBars.getLeft(density, layoutDirection),
-        WindowInsets.displayCutout.getLeft(density, layoutDirection),
-    ) + marginPx
-    val safeRightInsetPx = maxOf(
-        WindowInsets.systemBars.getRight(density, layoutDirection),
-        WindowInsets.displayCutout.getRight(density, layoutDirection),
-    ) + marginPx
-    val safeTopPx = maxOf(
-        WindowInsets.statusBars.getTop(density),
-        WindowInsets.displayCutout.getTop(density),
-    ) + marginPx
-    val safeBottomInsetPx = maxOf(
-        WindowInsets.navigationBars.getBottom(density),
-        WindowInsets.ime.getBottom(density),
-    ) + marginPx
+    val systemBars = WindowInsets.systemBars
+    val displayCutout = WindowInsets.displayCutout
+    val statusBars = WindowInsets.statusBars
+    val navigationBars = WindowInsets.navigationBars
+    val ime = WindowInsets.ime
     val popoverTint = Colors.glassPopover
     val menuShape = RoundedCornerShape(22.dp)
     val alignStart = alignment == Alignment.TopStart ||
             alignment == Alignment.CenterStart ||
             alignment == Alignment.BottomStart
-    val isRtl = layoutDirection == LayoutDirection.Rtl
+    val isRtl = LocalLayoutDirection.current == LayoutDirection.Rtl
 
     Box(
         Modifier
             .fillMaxSize()
+            .blockPointersWhen(!interactive)
             .then(
                 if (interactive) {
                     Modifier.clickable(
@@ -1717,16 +1708,7 @@ private fun LiveGlassPopoverOverlay(
                         onClick = onDismiss,
                     )
                 } else {
-                    // Consume all touches during exit so fading menu items cannot double-fire.
-                    Modifier.pointerInput(Unit) {
-                        awaitPointerEventScope {
-                            while (true) {
-                                awaitPointerEvent(PointerEventPass.Initial)
-                                    .changes
-                                    .forEach { it.consume() }
-                            }
-                        }
-                    }
+                    Modifier
                 },
             ),
     ) {
@@ -1755,6 +1737,23 @@ private fun LiveGlassPopoverOverlay(
             },
             modifier = Modifier.fillMaxSize(),
         ) { measurables, boxConstraints ->
+            val marginPx = 12.dp.roundToPx()
+            val safeLeftPx = maxOf(
+                systemBars.getLeft(this, layoutDirection),
+                displayCutout.getLeft(this, layoutDirection),
+            ) + marginPx
+            val safeRightInsetPx = maxOf(
+                systemBars.getRight(this, layoutDirection),
+                displayCutout.getRight(this, layoutDirection),
+            ) + marginPx
+            val safeTopPx = maxOf(
+                statusBars.getTop(this),
+                displayCutout.getTop(this),
+            ) + marginPx
+            val safeBottomInsetPx = maxOf(
+                navigationBars.getBottom(this),
+                ime.getBottom(this),
+            ) + marginPx
             val rootW = boxConstraints.maxWidth
             val rootH = boxConstraints.maxHeight
             val maxBottomPx = (rootH - safeBottomInsetPx).coerceAtLeast(safeTopPx)
@@ -2090,6 +2089,18 @@ internal fun HostedModalWindow(
  *   gentle overshoot spring entrance (`0.92 -> 1.0`), centered title and scrollable body, and
  *   equal-width 50/50 `48 dp` full-capsule buttons (no glass-on-glass double borders).
  */
+internal fun Modifier.blockPointersWhen(blocked: Boolean): Modifier = if (!blocked) {
+    this
+} else {
+    pointerInput(Unit) {
+        awaitPointerEventScope {
+            while (true) {
+                awaitPointerEvent(PointerEventPass.Initial).changes.forEach { it.consume() }
+            }
+        }
+    }
+}
+
 @Composable
 internal fun RexAlertDialog(
     onDismissRequest: () -> Unit,
@@ -2103,7 +2114,22 @@ internal fun RexAlertDialog(
     val shape = RoundedCornerShape(Radius.dialog)
     val scale = remember { Animatable(0.93f) }
     val alpha = remember { Animatable(0f) }
+    val scope = rememberCoroutineScope()
     val scrimInteraction = remember { MutableInteractionSource() }
+    val currentOnDismiss by rememberUpdatedState(onDismissRequest)
+    var dismissing by remember { mutableStateOf(false) }
+
+    fun dismissAnimated() {
+        if (dismissing) return
+        dismissing = true
+        scope.launch {
+            kotlinx.coroutines.coroutineScope {
+                launch { scale.animateTo(0.94f, tween(140, easing = SheetEaseOut)) }
+                launch { alpha.animateTo(0f, tween(130, easing = SheetEaseOut)) }
+            }
+            currentOnDismiss()
+        }
+    }
 
     LaunchedEffect(Unit) {
         launch {
@@ -2114,7 +2140,9 @@ internal fun RexAlertDialog(
         }
     }
 
-    HostedModalWindow(onDismissRequest = onDismissRequest, blurRadius = 32.dp, imeAware = imeAware) { blurActive ->
+    BackHandler(enabled = LocalModalWindowBlur.current != null) { dismissAnimated() }
+
+    HostedModalWindow(onDismissRequest = ::dismissAnimated, blurRadius = 32.dp, imeAware = imeAware) { blurActive ->
         val dark = Colors.isDark
         val fill = if (blurActive) Colors.glassAlert else Colors.glassSheetOpaque
         val rim = remember(dark) { glassSheetRimBrush(dark) }
@@ -2122,13 +2150,14 @@ internal fun RexAlertDialog(
         Box(
             Modifier
                 .fillMaxSize()
+                .blockPointersWhen(dismissing)
                 .drawBehind {
                     drawRect(scrimColor.copy(alpha = scrimColor.alpha * alpha.value))
                 }
                 .clickable(
                     interactionSource = scrimInteraction,
                     indication = null,
-                    onClick = onDismissRequest,
+                    onClick = ::dismissAnimated,
                 )
                 .systemBarsPadding()
                 .displayCutoutPadding()

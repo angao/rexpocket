@@ -210,4 +210,23 @@ class HostDialogTest {
         assertEquals("Studio Pro", edited.label)
         assertEquals(HostIcon.MacMini, edited.icon)
     }
+
+    @Test
+    fun hostEditorDraftToStringRedactsNonEmptyPassword() {
+        val withPassword = HostEditorDraft(
+            label = "Box",
+            icon = HostIcon.Desktop,
+            address = "ssh://alice@box.local",
+            sshUser = "alice",
+            password = "super-secret-password",
+            lastAppliedAddressUser = "alice",
+        )
+        val rendered = withPassword.toString()
+        assertFalse(rendered.contains("super-secret-password"))
+        assertTrue(rendered.contains("password=[REDACTED]"))
+
+        val withoutPassword = withPassword.copy(password = "")
+        assertFalse(withoutPassword.toString().contains("[REDACTED]"))
+        assertTrue(withoutPassword.toString().contains("password=,"))
+    }
 }

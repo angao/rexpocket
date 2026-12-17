@@ -16,7 +16,8 @@ import me.leaver.rexpocket.ui.RexPocketApp
 import me.leaver.rexpocket.ui.RexViewModel
 
 class MainActivity : ComponentActivity() {
-    private val model: RexViewModel by viewModels()
+    private val modelLazy = viewModels<RexViewModel>()
+    private val model: RexViewModel by modelLazy
 
     override fun attachBaseContext(newBase: Context) {
         super.attachBaseContext(AppLocales.wrap(newBase))
@@ -27,7 +28,12 @@ class MainActivity : ComponentActivity() {
         // singleTask covers normal launches; the process gate also guards exceptional intent
         // flags/task recreation. Allow a fresh launch to take over from a finishing instance
         // whose onDestroy() has not run yet, so relaunches and alert taps are never dropped.
-        if (!activityOwners.claim(this) { it.isFinishing || it.isDestroyed }) {
+        if (!activityOwners.claim(
+                candidate = this,
+                canReplace = { it.isFinishing || it.isDestroyed },
+                onReplace = { it.beginTeardownForReplacement() },
+            )
+        ) {
             if (savedInstanceState == null) activityOwners.current?.acceptAlert(intent)
             finish()
             return
@@ -72,6 +78,10 @@ class MainActivity : ComponentActivity() {
         if (level >= ComponentCallbacks2.TRIM_MEMORY_BACKGROUND) {
             TerminalFrameCache.clear()
         }
+    }
+
+    private fun beginTeardownForReplacement() {
+        if (modelLazy.isInitialized()) model.teardownForReplacement()
     }
 
     override fun onDestroy() {

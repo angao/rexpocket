@@ -44,10 +44,8 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.State
-import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
@@ -70,6 +68,7 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.PointerIcon
 import androidx.compose.ui.input.pointer.pointerHoverIcon
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
@@ -80,6 +79,7 @@ import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import kotlin.math.roundToInt
 import androidx.lifecycle.compose.LifecycleStartEffect
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import me.leaver.rexpocket.R
 import me.leaver.rexpocket.core.Trouble
 import me.leaver.rexpocket.data.AppLocales
@@ -109,18 +109,22 @@ private val RouteSlideOutSpring = spring(
     visibilityThreshold = androidx.compose.ui.unit.IntOffset.VisibilityThreshold,
 )
 
+@Suppress("StateFlowValueCalledInComposition")
 @Composable
-private fun <T, R> StateFlow<T>.collectSelectedAsState(selector: (T) -> R): State<R> =
-    remember(this) { map(selector).distinctUntilChanged() }.collectAsState(initial = selector(value))
+private fun <T, R> StateFlow<T>.collectSelectedAsState(selector: (T) -> R): State<R> {
+    val flow = remember(this) { map(selector).distinctUntilChanged() }
+    val initial = remember(this) { selector(value) }
+    return flow.collectAsStateWithLifecycle(initialValue = initial)
+}
 
 @Composable
 fun RexPocketApp(model: RexViewModel) {
     val context = LocalContext.current
     val route by model.terminalUi.collectSelectedAsState { it.route }
     val hasHosts by model.hosts.collectSelectedAsState { it.isNotEmpty() }
-    val designMode by model.designMode.collectAsState()
-    val terminalThemePreset by model.terminalThemePreset.collectAsState()
-    val sidebarCollapsed by model.sidebarCollapsed.collectAsState()
+    val designMode by model.designMode.collectAsStateWithLifecycle()
+    val terminalThemePreset by model.terminalThemePreset.collectAsStateWithLifecycle()
+    val sidebarCollapsed by model.sidebarCollapsed.collectAsStateWithLifecycle()
     // Keep ActivityResultLaunchers registered for the full Activity lifetime so results survive
     // Activity recreation or sheet dismissal while the system picker/permission dialog is shown.
     val fontPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
@@ -269,11 +273,11 @@ private fun HomePaneHost(
     onEditHost: (SavedHost) -> Unit,
     onOpenSettings: () -> Unit,
 ) {
-    val hosts by model.hosts.collectAsState()
+    val hosts by model.hosts.collectAsStateWithLifecycle()
     val selectedHostId by model.terminalUi.collectSelectedAsState { it.hostId }
-    val hostStates by model.hostStates.collectAsState()
-    val tailnetPaths by model.tailnetPaths.collectAsState()
-    val opening by model.opening.collectAsState()
+    val hostStates by model.hostStates.collectAsStateWithLifecycle()
+    val tailnetPaths by model.tailnetPaths.collectAsStateWithLifecycle()
+    val opening by model.opening.collectAsStateWithLifecycle()
     HomeScreen(
         detail = detail,
         onCollapseSidebar = onCollapseSidebar,
@@ -297,6 +301,9 @@ private fun HomePaneHost(
         onAddHost = onAddHost,
         onEditHost = onEditHost,
         onOpenSettings = onOpenSettings,
+        onRefresh = model::refreshAllHosts,
+        onRenameSession = model::renameSessionOnHost,
+        onCloseSession = model::destroySessionOnHost,
     )
 }
 
@@ -306,17 +313,17 @@ private fun TerminalPaneHost(
     embedded: Boolean,
     settingsSheet: @Composable (() -> Unit) -> Unit,
 ) {
-    val terminal by model.terminalUi.collectAsState()
-    val hosts by model.hosts.collectAsState()
-    val sidebarCollapsed by model.sidebarCollapsed.collectAsState()
-    val keyBar by model.keyBar.collectAsState()
-    val keyBarItems by model.keyBarItems.collectAsState()
-    val fontSizeSp by model.fontSizeSp.collectAsState()
-    val terminalTypeface by model.terminalTypeface.collectAsState()
-    val terminalCjkTypeface by model.terminalCjkTypeface.collectAsState()
-    val terminalCursor by model.terminalCursor.collectAsState()
-    val quickCommands by model.quickCommands.collectAsState()
-    val upload by model.upload.collectAsState()
+    val terminal by model.terminalUi.collectAsStateWithLifecycle()
+    val hosts by model.hosts.collectAsStateWithLifecycle()
+    val sidebarCollapsed by model.sidebarCollapsed.collectAsStateWithLifecycle()
+    val keyBar by model.keyBar.collectAsStateWithLifecycle()
+    val keyBarItems by model.keyBarItems.collectAsStateWithLifecycle()
+    val fontSizeSp by model.fontSizeSp.collectAsStateWithLifecycle()
+    val terminalTypeface by model.terminalTypeface.collectAsStateWithLifecycle()
+    val terminalCjkTypeface by model.terminalCjkTypeface.collectAsStateWithLifecycle()
+    val terminalCursor by model.terminalCursor.collectAsStateWithLifecycle()
+    val quickCommands by model.quickCommands.collectAsStateWithLifecycle()
+    val upload by model.upload.collectAsStateWithLifecycle()
 
     val lastActiveTerminal = remember { arrayOf(terminal) }
     if (terminal.route == Route.Term) lastActiveTerminal[0] = terminal
@@ -410,7 +417,7 @@ private fun ListDetailLayout(
     home: @Composable (Boolean, (() -> Unit)?, Dp) -> Unit,
     term: @Composable (Boolean) -> Unit,
 ) {
-    val sidebarWidthDp by model.sidebarWidthDp.collectAsState()
+    val sidebarWidthDp by model.sidebarWidthDp.collectAsStateWithLifecycle()
     BoxWithConstraints(Modifier.fillMaxSize()) {
         val windowWidth = maxWidth
         val showSidebar = showListSidebar(terminalOpen = open, sidebarCollapsed = sidebarCollapsed)
@@ -423,7 +430,14 @@ private fun ListDetailLayout(
         LaunchedEffect(showSidebar) {
             if (!showSidebar) clearDrag()
         }
-        val list = resolvedSidebarWidth(
+        LaunchedEffect(sidebarWidthDp) {
+            if (!dragging) liveWidth = null
+        }
+        val committedList = resolvedSidebarWidth(
+            window = windowWidth,
+            preferred = sidebarWidthDp?.dp,
+        )
+        fun currentListWidth(): Dp = resolvedSidebarWidth(
             window = windowWidth,
             preferred = liveWidth ?: sidebarWidthDp?.dp,
         )
@@ -449,22 +463,25 @@ private fun ListDetailLayout(
         )
         val density = LocalDensity.current
         val rtlSign = if (LocalLayoutDirection.current == LayoutDirection.Rtl) -1f else 1f
-        val sidebarSpanPx = with(density) { (list + 1.dp).toPx() }
-        val listPx = with(density) { list.toPx() }
+        val sidebarSpanPx = with(density) { (committedList + 1.dp).toPx() }
+        val committedListPx = with(density) { committedList.toPx() }
         val handleHalfOffsetPx = with(density) { (-SIDEBAR_HANDLE_TOUCH_WIDTH / 2 + 0.5.dp).toPx() }
-        // Slide both panes on the GPU during the collapse/expand spring so TerminalView
-        // never relayouts or triggers fitGrid() per frame; commit exact layout on settle.
-        Box(Modifier.fillMaxSize().clipToBounds()) {
+        val detailBg = if (open) Colors.activeTerminalPreset.colors(Colors.isDark).background else Colors.bg
+        // Slide both panes on the GPU during collapse/expand springs and resize drags so
+        // TerminalView never relayouts or triggers fitGrid() per frame; commit exact layout on settle.
+        Box(Modifier.fillMaxSize().background(detailBg).clipToBounds()) {
             Box(
                 Modifier
                     .fillMaxSize()
-                    .padding(start = if (sidebarSettledOpen) list + 1.dp else 0.dp)
+                    .padding(start = if (sidebarSettledOpen) committedList + 1.dp else 0.dp)
                     .graphicsLayer {
                         val f = sidebarFraction.value.coerceIn(0f, 1f)
-                        translationX = if (!sidebarSettledOpen && f > 0.001f) {
-                            rtlSign * sidebarSpanPx * f
-                        } else {
-                            0f
+                        val activeLiveWidth = liveWidth
+                        translationX = when {
+                            (dragging || activeLiveWidth != null) && sidebarSettledOpen ->
+                                rtlSign * (currentListWidth().toPx() - committedListPx)
+                            !sidebarSettledOpen && f > 0.001f -> rtlSign * sidebarSpanPx * f
+                            else -> 0f
                         }
                     },
             ) {
@@ -473,7 +490,13 @@ private fun ListDetailLayout(
             if (sidebarVisible) {
                 Row(
                     Modifier
-                        .width(list + 1.dp)
+                        .layout { measurable, constraints ->
+                            val w = (currentListWidth() + 1.dp).roundToPx()
+                            val placeable = measurable.measure(constraints.copy(minWidth = w, maxWidth = w))
+                            layout(w, placeable.height) {
+                                placeable.placeRelative(0, 0)
+                            }
+                        }
                         .fillMaxHeight()
                         .graphicsLayer {
                             val f = sidebarFraction.value.coerceIn(0f, 1f)
@@ -482,7 +505,7 @@ private fun ListDetailLayout(
                 ) {
                     Box(
                         Modifier
-                            .width(list)
+                            .weight(1f)
                             .fillMaxHeight()
                             .graphicsLayer { alpha = 0.5f + 0.5f * sidebarFraction.value.coerceIn(0f, 1f) },
                     ) {
@@ -504,15 +527,23 @@ private fun ListDetailLayout(
                 enabled = showSidebar,
                 alpha = { sidebarFraction.value.coerceIn(0f, 1f) },
                 windowWidth = windowWidth,
-                currentWidth = list,
+                currentWidth = ::currentListWidth,
                 onDragStart = {
                     dragging = true
-                    liveWidth = list
+                    liveWidth = currentListWidth()
                 },
                 onDrag = { next -> liveWidth = next },
                 onDragEnd = {
-                    liveWidth?.let { model.setSidebarWidthDp(it.value) }
-                    clearDrag()
+                    dragging = false
+                    val target = liveWidth
+                    if (target != null) {
+                        val current = sidebarWidthDp
+                        if (current != null && kotlin.math.abs(current - target.value) < 0.01f) {
+                            liveWidth = null
+                        } else {
+                            model.setSidebarWidthDp(target.value)
+                        }
+                    }
                 },
                 onDragCancel = { clearDrag() },
                 onReset = {
@@ -523,7 +554,7 @@ private fun ListDetailLayout(
                     .align(Alignment.CenterStart)
                     .offset {
                         val f = sidebarFraction.value.coerceIn(0f, 1f)
-                        IntOffset((listPx * f + handleHalfOffsetPx).roundToInt(), 0)
+                        IntOffset((currentListWidth().toPx() * f + handleHalfOffsetPx).roundToInt(), 0)
                     },
             )
         }
@@ -538,59 +569,29 @@ private fun SettingsSheetHost(
     onDismiss: () -> Unit,
 ) {
     val context = LocalContext.current
-    val hosts by model.hosts.collectAsState()
-    val hostStates by model.hostStates.collectAsState()
-    val sshKeys by model.sshKeys.collectAsState()
-    val tailscale by model.tailscale.collectAsState()
-    val tailscaleStatus by model.tailscaleStatus.collectAsState()
-    val tailnetError by model.tailnetError.collectAsState()
-    val alerts by model.alerts.collectAsState()
-    val designMode by model.designMode.collectAsState()
-    val terminalThemePreset by model.terminalThemePreset.collectAsState()
-    val fontSizeSp by model.fontSizeSp.collectAsState()
-    val terminalTypeface by model.terminalTypeface.collectAsState()
-    val terminalCjkTypeface by model.terminalCjkTypeface.collectAsState()
-    val terminalFont by model.terminalFont.collectAsState()
-    val terminalCursor by model.terminalCursor.collectAsState()
-    val keyBarItems by model.keyBarItems.collectAsState()
-    val keyBar by model.keyBar.collectAsState()
-    val quickCommands by model.quickCommands.collectAsState()
-    val update by model.update.collectAsState()
-    val updateChannel by model.updateChannel.collectAsState()
-    var recording by remember { mutableStateOf(Diagnostics.capture(context) != null) }
-    val appLanguage = remember { AppLocales.current(context) }
-    val toggleAlerts = {
-        when {
-            alerts -> model.setAlerts(false)
-            Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
-                    ContextCompat.checkSelfPermission(
-                        context,
-                        Manifest.permission.POST_NOTIFICATIONS
-                    ) != PackageManager.PERMISSION_GRANTED ->
-                onRequestNotificationPermission()
+    val initialRecording = remember(context) { Diagnostics.capture(context) != null }
+    val appLanguage = remember(context) { AppLocales.current(context) }
+    val toggleAlerts = remember(context, model, onRequestNotificationPermission) {
+        { alerts: Boolean ->
+            when {
+                alerts -> model.setAlerts(false)
+                Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                        ContextCompat.checkSelfPermission(
+                            context,
+                            Manifest.permission.POST_NOTIFICATIONS
+                        ) != PackageManager.PERMISSION_GRANTED ->
+                    onRequestNotificationPermission()
 
-            !Alerts.allowed(context) -> toast(context, R.string.alerts_blocked)
-            else -> model.setAlerts(true)
+                !Alerts.allowed(context) -> toast(context, R.string.alerts_blocked)
+                else -> model.setAlerts(true)
+            }
         }
     }
     SettingsSheet(
-        hosts = hosts,
-        hostStates = hostStates,
-        sshKeys = sshKeys,
-        onSaveSshKey = model::saveSshKey,
-        onDeleteSshKey = model::deleteSshKey,
-        onSaveHost = model::saveHost,
-        onDeleteHost = model::deleteHost,
-        tailscale = tailscale,
-        tailscaleStatus = tailscaleStatus,
-        tailnetError = tailnetError,
-        onDismiss = onDismiss,
-        onJoinTailnet = model::joinTailnet,
-        onUseExternalTailscale = model::useExternalTailscale,
-        onLeaveTailnet = model::leaveTailnet,
-        alerts = alerts,
-        onAlerts = toggleAlerts,
+        model = model,
+        initialRecording = initialRecording,
         appLanguage = appLanguage,
+        onToggleAlerts = toggleAlerts,
         onAppLanguage = { language ->
             if (language != appLanguage) {
                 onDismiss()
@@ -599,43 +600,16 @@ private fun SettingsSheetHost(
                 }
             }
         },
-        designMode = designMode,
-        onDesignMode = model::setDesignMode,
-        terminalThemePreset = terminalThemePreset,
-        onTerminalThemePreset = model::setTerminalThemePreset,
-        fontSizeSp = fontSizeSp,
-        onFontSizeSp = model::setFontSizeSp,
-        terminalTypeface = terminalTypeface,
-        terminalCjkTypeface = terminalCjkTypeface,
-        terminalFont = terminalFont,
-        onSelectFont = model::selectTerminalFont,
         onImportFont = onImportFont,
-        onRemoveFont = model::removeTerminalFont,
-        onClearFontError = model::clearTerminalFontError,
-        cursorSettings = terminalCursor,
-        onCursorSettings = model::setTerminalCursor,
-        keyBarItems = keyBarItems,
-        onKeyBarItems = model::setKeyBarItems,
-        onResetKeyBar = model::resetKeyBarItems,
-        keyBar = keyBar,
-        onKeyBar = model::setKeyBar,
-        quickCommands = quickCommands,
-        onSaveQuickCommand = model::saveQuickCommand,
-        onDeleteQuickCommand = model::deleteQuickCommand,
-        recording = recording,
-        buildDiagnosticReport = model::buildDiagnosticReport,
-        onRecordingChanged = { recording = it },
-        update = update,
-        onUpdate = { handleUpdateTap(context, model, update) },
-        channel = updateChannel,
-        onChannel = model::setUpdateChannel,
+        onUpdate = { handleUpdateTap(context, model, it) },
+        onDismiss = onDismiss,
     )
 }
 
 @Composable
 private fun UpdateOfferHost(model: RexViewModel) {
     val context = LocalContext.current
-    val update by model.update.collectAsState()
+    val update by model.update.collectAsStateWithLifecycle()
     // Each offer is shown once per app run; the settings row still has it afterwards.
     var offeredOnce by remember { mutableStateOf(emptySet<String>()) }
     val offeredTag = when (val offered = update) {
@@ -677,8 +651,8 @@ private fun HostDialogHost(
     onDismiss: () -> Unit,
     onJoinTailnet: () -> Unit,
 ) {
-    val hosts by model.hosts.collectAsState()
-    val tailscale by model.tailscale.collectAsState()
+    val hosts by model.hosts.collectAsStateWithLifecycle()
+    val tailscale by model.tailscale.collectAsStateWithLifecycle()
     HostDialog(
         initial = initial,
         tailscale = tailscale,
@@ -700,9 +674,9 @@ private fun HostDialogHost(
 
 @Composable
 private fun TailscaleDialogHost(model: RexViewModel, onDismiss: () -> Unit) {
-    val tailscale by model.tailscale.collectAsState()
-    val tailscaleStatus by model.tailscaleStatus.collectAsState()
-    val tailnetError by model.tailnetError.collectAsState()
+    val tailscale by model.tailscale.collectAsStateWithLifecycle()
+    val tailscaleStatus by model.tailscaleStatus.collectAsStateWithLifecycle()
+    val tailnetError by model.tailnetError.collectAsStateWithLifecycle()
     TailscaleDialog(
         initial = tailscale,
         status = tailscaleStatus,
@@ -725,14 +699,18 @@ private fun TailscaleDialogHost(model: RexViewModel, onDismiss: () -> Unit) {
 
 @Composable
 private fun SshHostKeyDialogHost(model: RexViewModel) {
-    val hosts by model.hosts.collectAsState()
-    val hostStates by model.hostStates.collectAsState()
-    val sshHost = hosts.firstOrNull { h ->
-        val trouble = hostStates[h.id]?.problem?.trouble
-        h.viaSsh && (trouble == Trouble.SshHostKeyUnknown || trouble == Trouble.SshHostKeyChanged)
+    val hosts by model.hosts.collectAsStateWithLifecycle()
+    val pendingProblems by model.hostStates.collectSelectedAsState { states ->
+        states.mapNotNull { (id, st) ->
+            val p = st.problem
+            if (p != null && (p.trouble == Trouble.SshHostKeyUnknown || p.trouble == Trouble.SshHostKeyChanged)) id to p else null
+        }
     }
-    val sshProblem = sshHost?.let { hostStates[it.id]?.problem }
-    if (sshHost != null && sshProblem != null) {
+    val match = hosts.firstNotNullOfOrNull { h ->
+        if (!h.viaSsh) null else pendingProblems.firstOrNull { it.first == h.id }?.let { h to it.second }
+    }
+    if (match != null) {
+        val (sshHost, sshProblem) = match
         SshHostKeyDialog(
             host = sshHost,
             changed = sshProblem.trouble == Trouble.SshHostKeyChanged,
@@ -745,21 +723,21 @@ private fun SshHostKeyDialogHost(model: RexViewModel) {
 
 @Composable
 private fun ServerPromptHost(model: RexViewModel) {
-    val hosts by model.hosts.collectAsState()
-    val hostStates by model.hostStates.collectAsState()
+    val hosts by model.hosts.collectAsStateWithLifecycle()
     val selectedHostId by model.terminalUi.collectSelectedAsState { it.hostId }
-    val promptEntry = selectedHostId?.let { id ->
-        val st = hostStates[id] ?: return@let null
-        st.pendingPrompt?.let { prompt -> Triple(id, st, prompt) }
-    } ?: hosts.firstNotNullOfOrNull { h ->
-        val st = hostStates[h.id] ?: return@firstNotNullOfOrNull null
-        st.pendingPrompt?.let { prompt -> Triple(h.id, st, prompt) }
-    }
-    if (promptEntry != null) {
-        val (promptHostId, promptState, prompt) = promptEntry
-        val actionTitle = prompt.action?.let { name ->
-            promptState.serverActions.firstOrNull { it.name == name }?.title ?: name
+    val pendingPrompts by model.hostStates.collectSelectedAsState { states ->
+        states.mapNotNull { (id, st) ->
+            val prompt = st.pendingPrompt ?: return@mapNotNull null
+            val actionTitle = prompt.action?.let { name ->
+                st.serverActions.firstOrNull { it.name == name }?.title ?: name
+            }
+            Triple(id, prompt, actionTitle)
         }
+    }
+    val promptEntry = pendingPrompts.firstOrNull { it.first == selectedHostId }
+        ?: hosts.firstNotNullOfOrNull { h -> pendingPrompts.firstOrNull { it.first == h.id } }
+    if (promptEntry != null) {
+        val (promptHostId, prompt, actionTitle) = promptEntry
         val promptHostLabel = hosts.takeIf { it.size > 1 }
             ?.firstOrNull { it.id == promptHostId }?.label
         key(promptHostId, prompt.callId) {
@@ -773,7 +751,7 @@ private fun ServerPromptHost(model: RexViewModel) {
     }
 }
 
-private val SIDEBAR_HANDLE_TOUCH_WIDTH = 20.dp
+private val SIDEBAR_HANDLE_TOUCH_WIDTH = 32.dp
 
 /**
  * Full-height invisible drag zone centered on the two-pane divider, with a quiet vertical pill
@@ -786,7 +764,7 @@ private fun SidebarResizeHandle(
     enabled: Boolean,
     alpha: () -> Float,
     windowWidth: Dp,
-    currentWidth: Dp,
+    currentWidth: () -> Dp,
     onDragStart: () -> Unit,
     onDrag: (Dp) -> Unit,
     onDragEnd: () -> Unit,
@@ -807,8 +785,8 @@ private fun SidebarResizeHandle(
     val resizeIcon = remember(context) {
         PointerIcon(AndroidPointerIcon.getSystemIcon(context, AndroidPointerIcon.TYPE_HORIZONTAL_DOUBLE_ARROW))
     }
-    val pillWidth by animateDpAsState(if (dragging) 5.dp else 3.dp, tween(120), label = "pillW")
-    val pillHeight by animateDpAsState(if (dragging) 48.dp else 34.dp, tween(120), label = "pillH")
+    val pillWidth = animateDpAsState(if (dragging) 5.dp else 3.dp, tween(120), label = "pillW")
+    val pillHeight = animateDpAsState(if (dragging) 48.dp else 34.dp, tween(120), label = "pillH")
     val pillColor = animateColorAsState(
         if (dragging) Colors.accent else if (Colors.isDark) Color(0x47FFFFFF) else Colors.muted.copy(alpha = 0.38f),
         tween(120),
@@ -829,7 +807,7 @@ private fun SidebarResizeHandle(
                                 detectHorizontalDragGestures(
                                     onDragStart = {
                                         active = true
-                                        trackedWidth = currentWidthState.value
+                                        trackedWidth = currentWidthState.value()
                                         onDragStartState.value()
                                     },
                                     onDragEnd = {
@@ -868,8 +846,12 @@ private fun SidebarResizeHandle(
     ) {
         Box(
             Modifier
-                .graphicsLayer { this.alpha = alpha() }
-                .size(width = pillWidth, height = pillHeight)
+                .size(width = 5.dp, height = 48.dp)
+                .graphicsLayer {
+                    this.alpha = alpha()
+                    scaleX = pillWidth.value / 5.dp
+                    scaleY = pillHeight.value / 48.dp
+                }
                 .clip(CircleShape)
                 .drawBehind { drawRect(pillColor.value) },
         )
@@ -882,40 +864,36 @@ private fun SidebarResizeHandle(
  */
 @Composable
 private fun NoPaneOpen() {
-    val canvasBackdrop = rememberGlassBackdrop(baseColor = Colors.bg)
-    Box(Modifier.fillMaxSize()) {
-        Box(Modifier.fillMaxSize().glassBackdropSource(canvasBackdrop).background(Colors.bg))
-        CompositionLocalProvider(LocalCardBackdrop provides canvasBackdrop) {
-            Column(
-                Modifier.fillMaxSize().statusBarsPadding().padding(horizontal = 32.dp),
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.Center,
+    Box(Modifier.fillMaxSize().background(Colors.bg)) {
+        Column(
+            Modifier.fillMaxSize().statusBarsPadding().padding(horizontal = 32.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.Center,
+        ) {
+            Box(
+                Modifier.size(76.dp).glassCard(RoundedCornerShape(22.dp)),
+                contentAlignment = Alignment.Center,
             ) {
-                Box(
-                    Modifier.size(76.dp).glassCard(RoundedCornerShape(22.dp)),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Glyph(R.drawable.ic_sessions, Colors.muted, size = 36.dp)
-                }
-                Spacer(Modifier.height(20.dp))
-                Text(
-                    stringResource(R.string.pane_none_title),
-                    color = Colors.ink,
-                    fontSize = TextStyles.title,
-                    fontWeight = FontWeight.SemiBold,
-                    textAlign = TextAlign.Center,
-                    modifier = Modifier.widthIn(max = 360.dp),
-                )
-                Spacer(Modifier.height(8.dp))
-                Text(
-                    stringResource(R.string.pane_none_body),
-                    color = Colors.muted,
-                    fontSize = TextStyles.label,
-                    lineHeight = labelLeading,
-                    textAlign = TextAlign.Center,
-                    modifier = Modifier.widthIn(max = 360.dp),
-                )
+                Glyph(R.drawable.ic_sessions, Colors.muted, size = 36.dp)
             }
+            Spacer(Modifier.height(20.dp))
+            Text(
+                stringResource(R.string.pane_none_title),
+                color = Colors.ink,
+                fontSize = TextStyles.title,
+                fontWeight = FontWeight.SemiBold,
+                textAlign = TextAlign.Center,
+                modifier = Modifier.widthIn(max = 360.dp),
+            )
+            Spacer(Modifier.height(8.dp))
+            Text(
+                stringResource(R.string.pane_none_body),
+                color = Colors.muted,
+                fontSize = TextStyles.label,
+                lineHeight = labelLeading,
+                textAlign = TextAlign.Center,
+                modifier = Modifier.widthIn(max = 360.dp),
+            )
         }
     }
 }

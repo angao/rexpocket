@@ -127,21 +127,14 @@ class ThemeTest {
         expected: TerminalThemeColors,
     ) {
         assertEquals(expected, preset.colors(dark))
-        val prevDark = Colors.appPalette.dark
-        val prevPreset = Colors.terminalPreset
-        try {
-            Colors.use(dark = dark, preset = preset)
-            val theme = terminalTheme()
-            assertEquals(expected.background.toArgb(), theme.background)
-            assertEquals(expected.foreground.toArgb(), theme.foreground)
-            assertEquals(expected.cursor.toArgb(), theme.cursor)
-            assertEquals(expected.selection.toArgb(), theme.selection)
-            assertEquals(expected.cursorText?.toArgb(), theme.cursorText)
-            assertEquals(expected.selectionForeground?.toArgb(), theme.selectionForeground)
-            assertEquals(expected.palette.map { it.toArgb() }, theme.palette)
-        } finally {
-            Colors.use(dark = prevDark, preset = prevPreset)
-        }
+        val theme = terminalTheme(dark = dark, preset = preset)
+        assertEquals(expected.background.toArgb(), theme.background)
+        assertEquals(expected.foreground.toArgb(), theme.foreground)
+        assertEquals(expected.cursor.toArgb(), theme.cursor)
+        assertEquals(expected.selection.toArgb(), theme.selection)
+        assertEquals(expected.cursorText?.toArgb(), theme.cursorText)
+        assertEquals(expected.selectionForeground?.toArgb(), theme.selectionForeground)
+        assertEquals(expected.palette.map { it.toArgb() }, theme.palette)
     }
 
     @Test

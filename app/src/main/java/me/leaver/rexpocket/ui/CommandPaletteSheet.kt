@@ -12,8 +12,8 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -80,7 +80,7 @@ internal fun CommandPaletteSheet(
             }
         }
     }
-    val grouped = remember(filtered) { filtered.groupBy { it.group } }
+    val grouped = remember(filtered) { filtered.groupBy { it.group }.entries.toList() }
 
     RexModalSheet(
         onDismissRequest = {
@@ -103,25 +103,28 @@ internal fun CommandPaletteSheet(
 
             Spacer(Modifier.height(8.dp))
 
-            Column(
-                Modifier
-                    .fillMaxWidth()
-                    .heightIn(max = 420.dp)
-                    .verticalScroll(rememberScrollState()),
-            ) {
-                if (grouped.isEmpty()) {
-                    Box(
-                        Modifier.fillMaxWidth().padding(vertical = 32.dp),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Text(
-                            stringResource(R.string.search_none),
-                            color = Colors.muted,
-                            fontSize = TextStyles.subhead,
-                        )
-                    }
-                } else {
-                    grouped.forEach { (groupName, items) ->
+            if (grouped.isEmpty()) {
+                Box(
+                    Modifier.fillMaxWidth().padding(vertical = 32.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        stringResource(R.string.search_none),
+                        color = Colors.muted,
+                        fontSize = TextStyles.subhead,
+                    )
+                }
+            } else {
+                LazyColumn(
+                    Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = 420.dp),
+                ) {
+                    items(
+                        items = grouped,
+                        key = { (groupName, _) -> groupName },
+                        contentType = { "group" },
+                    ) { (groupName, items) ->
                         GroupCaption(groupName)
                         Column(
                             Modifier

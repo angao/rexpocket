@@ -58,6 +58,9 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
@@ -218,6 +221,20 @@ internal fun RexModalSheet(
     val scope = rememberCoroutineScope()
     val scrimInteraction = remember { MutableInteractionSource() }
     val currentOnDismiss by rememberUpdatedState(onDismissRequest)
+    var dismissing by remember { mutableStateOf(false) }
+
+    fun dismissAnimated() {
+        if (dismissing) return
+        dismissing = true
+        scope.launch {
+            kotlinx.coroutines.coroutineScope {
+                launch { dragOffset.animateTo(enterOffsetPx, tween(160, easing = SheetEaseOut)) }
+                launch { enterScale.animateTo(0.965f, tween(160, easing = SheetEaseOut)) }
+                launch { enterAlpha.animateTo(0f, tween(140, easing = SheetEaseOut)) }
+            }
+            currentOnDismiss()
+        }
+    }
 
     LaunchedEffect(Unit) {
         launch {
@@ -240,23 +257,47 @@ internal fun RexModalSheet(
         }
     }
 
-    HostedModalWindow(onDismissRequest = onDismissRequest, blurRadius = 32.dp, imeAware = imeAware) { blurSupported ->
+    HostedModalWindow(onDismissRequest = ::dismissAnimated, blurRadius = 32.dp, imeAware = imeAware) { blurSupported ->
         val dark = Colors.isDark
         val containerFill = if (blurSupported) Colors.glassSheet else Colors.glassSheetOpaque
         val rim = remember(dark) { glassSheetRimBrush(dark) }
-        val sheetBackdrop = rememberGlassBackdrop(baseColor = containerFill.compositeOver(Colors.bg))
         val overlayState = remember { SheetOverlayState() }
         val hasOverlay = overlayState.entries.isNotEmpty()
         val recordOverlayBackdrop = hasOverlay && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
+        val sheetBackdrop = if (recordOverlayBackdrop) {
+            rememberGlassBackdrop(baseColor = containerFill.compositeOver(Colors.bg))
+        } else {
+            null
+        }
+        androidx.activity.compose.PredictiveBackHandler(enabled = !dismissing && !hasOverlay) { progress ->
+            try {
+                progress.collect { event ->
+                    val p = event.progress.coerceIn(0f, 1f)
+                    dragOffset.snapTo(p * dismissThresholdPx * 0.9f)
+                    enterScale.snapTo(1f - 0.04f * p)
+                }
+                dismissAnimated()
+            } catch (_: kotlinx.coroutines.CancellationException) {
+                if (!dismissing) {
+                    scope.launch {
+                        dragOffset.animateTo(0f, spring(dampingRatio = 0.84f, stiffness = 360f))
+                    }
+                    scope.launch {
+                        enterScale.animateTo(1f, spring(dampingRatio = 0.88f, stiffness = 360f))
+                    }
+                }
+            }
+        }
 
         val navInsets = WindowInsets.navigationBars
         val imeInsets = WindowInsets.ime
         val scrimColor = Colors.scrim
-        Box(Modifier.fillMaxSize()) {
+        val currentDismissing by rememberUpdatedState(dismissing)
+        Box(Modifier.fillMaxSize().blockPointersWhen(dismissing)) {
             Box(
                 Modifier
                     .fillMaxSize()
-                    .then(if (recordOverlayBackdrop) Modifier.glassBackdropSource(sheetBackdrop) else Modifier)
+                    .then(if (sheetBackdrop != null) Modifier.glassBackdropSource(sheetBackdrop) else Modifier)
                     .drawBehind {
                         val dragFade = 1f - (dragOffset.value / (dismissThresholdPx * 3f)).coerceIn(0f, 0.45f)
                         drawRect(scrimColor.copy(alpha = scrimColor.alpha * enterAlpha.value * dragFade))
@@ -264,7 +305,7 @@ internal fun RexModalSheet(
                     .clickable(
                         interactionSource = scrimInteraction,
                         indication = null,
-                        onClick = { currentOnDismiss() },
+                        onClick = ::dismissAnimated,
                     ),
                 contentAlignment = Alignment.BottomCenter,
             ) {
@@ -316,11 +357,8 @@ internal fun RexModalSheet(
                             onClick = {},
                         ),
                 ) {
-                    // Cross-window blur is already active behind the sheet; render cards as translucent
-                    // frosted glass over the blurred window instead of an opaque secondary layer.
                     // Reset LocalModalWindowBlur so dialogs stacked inside a sheet still open their own window.
                     CompositionLocalProvider(
-                        LocalCardBackdrop provides null,
                         LocalSheetOverlay provides overlayState,
                         LocalModalWindowBlur provides null,
                     ) {
@@ -334,19 +372,31 @@ internal fun RexModalSheet(
                             .width(140.dp)
                             .pointerInput(dismissThresholdPx) {
                                 var dragY = 0f
+                                val velocityTracker = androidx.compose.ui.input.pointer.util.VelocityTracker()
+                                val flingThresholdPx = 900.dp.toPx()
                                 fun snapBack() {
+                                    if (currentDismissing) return
                                     scope.launch {
                                         dragOffset.animateTo(0f, spring(dampingRatio = 0.84f, stiffness = 360f))
                                     }
                                 }
                                 detectVerticalDragGestures(
-                                    onDragStart = { dragY = dragOffset.value },
+                                    onDragStart = {
+                                        if (currentDismissing) return@detectVerticalDragGestures
+                                        dragY = dragOffset.value.coerceAtLeast(0f)
+                                        velocityTracker.resetTracking()
+                                    },
                                     onDragEnd = {
-                                        if (dragY >= dismissThresholdPx) currentOnDismiss() else snapBack()
+                                        if (currentDismissing) return@detectVerticalDragGestures
+                                        val velocityY = velocityTracker.calculateVelocity().y
+                                        if (dragY >= dismissThresholdPx || (dragY > 0f && velocityY >= flingThresholdPx)) dismissAnimated()
+                                        else snapBack()
                                     },
                                     onDragCancel = { snapBack() },
-                                    onVerticalDrag = { _, dragAmount ->
+                                    onVerticalDrag = { change, dragAmount ->
+                                        if (currentDismissing) return@detectVerticalDragGestures
                                         dragY = (dragY + dragAmount).coerceAtLeast(0f)
+                                        velocityTracker.addPosition(change.uptimeMillis, androidx.compose.ui.geometry.Offset(0f, dragY))
                                         val target = dragY
                                         scope.launch { dragOffset.snapTo(target) }
                                     },
@@ -542,7 +592,7 @@ internal fun SheetGlassCircleButton(
 ) {
     val dark = Colors.isDark
     val interaction = remember { MutableInteractionSource() }
-    val bg by animateColorAsState(
+    val bg = animateColorAsState(
         targetValue = if (prominent) Colors.accentFill else Colors.glassOrb,
         animationSpec = tween(160),
         label = "sheetGlassOrbBg",
@@ -558,7 +608,7 @@ internal fun SheetGlassCircleButton(
     )
     val orbModifier = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
         Modifier.glassOrb(
-            fill = bg,
+            fill = { bg.value },
             shadowColor = if (prominent) Colors.accent else Color.Black,
             shadowAlpha = when {
                 prominent -> if (dark) 0.40f else 0.26f
@@ -642,7 +692,7 @@ internal fun SheetGlassCircleButton(
                 spotColor = shadowColor,
             )
             .clip(CircleShape)
-            .background(bg)
+            .drawBehind { drawRect(bg.value) }
             .background(sheen)
             .border(0.75.dp, rim, CircleShape)
     }
@@ -879,6 +929,7 @@ internal fun SheetScope.Group(
 private class DividerOffsets {
     var ys = IntArray(8)
     var count = 0
+    var version by mutableIntStateOf(0)
 
     fun ensure(size: Int) {
         if (ys.size < size) ys = IntArray(size)
@@ -893,6 +944,8 @@ private fun GroupRows(scope: SheetScope, inset: Dp, content: @Composable SheetSc
     Layout(
         content = { scope.content() },
         modifier = Modifier.drawBehind {
+            @Suppress("UNUSED_VARIABLE")
+            val version = offsets.version
             val count = offsets.count
             if (count == 0) return@drawBehind
             val ys = offsets.ys
@@ -914,15 +967,20 @@ private fun GroupRows(scope: SheetScope, inset: Dp, content: @Composable SheetSc
         val line = 0.5.dp.roundToPx().coerceAtLeast(1)
         val dividerCount = (rows.size - 1).coerceAtLeast(0)
         offsets.ensure(dividerCount)
+        var changed = offsets.count != dividerCount
         var height = 0
         for (i in rows.indices) {
             if (i > 0) {
-                offsets.ys[i - 1] = height
+                if (offsets.ys[i - 1] != height) {
+                    offsets.ys[i - 1] = height
+                    changed = true
+                }
                 height += line
             }
             height += rows[i].height
         }
         offsets.count = dividerCount
+        if (changed) offsets.version += 1
         layout(constraints.maxWidth, height) {
             var y = 0
             for (i in rows.indices) {
@@ -999,19 +1057,18 @@ internal fun ConfirmDialog(
     body: String? = null,
     destructive: Boolean = false,
     imeAware: Boolean = false,
-    enabled: Boolean = true,
-    confirmEnabled: Boolean = enabled,
+    confirmEnabled: Boolean = true,
     dismissLabel: String = stringResource(R.string.action_cancel),
     content: (@Composable () -> Unit)? = null,
 ) {
     RexAlertDialog(
-        onDismissRequest = { if (enabled) onDismiss() },
+        onDismissRequest = onDismiss,
         destructive = destructive,
         imeAware = imeAware,
         title = { Text(title, color = Colors.ink) },
         text = content ?: body?.let { { Text(it, color = Colors.muted) } },
         confirmButton = { GlassTextButton(enabled = confirmEnabled, onClick = onConfirm) { Text(confirmLabel) } },
-        dismissButton = { GlassTextButton(enabled = enabled, onClick = onDismiss) { Text(dismissLabel) } },
+        dismissButton = { GlassTextButton(onClick = onDismiss) { Text(dismissLabel) } },
     )
 }
 

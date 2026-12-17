@@ -1,11 +1,13 @@
 package me.leaver.rexpocket.ui
 
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
+import kotlinx.coroutines.launch
 
 /**
  * Owns the one interactive terminal. Calls are confined to the UI dispatcher.
@@ -69,8 +71,14 @@ internal class TerminalCoordinator(
         val parent = actions?.takeIf { it.isActive }
             ?: SupervisorJob(scope.coroutineContext[Job]).also { actions = it }
         val cleanup = retirement
-        return scope.async(parent) {
-            cleanup?.await()
+        return scope.launch(parent) {
+            try {
+                cleanup?.await()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                return@launch
+            }
             action()
         }
     }

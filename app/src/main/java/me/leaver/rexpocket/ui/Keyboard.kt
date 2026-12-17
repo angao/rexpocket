@@ -201,13 +201,14 @@ internal fun animatedOverlayShift(
     restingNavPx: Int,
     restingDockPx: Int,
     imeDockPx: Int,
-    liveDockPx: Int,
+    liveDockPx: () -> Int,
     paneHeightPx: Int,
     contentBottomRow: Int?,
     cellHeightPx: Float,
     alternateScreen: Boolean,
     owning: Boolean,
     composeOpen: Boolean,
+    occlusionCellHeightPx: Float = cellHeightPx,
 ): Float {
     if (alternateScreen) {
         if (composeOpen) return 0f
@@ -220,7 +221,7 @@ internal fun animatedOverlayShift(
             restingNavPx = restingNavPx,
             restingDockPx = restingDockPx,
             paneHeightPx = paneHeightPx,
-            cellHeightPx = cellHeightPx,
+            cellHeightPx = occlusionCellHeightPx,
         ) > 0
         // Keep owned alt-screen TUIs anchored throughout IME dismissal even after the remote
         // full-height redraw arrives mid-animation.
@@ -232,7 +233,7 @@ internal fun animatedOverlayShift(
             restingNavPx = restingNavPx,
             restingDockPx = restingDockPx,
             paneHeightPx = paneHeightPx,
-            cellHeightPx = cellHeightPx,
+            cellHeightPx = occlusionCellHeightPx,
         ) > 0
         if (resizedForTarget || closingFromResized) return 0f
     }
@@ -243,8 +244,9 @@ internal fun animatedOverlayShift(
             val t = ((imePx - startIme).toFloat() / (endIme - startIme).toFloat()).coerceIn(0f, 1f)
             val startBaseDock = if (imeSourcePx > restingNavPx) imeDockPx else restingDockPx
             val endBaseDock = if (imeTargetPx > restingNavPx) imeDockPx else restingDockPx
-            val startDock = if (composeOpen) maxOf(liveDockPx, startBaseDock) else startBaseDock
-            val endDock = if (composeOpen) maxOf(liveDockPx, endBaseDock) else endBaseDock
+            val live = if (composeOpen) liveDockPx() else 0
+            val startDock = if (composeOpen) maxOf(live, startBaseDock) else startBaseDock
+            val endDock = if (composeOpen) maxOf(live, endBaseDock) else endBaseDock
             val startShift = overlayShift(
                 imePx = imeSourcePx,
                 navBarPx = restingNavPx,
@@ -269,7 +271,8 @@ internal fun animatedOverlayShift(
         }
     }
     val fallbackDock = if (imePx > navBarPx) imeDockPx else restingDockPx
-    val effectiveDock = if (liveDockPx > 0) liveDockPx else fallbackDock
+    val live = liveDockPx()
+    val effectiveDock = if (live > 0) live else fallbackDock
     return overlayShift(
         imePx = imePx,
         navBarPx = navBarPx,

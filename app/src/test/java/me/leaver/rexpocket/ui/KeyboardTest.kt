@@ -370,7 +370,7 @@ class KeyboardTest {
                 restingNavPx = 100,
                 restingDockPx = 192,
                 imeDockPx = 192,
-                liveDockPx = 192,
+                liveDockPx = { 192 },
                 paneHeightPx = 2200,
                 contentBottomRow = 43,
                 cellHeightPx = 50f,
@@ -392,7 +392,7 @@ class KeyboardTest {
                 restingNavPx = 100,
                 restingDockPx = 192,
                 imeDockPx = 192,
-                liveDockPx = 192,
+                liveDockPx = { 192 },
                 paneHeightPx = 2200,
                 contentBottomRow = 43,
                 cellHeightPx = 50f,
@@ -413,7 +413,7 @@ class KeyboardTest {
                 restingNavPx = 100,
                 restingDockPx = 192,
                 imeDockPx = 192,
-                liveDockPx = 192,
+                liveDockPx = { 192 },
                 paneHeightPx = 2200,
                 contentBottomRow = 43,
                 cellHeightPx = 50f,
@@ -434,7 +434,7 @@ class KeyboardTest {
                 restingNavPx = 100,
                 restingDockPx = 192,
                 imeDockPx = 192,
-                liveDockPx = 450,
+                liveDockPx = { 450 },
                 paneHeightPx = 2200,
                 contentBottomRow = 43,
                 cellHeightPx = 50f,
@@ -461,7 +461,7 @@ class KeyboardTest {
                 restingNavPx = 100,
                 restingDockPx = 192,
                 imeDockPx = 192,
-                liveDockPx = 192,
+                liveDockPx = { 192 },
                 paneHeightPx = 2200,
                 contentBottomRow = 30,
                 cellHeightPx = 50f,
@@ -483,7 +483,7 @@ class KeyboardTest {
                 restingNavPx = 100,
                 restingDockPx = 192,
                 imeDockPx = 192,
-                liveDockPx = 192,
+                liveDockPx = { 192 },
                 paneHeightPx = 2200,
                 contentBottomRow = 30,
                 cellHeightPx = 50f,
@@ -493,5 +493,55 @@ class KeyboardTest {
             ),
             0.01f,
         )
+    }
+
+    @Test
+    fun `animatedOverlayShift skips liveDockPx during standard IME animation and uses occlusionCellHeightPx`() {
+        var reads = 0
+        assertEquals(
+            75f,
+            animatedOverlayShift(
+                imePx = 500,
+                imeSourcePx = 0,
+                imeTargetPx = 900,
+                navBarPx = 100,
+                restingNavPx = 100,
+                restingDockPx = 192,
+                imeDockPx = 192,
+                liveDockPx = {
+                    reads += 1
+                    192
+                },
+                paneHeightPx = 2200,
+                contentBottomRow = 30,
+                cellHeightPx = 50f,
+                alternateScreen = false,
+                owning = true,
+                composeOpen = false,
+            ),
+            0.01f,
+        )
+        assertEquals(0, reads)
+
+        // With 1300px remaining: scaled cellHeightPx=100 gives 13 rows (>=10), unscaled 150 gives 8 (<10).
+        // Occlusion decision uses occlusionCellHeightPx, so it is NOT resized and shifts instead of anchoring at 0.
+        val shift = animatedOverlayShift(
+            imePx = 900,
+            imeSourcePx = 0,
+            imeTargetPx = 900,
+            navBarPx = 100,
+            restingNavPx = 100,
+            restingDockPx = 192,
+            imeDockPx = 192,
+            liveDockPx = { 192 },
+            paneHeightPx = 2100,
+            contentBottomRow = 20,
+            cellHeightPx = 100f,
+            alternateScreen = true,
+            owning = true,
+            composeOpen = false,
+            occlusionCellHeightPx = 150f,
+        )
+        assertEquals(800f, shift, 0.01f)
     }
 }

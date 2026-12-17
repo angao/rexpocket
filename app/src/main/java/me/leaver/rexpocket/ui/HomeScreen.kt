@@ -12,7 +12,10 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.indication
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.interaction.DragInteraction
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -43,8 +46,11 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -52,9 +58,11 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.Saver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.geometry.Offset
@@ -66,28 +74,36 @@ import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.filterIsInstance
 import kotlinx.coroutines.launch
+import kotlin.math.abs
 import me.leaver.rexpocket.R
 import me.leaver.rexpocket.core.BlockInfo
 import me.leaver.rexpocket.core.ListedSession
@@ -177,9 +193,14 @@ internal fun HomeScreen(
     onAddHost: () -> Unit,
     onEditHost: (SavedHost) -> Unit,
     onOpenSettings: () -> Unit,
+    onRefresh: () -> Unit = {},
+    onRenameSession: (hostId: String, sessionId: String, label: String) -> Unit = { _, _, _ -> },
+    onCloseSession: (hostId: String, sessionId: String) -> Unit = { _, _ -> },
 ) {
     var menuHost by remember { mutableStateOf<SavedHost?>(null) }
     var hostFilterOpen by remember { mutableStateOf(false) }
+    var renamingSession by remember { mutableStateOf<Triple<String, String, String>?>(null) }
+    var closingSession by remember { mutableStateOf<Triple<String, String, String>?>(null) }
     // What the person was looking at survives the window being rebuilt under it, which a resize in
     // a free-form window does: the search stays open on its query, and the folds stay folded.
     var searchOpen by rememberSaveable { mutableStateOf(false) }
@@ -189,7 +210,6 @@ internal fun HomeScreen(
     var collapsedHosts by rememberSaveable(stateSaver = StringSetSaver) { mutableStateOf(emptySet<String>()) }
     var collapsedSessions by rememberSaveable(stateSaver = StringSetSaver) { mutableStateOf(emptySet<String>()) }
     val resources = LocalResources.current
-    val focus = remember { FocusRequester() }
     val keyboard = LocalSoftwareKeyboardController.current
     val closeSearch: () -> Unit = {
         searchOpen = false
@@ -197,16 +217,13 @@ internal fun HomeScreen(
         keyboard?.hide()
     }
 
-    LaunchedEffect(searchOpen) {
-        if (searchOpen) {
-            focus.requestFocus()
-            keyboard?.show()
-        }
-    }
     // Back closes the search first, as the platform's search does.
     BackHandler(enabled = searchOpen, onBack = closeSearch)
 
     if (hosts.isEmpty()) {
+        LaunchedEffect(Unit) {
+            if (searchOpen) closeSearch()
+        }
         EmptyHome(onAdd = onAddHost, contentMaxWidth = contentMaxWidth)
     } else {
         val listState = rememberLazyListState()
@@ -220,15 +237,26 @@ internal fun HomeScreen(
         }
         val q = query.trim().lowercase()
         // Visibility is independent from the connections and alerts owned by the model.
-        val visibleHosts = remember(hosts, hostStates, hostFilter) {
-            hosts.filter { hostFilter.includes(it.id, hostStates[it.id]?.phase) }
+        val (visibleHosts, hasAnyActivity) = remember(hosts, hostStates, hostFilter) {
+            var anyActivity = false
+            val visible = ArrayList<SavedHost>(hosts.size)
+            for (host in hosts) {
+                val st = hostStates[host.id]
+                if (hostFilter.includes(host.id, st?.phase)) visible.add(host)
+                if (!anyActivity && st != null && st.phase == Phase.Live) {
+                    anyActivity = st.views.values.any { v ->
+                        v.windows.any { w -> w.blocks.any { st.activityOf(it) != null } }
+                    }
+                }
+            }
+            visible to anyActivity
         }
         val rows = remember(visibleHosts, hostStates, q, activeOnly, resources) {
             visibleHosts.mapNotNull { host ->
                 val state = hostStates[host.id] ?: PocketState()
                 val live = state.phase == Phase.Live
                 val allSessions = if (live) state.sessions else cachedSessions(host.id)
-                val hostMatch = q.isEmpty() || host.label.lowercase().contains(q) || host.host.contains(q)
+                val hostMatch = q.isEmpty() || host.label.lowercase().contains(q) || host.host.contains(q, ignoreCase = true)
                 val sessions = allSessions.mapNotNull { session ->
                     val view = if (live) state.views[session.id] else null
                     val tabs = view?.windows.orEmpty()
@@ -254,7 +282,6 @@ internal fun HomeScreen(
             }
         }
         val navBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
-        val canvasBackdrop = rememberGlassBackdrop(baseColor = Colors.bg)
         val listBackdrop = rememberGlassBackdrop(baseColor = Colors.bg)
         BoxWithConstraints(Modifier.fillMaxSize()) {
             val sideInset = if (contentMaxWidth != Dp.Unspecified && maxWidth > contentMaxWidth) {
@@ -267,211 +294,242 @@ internal fun HomeScreen(
             } else {
                 Modifier
             }
-            Box(Modifier.fillMaxSize().glassBackdropSource(listBackdrop)) {
-                Box(Modifier.fillMaxSize().glassBackdropSource(canvasBackdrop).background(Colors.bg))
-                CompositionLocalProvider(LocalCardBackdrop provides canvasBackdrop) {
-                    Column(
-                        Modifier
-                            .fillMaxSize()
-                            .statusBarsPadding()
-                            .imePadding(),
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                    ) {
-                        val currentCollapseSidebar by rememberUpdatedState(onCollapseSidebar)
-                        val topHeader = when {
-                            searchOpen -> 2
-                            onCollapseSidebar != null -> 1
-                            else -> 0
-                        }
-                        AnimatedContent(
-                            targetState = topHeader,
-                            transitionSpec = {
-                                fadeIn(tween(200, easing = SheetEaseOut)) togetherWith
-                                    fadeOut(tween(150, easing = SheetEaseOut)) using
-                                    SizeTransform(clip = true) { _, _ ->
-                                        spring(dampingRatio = 0.90f, stiffness = 360f)
-                                    }
-                            },
-                            contentAlignment = Alignment.TopCenter,
-                            label = "homeTopHeader",
-                            modifier = Modifier.fillMaxWidth(),
-                        ) { header ->
-                            when (header) {
-                                2 -> SearchBar(
-                                    query = query,
-                                    focus = focus,
-                                    onQuery = { query = it },
-                                    onClose = closeSearch,
-                                    horizontalPadding = sideInset,
-                                )
-                                1 -> Row(
-                                    Modifier.fillMaxWidth().padding(start = PAGE, end = 10.dp, top = 10.dp),
-                                    horizontalArrangement = Arrangement.End,
-                                    verticalAlignment = Alignment.CenterVertically,
-                                ) {
-                                    SidebarToggleButton(
-                                        collapsed = false,
-                                        onClick = { currentCollapseSidebar?.invoke() },
-                                    )
+            // Single backdrop capture over the flat background for floating controls.
+            Box(Modifier.fillMaxSize().glassBackdropSource(listBackdrop).background(Colors.bg)) {
+                Column(
+                    Modifier
+                        .fillMaxSize()
+                        .statusBarsPadding()
+                        .imePadding(),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                ) {
+                    val currentCollapseSidebar by rememberUpdatedState(onCollapseSidebar)
+                    val topHeader = when {
+                        searchOpen -> 2
+                        onCollapseSidebar != null -> 1
+                        else -> 0
+                    }
+                    AnimatedContent(
+                        targetState = topHeader,
+                        transitionSpec = {
+                            fadeIn(tween(200, easing = SheetEaseOut)) togetherWith
+                                fadeOut(tween(150, easing = SheetEaseOut)) using
+                                SizeTransform(clip = true) { _, _ ->
+                                    spring(dampingRatio = 0.90f, stiffness = 360f)
                                 }
-                                else -> Spacer(Modifier.fillMaxWidth())
-                            }
-                        }
-                        val pullScope = rememberCoroutineScope()
-                        val density = LocalDensity.current
-                        val haptics = LocalHapticFeedback.current
-                        val pullTriggerPx = with(density) { 64.dp.toPx() }
-                        val pullMaxPx = with(density) { 96.dp.toPx() }
-                        val pullPx = remember { Animatable(0f) }
-                        var pullArmed by remember { mutableStateOf(false) }
-                        val currentSearchOpen by rememberUpdatedState(searchOpen)
-                        val currentOnBrowse by rememberUpdatedState(onBrowse)
-                        LaunchedEffect(searchOpen) {
-                            if (searchOpen) {
-                                pullArmed = false
-                                pullPx.snapTo(0f)
-                            }
-                        }
-                        val pullToSearch = remember(pullTriggerPx, pullMaxPx, haptics) {
-                            object : NestedScrollConnection {
-                                var rawPull = 0f
-                                var settleJob: Job? = null
-
-                                fun syncFromActiveSettle() {
-                                    if (settleJob?.isActive == true) {
-                                        settleJob?.cancel()
-                                        rawPull = pullPx.value
-                                    }
-                                }
-
-                                fun resetIfAbandoned() {
-                                    if (rawPull <= 0f) return
-                                    rawPull = 0f
-                                    pullArmed = false
-                                    settleJob?.cancel()
-                                    settleJob = pullScope.launch {
-                                        pullPx.animateTo(0f, spring(dampingRatio = 0.85f, stiffness = 420f))
-                                    }
-                                }
-
-                                override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
-                                    if (currentSearchOpen || source != NestedScrollSource.UserInput || available.y >= 0f) {
-                                        return Offset.Zero
-                                    }
-                                    syncFromActiveSettle()
-                                    if (rawPull <= 0f) return Offset.Zero
-                                    val consumedY = maxOf(available.y, -rawPull)
-                                    rawPull = (rawPull + consumedY).coerceAtLeast(0f)
-                                    pullArmed = rawPull >= pullTriggerPx
-                                    pullScope.launch(start = CoroutineStart.UNDISPATCHED) { pullPx.snapTo(rawPull) }
-                                    return Offset(0f, consumedY)
-                                }
-
-                                override fun onPostScroll(
-                                    consumed: Offset,
-                                    available: Offset,
-                                    source: NestedScrollSource,
-                                ): Offset {
-                                    if (currentSearchOpen || source != NestedScrollSource.UserInput || available.y <= 0f) {
-                                        return Offset.Zero
-                                    }
-                                    syncFromActiveSettle()
-                                    val next = (rawPull + available.y * 0.55f).coerceIn(0f, pullMaxPx)
-                                    if (rawPull < pullTriggerPx && next >= pullTriggerPx) {
-                                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                    }
-                                    rawPull = next
-                                    pullArmed = rawPull >= pullTriggerPx
-                                    pullScope.launch(start = CoroutineStart.UNDISPATCHED) { pullPx.snapTo(rawPull) }
-                                    return Offset(0f, available.y)
-                                }
-
-                                override suspend fun onPreFling(available: Velocity): Velocity {
-                                    if (rawPull <= 0f) return Velocity.Zero
-                                    val shouldOpen = !currentSearchOpen && rawPull >= pullTriggerPx
-                                    rawPull = 0f
-                                    pullArmed = false
-                                    settleJob?.cancel()
-                                    if (shouldOpen) {
-                                        pullScope.launch(start = CoroutineStart.UNDISPATCHED) { pullPx.snapTo(0f) }
-                                        currentOnBrowse()
-                                        searchOpen = true
-                                        return available
-                                    }
-                                    settleJob = pullScope.launch {
-                                        pullPx.animateTo(0f, spring(dampingRatio = 0.85f, stiffness = 420f))
-                                    }
-                                    return if (available.y > 0f) Velocity(0f, available.y) else Velocity.Zero
-                                }
-                            }
-                        }
-                        LaunchedEffect(listState.isScrollInProgress, searchOpen) {
-                            if (!listState.isScrollInProgress && !searchOpen) {
-                                pullToSearch.resetIfAbandoned()
-                            }
-                        }
-                        Box(
-                            Modifier
-                                .weight(1f)
-                                .fillMaxWidth()
-                                .nestedScroll(pullToSearch),
-                        ) {
-                            LazyColumn(
-                                Modifier
-                                    .fillMaxSize()
-                                    .graphicsLayer { translationY = pullPx.value * 0.55f },
-                                state = listState,
-                                contentPadding = PaddingValues(
-                                    start = sideInset,
-                                    end = sideInset,
-                                    top = if (searchOpen || onCollapseSidebar != null) 0.dp else 8.dp,
-                                    // Clear of the floating controls, so the last tab can be scrolled above them.
-                                    bottom = if (searchOpen) 16.dp else navBottom + 110.dp,
-                                ),
+                        },
+                        contentAlignment = Alignment.TopCenter,
+                        label = "homeTopHeader",
+                        modifier = Modifier.fillMaxWidth(),
+                    ) { header ->
+                        when (header) {
+                            2 -> SearchBar(
+                                query = query,
+                                onQuery = { query = it },
+                                onClose = closeSearch,
+                                horizontalPadding = sideInset,
+                            )
+                            1 -> Row(
+                                Modifier.fillMaxWidth().padding(start = PAGE, end = 10.dp, top = 10.dp),
+                                horizontalArrangement = Arrangement.End,
+                                verticalAlignment = Alignment.CenterVertically,
                             ) {
-                            rows.forEachIndexed { index, (host, sessions) ->
-                                val state = hostStates[host.id] ?: PocketState()
-                                val connected = host.id in hostStates
-                                val live = state.phase == Phase.Live
-                                val hostExpanded = host.id !in collapsedHosts || searchOpen
-                                item(key = "host-${host.id}", contentType = "host") {
-                                    Column(Modifier.animateItem()) {
-                                        if (index > 0) Spacer(Modifier.height(12.dp))
-                                        HostHeader(
-                                            host = host,
-                                            live = connected,
-                                            status = if (connected) phaseText(state) else null,
-                                            phase = if (connected) state.phase else null,
-                                            sessionCount = sessions.size,
-                                            expanded = hostExpanded,
-                                            onToggle = {
-                                                if (connected) {
-                                                    onBrowse()
-                                                    collapsedHosts =
-                                                        if (hostExpanded) collapsedHosts + host.id else collapsedHosts - host.id
-                                                } else {
-                                                    onConnect(host)
-                                                }
-                                            },
-                                            onMenu = { onBrowse(); menuHost = host },
-                                        )
-                                        if (connected) HostStatus(
-                                            state,
-                                            tailnetPaths[host.id],
-                                            { onRetry(host.id) },
-                                            { onProbePath(host.id) },
-                                            { onDismissHostNotice(host.id, it) })
-                                    }
+                                SidebarToggleButton(
+                                    collapsed = false,
+                                    onClick = { currentCollapseSidebar?.invoke() },
+                                )
+                            }
+                            else -> Spacer(Modifier.fillMaxWidth())
+                        }
+                    }
+                    val pullScope = rememberCoroutineScope()
+                    val density = LocalDensity.current
+                    val haptics = LocalHapticFeedback.current
+                    val pullTriggerPx = with(density) { 64.dp.toPx() }
+                    val pullMaxPx = with(density) { 96.dp.toPx() }
+                    val pullPx = remember { Animatable(0f) }
+                    var pullArmed by remember { mutableStateOf(false) }
+                    var refreshing by remember { mutableStateOf(false) }
+                    val currentSearchOpen by rememberUpdatedState(searchOpen)
+                    val currentOnRefresh by rememberUpdatedState(onRefresh)
+                    val pullToRefresh = remember(pullTriggerPx, pullMaxPx, haptics) {
+                        object : NestedScrollConnection {
+                            var rawPull = 0f
+                            var settleJob: Job? = null
+
+                            fun syncFromActiveSettle() {
+                                if (settleJob?.isActive == true) {
+                                    settleJob?.cancel()
+                                    rawPull = pullPx.value
                                 }
-                                if (hostExpanded) {
-                                    sessions.forEach { row ->
-                                        val sessionKey = sessionRowKey(host.id, row.session.id)
-                                        val sessionExpanded = sessionKey !in collapsedSessions || searchOpen
-                                        val sessionOpening =
-                                            opening?.takeIf { it.hostId == host.id && it.sessionId == row.session.id }
-                                        val openingThis = sessionOpening != null
-                                        item(key = sessionKey, contentType = "session") {
-                                            Box(Modifier.animateItem()) {
+                            }
+
+                            fun cancelAndClear() {
+                                rawPull = 0f
+                                pullArmed = false
+                                settleJob?.cancel()
+                                settleJob = null
+                                refreshing = false
+                            }
+
+                            fun resetIfAbandoned() {
+                                if (rawPull <= 0f || refreshing) return
+                                rawPull = 0f
+                                pullArmed = false
+                                settleJob?.cancel()
+                                settleJob = pullScope.launch {
+                                    pullPx.animateTo(0f, spring(dampingRatio = 0.85f, stiffness = 420f))
+                                }
+                            }
+
+                            override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
+                                if (currentSearchOpen || refreshing || source != NestedScrollSource.UserInput || available.y >= 0f) {
+                                    return Offset.Zero
+                                }
+                                syncFromActiveSettle()
+                                if (rawPull <= 0f) return Offset.Zero
+                                val consumedY = maxOf(available.y, -rawPull)
+                                rawPull = (rawPull + consumedY).coerceAtLeast(0f)
+                                pullArmed = rawPull >= pullTriggerPx
+                                pullScope.launch(start = CoroutineStart.UNDISPATCHED) { pullPx.snapTo(rawPull) }
+                                return Offset(0f, consumedY)
+                            }
+
+                            override fun onPostScroll(
+                                consumed: Offset,
+                                available: Offset,
+                                source: NestedScrollSource,
+                            ): Offset {
+                                if (currentSearchOpen || refreshing || source != NestedScrollSource.UserInput || available.y <= 0f) {
+                                    return Offset.Zero
+                                }
+                                syncFromActiveSettle()
+                                val next = (rawPull + available.y * 0.55f).coerceIn(0f, pullMaxPx)
+                                if (rawPull < pullTriggerPx && next >= pullTriggerPx) {
+                                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                }
+                                rawPull = next
+                                pullArmed = rawPull >= pullTriggerPx
+                                pullScope.launch(start = CoroutineStart.UNDISPATCHED) { pullPx.snapTo(rawPull) }
+                                return Offset(0f, available.y)
+                            }
+
+                            override suspend fun onPreFling(available: Velocity): Velocity {
+                                if (rawPull <= 0f) return Velocity.Zero
+                                val shouldRefresh = !currentSearchOpen && !refreshing && rawPull >= pullTriggerPx
+                                rawPull = 0f
+                                pullArmed = false
+                                settleJob?.cancel()
+                                if (shouldRefresh) {
+                                    refreshing = true
+                                    currentOnRefresh()
+                                    settleJob = pullScope.launch {
+                                        try {
+                                            pullPx.animateTo(pullTriggerPx * 0.8f, spring(dampingRatio = 0.85f, stiffness = 420f))
+                                            delay(600L)
+                                            pullPx.animateTo(0f, spring(dampingRatio = 0.85f, stiffness = 420f))
+                                        } finally {
+                                            refreshing = false
+                                        }
+                                    }
+                                    return available
+                                }
+                                settleJob = pullScope.launch {
+                                    pullPx.animateTo(0f, spring(dampingRatio = 0.85f, stiffness = 420f))
+                                }
+                                return if (available.y > 0f) Velocity(0f, available.y) else Velocity.Zero
+                            }
+                        }
+                    }
+                    DisposableEffect(pullToRefresh) {
+                        onDispose { pullToRefresh.cancelAndClear() }
+                    }
+                    LaunchedEffect(searchOpen, pullToRefresh) {
+                        if (searchOpen) {
+                            pullToRefresh.cancelAndClear()
+                            pullArmed = false
+                            pullPx.snapTo(0f)
+                        }
+                    }
+                    LaunchedEffect(listState, pullToRefresh) {
+                        snapshotFlow { listState.isScrollInProgress }
+                            .collect { scrolling ->
+                                if (!scrolling && !currentSearchOpen) {
+                                    pullToRefresh.resetIfAbandoned()
+                                }
+                            }
+                    }
+                    Box(
+                        Modifier
+                            .weight(1f)
+                            .fillMaxWidth()
+                            .nestedScroll(pullToRefresh),
+                    ) {
+                        LazyColumn(
+                            Modifier
+                                .fillMaxSize()
+                                .graphicsLayer { translationY = pullPx.value * 0.55f },
+                            state = listState,
+                            contentPadding = PaddingValues(
+                                start = sideInset,
+                                end = sideInset,
+                                top = if (searchOpen || onCollapseSidebar != null) 0.dp else 8.dp,
+                                // Clear of the floating controls, so the last tab can be scrolled above them.
+                                bottom = if (searchOpen) 16.dp else navBottom + 110.dp,
+                            ),
+                        ) {
+                        rows.forEachIndexed { index, (host, sessions) ->
+                            val state = hostStates[host.id] ?: PocketState()
+                            val connected = host.id in hostStates
+                            val live = state.phase == Phase.Live
+                            val hostExpanded = host.id !in collapsedHosts || searchOpen
+                            item(key = "host-${host.id}", contentType = "host") {
+                                Column(Modifier.animateItem()) {
+                                    if (index > 0) Spacer(Modifier.height(12.dp))
+                                    HostHeader(
+                                        host = host,
+                                        live = connected,
+                                        status = if (connected) phaseText(state) else null,
+                                        phase = if (connected) state.phase else null,
+                                        sessionCount = sessions.size,
+                                        expanded = hostExpanded,
+                                        onToggle = {
+                                            if (connected) {
+                                                onBrowse()
+                                                collapsedHosts =
+                                                    if (hostExpanded) collapsedHosts + host.id else collapsedHosts - host.id
+                                            } else {
+                                                onConnect(host)
+                                            }
+                                        },
+                                        onMenu = { onBrowse(); menuHost = host },
+                                    )
+                                    if (connected) HostStatus(
+                                        state,
+                                        tailnetPaths[host.id],
+                                        { onRetry(host.id) },
+                                        { onProbePath(host.id) },
+                                        { onDismissHostNotice(host.id, it) })
+                                }
+                            }
+                            if (hostExpanded) {
+                                sessions.forEach { row ->
+                                    val sessionKey = sessionRowKey(host.id, row.session.id)
+                                    val sessionExpanded = sessionKey !in collapsedSessions || searchOpen
+                                    val sessionOpening =
+                                        opening?.takeIf { it.hostId == host.id && it.sessionId == row.session.id }
+                                    val openingThis = sessionOpening != null
+                                    item(key = sessionKey, contentType = "session") {
+                                        Box(Modifier.animateItem()) {
+                                            SwipeableSessionRow(
+                                                enabled = live && !searchOpen,
+                                                onRename = {
+                                                    renamingSession = Triple(host.id, row.session.id, row.session.label)
+                                                },
+                                                onClose = {
+                                                    closingSession = Triple(host.id, row.session.id, row.session.label)
+                                                },
+                                            ) {
                                                 SessionHeader(
                                                     row = row,
                                                     live = live,
@@ -490,110 +548,110 @@ internal fun HomeScreen(
                                                 )
                                             }
                                         }
-                                        if (sessionExpanded) {
-                                            item(key = tabsRowKey(host.id, row.session.id), contentType = "tabs") {
-                                                Column(Modifier.animateItem()) {
-                                                    if (row.tabs.isEmpty()) {
-                                                        EmptyTabs(
-                                                            text = when {
-                                                                openingThis -> stringResource(R.string.session_opening)
-                                                                !live -> stringResource(R.string.session_cached)
-                                                                row.view == null -> stringResource(R.string.session_open_to_load)
-                                                                else -> stringResource(R.string.no_tabs)
-                                                            },
-                                                            canOpen = row.view == null && !openingThis,
-                                                            onOpen = { onOpenSession(host, row.session.id) },
-                                                        )
-                                                    } else {
-                                                        TabCard(
-                                                            hostId = host.id,
-                                                            row = row,
-                                                            state = state,
-                                                            opening = sessionOpening,
-                                                            open = detail && live && selectedHostId == host.id && state.activeSessionId == row.session.id,
-                                                            onOpen = { windowId ->
-                                                                onOpenTab(
-                                                                    host,
-                                                                    row.session.id,
-                                                                    windowId
-                                                                )
-                                                            },
-                                                        )
-                                                    }
-                                                    Spacer(Modifier.height(4.dp))
+                                    }
+                                    if (sessionExpanded) {
+                                        item(key = tabsRowKey(host.id, row.session.id), contentType = "tabs") {
+                                            Column(Modifier.animateItem()) {
+                                                if (row.tabs.isEmpty()) {
+                                                    EmptyTabs(
+                                                        text = when {
+                                                            openingThis -> stringResource(R.string.session_opening)
+                                                            !live -> stringResource(R.string.session_cached)
+                                                            row.view == null -> stringResource(R.string.session_open_to_load)
+                                                            else -> stringResource(R.string.no_tabs)
+                                                        },
+                                                        canOpen = row.view == null && !openingThis,
+                                                        onOpen = { onOpenSession(host, row.session.id) },
+                                                    )
+                                                } else {
+                                                    TabCard(
+                                                        hostId = host.id,
+                                                        row = row,
+                                                        state = state,
+                                                        opening = sessionOpening,
+                                                        open = detail && live && selectedHostId == host.id && state.activeSessionId == row.session.id,
+                                                        onOpen = { windowId ->
+                                                            onOpenTab(
+                                                                host,
+                                                                row.session.id,
+                                                                windowId
+                                                            )
+                                                        },
+                                                    )
                                                 }
+                                                Spacer(Modifier.height(4.dp))
                                             }
                                         }
                                     }
                                 }
                             }
-                            if (rows.isEmpty()) {
-                                item(key = "no-matching-hosts", contentType = "empty") {
-                                    NotFound(
-                                        text = stringResource(
-                                            when {
-                                                visibleHosts.isEmpty() && hostFilter.mode == HostFilterMode.Online -> R.string.host_filter_no_online
-                                                visibleHosts.isEmpty() && hostFilter.mode == HostFilterMode.Selected -> R.string.host_filter_no_selected
-                                                activeOnly -> R.string.no_activity
-                                                else -> R.string.search_none
-                                            }
-                                        ),
-                                        onReset = {
-                                            onBrowse()
-                                            hostFilter = hostFilter.copy(mode = HostFilterMode.All)
-                                            activeOnly = false
-                                            closeSearch()
-                                        },
-                                    )
+                        }
+                        if (rows.isEmpty()) {
+                            item(key = "no-matching-hosts", contentType = "empty") {
+                                NotFound(
+                                    text = stringResource(
+                                        when {
+                                            visibleHosts.isEmpty() && hostFilter.mode == HostFilterMode.Online -> R.string.host_filter_no_online
+                                            visibleHosts.isEmpty() && hostFilter.mode == HostFilterMode.Selected -> R.string.host_filter_no_selected
+                                            activeOnly -> R.string.no_activity
+                                            else -> R.string.search_none
+                                        }
+                                    ),
+                                    onReset = {
+                                        onBrowse()
+                                        hostFilter = hostFilter.copy(mode = HostFilterMode.All)
+                                        activeOnly = false
+                                        closeSearch()
+                                    },
+                                )
+                            }
+                        }
+                    }
+                    val pullVisible by remember { derivedStateOf { pullPx.value > 0.5f || refreshing } }
+                    if (!searchOpen && pullVisible) {
+                        Row(
+                            Modifier
+                                .align(Alignment.TopCenter)
+                                .padding(top = 6.dp)
+                                .clearAndSetSemantics {}
+                                .graphicsLayer {
+                                    val p = (pullPx.value / pullTriggerPx).coerceIn(0f, 1f)
+                                    alpha = p
+                                    val s = 0.78f + 0.22f * p
+                                    scaleX = s
+                                    scaleY = s
+                                    translationY = pullPx.value * 0.15f - 10.dp.toPx() * (1f - p)
                                 }
-                            }
+                                .height(40.dp)
+                                .glassCard(CapsuleShape)
+                                .padding(horizontal = 16.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Glyph(
+                                R.drawable.ic_swap,
+                                if (pullArmed || refreshing) Colors.accent else Colors.muted,
+                                size = 18.dp,
+                            )
+                            Text(
+                                stringResource(
+                                    when {
+                                        refreshing -> R.string.refreshing
+                                        pullArmed -> R.string.release_to_refresh
+                                        else -> R.string.pull_to_refresh
+                                    },
+                                ),
+                                color = if (pullArmed || refreshing) Colors.ink else Colors.muted,
+                                fontSize = TextStyles.label,
+                                fontWeight = if (pullArmed || refreshing) FontWeight.Medium else FontWeight.Normal,
+                                maxLines = 1,
+                            )
                         }
-                        if (!searchOpen) {
-                            Row(
-                                Modifier
-                                    .align(Alignment.TopCenter)
-                                    .padding(top = 6.dp)
-                                    .clearAndSetSemantics {}
-                                    .graphicsLayer {
-                                        val p = (pullPx.value / pullTriggerPx).coerceIn(0f, 1f)
-                                        alpha = p
-                                        val s = 0.78f + 0.22f * p
-                                        scaleX = s
-                                        scaleY = s
-                                        translationY = pullPx.value * 0.15f - 10.dp.toPx() * (1f - p)
-                                    }
-                                    .height(40.dp)
-                                    .glassCard(CapsuleShape)
-                                    .padding(horizontal = 16.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            ) {
-                                Glyph(
-                                    R.drawable.ic_search,
-                                    if (pullArmed) Colors.accent else Colors.muted,
-                                    size = 18.dp,
-                                )
-                                Text(
-                                    stringResource(R.string.search_hint),
-                                    color = if (pullArmed) Colors.ink else Colors.muted,
-                                    fontSize = TextStyles.label,
-                                    fontWeight = if (pullArmed) FontWeight.Medium else FontWeight.Normal,
-                                    maxLines = 1,
-                                )
-                            }
-                        }
-                        }
+                    }
                     }
                 }
             }
             if (!searchOpen) {
-                val hasAnyActivity = remember(hostStates) {
-                    hostStates.values.any { st ->
-                        st.phase == Phase.Live && st.views.values.any { v ->
-                            v.windows.any { w -> w.blocks.any { st.activityOf(it) != null } }
-                        }
-                    }
-                }
                 CompositionLocalProvider(LocalGlassBackdrop provides listBackdrop) {
                     FloatingControls(
                         activeOnly = activeOnly,
@@ -618,6 +676,47 @@ internal fun HomeScreen(
             onMode = { hostFilter = hostFilter.selectMode(it, hosts.map { host -> host.id }) },
             onToggle = { hostFilter = hostFilter.toggle(it, hosts.map { host -> host.id }) },
             onDismiss = { hostFilterOpen = false },
+        )
+    }
+
+    renamingSession?.let { (hostId, sessionId, currentLabel) ->
+        var text by remember(hostId, sessionId) { mutableStateOf(currentLabel) }
+        val trimmed = text.trim()
+        val submit = {
+            if (trimmed.isNotEmpty() && trimmed != currentLabel) onRenameSession(hostId, sessionId, trimmed)
+            renamingSession = null
+        }
+        ConfirmDialog(
+            title = stringResource(R.string.menu_rename_session),
+            confirmLabel = stringResource(R.string.action_save),
+            imeAware = true,
+            confirmEnabled = trimmed.isNotEmpty(),
+            onDismiss = { renamingSession = null },
+            onConfirm = submit,
+        ) {
+            Field(
+                value = text,
+                autoFocus = true,
+                placeholder = stringResource(R.string.field_name),
+                clearable = true,
+                imeAction = ImeAction.Done,
+                onDone = submit,
+                onChange = { text = it },
+            )
+        }
+    }
+
+    closingSession?.let { (hostId, sessionId, label) ->
+        ConfirmDialog(
+            title = stringResource(R.string.confirm_kill_session, label),
+            body = stringResource(R.string.confirm_kill_session_body),
+            confirmLabel = stringResource(R.string.action_close),
+            destructive = true,
+            onDismiss = { closingSession = null },
+            onConfirm = {
+                closingSession = null
+                onCloseSession(hostId, sessionId)
+            },
         )
     }
 
@@ -791,6 +890,160 @@ private fun HostStatus(
  * plus that makes a tab in it, and the fold. A blue dot says something in it is working.
  */
 @Composable
+private fun SwipeableSessionRow(
+    enabled: Boolean,
+    onRename: () -> Unit,
+    onClose: () -> Unit,
+    content: @Composable () -> Unit,
+) {
+    val renameLabel = stringResource(R.string.menu_rename_session)
+    val closeLabel = stringResource(R.string.menu_kill_session)
+    val scope = rememberCoroutineScope()
+    val density = LocalDensity.current
+    val isRtl = LocalLayoutDirection.current == LayoutDirection.Rtl
+    val dir = if (isRtl) 1f else -1f
+    val buttonWidth = 48.dp
+    val actionsWidthPx = with(density) { (buttonWidth * 2 + 6.dp).toPx() }
+    val offsetX = remember { Animatable(0f) }
+    var settleJob by remember { mutableStateOf<Job?>(null) }
+    val currentRename by rememberUpdatedState(onRename)
+    val currentClose by rememberUpdatedState(onClose)
+
+    LaunchedEffect(enabled, isRtl, actionsWidthPx) {
+        if (!enabled || offsetX.value * dir < 0f || abs(offsetX.value) > actionsWidthPx) {
+            settleJob?.cancel()
+            offsetX.snapTo(0f)
+        }
+    }
+
+    fun settle(open: Boolean) {
+        settleJob?.cancel()
+        settleJob = scope.launch {
+            offsetX.animateTo(
+                targetValue = if (open) dir * actionsWidthPx else 0f,
+                animationSpec = spring(dampingRatio = 0.85f, stiffness = 420f),
+            )
+        }
+    }
+
+    val revealed by remember(enabled, dir) { derivedStateOf { enabled && offsetX.value * dir > 2f } }
+    Box(
+        Modifier
+            .fillMaxWidth()
+            .then(if (enabled) Modifier.clipToBounds() else Modifier)
+            .semantics {
+                if (enabled) {
+                    customActions = listOf(
+                        CustomAccessibilityAction(renameLabel) { currentRename(); true },
+                        CustomAccessibilityAction(closeLabel) { currentClose(); true },
+                    )
+                }
+            },
+    ) {
+        if (revealed) {
+            val chipShape = RoundedCornerShape(Radius.chip)
+            val renameInteraction = remember { MutableInteractionSource() }
+            val closeInteraction = remember { MutableInteractionSource() }
+            Row(
+                Modifier
+                    .align(Alignment.CenterEnd)
+                    .padding(end = 2.dp),
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Box(
+                    Modifier
+                        .size(width = buttonWidth, height = 48.dp)
+                        .glassPressScale(renameInteraction, pressedScale = 0.94f)
+                        .clickable(
+                            interactionSource = renameInteraction,
+                            indication = null,
+                            role = Role.Button,
+                            onClickLabel = renameLabel,
+                        ) {
+                            settle(false)
+                            currentRename()
+                        },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Box(
+                        Modifier
+                            .size(width = buttonWidth, height = 40.dp)
+                            .clip(chipShape)
+                            .background(Colors.accentFill)
+                            .indication(renameInteraction, GlassPressIndication),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Glyph(R.drawable.ic_edit, Colors.onAccent, size = 18.dp)
+                    }
+                }
+                Box(
+                    Modifier
+                        .size(width = buttonWidth, height = 48.dp)
+                        .glassPressScale(closeInteraction, pressedScale = 0.94f)
+                        .clickable(
+                            interactionSource = closeInteraction,
+                            indication = null,
+                            role = Role.Button,
+                            onClickLabel = closeLabel,
+                        ) {
+                            settle(false)
+                            currentClose()
+                        },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Box(
+                        Modifier
+                            .size(width = buttonWidth, height = 40.dp)
+                            .clip(chipShape)
+                            .background(Colors.dangerFill)
+                            .indication(closeInteraction, GlassPressIndication),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Glyph(R.drawable.ic_delete, Colors.onAccent, size = 18.dp)
+                    }
+                }
+            }
+        }
+        Box(
+            Modifier
+                .fillMaxWidth()
+                .then(
+                    if (enabled) {
+                        Modifier
+                            .graphicsLayer { translationX = offsetX.value }
+                            .background(Colors.bg)
+                            .pointerInput(isRtl, actionsWidthPx) {
+                                var dragX = 0f
+                                detectHorizontalDragGestures(
+                                    onDragStart = {
+                                        settleJob?.cancel()
+                                        dragX = offsetX.value
+                                    },
+                                    onDragCancel = { settle(false) },
+                                    onDragEnd = { settle(dragX * dir >= actionsWidthPx * 0.45f) },
+                                    onHorizontalDrag = { change, dragAmount ->
+                                        val next = dragX + dragAmount
+                                        val clamped = if (isRtl) next.coerceIn(0f, actionsWidthPx) else next.coerceIn(-actionsWidthPx, 0f)
+                                        if (clamped != dragX) {
+                                            change.consume()
+                                            dragX = clamped
+                                            scope.launch(start = CoroutineStart.UNDISPATCHED) { offsetX.snapTo(clamped) }
+                                        }
+                                    },
+                                )
+                            }
+                    } else {
+                        Modifier
+                    },
+                ),
+        ) {
+            content()
+        }
+    }
+}
+
+@Composable
 private fun SessionHeader(
     row: HomeSession,
     live: Boolean,
@@ -861,22 +1114,24 @@ private fun TabCard(
 ) {
     Column(Modifier.fillMaxWidth().glassCard()) {
         row.tabs.forEachIndexed { index, window ->
-            if (index > 0) {
-                Box(Modifier.padding(start = KEY_TEXT).fillMaxWidth().height(0.5.dp).background(Colors.line))
+            key(window.id) {
+                if (index > 0) {
+                    Box(Modifier.padding(start = KEY_TEXT).fillMaxWidth().height(0.5.dp).background(Colors.line))
+                }
+                val activity = window.blocks.firstNotNullOfOrNull { state.activityOf(it) }
+                val focusedBlockId = window.focusedBlock()?.id
+                val directory = focusedBlockId?.let { state.directories[it]?.displayPath }
+                TabRow(
+                    title = row.view?.let { tabTitle(it, window, state) } ?: TabTitle(window.label),
+                    directory = directory,
+                    window = window,
+                    state = state,
+                    activity = activity,
+                    opening = opening?.blocks(Opening.Existing(hostId, row.session.id, window.id)) == true,
+                    open = open && window.id == state.view?.activeWindowId,
+                    onOpen = { onOpen(window.id) },
+                )
             }
-            val activity = window.blocks.firstNotNullOfOrNull { state.activityOf(it) }
-            val focusedBlockId = window.focusedBlock()?.id
-            val directory = focusedBlockId?.let { state.directories[it]?.displayPath }
-            TabRow(
-                title = row.view?.let { tabTitle(it, window, state) } ?: TabTitle(window.label),
-                directory = directory,
-                window = window,
-                state = state,
-                activity = activity,
-                opening = opening?.blocks(Opening.Existing(hostId, row.session.id, window.id)) == true,
-                open = open && window.id == state.view?.activeWindowId,
-                onOpen = { onOpen(window.id) },
-            )
         }
     }
 }
@@ -1114,11 +1369,16 @@ private fun FloatingControls(
 @Composable
 private fun SearchBar(
     query: String,
-    focus: FocusRequester,
     onQuery: (String) -> Unit,
     onClose: () -> Unit,
     horizontalPadding: Dp,
 ) {
+    val focus = remember { FocusRequester() }
+    val keyboard = LocalSoftwareKeyboardController.current
+    LaunchedEffect(Unit) {
+        focus.requestFocus()
+        keyboard?.show()
+    }
     Row(
         Modifier.fillMaxWidth().padding(horizontal = horizontalPadding, vertical = 8.dp).height(50.dp)
             .glassCard(CapsuleShape).padding(horizontal = 4.dp),
@@ -1158,45 +1418,41 @@ private fun SearchBar(
 
 @Composable
 private fun EmptyHome(onAdd: () -> Unit, contentMaxWidth: Dp = Dp.Unspecified) {
-    val canvasBackdrop = rememberGlassBackdrop(baseColor = Colors.bg)
-    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-        Box(Modifier.fillMaxSize().glassBackdropSource(canvasBackdrop).background(Colors.bg))
-        CompositionLocalProvider(LocalCardBackdrop provides canvasBackdrop) {
-            Column(
-                Modifier
-                    .then(if (contentMaxWidth != Dp.Unspecified) Modifier.widthIn(max = contentMaxWidth) else Modifier)
-                    .fillMaxSize()
-                    .statusBarsPadding()
-                    .navigationBarsPadding()
-                    .padding(horizontal = 32.dp),
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.Center,
+    Box(Modifier.fillMaxSize().background(Colors.bg), contentAlignment = Alignment.Center) {
+        Column(
+            Modifier
+                .then(if (contentMaxWidth != Dp.Unspecified) Modifier.widthIn(max = contentMaxWidth) else Modifier)
+                .fillMaxSize()
+                .statusBarsPadding()
+                .navigationBarsPadding()
+                .padding(horizontal = 32.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.Center,
+        ) {
+            Box(
+                Modifier.size(80.dp).glassCard(RoundedCornerShape(24.dp)),
+                contentAlignment = Alignment.Center,
             ) {
-                Box(
-                    Modifier.size(80.dp).glassCard(RoundedCornerShape(24.dp)),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Glyph(R.drawable.ic_host, Colors.accent, size = 40.dp)
-                }
-                Spacer(Modifier.height(20.dp))
-                Text(
-                    stringResource(R.string.home_no_hosts),
-                    color = Colors.ink,
-                    fontSize = TextStyles.display,
-                    fontWeight = FontWeight.SemiBold
-                )
-                Spacer(Modifier.height(8.dp))
-                Text(
-                    stringResource(R.string.home_no_hosts_body),
-                    color = Colors.muted,
-                    fontSize = TextStyles.label,
-                    fontFamily = FontFamily.Monospace,
-                    lineHeight = labelLeading,
-                    textAlign = TextAlign.Center,
-                )
-                Spacer(Modifier.height(32.dp))
-                PrimaryButton(stringResource(R.string.action_add_host), onClick = onAdd)
+                Glyph(R.drawable.ic_host, Colors.accent, size = 40.dp)
             }
+            Spacer(Modifier.height(20.dp))
+            Text(
+                stringResource(R.string.home_no_hosts),
+                color = Colors.ink,
+                fontSize = TextStyles.display,
+                fontWeight = FontWeight.SemiBold
+            )
+            Spacer(Modifier.height(8.dp))
+            Text(
+                stringResource(R.string.home_no_hosts_body),
+                color = Colors.muted,
+                fontSize = TextStyles.label,
+                fontFamily = FontFamily.Monospace,
+                lineHeight = labelLeading,
+                textAlign = TextAlign.Center,
+            )
+            Spacer(Modifier.height(32.dp))
+            PrimaryButton(stringResource(R.string.action_add_host), onClick = onAdd)
         }
     }
 }

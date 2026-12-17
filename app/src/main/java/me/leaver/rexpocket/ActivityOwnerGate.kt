@@ -9,10 +9,15 @@ internal class ActivityOwnerGate<T : Any> {
     var current: T? = null
         private set
 
-    fun claim(candidate: T, canReplace: (T) -> Boolean = { false }): Boolean {
+    fun claim(
+        candidate: T,
+        canReplace: (T) -> Boolean = { false },
+        onReplace: (T) -> Unit = {},
+    ): Boolean {
         val existing = current
         if (existing != null && existing !== candidate && !canReplace(existing)) return false
         current = candidate
+        if (existing != null && existing !== candidate) onReplace(existing)
         return true
     }
 

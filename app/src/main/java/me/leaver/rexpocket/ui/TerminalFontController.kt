@@ -61,7 +61,7 @@ internal class TerminalFontController(
                 val font = FontCatalog.find(saved)
                 val imported = if (saved.startsWith(IMPORTED_FONT_PREFIX)) importedFonts.list() else null
                 val savedImport = imported?.firstOrNull { it.id == saved }
-                val savedDownloaded = font != null && !font.bundled && fontFiles[saved]?.available() == true
+                val savedDownloaded = font != null && !font.bundled && fontFiles[saved]?.availableFast() == true
                 val face = runCatching {
                     when {
                         savedImport != null -> importedFonts.load(savedImport)
@@ -74,11 +74,11 @@ internal class TerminalFontController(
             }
             val selected = if (initial.face != null) saved else SYSTEM_FONT
             cjkFallbackTypeface.value = initial.cjkFace
-            apply(selected, initial.face ?: Typeface.MONOSPACE)
+            apply(selected, initial.face ?: Typeface.MONOSPACE, persist = selected != saved)
 
             val (available, imported) = withContext(Dispatchers.IO) {
                 val avail = fontFiles.filter { (id, files) ->
-                    if (id == saved) initial.savedDownloadedAvailable else files.available()
+                    if (id == saved) initial.savedDownloadedAvailable else files.availableFast()
                 }.keys.toSet()
                 val imp = initial.imported ?: importedFonts.list()
                 avail to imp
@@ -211,9 +211,9 @@ internal class TerminalFontController(
         }
     }
 
-    private fun apply(id: String, face: Typeface) {
+    private fun apply(id: String, face: Typeface, persist: Boolean = true) {
         fontFaces[id] = face
         terminalTypeface.value = face
-        store.setTerminalFont(id)
+        if (persist) store.setTerminalFont(id)
     }
 }

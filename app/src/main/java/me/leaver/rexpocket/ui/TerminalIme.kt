@@ -76,10 +76,24 @@ internal class TerminalImeView(context: Context, private val flushInput: ((Strin
         if (isFocused) context.getSystemService(InputMethodManager::class.java)?.restartInput(this)
     }
 
-    private fun raise() {
-        if (SystemClock.uptimeMillis() > requestedUntil) return
-        if (!isAttachedToWindow || !isFocused || !hasWindowFocus()) return
-        context.getSystemService(InputMethodManager::class.java)?.showSoftInput(this, 0)
+    private fun raise(): Boolean {
+        if (SystemClock.uptimeMillis() > requestedUntil) return false
+        if (!isAttachedToWindow || !isFocused || !hasWindowFocus()) return false
+        val shown = context.getSystemService(InputMethodManager::class.java)?.showSoftInput(this, 0) == true
+        if (shown) requestedUntil = 0L
+        return shown
+    }
+
+    override fun onAttachedToWindow() {
+        super.onAttachedToWindow()
+        raise()
+    }
+
+    override fun onWindowFocusChanged(hasWindowFocus: Boolean) {
+        super.onWindowFocusChanged(hasWindowFocus)
+        if (hasWindowFocus && requestedUntil > SystemClock.uptimeMillis() && !raise()) {
+            post { raise() }
+        }
     }
 
     override fun onFocusChanged(gainFocus: Boolean, direction: Int, previouslyFocusedRect: Rect?) {
@@ -250,7 +264,8 @@ internal class TerminalImeView(context: Context, private val flushInput: ((Strin
     private fun submit() {
         if (pane?.session == null) {
             BaseInputConnection.removeComposingSpans(editableText)
-            editor?.commitText("\r", 1)
+            editableText.append('\r')
+            setSelection(editableText.length)
             finishInput()
         } else {
             finishInput()

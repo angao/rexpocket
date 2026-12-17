@@ -10,11 +10,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.ReadOnlyComposable
-import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.compositionLocalOf
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.toArgb
@@ -146,16 +142,16 @@ private val Dark = Palette(
 )
 
 /** App-wide appearance palette set by [RexTheme], unaffected by [RexSurfaceAppearance] overrides. */
-internal val LocalAppPalette = compositionLocalOf<Palette?> { null }
+internal val LocalAppPalette = compositionLocalOf { Light }
 
 /** Scoped surface palette override (e.g. terminal chrome adapting to dark/light terminal paper). */
-internal val LocalPalette = compositionLocalOf<Palette?> { null }
+internal val LocalPalette = compositionLocalOf { Light }
 
 /** System-bar icon polarity for the current window (follows terminal paper when full-window). */
 internal val LocalWindowSystemBarsDark = compositionLocalOf { false }
 
 /** Scoped terminal color preset provided synchronously by [RexTheme]. */
-internal val LocalTerminalPreset = compositionLocalOf<TerminalThemePreset?> { null }
+internal val LocalTerminalPreset = compositionLocalOf { TerminalThemePreset.Auto }
 
 internal fun paletteFor(dark: Boolean): Palette = if (dark) Dark else Light
 
@@ -167,12 +163,9 @@ internal fun isDarkSurface(background: Color): Boolean = background.luminance() 
  * chrome over a cross-polarity terminal paper) or the app-wide state set by [RexTheme].
  */
 object Colors {
-    internal var appPalette by mutableStateOf(Light)
-        private set
-
     @Composable
     @ReadOnlyComposable
-    private fun current(): Palette = LocalPalette.current ?: appPalette
+    private fun current(): Palette = LocalPalette.current
 
     /** The page. */
     val bg: Color @Composable @ReadOnlyComposable get() = current().bg
@@ -280,21 +273,11 @@ object Colors {
     val isDark: Boolean @Composable @ReadOnlyComposable get() = current().dark
 
     /** True while the app-wide [DesignMode] resolves to dark, ignoring scoped surface overrides. */
-    val appIsDark: Boolean @Composable @ReadOnlyComposable get() = (LocalAppPalette.current ?: appPalette).dark
-
-    /** Selected terminal color preset; [TerminalThemePreset.Auto] follows [appIsDark]. */
-    var terminalPreset by mutableStateOf(TerminalThemePreset.Auto)
-        private set
+    val appIsDark: Boolean @Composable @ReadOnlyComposable get() = LocalAppPalette.current.dark
 
     /** Selected terminal color preset read synchronously from composition. */
     val activeTerminalPreset: TerminalThemePreset
-        @Composable @ReadOnlyComposable get() = LocalTerminalPreset.current ?: terminalPreset
-
-    internal fun use(dark: Boolean, preset: TerminalThemePreset = TerminalThemePreset.Auto) {
-        val next = paletteFor(dark)
-        if (appPalette != next) appPalette = next
-        if (terminalPreset != preset) terminalPreset = preset
-    }
+        @Composable @ReadOnlyComposable get() = LocalTerminalPreset.current
 }
 
 /**
@@ -333,7 +316,6 @@ fun RexTheme(
     } else {
         dark
     }
-    SideEffect { Colors.use(dark, themePreset) }
     SystemBarAppearance(systemBarsDark)
     CompositionLocalProvider(
         LocalAppPalette provides p,
@@ -558,8 +540,8 @@ private val DRACULA_PLUS_PALETTE = listOf(
 )
 
 internal fun terminalTheme(
-    dark: Boolean = Colors.appPalette.dark,
-    preset: TerminalThemePreset = Colors.terminalPreset,
+    dark: Boolean,
+    preset: TerminalThemePreset,
 ): TerminalTheme {
     val c = preset.colors(dark)
     return TerminalTheme(

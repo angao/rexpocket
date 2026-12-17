@@ -208,7 +208,11 @@ internal fun ServerPromptSheet(
                                 .heightIn(max = 380.dp)
                                 .glassCard(),
                         ) {
-                            itemsIndexed(filtered, key = { index, item -> "${item.id}\u0000$index" }) { index, item ->
+                            itemsIndexed(
+                                items = filtered,
+                                key = { index, item -> "${item.id}\u0000$index" },
+                                contentType = { _, _ -> "prompt_item" },
+                            ) { index, item ->
                                 if (index > 0) {
                                     Box(
                                         Modifier

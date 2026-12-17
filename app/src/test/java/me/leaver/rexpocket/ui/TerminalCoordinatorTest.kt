@@ -1,6 +1,7 @@
 package me.leaver.rexpocket.ui
 
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
@@ -161,6 +162,42 @@ class TerminalCoordinatorTest {
                 }.join()
             }
             assertEquals(listOf("action stopped", "released"), order)
+        } finally {
+            scope.cancel()
+        }
+    }
+
+    @Test
+    fun launchActionReportsUncaughtExceptionsInsteadOfSwallowingThem(): Unit = runBlocking {
+        val uncaught = CompletableDeferred<Throwable>()
+        val handler = CoroutineExceptionHandler { _, error -> uncaught.complete(error) }
+        val scope = CoroutineScope(coroutineContext + SupervisorJob(coroutineContext[Job]) + handler)
+        try {
+            val coordinator = TerminalCoordinator(scope)
+            coordinator.launchAction { error("boom") }
+            val err = withTimeout(1_000) { uncaught.await() }
+            assertEquals("boom", err.message)
+        } finally {
+            scope.cancel()
+        }
+    }
+
+    @Test
+    fun launchActionSkipsActionWithoutCrashingWhenPriorRetirementFails(): Unit = runBlocking {
+        val uncaught = mutableListOf<Throwable>()
+        val handler = CoroutineExceptionHandler { _, error -> uncaught += error }
+        val scope = CoroutineScope(coroutineContext + SupervisorJob(coroutineContext[Job]) + handler)
+        try {
+            val coordinator = TerminalCoordinator(scope)
+            val failed = coordinator.retire { error("release failed") }
+            withTimeout(1_000) { failed.join() }
+            assertTrue(failed.isCancelled)
+
+            var ran = false
+            val job = coordinator.launchAction { ran = true }
+            withTimeout(1_000) { job.join() }
+            assertFalse(ran)
+            assertTrue(uncaught.isEmpty())
         } finally {
             scope.cancel()
         }

@@ -79,6 +79,7 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
@@ -180,6 +181,13 @@ internal fun TermBanner(state: PocketState, onRetry: () -> Unit, onDismiss: (Lon
 internal data class Rename(val kind: Level, val id: String, val current: String)
 
 internal data class Confirm(val kind: Level, val id: String, val name: String)
+
+private sealed interface TermDialog {
+    data class Link(val link: TerminalLink) : TermDialog
+    data class RenameTarget(val target: Rename) : TermDialog
+    data class ConfirmTarget(val target: Confirm) : TermDialog
+    data class ServerActionPrompt(val action: ServerAction) : TermDialog
+}
 
 internal enum class Level(
     @StringRes val renameLabelRes: Int,
@@ -283,6 +291,7 @@ internal fun TermScreen(
     rttMs: () -> Long = { 0L },
 ) {
     val context = LocalContext.current
+    val resources = LocalResources.current
     val ime = LocalSoftwareKeyboardController.current
     val filePicker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
         if (uri != null) onAttach(uri)
@@ -290,10 +299,7 @@ internal fun TermScreen(
     var sheet by remember { mutableStateOf<Sheet?>(null) }
     val activeKeyBarMods = remember(keyBarItems) { keyBarItems.activeModifiers() }
     var mods by remember(activeKeyBarMods) { mutableStateOf(KeyModifiers()) }
-    var link by remember { mutableStateOf<TerminalLink?>(null) }
-    var rename by remember { mutableStateOf<Rename?>(null) }
-    var confirm by remember { mutableStateOf<Confirm?>(null) }
-    var pendingServerAction by remember { mutableStateOf<ServerAction?>(null) }
+    var dialog by remember { mutableStateOf<TermDialog?>(null) }
     var termSession by remember { mutableStateOf<TerminalSession?>(null) }
     var composeOpen by remember { mutableStateOf(false) }
     var composeDraft by remember { mutableStateOf("") }
@@ -310,10 +316,7 @@ internal fun TermScreen(
     var lastStablePane by remember { mutableStateOf<Triple<Long, String, String>?>(null) }
     LaunchedEffect(epoch, sessionId, shown) {
         mods = KeyModifiers()
-        link = null
-        rename = null
-        confirm = null
-        pendingServerAction = null
+        dialog = null
         if (sheet is Sheet.PaneActions || sheet is Sheet.TabActions) sheet = null
         val currentPane = if (sessionId != null && shown != null) Triple(epoch, sessionId, shown) else null
         val previousPane = lastStablePane
@@ -415,9 +418,23 @@ internal fun TermScreen(
         }
     }
 
+    val hostView = LocalView.current
+    val hardwareKeys = rememberHardwareKeyboard()
+    val focusManager = LocalFocusManager.current
+    val composeFocus = remember { FocusRequester() }
+
+    fun closeCompose() {
+        composeOpen = false
+        if (hardwareKeys) {
+            keyboard?.pane?.requestFocus()
+        } else if (ViewCompat.getRootWindowInsets(hostView)?.isVisible(WindowInsetsCompat.Type.ime()) == true) {
+            keyboard?.requestFocus()
+        }
+    }
+
     fun toggleCompose() {
         if (composeOpen) {
-            composeOpen = false
+            closeCompose()
         } else {
             keyboard?.finishInput()
             keyboard?.clearFocus()
@@ -425,10 +442,6 @@ internal fun TermScreen(
             ime?.show()
         }
     }
-
-    val hostView = LocalView.current
-    val focusManager = LocalFocusManager.current
-    val composeFocus = remember { FocusRequester() }
 
     fun dismissTerminalKeyboard() {
         if (composeOpen) {
@@ -466,7 +479,7 @@ internal fun TermScreen(
 
     // Close compose input first on Back; otherwise leave the terminal.
     BackHandler(onBack = {
-        if (composeOpen) composeOpen = false else onBack()
+        if (composeOpen) closeCompose() else onBack()
     })
 
     // The keyboard belongs to the pane that is on screen: leaving the terminal drops it, so the
@@ -485,7 +498,6 @@ internal fun TermScreen(
     // to clear the bottom overlay. Owned alternate-screen TUIs instead send one target-height PTY
     // resize at IME animation start (keeping the view bounds fixed to avoid fit-scaling flashes),
     // so headers and conversation stay pinned while the TUI refits above the keyboard.
-    val hardwareKeys = rememberHardwareKeyboard()
     val dock = keyBarShown(hardwareKeys, keyBarWithKeyboard)
     val density = LocalDensity.current
     val imeInsets = WindowInsets.ime
@@ -552,13 +564,14 @@ internal fun TermScreen(
         restingNavPx = restingNavPx,
         restingDockPx = restingDockPx,
         imeDockPx = imeDockPx,
-        liveDockPx = liveDockPx,
+        liveDockPx = { liveDockPx },
         paneHeightPx = panePx,
         contentBottomRow = contentBottomRow,
         cellHeightPx = cellHeightPx,
         alternateScreen = alternateScreen,
         owning = state.owning,
         composeOpen = composeOpen,
+        occlusionCellHeightPx = unscaledCellHeightPx,
     )
 
     val termBg = Colors.activeTerminalPreset.colors(Colors.appIsDark).background
@@ -600,7 +613,7 @@ internal fun TermScreen(
                 onTyped = ::typed,
                 onLink = {
                     dismissTerminalKeyboard()
-                    link = it
+                    dialog = TermDialog.Link(it)
                 },
                 onResize = { cols, rows, cw, ch -> onAct { setSize(cols, rows, cw, ch) } },
                 onSession = { termSession = it },
@@ -821,21 +834,17 @@ internal fun TermScreen(
         is Sheet.PaneActions -> if (paneActionBlock != null) open else null
         else -> open
     }
-    val hasModal =
-        modalSheet != null || link != null || rename != null || confirm != null || pendingServerAction != null
+    LaunchedEffect(sheet, modalSheet) {
+        if (sheet != null && modalSheet == null) sheet = null
+    }
+    val hasModal = modalSheet != null || dialog != null
     if (hasModal) {
-        val modalImeAware = rename != null ||
-                pendingServerAction != null ||
+        val modalImeAware = dialog is TermDialog.RenameTarget ||
+                dialog is TermDialog.ServerActionPrompt ||
                 modalSheet == Sheet.CommandPalette ||
                 modalSheet == Sheet.Settings ||
                 modalSheet == Sheet.QuickCommands
-        val modalBlurRadius = if (
-            modalSheet == Sheet.Navigator &&
-            link == null &&
-            rename == null &&
-            confirm == null &&
-            pendingServerAction == null
-        ) {
+        val modalBlurRadius = if (modalSheet == Sheet.Navigator && dialog == null) {
             28.dp
         } else {
             32.dp
@@ -848,10 +857,7 @@ internal fun TermScreen(
         RexModalWindow(
             onDismissRequest = {
                 when {
-                    pendingServerAction != null -> pendingServerAction = null
-                    confirm != null -> confirm = null
-                    rename != null -> rename = null
-                    link != null -> link = null
+                    dialog != null -> dialog = null
                     sheet != null -> sheet = null
                 }
             },
@@ -885,7 +891,7 @@ internal fun TermScreen(
                                 id = focused.id,
                                 currentLabel = focused.label,
                                 allowClose = panes.size > 1,
-                                onRename = { rename = it },
+                                onRename = { dialog = TermDialog.RenameTarget(it) },
                                 onClose = { onAct { closeBlock(focused.id) } },
                             )
                         }
@@ -900,8 +906,8 @@ internal fun TermScreen(
                                 kind = Level.Tab,
                                 id = tab.id,
                                 currentLabel = tab.label,
-                                onRename = { rename = it },
-                                onClose = { confirm = Confirm(Level.Tab, tab.id, tabDisplayName) },
+                                onRename = { dialog = TermDialog.RenameTarget(it) },
+                                onClose = { dialog = TermDialog.ConfirmTarget(Confirm(Level.Tab, tab.id, tabDisplayName)) },
                             )
                         }
                     }
@@ -918,8 +924,8 @@ internal fun TermScreen(
                                 kind = Level.Session,
                                 id = view.sessionId,
                                 currentLabel = view.label,
-                                onRename = { rename = it },
-                                onClose = { confirm = Confirm(Level.Session, view.sessionId, view.label) },
+                                onRename = { dialog = TermDialog.RenameTarget(it) },
+                                onClose = { dialog = TermDialog.ConfirmTarget(Confirm(Level.Session, view.sessionId, view.label)) },
                             )
                         }
                     }
@@ -966,7 +972,7 @@ internal fun TermScreen(
                     val hasSettingsSheet = settingsSheet != null
                     val tabTitles = view?.windows?.associate { it.id to tabTitle(view, it, state).text }.orEmpty()
                     val commands = remember(
-                        context,
+                        resources,
                         epoch,
                         onAct,
                         onOpenSession,
@@ -988,14 +994,16 @@ internal fun TermScreen(
                         tabTitles,
                         uploadRunning,
                         hasSettingsSheet,
+                        hardwareKeys,
+                        hostView,
                     ) {
-                        val quickGroup = context.getString(R.string.quick_commands_title)
-                        val navGroup = context.getString(R.string.command_group_navigation)
-                        val tabsGroup = context.getString(R.string.command_group_tabs)
-                        val panesGroup = context.getString(R.string.command_group_panes)
-                        val termGroup = context.getString(R.string.command_group_terminal)
-                        val sessionGroup = context.getString(R.string.level_session)
-                        val tabDetail = context.getString(R.string.level_tab)
+                        val quickGroup = resources.getString(R.string.quick_commands_title)
+                        val navGroup = resources.getString(R.string.command_group_navigation)
+                        val tabsGroup = resources.getString(R.string.command_group_tabs)
+                        val panesGroup = resources.getString(R.string.command_group_panes)
+                        val termGroup = resources.getString(R.string.command_group_terminal)
+                        val sessionGroup = resources.getString(R.string.level_session)
+                        val tabDetail = resources.getString(R.string.level_tab)
                         buildList {
                             fun cmd(
                                 group: String,
@@ -1015,7 +1023,7 @@ internal fun TermScreen(
                                 keywords: String,
                                 danger: Boolean = false,
                                 onRun: () -> Unit,
-                            ) = cmd(group, context.getString(labelRes), icon, keywords, danger = danger, onRun = onRun)
+                            ) = cmd(group, resources.getString(labelRes), icon, keywords, danger = danger, onRun = onRun)
 
                             quickCommands.forEach { qc ->
                                 cmd(
@@ -1082,10 +1090,10 @@ internal fun TermScreen(
                                 if (tab != null) {
                                     val activeTabTitle = tabTitles[tab.id].orEmpty()
                                     cmdRes(tabsGroup, R.string.menu_rename_tab, R.drawable.ic_edit, "rename tab") {
-                                        rename = Rename(Level.Tab, tab.id, tab.label)
+                                        dialog = TermDialog.RenameTarget(Rename(Level.Tab, tab.id, tab.label))
                                     }
                                     cmdRes(tabsGroup, R.string.menu_close_tab, R.drawable.ic_close, "close tab", danger = true) {
-                                        confirm = Confirm(Level.Tab, tab.id, activeTabTitle)
+                                        dialog = TermDialog.ConfirmTarget(Confirm(Level.Tab, tab.id, activeTabTitle))
                                     }
                                 }
                             }
@@ -1097,7 +1105,7 @@ internal fun TermScreen(
                             }
                             if (focused != null) {
                                 cmdRes(panesGroup, R.string.menu_rename_pane, R.drawable.ic_edit, "rename pane") {
-                                    rename = Rename(Level.Pane, focused.id, focused.label)
+                                    dialog = TermDialog.RenameTarget(Rename(Level.Pane, focused.id, focused.label))
                                 }
                             }
                             if (focused != null && panes.size > 1) {
@@ -1122,6 +1130,12 @@ internal fun TermScreen(
                             cmdRes(termGroup, R.string.command_scroll_bottom, R.drawable.ic_arrow_down, "scroll bottom") {
                                 termSession?.scrollToBottom()
                             }
+                            cmdRes(termGroup, R.string.command_prev_prompt, R.drawable.ic_arrow_up, "previous prompt osc 133 jump") {
+                                termSession?.scrollPrompt(-1)
+                            }
+                            cmdRes(termGroup, R.string.command_next_prompt, R.drawable.ic_arrow_down, "next prompt osc 133 jump") {
+                                termSession?.scrollPrompt(1)
+                            }
                             if (state.phase == Phase.Live) {
                                 cmdRes(
                                     termGroup,
@@ -1132,10 +1146,10 @@ internal fun TermScreen(
                             }
                             if (view != null) {
                                 cmdRes(sessionGroup, R.string.menu_rename_session, R.drawable.ic_edit, "rename session") {
-                                    rename = Rename(Level.Session, view.sessionId, view.label)
+                                    dialog = TermDialog.RenameTarget(Rename(Level.Session, view.sessionId, view.label))
                                 }
                                 cmdRes(sessionGroup, R.string.menu_kill_session, R.drawable.ic_delete, "close end kill session", danger = true) {
-                                    confirm = Confirm(Level.Session, view.sessionId, view.label)
+                                    dialog = TermDialog.ConfirmTarget(Confirm(Level.Session, view.sessionId, view.label))
                                 }
                             }
                             if (hasSettingsSheet) {
@@ -1152,7 +1166,7 @@ internal fun TermScreen(
                                     subtitle = action.description,
                                 ) {
                                     if (action.requiredArgs.isEmpty()) onAct { runServerAction(action) }
-                                    else pendingServerAction = action
+                                    else dialog = TermDialog.ServerActionPrompt(action)
                                 }
                             }
                         }
@@ -1201,8 +1215,8 @@ internal fun TermScreen(
                                     kind = Level.Tab,
                                     id = tabActionWindow.id,
                                     currentLabel = tabActionWindow.label,
-                                    onRename = { rename = it },
-                                    onClose = { confirm = Confirm(Level.Tab, tabActionWindow.id, title) },
+                                    onRename = { dialog = TermDialog.RenameTarget(it) },
+                                    onClose = { dialog = TermDialog.ConfirmTarget(Confirm(Level.Tab, tabActionWindow.id, title)) },
                                 )
                             }
                         }
@@ -1220,7 +1234,7 @@ internal fun TermScreen(
                                     id = paneActionBlock.id,
                                     currentLabel = paneActionBlock.label,
                                     allowClose = panes.size > 1,
-                                    onRename = { rename = it },
+                                    onRename = { dialog = TermDialog.RenameTarget(it) },
                                     onClose = { onAct { closeBlock(paneActionBlock.id) } },
                                 )
                             }
@@ -1229,126 +1243,135 @@ internal fun TermScreen(
                 }
             }
 
-            link?.let { pressed ->
-                val leafOpen = state.serverActions.firstOrNull { it.name == "leaf_open" }
-                val leafTarget = when (pressed) {
-                    is TerminalLink.Web -> pressed.url
-                    is TerminalLink.File -> TerminalLinks.resolvePath(pressed.path, state.pwd)
+            when (val activeDialog = dialog) {
+                null -> Unit
+                is TermDialog.Link -> {
+                    val pressed = activeDialog.link
+                    val leafOpen = state.serverActions.firstOrNull { it.name == "leaf_open" }
+                    val leafTarget = when (pressed) {
+                        is TerminalLink.Web -> pressed.url
+                        is TerminalLink.File -> TerminalLinks.resolvePath(pressed.path, state.pwd)
+                    }
+                    LinkSheet(
+                        link = pressed,
+                        onDismiss = { dialog = null },
+                        onOpen = { openLink(context, pressed.text) },
+                        onCopy = {
+                            clipboardSet(context, pressed.text)
+                            toast(context, R.string.toast_copied)
+                        },
+                        onShare = { shareText(context, pressed.text) },
+                        onOpenInLeaf = leafOpen?.let { action ->
+                            { onAct { runServerAction(action, mapOf("target" to leafTarget)) } }
+                        },
+                    )
                 }
-                LinkSheet(
-                    link = pressed,
-                    onDismiss = { link = null },
-                    onOpen = { openLink(context, pressed.text) },
-                    onCopy = {
-                        clipboardSet(context, pressed.text)
-                        toast(context, R.string.toast_copied)
-                    },
-                    onShare = { shareText(context, pressed.text) },
-                    onOpenInLeaf = leafOpen?.let { action ->
-                        { onAct { runServerAction(action, mapOf("target" to leafTarget)) } }
-                    },
-                )
-            }
 
-            rename?.let { target ->
-                var text by remember(target) { mutableStateOf(target.current) }
-                val trimmed = text.trim()
-                val canSave = trimmed != target.current && (target.kind != Level.Session || trimmed.isNotEmpty())
-                val submit = {
-                    if (canSave) {
-                        rename = null
-                        onAct {
-                            when (target.kind) {
-                                Level.Tab -> renameWindow(trimmed, target.id)
-                                Level.Pane -> renameBlock(trimmed, target.id)
-                                Level.Session -> renameSession(trimmed)
+                is TermDialog.RenameTarget -> {
+                    val target = activeDialog.target
+                    var text by remember(target) { mutableStateOf(target.current) }
+                    val trimmed = text.trim()
+                    val canSave = trimmed != target.current && (target.kind != Level.Session || trimmed.isNotEmpty())
+                    val submit = {
+                        if (canSave) {
+                            dialog = null
+                            onAct {
+                                when (target.kind) {
+                                    Level.Tab -> renameWindow(trimmed, target.id)
+                                    Level.Pane -> renameBlock(trimmed, target.id)
+                                    Level.Session -> renameSession(trimmed)
+                                }
                             }
                         }
                     }
-                }
-                ConfirmDialog(
-                    title = stringResource(target.kind.renameLabelRes),
-                    confirmLabel = stringResource(R.string.action_save),
-                    imeAware = true,
-                    confirmEnabled = canSave,
-                    onDismiss = { rename = null },
-                    onConfirm = submit,
-                ) {
-                    Column(
-                        Modifier.fillMaxWidth(),
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                    ConfirmDialog(
+                        title = stringResource(target.kind.renameLabelRes),
+                        confirmLabel = stringResource(R.string.action_save),
+                        imeAware = true,
+                        confirmEnabled = canSave,
+                        onDismiss = { dialog = null },
+                        onConfirm = submit,
                     ) {
-                        if (target.kind != Level.Session) {
-                            Text(
-                                stringResource(R.string.rename_restore_default_hint),
-                                color = Colors.muted,
-                                fontSize = TextStyles.label,
-                                lineHeight = labelLeading,
-                                textAlign = TextAlign.Center,
+                        Column(
+                            Modifier.fillMaxWidth(),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(12.dp),
+                        ) {
+                            if (target.kind != Level.Session) {
+                                Text(
+                                    stringResource(R.string.rename_restore_default_hint),
+                                    color = Colors.muted,
+                                    fontSize = TextStyles.label,
+                                    lineHeight = labelLeading,
+                                    textAlign = TextAlign.Center,
+                                )
+                            }
+                            Field(
+                                value = text,
+                                autoFocus = true,
+                                placeholder = stringResource(R.string.field_name),
+                                clearable = true,
+                                imeAction = ImeAction.Done,
+                                onDone = submit,
+                                onChange = { text = it },
                             )
                         }
-                        Field(
-                            value = text,
-                            autoFocus = true,
-                            placeholder = stringResource(R.string.field_name),
-                            clearable = true,
-                            imeAction = ImeAction.Done,
-                            onDone = submit,
-                            onChange = { text = it },
+                    }
+                }
+
+                is TermDialog.ConfirmTarget -> {
+                    val target = activeDialog.target
+                    val titleRes = target.kind.confirmTitleRes
+                    val bodyRes = target.kind.confirmBodyRes
+                    if (titleRes != null && bodyRes != null) {
+                        ConfirmDialog(
+                            title = stringResource(titleRes, target.name),
+                            body = stringResource(bodyRes),
+                            confirmLabel = stringResource(R.string.action_close),
+                            destructive = true,
+                            onDismiss = { dialog = null },
+                            onConfirm = {
+                                dialog = null
+                                onAct {
+                                    when (target.kind) {
+                                        Level.Tab -> closeWindow(target.id)
+                                        Level.Session -> destroySession()
+                                        Level.Pane -> closeBlock(target.id)
+                                    }
+                                }
+                            },
                         )
                     }
                 }
-            }
 
-            confirm?.let { target ->
-                val titleRes = target.kind.confirmTitleRes ?: return@let
-                val bodyRes = target.kind.confirmBodyRes ?: return@let
-                ConfirmDialog(
-                    title = stringResource(titleRes, target.name),
-                    body = stringResource(bodyRes),
-                    confirmLabel = stringResource(R.string.action_close),
-                    destructive = true,
-                    onDismiss = { confirm = null },
-                    onConfirm = {
-                        confirm = null
-                        onAct {
-                            when (target.kind) {
-                                Level.Tab -> closeWindow(target.id)
-                                Level.Session -> destroySession()
-                                Level.Pane -> closeBlock(target.id)
-                            }
-                        }
-                    },
-                )
-            }
-
-            pendingServerAction?.let { action ->
-                var values by remember(action.name) {
-                    mutableStateOf(action.requiredArgs.associate { it.name to "" })
-                }
-                val ready = action.requiredArgs.all { !values[it.name].isNullOrBlank() }
-                ConfirmDialog(
-                    title = action.title,
-                    confirmLabel = stringResource(R.string.action_run),
-                    imeAware = true,
-                    confirmEnabled = ready,
-                    onDismiss = { pendingServerAction = null },
-                    onConfirm = {
-                        pendingServerAction = null
-                        val trimmed = values.mapValues { (_, v) -> v.trim() }
-                        onAct { runServerAction(action, trimmed) }
-                    },
-                ) {
-                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        action.requiredArgs.forEachIndexed { index, arg ->
-                            Field(
-                                hint = arg.name,
-                                value = values[arg.name].orEmpty(),
-                                autoFocus = index == 0,
-                            ) { next -> values = values + (arg.name to next) }
-                            if (!arg.description.isNullOrBlank()) {
-                                Text(arg.description.orEmpty(), color = Colors.muted, fontSize = TextStyles.label)
+                is TermDialog.ServerActionPrompt -> {
+                    val action = activeDialog.action
+                    var values by remember(action.name) {
+                        mutableStateOf(action.requiredArgs.associate { it.name to "" })
+                    }
+                    val ready = action.requiredArgs.all { !values[it.name].isNullOrBlank() }
+                    ConfirmDialog(
+                        title = action.title,
+                        confirmLabel = stringResource(R.string.action_run),
+                        imeAware = true,
+                        confirmEnabled = ready,
+                        onDismiss = { dialog = null },
+                        onConfirm = {
+                            dialog = null
+                            val trimmed = values.mapValues { (_, v) -> v.trim() }
+                            onAct { runServerAction(action, trimmed) }
+                        },
+                    ) {
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            action.requiredArgs.forEachIndexed { index, arg ->
+                                Field(
+                                    hint = arg.name,
+                                    value = values[arg.name].orEmpty(),
+                                    autoFocus = index == 0,
+                                ) { next -> values = values + (arg.name to next) }
+                                if (!arg.description.isNullOrBlank()) {
+                                    Text(arg.description.orEmpty(), color = Colors.muted, fontSize = TextStyles.label)
+                                }
                             }
                         }
                     }
