@@ -397,9 +397,9 @@ class ThemeTest {
         assertTrue(aboveIme.opensUp)
         assertTrue(aboveIme.alignLeft)
         assertEquals(40, aboveIme.x)
-        assertEquals(528 - 260, aboveIme.y)
+        assertEquals(480 - 260, aboveIme.y)
 
-        // Short menu with plenty of room below opens downward without flipping.
+        // Short menu with plenty of room below opens downward without covering the anchor.
         val shortMenu = PopoverPlacement.compute(
             anchorLeft = 200f,
             anchorTop = 700f,
@@ -419,9 +419,9 @@ class ThemeTest {
         assertEquals(false, shortMenu.opensUp)
         assertEquals(false, shortMenu.alignLeft)
         assertEquals(360 - 180, shortMenu.x)
-        assertEquals(700, shortMenu.y)
+        assertEquals(748, shortMenu.y)
 
-        // RTL TopStart aligns right edge to anchor.right.
+        // RTL TopStart aligns right edge to anchor.right and opens below anchor.bottom.
         val rtlStart = PopoverPlacement.compute(
             anchorLeft = 260f,
             anchorTop = 200f,
@@ -440,6 +440,6 @@ class ThemeTest {
         )
         assertEquals(false, rtlStart.alignLeft)
         assertEquals(360 - 180, rtlStart.x)
-        assertEquals(200, rtlStart.y)
+        assertEquals(248, rtlStart.y)
     }
 }

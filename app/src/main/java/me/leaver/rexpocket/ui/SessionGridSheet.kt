@@ -276,26 +276,27 @@ internal fun SessionGridSheet(
                         TabPaneIcons(
                             activeTab,
                             state,
-                            size = 32.dp,
+                            size = 28.dp,
                             outline = Colors.glassFillSolid,
                         )
                         Spacer(Modifier.width(10.dp))
                         Column(Modifier.weight(1f)) {
                             Row(verticalAlignment = Alignment.CenterVertically) {
+                                val primaryText = activeTitle?.prefix ?: activeTitle?.text.orEmpty()
+                                val inlinePath = activeTitle?.path ?: activePath?.takeIf {
+                                    activeTitle?.fromDirectory != true && activeTitle?.text?.contains(it) != true
+                                }
                                 SingleLineLabel(
-                                    activeTitle?.text.orEmpty(),
+                                    primaryText,
                                     color = Colors.ink,
                                     fontWeight = FontWeight.SemiBold,
-                                    keepPathEnd = activeTitle?.fromDirectory == true,
+                                    keepPathEnd = activeTitle?.fromDirectory == true && activeTitle.prefix == null,
                                     modifier = Modifier.weight(1f, fill = false),
                                 )
-                                if (activePath != null && activeTitle?.fromDirectory != true && activeTitle?.text?.contains(
-                                        activePath
-                                    ) != true
-                                ) {
+                                if (inlinePath != null) {
                                     Spacer(Modifier.width(6.dp))
                                     SingleLineLabel(
-                                        activePath,
+                                        inlinePath,
                                         color = Colors.muted,
                                         fontSize = TextStyles.subhead,
                                         keepPathEnd = true,

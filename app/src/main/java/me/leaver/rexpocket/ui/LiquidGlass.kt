@@ -569,17 +569,27 @@ private val ChromeRimLight = LiquidRimStyle(
 private const val LIQUID_VOLUME_SHADER = """
 uniform float2 size;
 uniform float radius;
+uniform float band;
 uniform float2 light;
 layout(color) uniform half4 lit;
 layout(color) uniform half4 caustic;
 """ + RIM_NORMAL_SKSL + """
 half4 main(float2 coord) {
     float2 halfSize = size * 0.5;
-    float r = min(radius * 1.5, min(halfSize.x, halfSize.y));
-    float d = dot(rimNormal(coord - halfSize, halfSize, r), light);
+    float2 p = coord - halfSize;
+    float r = min(radius, min(halfSize.x, halfSize.y));
+    float2 q = abs(p) - (halfSize - float2(r));
+    float depth = -(length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - r);
+    float width = band * 2.4;
+    if (depth <= 0.0 || depth >= width) return half4(0.0);
+    float t = 1.0 - depth / width;
+    float edge = t * t * (3.0 - 2.0 * t);
+    float nr = min(radius * 1.5, min(halfSize.x, halfSize.y));
+    float d = dot(rimNormal(p, halfSize, nr), light);
     float key = pow(max(d, 0.0), 2.0);
     float exitLight = pow(max(-d, 0.0), 2.0);
-    return half4(lit.rgb * lit.a, lit.a) * key + half4(caustic.rgb * caustic.a, caustic.a) * exitLight;
+    half4 tint = half4(lit.rgb * lit.a, lit.a) * key + half4(caustic.rgb * caustic.a, caustic.a) * exitLight;
+    return tint * edge;
 }
 """
 
@@ -614,14 +624,16 @@ private fun Modifier.glassVolume(shape: Shape, dark: Boolean, press: () -> Float
         val lit = Color.White.copy(alpha = if (dark) 0.06f else 0.30f)
         val caustic = Color.White.copy(alpha = if (dark) 0.14f else 0.55f)
         val litArgb = lit.toArgb()
+        // Analytical SDF falloff inside the shader avoids BlurMaskFilter offscreen mask allocations;
+        // stroking only the outer rim band keeps wide capsules from shading interior pixels.
         val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             style = Paint.Style.STROKE
-            strokeWidth = band * 2f
-            maskFilter = android.graphics.BlurMaskFilter(band * 1.2f, android.graphics.BlurMaskFilter.Blur.NORMAL)
+            strokeWidth = band * 4.8f
         }
         var cachedAlpha = caustic.alpha
         runtime.setFloatUniform("size", size.width, size.height)
         runtime.setFloatUniform("radius", radius)
+        runtime.setFloatUniform("band", band)
         runtime.setFloatUniform("light", RIM_LIGHT.x, RIM_LIGHT.y)
         runtime.setColorUniform("lit", litArgb)
         runtime.setColorUniform("caustic", caustic.toArgb())
@@ -1168,26 +1180,61 @@ private fun rememberCrossWindowBlurEnabled(): Boolean {
 }
 
 /**
- * Applies edge-to-edge layout and system-composited blur behind the enclosing Dialog window.
+ * Applies edge-to-edge layout, transparent system bars, zero default dialog elevation insets, and
+ * system-composited blur behind the enclosing Dialog window in one attributes pass.
  */
 @Composable
-private fun ApplyWindowBlur(enabled: Boolean, blurRadius: Dp) {
+private fun ApplyWindowBlur(enabled: Boolean, blurRadius: Dp, softInputMode: Int) {
     val view = LocalView.current
     val density = LocalDensity.current
     val radiusPx = with(density) { blurRadius.toPx() }.roundToInt().coerceAtLeast(1)
     DisposableEffect(view) {
         val window = (view.parent as? DialogWindowProvider)?.window
         if (window != null) {
-            window.clearFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND)
-            window.setDimAmount(0f)
+            // Dialog windows do not inherit Activity.enableEdgeToEdge(); keep bar backgrounds
+            // transparent and disable contrast enforcement so OEM ROMs never draw a black strip.
+            @Suppress("DEPRECATION")
+            window.statusBarColor = android.graphics.Color.TRANSPARENT
+            @Suppress("DEPRECATION")
+            window.navigationBarColor = android.graphics.Color.TRANSPARENT
+            @Suppress("DEPRECATION")
+            window.isStatusBarContrastEnforced = false
             window.isNavigationBarContrastEnforced = false
-            window.setLayout(
-                WindowManager.LayoutParams.MATCH_PARENT,
-                WindowManager.LayoutParams.MATCH_PARENT,
-            )
+            // Sheets and dialogs paint their own outerGlassShadow; strip the default 32 dp dialog
+            // elevation so the swapchain surface stays screen-sized instead of padded by surfaceInsets.
+            window.setElevation(0f)
+            window.decorView.elevation = 0f
             WindowCompat.setDecorFitsSystemWindows(window, false)
+        }
+        onDispose {}
+    }
+    DisposableEffect(view, enabled, radiusPx, softInputMode) {
+        val window = (view.parent as? DialogWindowProvider)?.window
+        if (window != null) {
             val params = window.attributes
             var changed = false
+            var nextFlags = (params.flags and WindowManager.LayoutParams.FLAG_DIM_BEHIND.inv()) or
+                WindowManager.LayoutParams.FLAG_DRAWS_SYSTEM_BAR_BACKGROUNDS
+            nextFlags = if (enabled) {
+                nextFlags or WindowManager.LayoutParams.FLAG_BLUR_BEHIND
+            } else {
+                nextFlags and WindowManager.LayoutParams.FLAG_BLUR_BEHIND.inv()
+            }
+            if (params.flags != nextFlags) {
+                params.flags = nextFlags
+                changed = true
+            }
+            if (params.dimAmount != 0f) {
+                params.dimAmount = 0f
+                changed = true
+            }
+            if (params.width != WindowManager.LayoutParams.MATCH_PARENT ||
+                params.height != WindowManager.LayoutParams.MATCH_PARENT
+            ) {
+                params.width = WindowManager.LayoutParams.MATCH_PARENT
+                params.height = WindowManager.LayoutParams.MATCH_PARENT
+                changed = true
+            }
             if (params.windowAnimations != 0) {
                 params.windowAnimations = 0
                 changed = true
@@ -1200,26 +1247,12 @@ private fun ApplyWindowBlur(enabled: Boolean, blurRadius: Dp) {
                 params.layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
                 changed = true
             }
-            if (changed) window.attributes = params
-        }
-        onDispose {}
-    }
-    DisposableEffect(view, enabled, radiusPx) {
-        val window = (view.parent as? DialogWindowProvider)?.window
-        if (window != null) {
-            val params = window.attributes
-            var changed = false
-            if (enabled) {
-                if (params.flags and WindowManager.LayoutParams.FLAG_BLUR_BEHIND == 0) {
-                    params.flags = params.flags or WindowManager.LayoutParams.FLAG_BLUR_BEHIND
-                    changed = true
-                }
-                if (params.blurBehindRadius != radiusPx) {
-                    params.blurBehindRadius = radiusPx
-                    changed = true
-                }
-            } else if (params.flags and WindowManager.LayoutParams.FLAG_BLUR_BEHIND != 0) {
-                params.flags = params.flags and WindowManager.LayoutParams.FLAG_BLUR_BEHIND.inv()
+            if (params.softInputMode != softInputMode) {
+                params.softInputMode = softInputMode
+                changed = true
+            }
+            if (enabled && params.blurBehindRadius != radiusPx) {
+                params.blurBehindRadius = radiusPx
                 changed = true
             }
             if (changed) window.attributes = params
@@ -1561,15 +1594,15 @@ internal data class PopoverPlacement(
             val x = rawX.coerceIn(safeLeft, maxRightX)
             val anchorTopPx = anchorTop.roundToInt()
             val anchorBottomPx = anchorBottom.roundToInt()
-            val fitsBelow = anchorTopPx + menuHeight <= maxBottom
+            val fitsBelow = anchorBottomPx + menuHeight <= maxBottom
             val opensUp = if (fitsBelow) {
                 false
             } else {
-                val spaceBelow = maxBottom - anchorTopPx
-                val spaceAbove = anchorBottomPx - safeTop
+                val spaceBelow = maxBottom - anchorBottomPx
+                val spaceAbove = anchorTopPx - safeTop
                 spaceAbove >= spaceBelow
             }
-            val rawY = if (opensUp) anchorBottomPx - menuHeight else anchorTopPx
+            val rawY = if (opensUp) anchorTopPx - menuHeight else anchorBottomPx
             val y = rawY.coerceIn(safeTop, maxY)
             return PopoverPlacement(x = x, y = y, opensUp = opensUp, alignLeft = alignLeft)
         }
@@ -1947,12 +1980,12 @@ internal fun RexModalWindow(
     ) {
         val view = LocalView.current
         val softInputMode = dialogSoftInputMode(imeAware)
+        val blurActive = rememberCrossWindowBlurEnabled()
+        ApplyWindowBlur(enabled = blurActive, blurRadius = blurRadius, softInputMode = softInputMode)
         // Compose's Dialog.SideEffect calls DialogWrapper.updateParameters() on every recomposition
-        // and resets softInputMode; keep this directly in Dialog's scope so it cannot be skipped.
+        // and resets softInputMode; re-apply after ApplyWindowBlur only if it was overwritten.
         SideEffect { applyDialogSoftInputMode(view, softInputMode) }
         SystemBarAppearance(systemBarsDark)
-        val blurActive = rememberCrossWindowBlurEnabled()
-        ApplyWindowBlur(enabled = blurActive, blurRadius = blurRadius)
         CompositionLocalProvider(LocalModalWindowBlur provides blurActive) {
             content()
         }

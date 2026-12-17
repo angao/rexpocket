@@ -51,6 +51,7 @@ import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
 import kotlinx.coroutines.delay
@@ -133,7 +134,7 @@ fun RexPocketApp(model: RexViewModel) {
         if (granted) model.setAlerts(true) else toast(context, R.string.alerts_blocked)
     }
     var tailscaleOpen by remember { mutableStateOf(false) }
-    var settingsOpen by remember { mutableStateOf(false) }
+    var settingsOpen by rememberSaveable { mutableStateOf(false) }
     var creatingHost by remember { mutableStateOf(false) }
     var editingHost by remember { mutableStateOf<SavedHost?>(null) }
 

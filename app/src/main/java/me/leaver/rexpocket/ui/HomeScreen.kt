@@ -5,6 +5,7 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.SizeTransform
 import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.AnimationVector1D
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
@@ -70,15 +71,20 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.RoundRect
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.compositeOver
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.clipPath
+import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedback
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
@@ -143,7 +149,7 @@ private val KEY_MARK = 16.dp
 /** The second keyline, inside the page margin: every title. */
 private val KEY_TEXT = 64.dp
 
-private val TILE = 36.dp
+private val TILE = 32.dp
 
 /** Outer corner radius for home tab cards (matches iOS 26 grouped inset rows). */
 private val TAB_CARD_RADIUS = 24.dp
@@ -229,7 +235,7 @@ internal fun HomeScreen(
     actions: HomeActions,
 ) {
     var menuHost by remember { mutableStateOf<SavedHost?>(null) }
-    var hostFilterOpen by remember { mutableStateOf(false) }
+    var hostFilterOpen by rememberSaveable { mutableStateOf(false) }
     var dialog by remember { mutableStateOf<HomeDialog?>(null) }
     // What the person was looking at survives the window being rebuilt under it, which a resize in
     // a free-form window does: the search stays open on its query, and the folds stay folded.
@@ -1210,9 +1216,13 @@ private fun SessionPopoverItem(
 private fun SwipeableTabRow(
     enabled: Boolean,
     detached: Boolean,
-    shape: Shape,
     surfaceColor: Color,
-    onProgress: (Float) -> Unit,
+    offsetX: Animatable<Float, AnimationVector1D>,
+    actionsWidthPx: Float,
+    dir: Float,
+    buttonSize: Dp,
+    topSplit: () -> Float,
+    botSplit: () -> Float,
     onRename: () -> Unit,
     onClose: () -> Unit,
     content: @Composable () -> Unit,
@@ -1220,34 +1230,20 @@ private fun SwipeableTabRow(
     val renameLabel = stringResource(R.string.menu_rename_tab)
     val closeLabel = stringResource(R.string.menu_close_tab)
     val scope = rememberCoroutineScope()
-    val density = LocalDensity.current
-    val isRtl = LocalLayoutDirection.current == LayoutDirection.Rtl
-    val dir = if (isRtl) 1f else -1f
-    val buttonSize = 48.dp
-    val actionsWidthPx = with(density) { (buttonSize * 2 + 10.dp + 12.dp + 2.dp).toPx() }
-    val offsetX = remember { Animatable(0f) }
-    var settleJob by remember { mutableStateOf<Job?>(null) }
     val currentRename by rememberUpdatedState(onRename)
     val currentClose by rememberUpdatedState(onClose)
-    val currentOnProgress by rememberUpdatedState(onProgress)
+    val currentTopSplit by rememberUpdatedState(topSplit)
+    val currentBotSplit by rememberUpdatedState(botSplit)
+    val rimBrush = glassSheetRimBrush(Colors.isDark)
 
-    LaunchedEffect(enabled, isRtl, actionsWidthPx) {
+    LaunchedEffect(enabled, dir, actionsWidthPx, offsetX) {
         if (!enabled || offsetX.value * dir < 0f || abs(offsetX.value) > actionsWidthPx) {
-            settleJob?.cancel()
             offsetX.snapTo(0f)
         }
     }
 
-    LaunchedEffect(enabled, dir, actionsWidthPx) {
-        snapshotFlow {
-            if (!enabled || actionsWidthPx <= 0f) 0f
-            else (offsetX.value * dir / actionsWidthPx).coerceIn(0f, 1f)
-        }.collect { currentOnProgress(it) }
-    }
-
     fun settle(open: Boolean) {
-        settleJob?.cancel()
-        settleJob = scope.launch {
+        scope.launch {
             offsetX.animateTo(
                 targetValue = if (open) dir * actionsWidthPx else 0f,
                 animationSpec = spring(dampingRatio = 0.85f, stiffness = 420f),
@@ -1255,10 +1251,12 @@ private fun SwipeableTabRow(
         }
     }
 
-    val revealed by remember(enabled, dir) { derivedStateOf { enabled && offsetX.value * dir > 2f } }
+    val swiping by remember(enabled, dir, offsetX) { derivedStateOf { enabled && offsetX.value * dir > 0.5f } }
+    val revealed by remember(enabled, dir, offsetX) { derivedStateOf { enabled && offsetX.value * dir > 2f } }
     Box(
         Modifier
             .fillMaxWidth()
+            .then(if (swiping) Modifier.clip(TabCardShape) else Modifier)
             .semantics {
                 if (enabled) {
                     customActions = listOf(
@@ -1304,40 +1302,102 @@ private fun SwipeableTabRow(
             }
         }
         val surfaceModifier = if (detached) {
-            Modifier.glassCard(shape = shape, surfaceColor = surfaceColor)
+            Modifier
+                .graphicsLayer { translationX = if (enabled) offsetX.value else 0f }
+                .drawWithCache {
+                    val strokePx = 0.5.dp.toPx()
+                    val half = strokePx * 0.5f
+                    val cardR = TAB_CARD_RADIUS.toPx()
+                    val pillR = 36.dp.toPx()
+                    val borderStroke = Stroke(width = strokePx)
+                    val clipOutline = Path()
+                    val strokeOutline = Path()
+                    onDrawWithContent {
+                        val cur = if (enabled && actionsWidthPx > 0f) {
+                            (offsetX.value * dir / actionsWidthPx).coerceIn(0f, 1f)
+                        } else {
+                            0f
+                        }
+                        val top = currentTopSplit()
+                        val bot = currentBotSplit()
+                        val topBase = cardR * top
+                        val botBase = cardR * bot
+                        val topR = topBase + (pillR - topBase) * cur
+                        val botR = botBase + (pillR - botBase) * cur
+                        val w = size.width
+                        val h = size.height
+                        if (topR > 0.1f || botR > 0.1f) {
+                            clipOutline.rewind()
+                            clipOutline.addRoundRect(
+                                RoundRect(
+                                    left = 0f,
+                                    top = 0f,
+                                    right = w,
+                                    bottom = h,
+                                    topLeftCornerRadius = CornerRadius(topR),
+                                    topRightCornerRadius = CornerRadius(topR),
+                                    bottomRightCornerRadius = CornerRadius(botR),
+                                    bottomLeftCornerRadius = CornerRadius(botR),
+                                ),
+                            )
+                            clipPath(clipOutline) {
+                                drawRect(surfaceColor)
+                                this@onDrawWithContent.drawContent()
+                            }
+                        } else {
+                            drawRect(surfaceColor)
+                            drawContent()
+                        }
+                        strokeOutline.rewind()
+                        strokeOutline.addRoundRect(
+                            RoundRect(
+                                left = half,
+                                top = half,
+                                right = (w - half).coerceAtLeast(half),
+                                bottom = (h - half).coerceAtLeast(half),
+                                topLeftCornerRadius = CornerRadius((topR - half).coerceAtLeast(0f)),
+                                topRightCornerRadius = CornerRadius((topR - half).coerceAtLeast(0f)),
+                                bottomRightCornerRadius = CornerRadius((botR - half).coerceAtLeast(0f)),
+                                bottomLeftCornerRadius = CornerRadius((botR - half).coerceAtLeast(0f)),
+                            ),
+                        )
+                        // Skip shared horizontal edges between adjacent un-split rows so they stay one card.
+                        clipRect(
+                            top = if (top > 0.001f) 0f else strokePx,
+                            bottom = if (bot > 0.001f) h else h - strokePx,
+                        ) {
+                            drawPath(strokeOutline, rimBrush, style = borderStroke)
+                        }
+                    }
+                }
         } else {
             Modifier
         }
         Box(
             Modifier
                 .fillMaxWidth()
+                .then(surfaceModifier)
                 .then(
                     if (enabled) {
-                        Modifier
-                            .graphicsLayer { translationX = offsetX.value }
-                            .then(surfaceModifier)
-                            .pointerInput(isRtl, actionsWidthPx) {
-                                var dragX = 0f
-                                detectHorizontalDragGestures(
-                                    onDragStart = {
-                                        settleJob?.cancel()
-                                        dragX = offsetX.value
-                                    },
-                                    onDragCancel = { settle(false) },
-                                    onDragEnd = { settle(dragX * dir >= actionsWidthPx * 0.45f) },
-                                    onHorizontalDrag = { change, dragAmount ->
-                                        val next = dragX + dragAmount
-                                        val clamped = if (isRtl) next.coerceIn(0f, actionsWidthPx) else next.coerceIn(-actionsWidthPx, 0f)
-                                        if (clamped != dragX) {
-                                            change.consume()
-                                            dragX = clamped
-                                            scope.launch(start = CoroutineStart.UNDISPATCHED) { offsetX.snapTo(clamped) }
-                                        }
-                                    },
-                                )
-                            }
+                        Modifier.pointerInput(dir, actionsWidthPx, offsetX) {
+                            var dragX = 0f
+                            detectHorizontalDragGestures(
+                                onDragStart = { dragX = offsetX.value },
+                                onDragCancel = { settle(false) },
+                                onDragEnd = { settle(dragX * dir >= actionsWidthPx * 0.45f) },
+                                onHorizontalDrag = { change, dragAmount ->
+                                    val next = dragX + dragAmount
+                                    val clamped = if (dir > 0f) next.coerceIn(0f, actionsWidthPx) else next.coerceIn(-actionsWidthPx, 0f)
+                                    if (clamped != dragX) {
+                                        change.consume()
+                                        dragX = clamped
+                                        scope.launch(start = CoroutineStart.UNDISPATCHED) { offsetX.snapTo(clamped) }
+                                    }
+                                },
+                            )
+                        }
                     } else {
-                        surfaceModifier
+                        Modifier
                     },
                 ),
         ) {
@@ -1468,58 +1528,67 @@ private fun TabCard(
     onCloseTab: (windowId: String, title: String) -> Unit,
 ) {
     val cardBg = Colors.cardGlass.compositeOver(Colors.bg)
-    val swipeProgress = remember(row.session.id) { mutableStateMapOf<String, Float>() }
-    val anySwiped by remember(row.session.id) { derivedStateOf { swipeProgress.values.any { it > 0.001f } } }
+    val buttonSize = 48.dp
+    val actionsWidthPx = with(LocalDensity.current) { (buttonSize * 2 + 10.dp + 12.dp + 2.dp).toPx() }
+    val dir = if (LocalLayoutDirection.current == LayoutDirection.Rtl) 1f else -1f
+    val offsets = remember(row.session.id) { mutableStateMapOf<String, Animatable<Float, AnimationVector1D>>() }
+    val currentSwipeEnabled by rememberUpdatedState(swipeEnabled)
+    val currentDir by rememberUpdatedState(dir)
+    val currentActionsWidthPx by rememberUpdatedState(actionsWidthPx)
+
+    fun progressOf(windowId: String): Float {
+        val w = currentActionsWidthPx
+        if (!currentSwipeEnabled || w <= 0f) return 0f
+        val anim = offsets[windowId] ?: return 0f
+        return (anim.value * currentDir / w).coerceIn(0f, 1f)
+    }
+
+    val anySwiped by remember(row.session.id) {
+        derivedStateOf { offsets.keys.any { progressOf(it) > 0.001f } }
+    }
     val lastIndex = row.tabs.lastIndex
     Column(if (anySwiped) Modifier.fillMaxWidth() else Modifier.fillMaxWidth().glassCard(TabCardShape)) {
         row.tabs.forEachIndexed { index, window ->
             key(window.id) {
-                val cur = swipeProgress[window.id] ?: 0f
-                val prev = if (index > 0) swipeProgress[row.tabs[index - 1].id] ?: 0f else 0f
-                val next = if (index < lastIndex) swipeProgress[row.tabs[index + 1].id] ?: 0f else 0f
-                val topSplit = if (index == 0) 1f else maxOf(cur, prev)
-                val botSplit = if (index == lastIndex) 1f else maxOf(cur, next)
+                val offsetX = remember(row.session.id, window.id) { Animatable(0f) }
+                val prevId = if (index > 0) row.tabs[index - 1].id else null
+                val nextId = if (index < lastIndex) row.tabs[index + 1].id else null
+                val topSplit: () -> Float = {
+                    if (prevId == null) 1f else maxOf(progressOf(window.id), progressOf(prevId))
+                }
+                val botSplit: () -> Float = {
+                    if (nextId == null) 1f else maxOf(progressOf(window.id), progressOf(nextId))
+                }
                 if (index > 0) {
                     Box(
                         Modifier
-                            .padding(start = KEY_TEXT, end = KEY_MARK)
                             .fillMaxWidth()
                             .height(0.5.dp)
-                            .alpha((1f - topSplit).coerceIn(0f, 1f))
+                            .graphicsLayer { alpha = (1f - topSplit()).coerceIn(0f, 1f) }
+                            .background(if (anySwiped) cardBg else Color.Transparent)
+                            .padding(start = KEY_TEXT, end = KEY_MARK)
                             .background(Colors.line),
                     )
-                }
-                val rowShape = if (anySwiped) {
-                    val topBase = TAB_CARD_RADIUS * topSplit
-                    val botBase = TAB_CARD_RADIUS * botSplit
-                    val pillRadius = 36.dp
-                    val topRadius = topBase + (pillRadius - topBase) * cur
-                    val botRadius = botBase + (pillRadius - botBase) * cur
-                    RoundedCornerShape(
-                        topStart = topRadius,
-                        topEnd = topRadius,
-                        bottomStart = botRadius,
-                        bottomEnd = botRadius,
-                    )
-                } else {
-                    TabCardShape
                 }
                 val title = row.view?.let { tabTitle(it, window, state) } ?: TabTitle(window.label)
                 val activity = window.blocks.firstNotNullOfOrNull { state.activityOf(it) }
                 val focusedBlockId = window.focusedBlock()?.id
                 val directory = focusedBlockId?.let { state.directories[it]?.displayPath }
                 val tabOpening = opening?.blocks(Opening.Existing(hostId, row.session.id, window.id)) == true
-                DisposableEffect(window.id) {
-                    onDispose { swipeProgress.remove(window.id) }
+                DisposableEffect(row.session.id, window.id, offsetX) {
+                    offsets[window.id] = offsetX
+                    onDispose { offsets.remove(window.id) }
                 }
                 SwipeableTabRow(
                     enabled = swipeEnabled && !tabOpening,
                     detached = anySwiped,
-                    shape = rowShape,
                     surfaceColor = cardBg,
-                    onProgress = { p ->
-                        if (p <= 0.001f) swipeProgress.remove(window.id) else swipeProgress[window.id] = p
-                    },
+                    offsetX = offsetX,
+                    actionsWidthPx = actionsWidthPx,
+                    dir = dir,
+                    buttonSize = buttonSize,
+                    topSplit = topSplit,
+                    botSplit = botSplit,
                     onRename = { onRenameTab(window.id, window.label) },
                     onClose = { onCloseTab(window.id, title.text) },
                 ) {
@@ -1560,7 +1629,8 @@ private fun TabRow(
     val busy = activity != null
     val waiting = activity?.state == "blocked"
     // The working directory rides beside the title when it says something the title does not.
-    val inlinePath = directory?.takeIf { !title.fromDirectory && !title.text.contains(it) }
+    val primaryText = title.prefix ?: title.text
+    val inlinePath = title.path ?: directory?.takeIf { !title.fromDirectory && !title.text.contains(it) }
     val secondaryText = activity?.let { statusWord(it) }.orEmpty()
 
     Box(
@@ -1599,10 +1669,10 @@ private fun TabRow(
             Column(Modifier.weight(1f).padding(vertical = 10.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     SingleLineLabel(
-                        title.text,
+                        primaryText,
                         color = Colors.ink,
                         fontWeight = FontWeight.Medium,
-                        keepPathEnd = title.fromDirectory,
+                        keepPathEnd = title.fromDirectory && title.prefix == null,
                         modifier = Modifier.weight(1f, fill = false),
                     )
                     if (inlinePath != null) {

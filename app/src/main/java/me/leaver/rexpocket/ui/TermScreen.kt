@@ -84,11 +84,8 @@ import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
-import androidx.compose.ui.semantics.text
-import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
@@ -1446,7 +1443,7 @@ private fun SessionTopBar(
                 .padding(start = 10.dp, end = 16.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            TabPaneIcons(tab, state, size = 32.dp, outline = Colors.glassFillSolid)
+            TabPaneIcons(tab, state, size = 28.dp, outline = Colors.glassFillSolid)
             Spacer(Modifier.width(10.dp))
             Column(Modifier.weight(1f)) {
                 // Keep the session row in place while the pane's title is loading.
@@ -1995,13 +1992,24 @@ internal fun resolveTabTitle(
     namedTabTitle(window, state)?.let { return TabTitle(it) }
     val path = window.focusedBlock()?.id?.let { state.directories[it]?.displayPath }
     if (path != null) {
-        val program = tabProgram(window, state)?.let { "$it " }.orEmpty()
-        return TabTitle(program + path, fromDirectory = true)
+        val program = tabProgram(window, state)?.takeIf { it.isNotBlank() }
+        return TabTitle(
+            text = if (program != null) "$program $path" else path,
+            fromDirectory = true,
+            prefix = program,
+            path = if (program != null) path else null,
+        )
     }
     return TabTitle(numberFallback(view.windows.indexOf(window) + 1))
 }
 
-internal data class TabTitle(val text: String, val fromDirectory: Boolean = false)
+internal data class TabTitle(
+    val text: String,
+    val fromDirectory: Boolean = false,
+    /** Shell program name and directory split out when [text] is `"$program $path"`. */
+    val prefix: String? = null,
+    val path: String? = null,
+)
 
 /** A custom title or program name that identifies the tab on its own. */
 private fun namedTabTitle(window: WindowInfo, state: PocketState): String? {
@@ -2060,7 +2068,7 @@ internal fun phaseTint(phase: Phase): Color = when (phase) {
     else -> Colors.muted
 }
 
-/** Reserves room for the last directory in a path before fitting its prefix to the available width. */
+/** Single-line label that middle-ellipsizes paths so their last directory stays visible. */
 @Composable
 internal fun SingleLineLabel(
     label: String,
@@ -2070,28 +2078,19 @@ internal fun SingleLineLabel(
     fontWeight: FontWeight? = null,
     keepPathEnd: Boolean = false,
 ) {
-    val slash = if (keepPathEnd) label.trimEnd('/').lastIndexOf('/') else -1
-    if (slash <= 0) {
-        Text(
-            label, modifier, color = color, fontSize = fontSize, fontWeight = fontWeight,
-            maxLines = 1, overflow = TextOverflow.Ellipsis
-        )
-        return
-    }
-    val endStart = if (label[slash - 1] == ' ') slash - 1 else slash
-    Row(
-        modifier.clearAndSetSemantics { text = AnnotatedString(label) },
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        Text(
-            label.take(endStart), Modifier.weight(1f, fill = false), color = color, fontSize = fontSize,
-            fontWeight = fontWeight, maxLines = 1, overflow = TextOverflow.Ellipsis
-        )
-        Text(
-            label.substring(endStart), color = color, fontSize = fontSize, fontWeight = fontWeight,
-            maxLines = 1, overflow = TextOverflow.Ellipsis
-        )
-    }
+    Text(
+        text = label,
+        modifier = modifier,
+        color = color,
+        fontSize = fontSize,
+        fontWeight = fontWeight,
+        maxLines = 1,
+        overflow = if (keepPathEnd && label.trimEnd('/').lastIndexOf('/') > 0) {
+            TextOverflow.MiddleEllipsis
+        } else {
+            TextOverflow.Ellipsis
+        },
+    )
 }
 
 /** How long a failed action stays on the terminal screen. */

@@ -71,7 +71,7 @@ internal fun ProgramTile(
                             .background(Colors.tile)
                             .background(PlateTopSheenBrush),
                     )
-                    .border(0.5.dp, if (Colors.isDark) Color(0x14FFFFFF) else Color(0x120E1A16), shape),
+                    .border(0.5.dp, if (Colors.isDark) Color(0x14FFFFFF) else Color(0x1F0E1A16), shape),
                 contentAlignment = Alignment.Center,
             ) {
                 when (art) {
@@ -122,7 +122,7 @@ internal fun TabPaneIcons(
     // Fan back panes up-right inside the same square so the focused pane stays unobstructed at front-left,
     // and wrap each tile in a surface halo instead of painting over its own border rim.
     val halo = 1.dp
-    val tileSize = size * if (panes.size == 2) 0.75f else 0.67f
+    val tileSize = size * if (panes.size == 2) 0.64f else 0.60f
     val step = (size - tileSize) / (panes.size - 1)
     val innerSize = tileSize - halo * 2
     val haloShape = RoundedCornerShape(innerSize * 0.27f + halo)
