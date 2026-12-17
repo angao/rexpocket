@@ -162,15 +162,16 @@ you can read it before you send it.
 
 - **Control.** One WebSocket to `/api/control` (`rex.control.v1`). The app subscribes to Rex's
   events, so a session's tabs, each program's status, its title and the shell's directory arrive
-  as they change; nothing is polled. Calls run side by side; typed input has its own queue, so
-  keys reach the program in the order they were pressed.
+  as they change; once all views and statuses are loaded it suspends waiting for events (retrying
+  every 30 s only while a view or status is still missing). Calls run side by side; typed input has
+  its own queue, so keys reach the program in the order they were pressed.
 - **The pane.** A second WebSocket to `/api/data` (`rex.data.terminal.v1`) carries a `GHOSTSNP`
   snapshot of the terminal, then its output. A dropped stream resumes from the last byte; an idle
   pane costs no traffic.
 - **Ownership.** The phone owns only the pane on its screen, with `session.own_block`, so Rex
   applies the phone's size to it. Moving between tabs and panes is local to the phone: Rex's
-  active tab stays the desktop's. When the desktop takes the shown pane, the phone takes it back,
-  waiting longer each time the desk insists. A released pane stays the desk's until Take over.
+  active tab stays the desktop's. When the desktop takes the shown pane, the phone yields it
+  instead of fighting for it; a released pane stays the desk's until you tap **Take over**.
 - **SSH.** Each HTTP or WebSocket connection is an SSH exec channel running
   `rex __internal dial-stdio`, which joins its input and output to Rex's own Unix socket on that
   machine. The app pins the host key it saw, compares it on every connection, and a changed key

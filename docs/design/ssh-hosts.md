@@ -362,7 +362,7 @@ Rex 的客户端 API 就是 WebSocket。SSH 功能改变的是承载层，不是
 ## 11. 后续可做
 
 - 支持从文件选择 known_hosts / 导入已有主机密钥；
-- 连接级 keepalive 配置（目前依赖 WebSocket ping）；
+- ~~连接级 keepalive~~（已完成：JSch `serverAliveInterval = 30s × 2`，同时保留 WebSocket `pingInterval = 30s` 以检测 SSH 通道正常但远端 `rex` 进程或上传背压卡死的情况）；
 - SSH agent / 硬件密钥；
 - 跳板机、ProxyJump；
 - 对远端 Rex 版本做一次显式能力探测，给出更精确的升级提示。
