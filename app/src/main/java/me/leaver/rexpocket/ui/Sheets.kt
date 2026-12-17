@@ -1,6 +1,5 @@
 package me.leaver.rexpocket.ui
 
-import android.os.Build
 import androidx.annotation.DrawableRes
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
@@ -75,7 +74,6 @@ import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.compositeOver
@@ -199,7 +197,7 @@ internal class SheetScope(val close: (() -> Unit) -> Unit)
 
 /**
  * Custom non-Material Apple Liquid Glass floating bottom sheet:
- * - Raw [Dialog] with Android 12+ cross-window blur behind the dimmed scrim (no Material
+ * - Raw [Dialog] with system cross-window blur behind the dimmed scrim (no Material
  *   ModalBottomSheet offset/border artifacts).
  * - Detached rounded glass card with dual-specular Fresnel rim, spring entrance, tap-outside and
  *   swipe-down-on-handle dismissal.
@@ -259,11 +257,10 @@ internal fun RexModalSheet(
     HostedModalWindow(onDismissRequest = ::dismissAnimated, blurRadius = 32.dp, imeAware = imeAware) { blurSupported ->
         val dark = Colors.isDark
         val containerFill = if (blurSupported) Colors.glassSheet else Colors.glassSheetOpaque
-        val rim = remember(dark) { glassSheetRimBrush(dark) }
+        val rim = glassSheetRimBrush(dark)
         val overlayState = remember { SheetOverlayState() }
         val hasOverlay = overlayState.entries.isNotEmpty()
-        val recordOverlayBackdrop = hasOverlay && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
-        val sheetBackdrop = if (recordOverlayBackdrop) {
+        val sheetBackdrop = if (hasOverlay) {
             rememberGlassBackdrop(baseColor = containerFill.compositeOver(Colors.bg))
         } else {
             null
@@ -604,96 +601,16 @@ internal fun SheetGlassCircleButton(
         animationSpec = tween(160),
         label = "sheetGlassOrbTint",
     )
-    val orbModifier = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-        Modifier.glassOrb(
-            fill = { bg.value },
-            shadowColor = if (prominent) Colors.accent else Color.Black,
-            shadowAlpha = when {
-                prominent -> if (dark) 0.40f else 0.26f
-                dark -> 0.32f
-                else -> 0.10f
-            },
-            lift = enabled,
-        )
-    } else {
-        val sheen = remember(dark, prominent) {
-            when {
-                prominent -> Brush.linearGradient(
-                    0.0f to Color(0x2EFFFFFF),
-                    0.52f to Color.Transparent,
-                    start = Offset.Zero,
-                    end = Offset.Infinite,
-                )
-
-                dark -> Brush.linearGradient(
-                    0.0f to Color(0x24FFFFFF),
-                    0.48f to Color.Transparent,
-                    1.0f to Color(0x10FFFFFF),
-                    start = Offset.Zero,
-                    end = Offset.Infinite,
-                )
-
-                else -> Brush.linearGradient(
-                    0.0f to Color(0x40FFFFFF),
-                    0.50f to Color.Transparent,
-                    1.0f to Color(0x0A0E1A16),
-                    start = Offset.Zero,
-                    end = Offset.Infinite,
-                )
-            }
-        }
-        val rim = remember(dark, prominent) {
-            when {
-                prominent -> Brush.linearGradient(
-                    0.0f to Color(0x4CFFFFFF),
-                    0.50f to Color.Transparent,
-                    1.0f to Color(0x1CFFFFFF),
-                    start = Offset.Zero,
-                    end = Offset.Infinite,
-                )
-
-                dark -> Brush.linearGradient(
-                    0.0f to Color(0x54FFFFFF),
-                    0.46f to Color(0x12FFFFFF),
-                    1.0f to Color(0x2CFFFFFF),
-                    start = Offset.Zero,
-                    end = Offset.Infinite,
-                )
-
-                else -> Brush.linearGradient(
-                    0.0f to Color(0xFFFFFFFF),
-                    0.46f to Color(0x160E1A16),
-                    1.0f to Color(0xA6FFFFFF),
-                    start = Offset.Zero,
-                    end = Offset.Infinite,
-                )
-            }
-        }
-        val shadowColor = when {
-            prominent -> Colors.accent.copy(alpha = if (dark) 0.45f else 0.30f)
-            dark -> Color(0x9904060B)
-            else -> Colors.shadow
-        }
-        val shadowElevation = if (dark) 10.dp else 8.dp
-        Modifier
-            .then(
-                if (enabled) Modifier.glassPressScale(
-                    interaction,
-                    pressedScale = 0.92f
-                ) else Modifier
-            )
-            .shadow(
-                elevation = shadowElevation,
-                shape = CircleShape,
-                clip = false,
-                ambientColor = shadowColor,
-                spotColor = shadowColor,
-            )
-            .clip(CircleShape)
-            .drawBehind { drawRect(bg.value) }
-            .background(sheen)
-            .border(0.75.dp, rim, CircleShape)
-    }
+    val orbModifier = Modifier.glassOrb(
+        fill = { bg.value },
+        shadowColor = if (prominent) Colors.accent else Color.Black,
+        shadowAlpha = when {
+            prominent -> if (dark) 0.40f else 0.26f
+            dark -> 0.32f
+            else -> 0.10f
+        },
+        lift = enabled,
+    )
     Box(
         modifier
             .size(48.dp)

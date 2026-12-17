@@ -10,7 +10,6 @@ import android.graphics.Rect
 import android.graphics.RectF
 import android.graphics.RenderNode
 import android.graphics.Typeface
-import android.os.Build
 import android.os.SystemClock
 import android.util.LruCache
 import android.util.TypedValue
@@ -343,7 +342,7 @@ internal class TerminalView(context: Context) : View(context) {
     private var selEndRow = 0
     private var selEndColExcl = 0
     private val scrollbarRect = RectF()
-    private var gridNode: RenderNode? = null
+    private val gridNode = RenderNode("terminal-grid")
     private var gridCacheFrame: TerminalFrame? = null
     private var gridCacheWidth = 0
     private var gridCacheHeight = 0
@@ -416,10 +415,8 @@ internal class TerminalView(context: Context) : View(context) {
     }
 
     private fun discardGridDisplayList(notify: Boolean) {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return
-        val node = gridNode
-        val hadDisplayList = if (node != null && node.hasDisplayList()) {
-            node.discardDisplayList()
+        val hadDisplayList = if (gridNode.hasDisplayList()) {
+            gridNode.discardDisplayList()
             true
         } else {
             false
@@ -753,9 +750,8 @@ internal class TerminalView(context: Context) : View(context) {
 
     /** Replays the hardware-cached terminal cell grid into a Liquid Glass backdrop canvas. */
     fun drawGridForBackdrop(canvas: Canvas) {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q || !canvas.isHardwareAccelerated) return
-        val node = gridNode ?: return
-        if (node.hasDisplayList()) canvas.drawRenderNode(node)
+        if (!canvas.isHardwareAccelerated) return
+        if (gridNode.hasDisplayList()) canvas.drawRenderNode(gridNode)
     }
 
     private fun resetTransientState() {
@@ -881,12 +877,11 @@ internal class TerminalView(context: Context) : View(context) {
         // Reuse a hardware RenderNode for the static cell grid (including Kitty images) so cursor
         // blinks, selection drags, scrollbar fades, and local echo replay on the GPU and floating
         // Liquid Glass pills keep live refraction.
-        val canUseGridCache = Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q &&
-            canvas.isHardwareAccelerated &&
+        val canUseGridCache = canvas.isHardwareAccelerated &&
             width > 0 && height > 0
         val blinkDirty = frame.hasBlinkingCells && gridCacheBlinkOn != cursorBlinkOn
         if (canUseGridCache) {
-            val node = gridNode ?: RenderNode("terminal-grid").also { gridNode = it }
+            val node = gridNode
             if (gridCacheFrame !== frame ||
                 gridCacheWidth != width ||
                 gridCacheHeight != height ||
@@ -1422,7 +1417,7 @@ internal class TerminalView(context: Context) : View(context) {
         val charLen = graphemeBuf.length
         if (charLen == 0) return
         if (graphemeProbe.chars.size < charLen) graphemeProbe.chars = CharArray(charLen)
-        graphemeBuf.getChars(0, charLen, graphemeProbe.chars, 0)
+        graphemeBuf.toCharArray(graphemeProbe.chars, 0, 0, charLen)
         val useCjk = isCjkFallbackCodePoint(Character.codePointAt(graphemeProbe.chars, 0, charLen))
         val paint = styledPaint(flags, color, useCjk)
         val styleBits = flags and (TerminalFrame.FLAG_BOLD or TerminalFrame.FLAG_ITALIC)

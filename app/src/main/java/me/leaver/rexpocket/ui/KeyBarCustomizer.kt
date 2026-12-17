@@ -14,7 +14,6 @@ import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -79,7 +78,6 @@ private val ICON_ONLY_ARROW_KEYS = setOf(
 
 private val SHORTCUT_MODS = listOf(Mod.Ctrl, Mod.Alt, Mod.Shift)
 
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun SheetScope.KeyBarCustomizerBody(
     items: List<KeyBarItem>,
@@ -201,7 +199,7 @@ private fun KeyBarPreviewCard(items: List<KeyBarItem>) {
         Box(
             Modifier
                 .height(46.dp)
-                .glassCard(RoundedCornerShape(50))
+                .glassCard(CapsuleShape)
                 .animateContentSize(
                     animationSpec = spring(
                         dampingRatio = 0.88f,
@@ -468,7 +466,6 @@ private fun LibraryKeyChip(
 
 private enum class CustomKeyMode { Text, Shortcut }
 
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun SheetScope.CustomKeyEditor(
     initial: KeyBarItem.Custom,

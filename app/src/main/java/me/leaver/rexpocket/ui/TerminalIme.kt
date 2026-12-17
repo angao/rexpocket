@@ -3,7 +3,6 @@ package me.leaver.rexpocket.ui
 import android.annotation.SuppressLint
 import android.content.Context
 import android.graphics.Rect
-import android.os.Build
 import android.os.SystemClock
 import android.text.InputType
 import android.view.KeyEvent
@@ -14,7 +13,6 @@ import android.view.inputmethod.InputConnectionWrapper
 import android.view.inputmethod.InputMethodManager
 import android.view.inputmethod.TextAttribute
 import android.widget.EditText
-import androidx.annotation.RequiresApi
 import kotlin.math.abs
 import me.leaver.rexpocket.terminal.TerminalView
 
@@ -56,7 +54,7 @@ internal class TerminalImeView(context: Context, private val flushInput: ((Strin
         alpha = 0f
         isSaveEnabled = false
         importantForAutofill = IMPORTANT_FOR_AUTOFILL_NO
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) importantForContentCapture = IMPORTANT_FOR_CONTENT_CAPTURE_NO
+        importantForContentCapture = IMPORTANT_FOR_CONTENT_CAPTURE_NO
         importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO
         isFocusableInTouchMode = true
     }
@@ -113,7 +111,6 @@ internal class TerminalImeView(context: Context, private val flushInput: ((Strin
             override fun commitText(text: CharSequence?, newCursorPosition: Int): Boolean =
                 modifiedKey(text) || super.commitText(text, newCursorPosition)
 
-            @RequiresApi(33)
             override fun commitText(text: CharSequence, newCursorPosition: Int, textAttribute: TextAttribute?): Boolean =
                 modifiedKey(text) || super.commitText(text, newCursorPosition, textAttribute)
 
@@ -134,11 +131,9 @@ internal class TerminalImeView(context: Context, private val flushInput: ((Strin
             override fun deleteSurroundingTextInCodePoints(beforeLength: Int, afterLength: Int): Boolean =
                 deleteAroundCursor(beforeLength, afterLength, byCodePoint = true)
 
-            @Suppress("DEPRECATION") // Older keyboards deliver dictated strings as ACTION_MULTIPLE.
             override fun sendKeyEvent(event: KeyEvent): Boolean = when (event.action) {
                 KeyEvent.ACTION_DOWN -> onKeyDown(event.keyCode, event)
                 KeyEvent.ACTION_UP -> onKeyUp(event.keyCode, event)
-                KeyEvent.ACTION_MULTIPLE -> event.characters?.let { commitText(it, 1) } ?: false
                 else -> false
             }
 

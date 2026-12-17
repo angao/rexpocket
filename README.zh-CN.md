@@ -148,7 +148,7 @@ App 会把最近几小时的日志留在手机上，所以问题发生之后再�
 
 ## 构建
 
-需要 JDK 17 和 Android SDK（platform 36）。
+需要 JDK 17 和 Android SDK（platform 37.1）。
 
 ```sh
 ./gradlew :core:test :app:assembleDebug

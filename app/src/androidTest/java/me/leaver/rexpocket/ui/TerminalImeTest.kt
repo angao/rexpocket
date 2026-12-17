@@ -12,7 +12,6 @@ import android.view.inputmethod.ExtractedTextRequest
 import android.view.inputmethod.InputConnection
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
-import androidx.test.filters.SdkSuppress
 import androidx.test.platform.app.InstrumentationRegistry
 import me.leaver.rexpocket.terminal.TerminalSession
 import me.leaver.rexpocket.terminal.TerminalView
@@ -278,7 +277,6 @@ class TerminalImeTest {
     }
 
     @Test
-    @SdkSuppress(minSdkVersion = 34)
     fun dictationCanReplaceAnEarlierPhraseWithoutResendingTheFollowingText() = onMain {
         val ic = connect()
         ic.commitText("try 🌒 now", 1)

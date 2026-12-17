@@ -168,7 +168,7 @@ internal fun SidebarToggleButton(
 
 /**
  * The Liquid Glass surface of a control that floats over content - a pill, dock, or circle.
- * Uses real-time blurred & refracted backdrop sampling on API 33+ when a [LocalGlassBackdrop] is
+ * Uses real-time blurred & refracted backdrop sampling when a [LocalGlassBackdrop] is
  * provided, with directional specular bevel rims and soft depth shadows in both light and dark modes.
  * [touch] says how it answers a finger: [GlassTouch.Lift] for a single action, [GlassTouch.Ripple]
  * for a group of keys.

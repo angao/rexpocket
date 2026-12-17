@@ -1,7 +1,6 @@
 package me.leaver.rexpocket.alerts
 
 import android.Manifest
-import android.annotation.SuppressLint
 import android.app.Notification
 import android.app.NotificationChannel
 import android.content.pm.PackageManager
@@ -12,19 +11,12 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.net.Uri
-import android.net.wifi.WifiManager
-import android.os.Build
 import android.os.IBinder
-import androidx.core.app.NotificationCompat
-import androidx.core.app.NotificationManagerCompat
-import androidx.core.app.ServiceCompat
-import androidx.core.content.ContextCompat
 import kotlinx.coroutines.flow.MutableStateFlow
 import java.util.concurrent.atomic.AtomicBoolean
 import me.leaver.rexpocket.MainActivity
 import me.leaver.rexpocket.R
 import me.leaver.rexpocket.core.AlertTokens
-import me.leaver.rexpocket.data.AppLocales
 
 // Background alerts: a quiet notification that keeps the app connected while it is away, and a
 // loud one when a program in a pane needs the person.
@@ -49,20 +41,17 @@ object Alerts {
     @Volatile private var channelsLocaleTag: String? = null
     private val reconciledStale = AtomicBoolean(false)
 
-    /** Notifications are on for the app, and on Android 13 and later the person has allowed them. */
+    /** Notifications are on for the app and the person has allowed them. */
     fun allowed(context: Context): Boolean {
-        val granted = Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU ||
-                ContextCompat.checkSelfPermission(
-                    context,
-                    Manifest.permission.POST_NOTIFICATIONS
-                ) == PackageManager.PERMISSION_GRANTED
-        return granted && NotificationManagerCompat.from(context).areNotificationsEnabled()
+        val granted = context.checkSelfPermission(
+            Manifest.permission.POST_NOTIFICATIONS,
+        ) == PackageManager.PERMISSION_GRANTED
+        return granted && context.getSystemService(NotificationManager::class.java)?.areNotificationsEnabled() == true
     }
 
     /** Starts watching [host]; called while the app is on screen, which is when Android allows it. */
     fun watch(context: Context, host: String) {
-        ContextCompat.startForegroundService(
-            context,
+        context.startForegroundService(
             Intent(context, WatchService::class.java).putExtra(EXTRA_HOST, host)
         )
     }
@@ -71,7 +60,6 @@ object Alerts {
         context.stopService(Intent(context, WatchService::class.java))
     }
 
-    @SuppressLint("MissingPermission") // Checked by allowed(context) above.
     fun raise(context: Context, alert: Alert) {
         // Notifications can be turned off in system settings while alerts are on; then there is no one to tell.
         if (!allowed(context)) return
@@ -87,20 +75,19 @@ object Alerts {
             open,
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
         )
-        val notification = NotificationCompat.Builder(context, CHANNEL_ATTENTION)
+        val notification = Notification.Builder(context, CHANNEL_ATTENTION)
             .setSmallIcon(R.drawable.ic_notifications)
             .setContentTitle(alert.title)
             .setContentText(alert.text)
             .setSubText(alert.host)
-            .setStyle(NotificationCompat.BigTextStyle().bigText(alert.text))
-            .setCategory(NotificationCompat.CATEGORY_MESSAGE)
-            .setPriority(NotificationCompat.PRIORITY_HIGH)
-            .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
+            .setStyle(Notification.BigTextStyle().bigText(alert.text))
+            .setCategory(Notification.CATEGORY_MESSAGE)
+            .setVisibility(Notification.VISIBILITY_PRIVATE)
             .setContentIntent(tap)
             .setAutoCancel(true)
             .build()
         val tag = notificationTag(alert.target.hostId, alert.target.blockId)
-        NotificationManagerCompat.from(context).notify(tag, ATTENTION_ID, notification)
+        context.getSystemService(NotificationManager::class.java)?.notify(tag, ATTENTION_ID, notification)
         posted[tag] = alert.target
     }
 
@@ -109,7 +96,7 @@ object Alerts {
         val tag = notificationTag(hostId, blockId)
         tokens.revokeWhere { it.hostId == hostId && it.blockId == blockId }
         if (posted.remove(tag) != null) {
-            NotificationManagerCompat.from(context).cancel(tag, ATTENTION_ID)
+            context.getSystemService(NotificationManager::class.java)?.cancel(tag, ATTENTION_ID)
         } else {
             cancelStaleNotificationsOnce(context)
         }
@@ -148,29 +135,29 @@ object Alerts {
     }
 
     internal fun channels(context: Context) {
-        val localized = AppLocales.wrap(context.applicationContext)
-        val tag = localized.resources.configuration.locales.toLanguageTags()
+        val app = context.applicationContext
+        val tag = app.resources.configuration.locales.toLanguageTags()
         if (channelsLocaleTag == tag) return
-        val manager = localized.getSystemService(NotificationManager::class.java) ?: return
+        val manager = app.getSystemService(NotificationManager::class.java) ?: return
         manager.createNotificationChannel(
             NotificationChannel(
                 CHANNEL_WATCH,
-                localized.getString(R.string.alerts_channel_watch),
+                app.getString(R.string.alerts_channel_watch),
                 NotificationManager.IMPORTANCE_MIN
             )
                 .apply {
-                    description = localized.getString(R.string.alerts_channel_watch_body)
+                    description = app.getString(R.string.alerts_channel_watch_body)
                     lockscreenVisibility = Notification.VISIBILITY_PRIVATE
                 },
         )
         manager.createNotificationChannel(
             NotificationChannel(
                 CHANNEL_ATTENTION,
-                localized.getString(R.string.alerts_channel_attention),
+                app.getString(R.string.alerts_channel_attention),
                 NotificationManager.IMPORTANCE_HIGH
             )
                 .apply {
-                    description = localized.getString(R.string.alerts_channel_attention_body)
+                    description = app.getString(R.string.alerts_channel_attention_body)
                     lockscreenVisibility = Notification.VISIBILITY_PRIVATE
                 },
         )
@@ -202,67 +189,39 @@ object Alerts {
  */
 class WatchService : Service() {
     private var inForeground = false
-    private var wifiLock: WifiManager.WifiLock? = null
-
-    override fun attachBaseContext(newBase: Context) {
-        super.attachBaseContext(AppLocales.wrap(newBase))
-    }
 
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        val localized = AppLocales.wrap(applicationContext)
         if (intent?.action == Alerts.ACTION_STOP) {
             Alerts.enabled.value = false
             // If started via startForegroundService() before startForeground() ran, satisfy the
             // foreground contract before stopping so Android never throws ForegroundServiceDidNotStartInTimeException.
             if (!inForeground) {
-                Alerts.channels(localized)
-                ServiceCompat.startForeground(this, WATCH_ID, buildWatchNotification(localized, ""), foregroundType())
+                Alerts.channels(applicationContext)
+                startForeground(
+                    WATCH_ID,
+                    buildWatchNotification(""),
+                    ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE,
+                )
                 inForeground = true
             }
-            releaseWifiLock()
             stopSelf()
             return START_NOT_STICKY
         }
-        Alerts.channels(localized)
+        Alerts.channels(applicationContext)
         val host = intent?.getStringExtra(Alerts.EXTRA_HOST).orEmpty()
-        ServiceCompat.startForeground(this, WATCH_ID, buildWatchNotification(localized, host), foregroundType())
+        startForeground(
+            WATCH_ID,
+            buildWatchNotification(host),
+            ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE,
+        )
         inForeground = true
-        acquireWifiLock()
         // Killed for memory, the connection is gone with the process; the app restarts it, not this.
         return START_NOT_STICKY
     }
 
-    override fun onDestroy() {
-        releaseWifiLock()
-        super.onDestroy()
-    }
-
-    // WIFI_MODE_FULL_HIGH_PERF was deprecated in API 34 (where it is remapped to
-    // WIFI_MODE_FULL_LOW_LATENCY, which only takes effect while foreground + screen-on).
-    // On API 34+, background keepalive relies on the foreground service, keepalives, and
-    // battery-optimization exemption rather than holding a WifiLock.
-    @Suppress("DEPRECATION")
-    private fun acquireWifiLock() {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) return
-        if (wifiLock?.isHeld == true) return
-        val manager = applicationContext.getSystemService(WifiManager::class.java) ?: return
-        wifiLock = runCatching {
-            manager.createWifiLock(WifiManager.WIFI_MODE_FULL_HIGH_PERF, "RexPocket:Watch").apply {
-                setReferenceCounted(false)
-                acquire()
-            }
-        }.getOrNull()
-    }
-
-    private fun releaseWifiLock() {
-        val lock = wifiLock ?: return
-        wifiLock = null
-        runCatching { if (lock.isHeld) lock.release() }
-    }
-
-    private fun buildWatchNotification(localized: Context, host: String): Notification {
+    private fun buildWatchNotification(host: String): Notification {
         val stop = PendingIntent.getService(
             this, 0, Intent(this, WatchService::class.java).setAction(Alerts.ACTION_STOP), PendingIntent.FLAG_IMMUTABLE,
         )
@@ -272,23 +231,17 @@ class WatchService : Service() {
             Intent(this, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP),
             PendingIntent.FLAG_IMMUTABLE,
         )
-        return NotificationCompat.Builder(this, Alerts.CHANNEL_WATCH)
+        val stopAction = Notification.Action.Builder(null, getString(R.string.alerts_stop), stop).build()
+        return Notification.Builder(this, Alerts.CHANNEL_WATCH)
             .setSmallIcon(R.drawable.ic_notifications)
-            .setContentTitle(localized.getString(R.string.alerts_title))
-            .setContentText(localized.getString(R.string.alerts_watching, host))
+            .setContentTitle(getString(R.string.alerts_title))
+            .setContentText(getString(R.string.alerts_watching, host))
             .setOngoing(true)
-            .setSilent(true)
-            .setPriority(NotificationCompat.PRIORITY_MIN)
-            .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
+            .setVisibility(Notification.VISIBILITY_PRIVATE)
             .setContentIntent(open)
-            .addAction(0, localized.getString(R.string.alerts_stop), stop)
+            .addAction(stopAction)
             .build()
     }
-
-    // Keeping a remote terminal connection open fits none of the platform's named types; the app is
-    // installed from its releases, not a store, so the special-use type says what it is instead.
-    private fun foregroundType(): Int =
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE else 0
 
     private companion object {
         const val WATCH_ID = 1

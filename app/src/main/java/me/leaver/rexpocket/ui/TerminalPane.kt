@@ -6,7 +6,6 @@ import android.content.ComponentCallbacks2
 import android.content.Context
 import android.content.res.Configuration
 import android.graphics.Typeface
-import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
@@ -602,12 +601,8 @@ private fun bind(
                 return false
             }
             mainHandler.post {
-                val ok = runCatching {
+                runCatching {
                     clipboardManager.setPrimaryClip(ClipData.newPlainText("rex", text))
-                }.isSuccess
-                // Android 13+ already shows a system clipboard confirmation overlay.
-                if (ok && Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) {
-                    toast(context, context.getString(R.string.toast_copied))
                 }
             }
             return true

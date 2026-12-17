@@ -193,7 +193,7 @@ change.
 
 ## Build
 
-Requires JDK 17, the Android SDK (platform 36) with an NDK, and python3 with curl.
+Requires JDK 17, the Android SDK (platform 37.1) with an NDK, and python3 with curl.
 
 ```sh
 ./gradlew :core:test :app:assembleDebug

@@ -73,7 +73,6 @@ import me.leaver.rexpocket.core.Trouble
 import me.leaver.rexpocket.core.UpdateChannel
 import me.leaver.rexpocket.core.tailnetRoute
 import me.leaver.rexpocket.core.toProblem
-import me.leaver.rexpocket.data.AppLocales
 import me.leaver.rexpocket.data.DesignMode
 import me.leaver.rexpocket.data.HostStore
 import me.leaver.rexpocket.data.QuickCommand
@@ -166,7 +165,7 @@ class RexViewModel(app: Application) : AndroidViewModel(app) {
             val snapshot = readSnapshot()
             withContext(Dispatchers.Main.immediate) {
                 if (!ok) {
-                    toast(getApplication(), AppLocales.wrap(getApplication()).getString(failureMessageRes))
+                    toast(getApplication(), getApplication<Application>().getString(failureMessageRes))
                 }
                 onResult(ok, snapshot)
             }
@@ -308,7 +307,7 @@ class RexViewModel(app: Application) : AndroidViewModel(app) {
     private fun updateWatchNotification() {
         if (!foregroundState.value || !Alerts.enabled.value) return
         val label = connections.values.joinToString(", ") { it.target.label }
-        val localeTag = AppLocales.wrap(getApplication()).resources.configuration.locales.toLanguageTags()
+        val localeTag = getApplication<Application>().resources.configuration.locales.toLanguageTags()
         val key = "$localeTag|$label"
         if (key == watchLabel) return
         try {
@@ -508,7 +507,6 @@ class RexViewModel(app: Application) : AndroidViewModel(app) {
 
     override fun onCleared() {
         teardownConnections(clearAlerts = true)
-        super.onCleared()
     }
 
     private fun teardownConnections(clearAlerts: Boolean) {
@@ -878,9 +876,8 @@ class RexViewModel(app: Application) : AndroidViewModel(app) {
         val view = st.views.values.firstOrNull { v -> v.allBlocks().any { it.id == block } } ?: return null
         val info = view.allBlocks().first { it.id == block }
         val name = paneTitle(info, record.app?.takeIf { it.isNotBlank() } ?: st.programs[block])
-        val localized = AppLocales.wrap(app)
         val state =
-            statusWordRes(record)?.let { localized.getString(it) } ?: localized.getString(R.string.alerts_failed)
+            statusWordRes(record)?.let { app.getString(it) } ?: app.getString(R.string.alerts_failed)
         val text = record.msg?.takeIf { it.isNotBlank() }?.let { "$state: $it" } ?: state
         return Alert(AlertTarget(target.id, view.sessionId, block), "$name · ${view.label}", text, target.label)
     }

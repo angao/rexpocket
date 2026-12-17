@@ -7,6 +7,9 @@ import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.job
 import kotlinx.coroutines.launch
 
 /**
@@ -21,7 +24,7 @@ internal class TerminalCoordinator(
 ) {
     private data class Stream(val job: Deferred<Unit>, val release: (suspend () -> Unit)?)
     private var stream: Stream? = null
-    private var actions: Job? = null
+    private var actionsScope: CoroutineScope? = null
     private var retirement: Deferred<Unit>? = null
 
     fun retire(opening: Job? = null, release: suspend () -> Unit): Deferred<Unit> =
@@ -29,10 +32,10 @@ internal class TerminalCoordinator(
 
     private fun retireInternal(opening: Job?, fallback: (suspend () -> Unit)?): Deferred<Unit> {
         val old = stream
-        val oldActions = actions
+        val oldActions = actionsScope
         val previous = retirement
         stream = null
-        actions = null
+        actionsScope = null
         opening?.cancel()
         old?.job?.cancel()
         oldActions?.cancel()
@@ -42,7 +45,7 @@ internal class TerminalCoordinator(
             previous?.join()
             opening?.join()
             old?.job?.join()
-            oldActions?.join()
+            oldActions?.coroutineContext?.job?.join()
             (old?.release ?: fallback)?.invoke()
             previous?.await()
             Unit
@@ -68,10 +71,11 @@ internal class TerminalCoordinator(
         if (stream?.job === job) retireInternal(null, null) else null
 
     fun launchAction(action: suspend () -> Unit): Job {
-        val parent = actions?.takeIf { it.isActive }
-            ?: SupervisorJob(scope.coroutineContext[Job]).also { actions = it }
+        val target = actionsScope?.takeIf { it.isActive }
+            ?: CoroutineScope(scope.coroutineContext + SupervisorJob(scope.coroutineContext[Job]))
+                .also { actionsScope = it }
         val cleanup = retirement
-        return scope.launch(parent) {
+        return target.launch {
             try {
                 cleanup?.await()
             } catch (e: CancellationException) {

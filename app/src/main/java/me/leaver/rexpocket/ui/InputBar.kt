@@ -5,7 +5,6 @@ import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.foundation.Canvas
-import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -1040,7 +1039,6 @@ private val CHORD_GRID_WIDTH = 232.dp
  * paste - shows the mark and speaks its [label]; a chord such as C-c is written out in monospace,
  * since that is how a terminal user reads it.
  */
-@OptIn(ExperimentalFoundationApi::class)
 @Composable
 internal fun Key(
     label: String,

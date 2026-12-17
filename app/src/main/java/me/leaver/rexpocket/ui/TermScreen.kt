@@ -18,7 +18,6 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
 import androidx.compose.animation.shrinkHorizontally
-import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -30,7 +29,6 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
@@ -100,8 +98,6 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
-import androidx.core.view.ViewCompat
-import androidx.core.view.WindowInsetsCompat
 import kotlin.math.roundToInt
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
@@ -245,7 +241,6 @@ internal sealed interface Sheet {
     data class PaneActions(val blockId: String) : Sheet
 }
 
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun TermScreen(
     state: PocketState,
@@ -426,7 +421,7 @@ internal fun TermScreen(
         composeOpen = false
         if (hardwareKeys) {
             keyboard?.pane?.requestFocus()
-        } else if (ViewCompat.getRootWindowInsets(hostView)?.isVisible(WindowInsetsCompat.Type.ime()) == true) {
+        } else if (hostView.rootWindowInsets?.isVisible(android.view.WindowInsets.Type.ime()) == true) {
             keyboard?.requestFocus()
         }
     }
@@ -454,7 +449,7 @@ internal fun TermScreen(
     // Typing goes straight to the terminal, or through the optional Compose Input box when toggled.
     fun toggleKeyboard() {
         if (composeOpen) {
-            val showing = ViewCompat.getRootWindowInsets(hostView)?.isVisible(WindowInsetsCompat.Type.ime()) == true
+            val showing = hostView.rootWindowInsets?.isVisible(android.view.WindowInsets.Type.ime()) == true
             if (showing) {
                 ime?.hide()
             } else {
@@ -467,7 +462,7 @@ internal fun TermScreen(
         val imm = context.getSystemService(InputMethodManager::class.java)
         // Whether the keyboard is up, not whether the pane has focus: the IME can be showing while
         // focus sits in its own window, and then the same key must put it away.
-        val showing = ViewCompat.getRootWindowInsets(target)?.isVisible(WindowInsetsCompat.Type.ime()) == true
+        val showing = target.rootWindowInsets?.isVisible(android.view.WindowInsets.Type.ime()) == true
         if (showing) {
             imm?.hideSoftInputFromWindow(target.windowToken, 0)
             target.clearFocus()
@@ -1625,7 +1620,6 @@ private fun PaneLayoutHint(
  * The panes of the shown tab in one floating pill under the pane: tapping switches panes, and a
  * long press opens rename/close actions.
  */
-@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun PaneBar(
     tab: WindowInfo?,
@@ -1798,7 +1792,6 @@ private fun uploadText(status: UploadStatus): String = when (status.phase) {
  * Floating bottom dock isolated from [TermScreen] composition so IME inset progress only drives
  * local GPU crossfades and split-pane keybar reveal without recomposing the terminal pane.
  */
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun TerminalBottomDock(
     composeOpen: Boolean,

@@ -438,7 +438,7 @@ internal fun openLink(context: Context, url: String, copied: Int = R.string.toas
     val opened = runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, url.toUri())) }.isSuccess
     if (!opened) {
         clipboardSet(context, url)
-        toast(context, context.getString(copied))
+        toast(context, copied)
     }
 }
 

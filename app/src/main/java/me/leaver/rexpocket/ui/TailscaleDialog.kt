@@ -1,6 +1,5 @@
 package me.leaver.rexpocket.ui
 
-import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -65,7 +64,6 @@ internal fun TailscaleDialog(
     }
 }
 
-@OptIn(ExperimentalFoundationApi::class)
 @Composable
 internal fun SheetScope.TailscaleEditor(
     initial: TailscaleSettings,

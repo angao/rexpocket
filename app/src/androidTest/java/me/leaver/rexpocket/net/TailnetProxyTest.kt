@@ -19,7 +19,6 @@ import java.net.SocketException
 import java.nio.file.Files
 
 class TailnetProxyTest {
-    @androidx.test.filters.SdkSuppress(minSdkVersion = 31)
     @Test
     fun nodeRejectsAnotherAppUidAndAcceptsAppCredentials() {
         val instrumentation = InstrumentationRegistry.getInstrumentation()

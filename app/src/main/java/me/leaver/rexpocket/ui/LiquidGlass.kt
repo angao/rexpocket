@@ -1,9 +1,7 @@
 package me.leaver.rexpocket.ui
 
-import android.graphics.LinearGradient
 import android.graphics.Paint
 import android.graphics.Shader
-import android.os.Build
 import android.view.WindowManager
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.animateColorAsState
@@ -151,8 +149,8 @@ import com.kyant.backdrop.Backdrop
 import com.kyant.backdrop.BackdropEffectScope
 import com.kyant.backdrop.RuntimeShaderCache
 import com.kyant.backdrop.backdrops.LayerBackdrop
+import com.kyant.backdrop.backdrops.emptyBackdrop
 import com.kyant.backdrop.backdrops.layerBackdrop
-import com.kyant.backdrop.backdrops.rememberCanvasBackdrop
 import com.kyant.backdrop.backdrops.rememberLayerBackdrop
 import com.kyant.backdrop.drawBackdrop
 import com.kyant.backdrop.effects.blur
@@ -176,14 +174,14 @@ import me.leaver.rexpocket.terminal.TerminalView
 /**
  * Non-Material Apple iOS 26 Liquid Glass rendering & controls powered by Kyant0's `backdrop`
  * engine (`io.github.kyant0:backdrop`):
- * - API 33+ (Android 13+): real-time `drawBackdrop` pipeline with Apple `vibrancy()`, Gaussian
+ * - Real-time `drawBackdrop` pipeline with Apple `vibrancy()`, Gaussian
  *   `blur()`, physical SDF curved-glass `lens()` refraction + RGB chromatic aberration, AGSL
  *   angle-lit `Highlight`, and soft outer `Shadow`.
  * - Pure Compose screens (Home, Tab Grid) use `rememberLayerBackdrop` + `Modifier.layerBackdrop`.
  * - Live native [TerminalView] uses [TerminalBackdrop], which replays [TerminalView]'s existing
  *   hardware `RenderNode` directly into Kyant0's `drawBackdrop` without wrapping `AndroidView` in
  *   an offscreen `GraphicsLayer` — preserving native 120Hz cursor style and 530ms cursor blinking.
- * - Sheets and dialogs use Android 12+ cross-window `FLAG_BLUR_BEHIND` with edge-to-edge windows.
+ * - Sheets and dialogs use system cross-window `FLAG_BLUR_BEHIND` with edge-to-edge windows.
  */
 
 private val GLASS_BLUR_RADIUS = 4.5.dp
@@ -471,7 +469,6 @@ half4 main(float2 coord) {
 
 /** One refractive ring that bends what is behind the glass as it runs out from the touch. */
 private fun BackdropEffectScope.liquidWave(state: LiquidTouchState) {
-    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return
     val t = state.wave.value
     if (t >= 1f) return
     val o = state.origin
@@ -532,23 +529,15 @@ private data class LiquidRimStyle(
         // HighlightNode already applies style.color.alpha via paint.color, so the shader outputs
         // opaque premultiplied color modulated only by the directional rim intensity.
         val opaque = color.copy(alpha = 1f)
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            val radius = shape.createOutline(size, layoutDirection, this).cornerRadius()
-            val shader = runtimeShaderCache.obtainRuntimeShader("RexLiquidRim", LIQUID_RIM_SHADER)
-            shader.setFloatUniform("size", size.width, size.height)
-            shader.setFloatUniform("radius", radius)
-            shader.setColorUniform("color", opaque.toArgb())
-            shader.setFloatUniform("light", RIM_LIGHT.x, RIM_LIGHT.y)
-            shader.setFloatUniform("falloff", falloff)
-            shader.setFloatUniform("bounce", bounce)
-            return shader
-        }
-        return LinearGradient(
-            0f, 0f, size.width, size.height,
-            intArrayOf(opaque.toArgb(), Color.Transparent.toArgb(), opaque.copy(alpha = bounce).toArgb()),
-            floatArrayOf(0f, 0.5f, 1f),
-            Shader.TileMode.CLAMP,
-        )
+        val radius = shape.createOutline(size, layoutDirection, this).cornerRadius()
+        val shader = runtimeShaderCache.obtainRuntimeShader("RexLiquidRim", LIQUID_RIM_SHADER)
+        shader.setFloatUniform("size", size.width, size.height)
+        shader.setFloatUniform("radius", radius)
+        shader.setColorUniform("color", opaque.toArgb())
+        shader.setFloatUniform("light", RIM_LIGHT.x, RIM_LIGHT.y)
+        shader.setFloatUniform("falloff", falloff)
+        shader.setFloatUniform("bounce", bounce)
+        return shader
     }
 }
 
@@ -596,33 +585,18 @@ half4 main(float2 coord) {
 
 private val GLASS_VOLUME_BAND = 4.dp
 
-private fun volumeGradient(width: Float, height: Float, lit: Color, caustic: Color): LinearGradient =
-    LinearGradient(
-        0f, 0f, width, height,
-        intArrayOf(lit.toArgb(), Color.Transparent.toArgb(), caustic.toArgb()),
-        floatArrayOf(0f, 0.5f, 1f),
-        Shader.TileMode.CLAMP,
-    )
-
 /**
  * Light passing through the glass's thickness, never shading it: a whisper of glow under the rim
  * facing the key light, and a brighter caustic crescent where that light leaves the glass on the far
  * inner edge - how clear glass reads as a floating lens. No dark bands (those read as an opaque,
  * embossed plate). Place it after a clip to [shape]; [press] (0..1) brightens it while held.
- * API 31+ only (blurred stroke on a hardware canvas).
  */
 @Composable
 private fun Modifier.glassVolume(shape: Shape, dark: Boolean, press: () -> Float): Modifier {
     // Skia caches the compiled RuntimeEffect; keeping one RuntimeShader per modifier instance
     // avoids reallocating across recompositions or resizes and preserves uniform state so idle
     // frames make zero uniform updates or SkShader snapshots.
-    val runtime = remember {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            android.graphics.RuntimeShader(LIQUID_VOLUME_SHADER)
-        } else {
-            null
-        }
-    }
+    val runtime = remember { android.graphics.RuntimeShader(LIQUID_VOLUME_SHADER) }
     return this.drawWithCache {
         val outline = shape.createOutline(size, layoutDirection, this)
         val uniformRadius = if (outline is Outline.Rounded && outline.roundRect.isSimple) {
@@ -646,26 +620,18 @@ private fun Modifier.glassVolume(shape: Shape, dark: Boolean, press: () -> Float
             maskFilter = android.graphics.BlurMaskFilter(band * 1.2f, android.graphics.BlurMaskFilter.Blur.NORMAL)
         }
         var cachedAlpha = caustic.alpha
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && runtime != null) {
-            runtime.setFloatUniform("size", size.width, size.height)
-            runtime.setFloatUniform("radius", radius)
-            runtime.setFloatUniform("light", RIM_LIGHT.x, RIM_LIGHT.y)
-            runtime.setColorUniform("lit", litArgb)
-            runtime.setColorUniform("caustic", caustic.toArgb())
-            paint.shader = runtime
-        } else {
-            paint.shader = volumeGradient(size.width, size.height, lit, caustic)
-        }
+        runtime.setFloatUniform("size", size.width, size.height)
+        runtime.setFloatUniform("radius", radius)
+        runtime.setFloatUniform("light", RIM_LIGHT.x, RIM_LIGHT.y)
+        runtime.setColorUniform("lit", litArgb)
+        runtime.setColorUniform("caustic", caustic.toArgb())
+        paint.shader = runtime
         onDrawBehind {
             val alphaNow = (caustic.alpha * (1f + 0.6f * press())).coerceIn(0f, 1f)
             if (alphaNow != cachedAlpha) {
                 cachedAlpha = alphaNow
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && runtime != null) {
-                    runtime.setColorUniform("caustic", caustic.copy(alpha = alphaNow).toArgb())
-                    paint.shader = runtime
-                } else {
-                    paint.shader = volumeGradient(size.width, size.height, lit, caustic.copy(alpha = alphaNow))
-                }
+                runtime.setColorUniform("caustic", caustic.copy(alpha = alphaNow).toArgb())
+                paint.shader = runtime
             }
             drawIntoCanvas { canvas ->
                 val native = canvas.nativeCanvas
@@ -683,7 +649,7 @@ private fun Modifier.glassVolume(shape: Shape, dark: Boolean, press: () -> Float
  * Liquid Glass orb for controls that sit on an already-frosted sheet (Back, Close, Cancel, Confirm):
  * the same key-lit rim, inner volume, soft floating shadow and [GlassTouch.Lift] physics as floating
  * chrome, over a transparent backdrop - it never samples or blurs what is behind it, so a sheet
- * never stacks glass on glass. API 31+; callers keep a static fallback below that.
+ * never stacks glass on glass.
  */
 @Composable
 internal fun Modifier.glassOrb(
@@ -700,7 +666,7 @@ internal fun Modifier.glassOrb(
     } else {
         null
     }
-    val clear = rememberCanvasBackdrop {}
+    val clear = emptyBackdrop()
     val currentFill = rememberUpdatedState(fill)
     val rim = if (dark) ChromeRimDark else ChromeRimLight
     return this
@@ -821,7 +787,6 @@ internal class TerminalBackdrop(initialBaseColor: Color) : Backdrop {
         val version = gridVersion
         observeTransform?.invoke(density)
         drawRect(baseColor)
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return
         val pillCoords = coordinates ?: return
         val termCoords = terminalCoordinates ?: return
         val view = terminalView ?: return
@@ -968,10 +933,7 @@ private class OuterGlassShadowNode(
             val outline = shape.createOutline(size, layoutDirection, this)
             val rounded = outline as? Outline.Rounded
             val rr = rounded?.roundRect
-            val simple = rr != null &&
-                rr.topLeftCornerRadius == rr.topRightCornerRadius &&
-                rr.topLeftCornerRadius == rr.bottomRightCornerRadius &&
-                rr.topLeftCornerRadius == rr.bottomLeftCornerRadius
+            val simple = rr != null && rr.isSimple
             cachedRounded = simple
             if (simple) {
                 cachedRx = rr.topLeftCornerRadius.x
@@ -1019,20 +981,31 @@ private class OuterGlassShadowNode(
     }
 }
 
-/** Directional optical rim shared by modal sheets and alert dialogs. */
-internal fun glassSheetRimBrush(dark: Boolean): Brush = Brush.linearGradient(
-    0.0f to if (dark) Color(0x2EFFFFFF) else Color(0xB3FFFFFF),
-    0.45f to if (dark) Color(0x0CFFFFFF) else Color(0x100E1A16),
-    1.0f to if (dark) Color(0x18FFFFFF) else Color(0x140E1A16),
+private val GlassSheetRimDark = Brush.linearGradient(
+    0.0f to Color(0x2EFFFFFF),
+    0.45f to Color(0x0CFFFFFF),
+    1.0f to Color(0x18FFFFFF),
 )
-
-/** Subtle internal top-to-bottom glass surface sheen for static fallback surfaces. */
-internal fun glassSheenBrush(dark: Boolean): Brush = Brush.verticalGradient(
-    0.0f to if (dark) Color(0x1CFFFFFF) else Color(0x33FFFFFF),
+private val GlassSheetRimLight = Brush.linearGradient(
+    0.0f to Color(0xB3FFFFFF),
+    0.45f to Color(0x100E1A16),
+    1.0f to Color(0x140E1A16),
+)
+private val GlassSheenDark = Brush.verticalGradient(
+    0.0f to Color(0x1CFFFFFF),
     0.34f to Color.Transparent,
     0.78f to Color.Transparent,
-    1.0f to if (dark) Color(0x10FFFFFF) else Color(0x080E1A16),
+    1.0f to Color(0x10FFFFFF),
 )
+private val GlassSheenLight = Brush.verticalGradient(
+    0.0f to Color(0x33FFFFFF),
+    0.34f to Color.Transparent,
+    0.78f to Color.Transparent,
+    1.0f to Color(0x080E1A16),
+)
+
+/** Directional optical rim shared by modal sheets and alert dialogs. */
+internal fun glassSheetRimBrush(dark: Boolean): Brush = if (dark) GlassSheetRimDark else GlassSheetRimLight
 
 /**
  * Floating Apple iOS 26 Liquid Glass surface powered by Kyant0's [drawBackdrop]:
@@ -1040,7 +1013,7 @@ internal fun glassSheenBrush(dark: Boolean): Brush = Brush.verticalGradient(
  *   aberration, a key-lit [LiquidRimStyle] `Highlight`, and wide soft outer `Shadow`.
  * - [touch] makes the glass answer a finger: a refractive wave from the touch point, and for
  *   [GlassTouch.Lift] a springy swell that leans after the finger with deeper refraction.
- * - Falls back smoothly on API < 31 with crisp frosted glass and subtle specular rim.
+ * - Without a [LocalGlassBackdrop] (e.g. popups), renders crisp frosted glass and a subtle rim.
  */
 @Composable
 internal fun Modifier.liquidGlass(
@@ -1054,7 +1027,7 @@ internal fun Modifier.liquidGlass(
 ): Modifier {
     val dark = Colors.isDark
     val lift = touch == GlassTouch.Lift
-    val liveBackdrop = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) LocalGlassBackdrop.current else null
+    val liveBackdrop = LocalGlassBackdrop.current
     val touchState = if (lift || (touch != GlassTouch.None && liveBackdrop != null)) {
         val touchScope = rememberCoroutineScope()
         remember(touchScope) { LiquidTouchState(touchScope) }
@@ -1063,11 +1036,11 @@ internal fun Modifier.liquidGlass(
     }
     val touchInput = if (touchState != null) Modifier.liquidTouchInput(touchState, lift) else Modifier
     if (liveBackdrop == null) {
-        // API 28–30 or popups without a live backdrop: render a crisp high-opacity frosted pill
-        // without running GPU blur/lens refraction over a flat solid color.
+        // Popups without a live backdrop: render a crisp high-opacity frosted pill without running
+        // GPU blur/lens refraction over a flat solid color.
         val fill = Colors.glassFillSolid
-        val rim = remember(dark) { glassSheetRimBrush(dark) }
-        val sheen = remember(dark) { glassSheenBrush(dark) }
+        val rim = glassSheetRimBrush(dark)
+        val sheen = if (dark) GlassSheenDark else GlassSheenLight
         return this
             .then(touchInput)
             .then(if (lift && touchState != null) Modifier.graphicsLayer { liquidLift(touchState) } else Modifier)
@@ -1165,7 +1138,7 @@ internal fun Modifier.glassCard(
         LocalInAlertDialog.current ||
         LocalModalWindowBlur.current != null
     if (!insideSheet) {
-        val rim = remember(dark) { glassSheetRimBrush(dark) }
+        val rim = glassSheetRimBrush(dark)
         return this
             .outerGlassShadow(shape = shape, dark = dark)
             .clip(shape)
@@ -1180,10 +1153,9 @@ internal fun Modifier.glassCard(
         .border(0.5.dp, borderColor, shape)
 }
 
-/** Returns true when Android 12+ cross-window blur is supported and enabled on this device. */
+/** Returns true when system cross-window blur is supported and enabled on this device. */
 @Composable
-internal fun rememberCrossWindowBlurEnabled(): Boolean {
-    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return false
+private fun rememberCrossWindowBlurEnabled(): Boolean {
     val context = LocalContext.current
     val wm = remember(context) { context.getSystemService(WindowManager::class.java) } ?: return false
     var enabled by remember(wm) { mutableStateOf(wm.isCrossWindowBlurEnabled) }
@@ -1196,16 +1168,10 @@ internal fun rememberCrossWindowBlurEnabled(): Boolean {
 }
 
 /**
- * Applies edge-to-edge layout and Android 12+ system-composited blur behind the enclosing Dialog
- * window. Pass [enabled] from a single [rememberCrossWindowBlurEnabled] call to avoid duplicate
- * listeners.
+ * Applies edge-to-edge layout and system-composited blur behind the enclosing Dialog window.
  */
 @Composable
-internal fun ApplyWindowBlur(
-    enabled: Boolean,
-    blurRadius: Dp = 24.dp,
-    imeAware: Boolean = false,
-) {
+private fun ApplyWindowBlur(enabled: Boolean, blurRadius: Dp) {
     val view = LocalView.current
     val density = LocalDensity.current
     val radiusPx = with(density) { blurRadius.toPx() }.roundToInt().coerceAtLeast(1)
@@ -1214,16 +1180,7 @@ internal fun ApplyWindowBlur(
         if (window != null) {
             window.clearFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND)
             window.setDimAmount(0f)
-            window.addFlags(WindowManager.LayoutParams.FLAG_DRAWS_SYSTEM_BAR_BACKGROUNDS)
-            @Suppress("DEPRECATION")
-            window.statusBarColor = android.graphics.Color.TRANSPARENT
-            @Suppress("DEPRECATION")
-            window.navigationBarColor = android.graphics.Color.TRANSPARENT
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                @Suppress("DEPRECATION")
-                window.isStatusBarContrastEnforced = false
-                window.isNavigationBarContrastEnforced = false
-            }
+            window.isNavigationBarContrastEnforced = false
             window.setLayout(
                 WindowManager.LayoutParams.MATCH_PARENT,
                 WindowManager.LayoutParams.MATCH_PARENT,
@@ -1235,29 +1192,21 @@ internal fun ApplyWindowBlur(
                 params.windowAnimations = 0
                 changed = true
             }
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                if (params.fitInsetsTypes != 0) {
-                    params.fitInsetsTypes = 0
-                    changed = true
-                }
-                if (params.layoutInDisplayCutoutMode != WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS) {
-                    params.layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
-                    changed = true
-                }
-            } else if (params.layoutInDisplayCutoutMode != WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES) {
-                params.layoutInDisplayCutoutMode =
-                    WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+            if (params.fitInsetsTypes != 0) {
+                params.fitInsetsTypes = 0
+                changed = true
+            }
+            if (params.layoutInDisplayCutoutMode != WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS) {
+                params.layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
                 changed = true
             }
             if (changed) window.attributes = params
         }
         onDispose {}
     }
-    val softInputMode = dialogSoftInputMode(imeAware)
-    LaunchedEffect(view, softInputMode) { applyDialogSoftInputMode(view, softInputMode) }
     DisposableEffect(view, enabled, radiusPx) {
         val window = (view.parent as? DialogWindowProvider)?.window
-        if (window != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+        if (window != null) {
             val params = window.attributes
             var changed = false
             if (enabled) {
@@ -1826,7 +1775,7 @@ internal fun <T> GlassSegmentedControl(
                         .padding(horizontal = 10.dp, vertical = 6.dp),
                     contentAlignment = Alignment.Center,
                 ) {
-                    androidx.compose.material3.Text(
+                    Text(
                         title,
                         color = textColor,
                         fontSize = TextStyles.subhead,
@@ -2000,11 +1949,7 @@ internal fun RexModalWindow(
         SideEffect { applyDialogSoftInputMode(view, softInputMode) }
         SystemBarAppearance(systemBarsDark)
         val blurActive = rememberCrossWindowBlurEnabled()
-        ApplyWindowBlur(
-            enabled = blurActive,
-            blurRadius = blurRadius,
-            imeAware = imeAware,
-        )
+        ApplyWindowBlur(enabled = blurActive, blurRadius = blurRadius)
         CompositionLocalProvider(LocalModalWindowBlur provides blurActive) {
             content()
         }
@@ -2102,7 +2047,7 @@ internal fun ConfirmDialog(
     HostedModalWindow(onDismissRequest = ::dismissAnimated, imeAware = imeAware) { blurActive ->
         val dark = Colors.isDark
         val fill = if (blurActive) Colors.glassAlert else Colors.glassSheetOpaque
-        val rim = remember(dark) { glassSheetRimBrush(dark) }
+        val rim = glassSheetRimBrush(dark)
         val scrimColor = Colors.scrim
         Box(
             Modifier

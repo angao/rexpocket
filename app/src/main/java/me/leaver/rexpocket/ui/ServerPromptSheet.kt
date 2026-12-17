@@ -57,7 +57,7 @@ internal fun ServerPromptSheet(
     var answered by remember(prompt.callId) { mutableStateOf(false) }
     var text by remember(prompt.callId) { mutableStateOf(prompt.value) }
     var selected by remember(prompt.callId) {
-        mutableStateOf(prompt.items.filter { it.selected }.mapTo(LinkedHashSet()) { it.id })
+        mutableStateOf<Set<String>>(prompt.items.filter { it.selected }.mapTo(LinkedHashSet()) { it.id })
     }
 
     fun finish(reply: PromptReply) {

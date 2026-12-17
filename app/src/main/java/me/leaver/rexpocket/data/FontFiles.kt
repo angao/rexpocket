@@ -89,7 +89,7 @@ internal class FontFiles(private val root: File, private val font: TerminalFont)
                 digest.update(buffer, 0, count)
             }
         }
-        digest.digest().joinToString("") { "%02x".format(it) } == expected
+        digest.digest().toHexString() == expected
     }.getOrDefault(false)
 
     private suspend fun downloadAndHash(asset: FontAsset, target: File): String {
@@ -140,7 +140,7 @@ internal class FontFiles(private val root: File, private val font: TerminalFont)
         } finally {
             connection.disconnect()
         }
-        return digest.digest().joinToString("") { "%02x".format(it) }
+        return digest.digest().toHexString()
     }
 
     private fun expectedStamp(dir: File): String? {

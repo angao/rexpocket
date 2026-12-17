@@ -2,10 +2,8 @@ package me.leaver.rexpocket.ui
 
 import android.Manifest
 import android.content.pm.PackageManager
-import android.os.Build
 import android.view.PointerIcon as AndroidPointerIcon
 import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.core.content.ContextCompat
 import me.leaver.rexpocket.alerts.Alerts
 import me.leaver.rexpocket.diagnostics.Diagnostics
 import androidx.activity.result.contract.ActivityResultContracts
@@ -43,7 +41,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.adaptive.currentWindowAdaptiveInfo
+import androidx.compose.material3.adaptive.currentWindowAdaptiveInfoV2
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.State
@@ -150,7 +148,7 @@ fun RexPocketApp(model: RexViewModel) {
     TailscaleAuthUrlEffect(model)
 
     val layout = layoutFor(
-        currentWindowAdaptiveInfo().windowSizeClass,
+        currentWindowAdaptiveInfoV2().windowSizeClass,
         hasHosts = hasHosts,
         terminalOpen = route == Route.Term,
     )
@@ -579,11 +577,9 @@ private fun SettingsSheetHost(
         { alerts: Boolean ->
             when {
                 alerts -> model.setAlerts(false)
-                Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
-                        ContextCompat.checkSelfPermission(
-                            context,
-                            Manifest.permission.POST_NOTIFICATIONS
-                        ) != PackageManager.PERMISSION_GRANTED ->
+                context.checkSelfPermission(
+                    Manifest.permission.POST_NOTIFICATIONS,
+                ) != PackageManager.PERMISSION_GRANTED ->
                     onRequestNotificationPermission()
 
                 !Alerts.allowed(context) -> toast(context, R.string.alerts_blocked)
@@ -599,9 +595,7 @@ private fun SettingsSheetHost(
         onAppLanguage = { language ->
             if (language != appLanguage) {
                 onDismiss()
-                if (AppLocales.apply(context, language)) {
-                    context.findActivity()?.recreate()
-                }
+                AppLocales.apply(context, language)
             }
         },
         onImportFont = onImportFont,

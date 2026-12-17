@@ -1,5 +1,6 @@
 package me.leaver.rexpocket.diagnostics
 
+import android.app.NotificationManager
 import android.content.Context
 import android.content.Intent
 import android.content.res.Configuration
@@ -7,7 +8,6 @@ import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.util.Log
-import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.FileProvider
 import me.leaver.rexpocket.BuildConfig
 import me.leaver.rexpocket.core.DiagnosticReport
@@ -332,7 +332,7 @@ object Diagnostics {
             ReportedFact("font scale", "${(config.fontScale * 100).toInt()}%"),
             ReportedFact(
                 "notifications",
-                if (NotificationManagerCompat.from(context).areNotificationsEnabled()) "allowed" else "blocked",
+                if (context.getSystemService(NotificationManager::class.java)?.areNotificationsEnabled() == true) "allowed" else "blocked",
             ),
         )
     }

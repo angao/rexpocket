@@ -152,7 +152,7 @@ class Updater(
             val release = try {
                 withGet(FEED, gen) { feed ->
                     if (!feed.isSuccessful) throw IOException("releases answered HTTP ${feed.code}")
-                    AppRelease.parseFeed(feed.body?.string().orEmpty()).newestFor(running, selectedChannel)
+                    AppRelease.parseFeed(feed.body.string()).newestFor(running, selectedChannel)
                 }
             } catch (e: CancellationException) {
                 synchronized(stateLock) {
@@ -256,7 +256,7 @@ class Updater(
         try {
             withGet(apk.url, gen) { response ->
                 if (!response.isSuccessful) throw IOException("download answered HTTP ${response.code}")
-                val body = response.body ?: throw IOException("download has no body")
+                val body = response.body
                 val total = body.contentLength().takeIf { it > 0 } ?: apk.size
                 part.outputStream().use { out ->
                     body.byteStream().use { input ->
@@ -285,7 +285,7 @@ class Updater(
             ensureSameChannel()
             if (apk.size > 0 && received != apk.size) throw IOException("got $received of ${apk.size} bytes")
             val wanted = apk.sha256?.removePrefix("sha256:")?.lowercase()
-            if (wanted != null && digest.digest().joinToString("") { "%02x".format(it) } != wanted) {
+            if (wanted != null && digest.digest().toHexString() != wanted) {
                 throw IOException("checksum does not match")
             }
             ensureSameChannel()

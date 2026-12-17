@@ -115,7 +115,7 @@ internal class ImportedFonts(private val root: File) {
                 if (bytes == 0L) throw FontImportException(TerminalFontError.Unreadable)
             }
         }
-        return digest.digest().joinToString("") { "%02x".format(it) }
+        return digest.digest().toHexString()
     }
 
     private fun readTypeface(file: File): Typeface = Typeface.Builder(file).build()

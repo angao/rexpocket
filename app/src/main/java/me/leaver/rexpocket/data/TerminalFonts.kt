@@ -5,7 +5,6 @@ import android.graphics.Typeface
 import android.graphics.fonts.Font
 import android.graphics.fonts.FontFamily
 import android.graphics.fonts.FontStyle
-import android.os.Build
 import java.io.File
 import kotlin.math.roundToInt
 
@@ -64,7 +63,6 @@ internal fun bundledTypeface(assets: AssetManager, font: TerminalFont): Typeface
     Typeface.createFromAsset(assets, "${checkNotNull(font.bundledAssetDir)}/${font.assets.first().name}")
 
 internal fun downloadedTypeface(files: File, font: TerminalFont): Typeface {
-    if (Build.VERSION.SDK_INT < 29) return Typeface.createFromFile(File(files, font.assets.first().name))
     fun face(asset: FontAsset): Font = Font.Builder(File(files, asset.name))
         .setWeight(asset.weight)
         .setSlant(if (asset.italic) FontStyle.FONT_SLANT_ITALIC else FontStyle.FONT_SLANT_UPRIGHT)

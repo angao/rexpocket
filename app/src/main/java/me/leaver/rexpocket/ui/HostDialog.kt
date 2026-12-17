@@ -411,7 +411,7 @@ private fun HostIconInlineSelector(
     onSelect: (HostIcon) -> Unit,
 ) {
     val interaction = remember { MutableInteractionSource() }
-    val shape = RoundedCornerShape(50)
+    val shape = CapsuleShape
     val bg by animateColorAsState(
         targetValue = if (expanded) Colors.keyOn else Color.Transparent,
         animationSpec = tween(140),

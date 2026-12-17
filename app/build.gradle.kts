@@ -25,12 +25,16 @@ fun signingSetting(name: String): String? =
 
 android {
     namespace = "me.leaver.rexpocket"
-    compileSdk = 36
+    compileSdk {
+        version = release(37) {
+            minorApiLevel = 1
+        }
+    }
 
     defaultConfig {
         applicationId = "me.leaver.rexpocket"
-        minSdk = 28
-        targetSdk = 35
+        minSdk = 35
+        targetSdk = 36
         versionCode = 54
         versionName = "0.4.6"
         buildConfigField("boolean", "SELF_UPDATE", "true")
@@ -166,7 +170,7 @@ dependencies {
     // What the window is wide enough for: one column, or a list beside its pane.
     implementation(libs.androidx.compose.material3.adaptive)
     implementation(libs.androidx.activity.compose)
-    implementation(libs.androidx.lifecycle.viewmodel.ktx)
+    implementation(libs.androidx.lifecycle.viewmodel)
     implementation(libs.androidx.lifecycle.runtime.compose)
     implementation(libs.kotlinx.coroutines.android)
     implementation(libs.okhttp)
