@@ -75,9 +75,17 @@ internal object GhosttyVt {
     @JvmStatic
     external fun nativeScrollToBottom(handle: Long)
 
-    /** The viewport as the words [TerminalFrame.parse] reads; null if the terminal could not be read. */
+    /** Scrolls by [delta] OSC 133 prompts relative to the viewport top (negative = previous). */
     @JvmStatic
-    external fun nativeFrame(handle: Long): IntArray?
+    external fun nativeScrollPrompt(handle: Long, delta: Int)
+
+    /** Encodes DEC 1004 focus report (CSI I / CSI O) when enabled, or null otherwise. */
+    @JvmStatic
+    external fun nativeFocus(handle: Long, gained: Boolean): ByteArray?
+
+    /** The viewport (or delta when [forceFull] is false) as the words [TerminalFrame.parse] reads. */
+    @JvmStatic
+    external fun nativeFrame(handle: Long, forceFull: Boolean = true): IntArray?
 
     /** What the program reads for a wheel step over a cell, or null/empty if it asked for no mouse. */
     @JvmStatic
@@ -98,11 +106,19 @@ internal object GhosttyVt {
     external fun nativeKey(handle: Long, keyCode: Int, repeat: Boolean, metaState: Int, text: String?): ByteArray?
 
     /**
-     * A stored Kitty image as `[width, height, ARGB...]`, or null when there is no such image or its
-     * pixels have not all arrived.
+     * Copies a stored Kitty image's raw pixel bytes into a standalone native buffer so the caller
+     * can release [TerminalSession]'s lock before allocating and swizzling. Returns 0 when absent,
+     * incomplete, above [MAX_IMAGE_PIXELS], or on OOM.
      */
     @JvmStatic
-    external fun nativeImage(handle: Long, imageId: Int): IntArray?
+    external fun nativeImageCopy(handle: Long, imageId: Int): Long
+
+    /**
+     * Converts a raw buffer returned by [nativeImageCopy] into ARGB pixels (`width * height`),
+     * writing `[width, height]` into [outDims], and unconditionally frees [rawHandle].
+     */
+    @JvmStatic
+    external fun nativeImageToArgb(rawHandle: Long, outDims: IntArray): IntArray?
 
     /**
      * libghostty-vt has no PNG decoder of its own, so jni.c lends it this one, Android's, for the
@@ -137,8 +153,8 @@ internal object GhosttyVt {
         }
     }
 
-    /** 400 MB of RGBA, libghostty's own limit for one decoded image. */
-    private const val MAX_IMAGE_PIXELS = 100L * 1024 * 1024
+    /** 4 MP (16 MB RGBA) cap aligned with nativeFrame and the 32 MB bitmap cache. */
+    private const val MAX_IMAGE_PIXELS = 4L * 1000 * 1000
 
     /** The OSC 8 link on a viewport cell, UTF-8, or null. */
     @JvmStatic

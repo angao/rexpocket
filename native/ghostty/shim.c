@@ -348,17 +348,13 @@ RpTerminal *rp_decoder_ready(RpDecoder *d) {
     limit = 0;
   }
   uint64_t kitty_primary = 0, kitty_alt = 0, alt_rows = 0;
-  if (ghostty_snapshot_decoder_get(d->decoder, GHOSTTY_SNAPSHOT_DECODER_DATA_KITTY_PENDING_BYTES_PRIMARY, &kitty_primary) != 0) {
-    kitty_primary = 0;
-  }
-  if (ghostty_snapshot_decoder_get(d->decoder, GHOSTTY_SNAPSHOT_DECODER_DATA_KITTY_PENDING_BYTES_ALTERNATE, &kitty_alt) != 0) {
-    kitty_alt = 0;
-  }
-  if (ghostty_snapshot_decoder_get(d->decoder, GHOSTTY_SNAPSHOT_DECODER_DATA_HISTORY_ROWS_ALTERNATE, &alt_rows) != 0) {
-    alt_rows = 0;
-  }
+  int can_stop =
+      ghostty_snapshot_decoder_get(d->decoder, GHOSTTY_SNAPSHOT_DECODER_DATA_KITTY_PENDING_BYTES_PRIMARY, &kitty_primary) == 0 &&
+      ghostty_snapshot_decoder_get(d->decoder, GHOSTTY_SNAPSHOT_DECODER_DATA_KITTY_PENDING_BYTES_ALTERNATE, &kitty_alt) == 0 &&
+      ghostty_snapshot_decoder_get(d->decoder, GHOSTTY_SNAPSHOT_DECODER_DATA_HISTORY_ROWS_ALTERNATE, &alt_rows) == 0 &&
+      kitty_primary == 0 && kitty_alt == 0 && alt_rows == 0;
   d->limit = limit;
-  d->can_stop_at_limit = (kitty_primary == 0 && kitty_alt == 0 && alt_rows == 0);
+  d->can_stop_at_limit = can_stop;
   return t;
 }
 
@@ -459,14 +455,30 @@ void rp_scroll(RpTerminal *t, int32_t lines, int bottom) {
   behavior.value.delta = lines;
   ghostty_terminal_scroll_viewport(t->terminal, behavior);
 }
+void rp_scroll_prompt(RpTerminal *t, int32_t delta) {
+  if (delta == 0) return;
+  GhosttyTerminalScrollViewport behavior = {0};
+  behavior.tag = GHOSTTY_TERMINAL_SCROLL_VIEWPORT_DELTA_PROMPT;
+  behavior.value.delta_prompt = delta;
+  ghostty_terminal_scroll_viewport(t->terminal, behavior);
+}
+int rp_focus(RpTerminal *t, int gained, uint8_t *out, size_t capacity, size_t *len) {
+  *len = 0;
+  GhosttyTerminalModeConfig focus = {.mode = GHOSTTY_MODE_FOCUS_EVENT};
+  int r = ghostty_terminal_get(t->terminal, GHOSTTY_TERMINAL_DATA_MODE, &focus);
+  if (r != 0 || !focus.value) return r;
+  return ghostty_focus_encode(gained ? GHOSTTY_FOCUS_GAINED : GHOSTTY_FOCUS_LOST, out, capacity, len);
+}
 static int rp_input_flags(RpTerminal *t, uint8_t *flags) {
   bool mouse=false;
   GhosttyTerminalScreen screen=GHOSTTY_TERMINAL_SCREEN_PRIMARY;
   GhosttyTerminalModeConfig alt={.mode=GHOSTTY_MODE_MOUSE_ALTERNATE_SCROLL};
+  GhosttyTerminalModeConfig focus={.mode=GHOSTTY_MODE_FOCUS_EVENT};
   int r=ghostty_terminal_get(t->terminal,GHOSTTY_TERMINAL_DATA_MOUSE_TRACKING,&mouse);
   if(r==0) r=ghostty_terminal_get(t->terminal,GHOSTTY_TERMINAL_DATA_ACTIVE_SCREEN,&screen);
   if(r==0) r=ghostty_terminal_get(t->terminal,GHOSTTY_TERMINAL_DATA_MODE,&alt);
-  *flags=(mouse?RP_INPUT_MOUSE:0)|(screen==GHOSTTY_TERMINAL_SCREEN_ALTERNATE?RP_INPUT_ALT_SCREEN:0)|(alt.value?RP_INPUT_ALT_SCROLL:0);
+  if(r==0) r=ghostty_terminal_get(t->terminal,GHOSTTY_TERMINAL_DATA_MODE,&focus);
+  *flags=(mouse?RP_INPUT_MOUSE:0)|(screen==GHOSTTY_TERMINAL_SCREEN_ALTERNATE?RP_INPUT_ALT_SCREEN:0)|(alt.value?RP_INPUT_ALT_SCROLL:0)|(focus.value?RP_INPUT_FOCUS:0);
   return r;
 }
 static int rp_mouse(RpTerminal *t,GhosttyMouseButton button,int release,int col,int row,uint32_t cw,uint32_t ch,uint8_t *out,size_t capacity,size_t *len) {
@@ -476,6 +488,7 @@ static int rp_mouse(RpTerminal *t,GhosttyMouseButton button,int release,int col,
   if(r==0 && !t->mouse_encoder) r=ghostty_mouse_encoder_new(NULL,&t->mouse_encoder);
   if(r==0 && !t->mouse_event) r=ghostty_mouse_event_new(NULL,&t->mouse_event);
   if(r==0) {
+    if(cols==0||rows==0) return GHOSTTY_NO_VALUE;
     if(col<0)col=0;if(col>=cols)col=cols-1;if(row<0)row=0;if(row>=rows)row=rows-1;
     if(cw==0)cw=1;if(ch==0)ch=1;
     GhosttyMouseEncoderSize geometry=GHOSTTY_INIT_SIZED(GhosttyMouseEncoderSize);
@@ -600,6 +613,8 @@ int rp_frame(RpTerminal *t, RpFrame *frame, int force_full, int *out_dirty,
   if (out_dirty) *out_dirty = (int)dirty;
 
   if (dirty != GHOSTTY_RENDER_STATE_DIRTY_FALSE) {
+    GhosttyColorRgb palette[256];
+    int palette_loaded = 0;
     GET(GHOSTTY_RENDER_STATE_DATA_ROW_ITERATOR,&t->rows);
     uint16_t y=0;
     int full = (dirty == GHOSTTY_RENDER_STATE_DIRTY_FULL);
@@ -652,7 +667,8 @@ int rp_frame(RpTerminal *t, RpFrame *frame, int force_full, int *out_dirty,
             graphemes = t->graphemes;
           }
         }
-        GhosttyColorRgb fg=default_fg, bg=default_bg;
+        GhosttyColorRgb fg=default_fg, bg=default_bg, ul_rgb={0};
+        const uint8_t *ul_ptr=NULL;
         uint32_t flags = row_flags;
         if (!has_styling) {
           int bg_default = 1;
@@ -668,18 +684,38 @@ int rp_frame(RpTerminal *t, RpFrame *frame, int force_full, int *out_dirty,
           // No explicit color is reported as NO_VALUE/INVALID_VALUE; retain resolved defaults.
           int fg_default = ghostty_render_state_row_cells_get(t->cells,GHOSTTY_RENDER_STATE_ROW_CELLS_DATA_FG_COLOR,&fg) != 0;
           int bg_default = ghostty_render_state_row_cells_get(t->cells,GHOSTTY_RENDER_STATE_ROW_CELLS_DATA_BG_COLOR,&bg) != 0;
+          uint32_t ul_style = (uint32_t)GHOSTTY_STYLE_UNDERLINE(style) & 0x7u;
+          if (ul_style != GHOSTTY_SGR_UNDERLINE_NONE) {
+            if (style.underline_color.tag == GHOSTTY_STYLE_COLOR_RGB) {
+              ul_rgb = style.underline_color.value.rgb;
+              ul_ptr = (const uint8_t *)&ul_rgb;
+              flags |= RP_CELL_HAS_UL_COLOR;
+            } else if (style.underline_color.tag == GHOSTTY_STYLE_COLOR_PALETTE) {
+              if (!palette_loaded) {
+                ghostty_color_palette_default(palette);
+                ghostty_render_state_get(t->render, GHOSTTY_RENDER_STATE_DATA_COLOR_PALETTE, palette);
+                palette_loaded = 1;
+              }
+              ul_rgb = palette[style.underline_color.value.palette];
+              ul_ptr = (const uint8_t *)&ul_rgb;
+              flags |= RP_CELL_HAS_UL_COLOR;
+            }
+          }
           flags |=
               ((style.flags&GHOSTTY_STYLE_FLAG_BOLD)?RP_CELL_BOLD:0) |
               ((style.flags&GHOSTTY_STYLE_FLAG_ITALIC)?RP_CELL_ITALIC:0) |
               ((style.flags&GHOSTTY_STYLE_FLAG_FAINT)?RP_CELL_FAINT:0) |
+              ((style.flags&GHOSTTY_STYLE_FLAG_BLINK)?RP_CELL_BLINK:0) |
               ((style.flags&GHOSTTY_STYLE_FLAG_INVERSE)?RP_CELL_INVERSE:0) |
               ((style.flags&GHOSTTY_STYLE_FLAG_INVISIBLE)?RP_CELL_INVISIBLE:0) |
               ((style.flags&GHOSTTY_STYLE_FLAG_STRIKETHROUGH)?RP_CELL_STRIKETHROUGH:0) |
-              (GHOSTTY_STYLE_UNDERLINE(style)!=GHOSTTY_SGR_UNDERLINE_NONE?RP_CELL_UNDERLINE:0) |
+              ((style.flags&GHOSTTY_STYLE_FLAG_OVERLINE)?RP_CELL_OVERLINE:0) |
+              (ul_style!=GHOSTTY_SGR_UNDERLINE_NONE?RP_CELL_UNDERLINE:0) |
+              (ul_style << RP_CELL_UNDERLINE_STYLE_SHIFT) |
               (fg_default ? RP_CELL_FG_DEFAULT : 0u) |
               (bg_default ? RP_CELL_BG_DEFAULT : 0u);
         }
-        callback(userdata,x++,y,graphemes,count,(const uint8_t *)&fg,(const uint8_t *)&bg,flags,width,has_link?1:0);
+        callback(userdata,x++,y,graphemes,count,(const uint8_t *)&fg,(const uint8_t *)&bg,ul_ptr,flags,width,has_link?1:0);
       }
       if (full) y++;
     }

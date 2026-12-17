@@ -295,18 +295,18 @@ class EchoPredictorPropertyTest {
         inputFlags: Int = 0,
         cells: Map<Pair<Int, Int>, Char> = emptyMap(),
     ): TerminalFrame {
-        val total = columns * rows
-        val flags = IntArray(total) { TerminalFrame.DEFAULT_CELL_FLAGS }
-        val fg = IntArray(total) { 0xFFFFFFFF.toInt() }
-        val bg = IntArray(total) { 0xFF000000.toInt() }
-        val textStart = IntArray(total)
-        val textLength = IntArray(total)
-        val codePoints = ArrayList<Int>()
-        for ((pos, ch) in cells) {
-            val idx = pos.second * columns + pos.first
-            textStart[idx] = codePoints.size
-            textLength[idx] = 1
-            codePoints.add(ch.code)
+        val rowData = Array(rows) { r ->
+            val row = TerminalFrame.Row.blank(columns, 0xFFFFFFFF.toInt(), 0xFF000000.toInt())
+            val codePoints = ArrayList<Int>()
+            for ((pos, ch) in cells) {
+                if (pos.second != r) continue
+                row.textStart[pos.first] = codePoints.size
+                row.textLength[pos.first] = 1
+                codePoints.add(ch.code)
+            }
+            row.text = codePoints.toIntArray()
+            row.textUsed = row.text.size
+            row
         }
         return TerminalFrame(
             columns = columns,
@@ -323,12 +323,7 @@ class EchoPredictorPropertyTest {
             cellWidthPx = 10,
             cellHeightPx = 20,
             images = emptyList(),
-            flags = flags,
-            fg = fg,
-            bg = bg,
-            textStart = textStart,
-            textLength = textLength,
-            text = codePoints.toIntArray(),
+            rowData = rowData,
         )
     }
 }

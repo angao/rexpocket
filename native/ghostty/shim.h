@@ -23,7 +23,7 @@ typedef struct {
 } RpWriteCallbacks;
 typedef void (*RowBeginFn)(void *, uint16_t);
 typedef void (*CellFn)(void *, uint16_t, uint16_t, const uint32_t *, size_t,
-                       const uint8_t *, const uint8_t *, uint32_t, uint8_t, uint8_t);
+                       const uint8_t *, const uint8_t *, const uint8_t *, uint32_t, uint8_t, uint8_t);
 // One Kitty graphics placement on screen, as the render state works it out. Positions are cells of
 // the viewport (they can be negative for an image partly scrolled out); sizes and offsets are in the
 // terminal's own pixels, which are cell_width_px by cell_height_px a cell.
@@ -58,15 +58,21 @@ typedef struct RpTerminal RpTerminal;
 #define RP_CELL_UNDERLINE (1u << 6)
 #define RP_CELL_FG_DEFAULT (1u << 7)
 #define RP_CELL_BG_DEFAULT (1u << 8)
+#define RP_CELL_OVERLINE (1u << 9)
+#define RP_CELL_BLINK (1u << 10)
+#define RP_CELL_UNDERLINE_STYLE_SHIFT 11
+#define RP_CELL_UNDERLINE_STYLE_MASK (0x7u << RP_CELL_UNDERLINE_STYLE_SHIFT)
+#define RP_CELL_HAS_UL_COLOR (1u << 14)
 #define RP_CELL_WRAPPED (1u << 27)
 // RpFrame.input_flags bits.
 #define RP_INPUT_MOUSE 1
 #define RP_INPUT_ALT_SCREEN 2
 #define RP_INPUT_ALT_SCROLL 4
+#define RP_INPUT_FOCUS 8
 
 typedef struct RpDecoder RpDecoder;
 
-// Return codes for rp_decoder_feed.
+// Return codes for rp_decoder_status and rp_decoder_commit.
 #define RP_DECODER_MORE     0
 #define RP_DECODER_READY    1
 #define RP_DECODER_COMPLETE 2
@@ -92,6 +98,8 @@ int rp_color(RpTerminal *t, int which, const uint8_t *rgb);
 int rp_palette(RpTerminal *t, const uint8_t *rgb, size_t count);
 int rp_cursor_defaults(RpTerminal *t, int style, int blink);
 void rp_scroll(RpTerminal *t, int32_t lines, int bottom);
+void rp_scroll_prompt(RpTerminal *t, int32_t delta);
+int rp_focus(RpTerminal *t, int gained, uint8_t *out, size_t capacity, size_t *len);
 int rp_wheel(RpTerminal *t, int down, int col, int row, uint32_t cw, uint32_t ch, uint8_t *out, size_t capacity, size_t *len);
 int rp_click(RpTerminal *t, int col, int row, uint32_t cw, uint32_t ch, uint8_t *out, size_t capacity, size_t *len);
 int rp_frame(RpTerminal *t, RpFrame *frame, int force_full, int *out_dirty,

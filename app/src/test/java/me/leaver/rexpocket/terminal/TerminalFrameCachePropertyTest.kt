@@ -33,6 +33,9 @@ class TerminalFrameCachePropertyTest {
             "\u001b[?1049l",
             "中文宽字符🎉",
             "\u001b]8;;https://example.com\u0007link\u001b]8;;\u0007",
+            "\u001b[4:1mS\u001b[4:2mD\u001b[4:3;58;2;255;0;128mC\u001b[4:4;58;5;196m.\u001b[4:5m-\u001b[0m",
+            "\u001b[53mover\u001b[5mblink\u001b[25;55mplain",
+            "\u001b]10;#aabbcc\u0007\u001b]11;#112233\u0007",
             "a".repeat(95), // forces soft wrap
             "\b\b  \b\b",
             "\u001b[3A\u001b[K",
@@ -101,17 +104,24 @@ class TerminalFrameCachePropertyTest {
         assertEquals("$ctx fg", expected.foreground, actual.foreground)
         assertEquals("$ctx bg", expected.background, actual.background)
         assertEquals("$ctx inputFlags", expected.inputFlags, actual.inputFlags)
+        assertEquals("$ctx hasBlinkingCells", expected.hasBlinkingCells, actual.hasBlinkingCells)
+        assertEquals("$ctx images", expected.images, actual.images)
         val styleMask = TerminalFrame.FLAG_BOLD or TerminalFrame.FLAG_ITALIC or TerminalFrame.FLAG_FAINT or
             TerminalFrame.FLAG_INVERSE or TerminalFrame.FLAG_INVISIBLE or TerminalFrame.FLAG_STRIKETHROUGH or
-            TerminalFrame.FLAG_UNDERLINE or TerminalFrame.FLAG_FG_DEFAULT or TerminalFrame.FLAG_BG_DEFAULT
+            TerminalFrame.FLAG_UNDERLINE or TerminalFrame.FLAG_FG_DEFAULT or TerminalFrame.FLAG_BG_DEFAULT or
+            TerminalFrame.FLAG_OVERLINE or TerminalFrame.FLAG_BLINK or TerminalFrame.FLAG_HAS_UL_COLOR
         for (y in 0 until expected.rows) {
             assertEquals("$ctx row=$y wrapped", expected.wrapped(y), actual.wrapped(y))
             assertEquals("$ctx row=$y text", expected.rowText(y), actual.rowText(y))
             for (x in 0 until expected.columns) {
                 val i = expected.index(x, y)
-                assertEquals("$ctx ($x,$y) style", expected.flags[i] and styleMask, actual.flags[i] and styleMask)
-                assertEquals("$ctx ($x,$y) fg", expected.fg[i], actual.fg[i])
-                assertEquals("$ctx ($x,$y) bg", expected.bg[i], actual.bg[i])
+                val expRow = expected.row(y)
+                val actRow = actual.row(y)
+                assertEquals("$ctx ($x,$y) style", expRow.flags[x] and styleMask, actRow.flags[x] and styleMask)
+                assertEquals("$ctx ($x,$y) fg", expRow.fg[x], actRow.fg[x])
+                assertEquals("$ctx ($x,$y) bg", expRow.bg[x], actRow.bg[x])
+                assertEquals("$ctx ($x,$y) ulStyle", expected.underlineStyle(i), actual.underlineStyle(i))
+                assertEquals("$ctx ($x,$y) ulColor", expected.underlineColor(i, -1), actual.underlineColor(i, -1))
                 assertEquals("$ctx ($x,$y) width", expected.width(i), actual.width(i))
                 assertEquals("$ctx ($x,$y) link", expected.hasLink(i), actual.hasLink(i))
             }

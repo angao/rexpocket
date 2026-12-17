@@ -7,7 +7,10 @@ import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNotSame
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertSame
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -45,10 +48,10 @@ class TerminalSessionTest {
     fun colourAndWeightComeBackResolved() {
         val frame = terminal(10, 1, "\u001b[1;38;2;12;200;90mG\u001b[0mx").frameOf()
 
-        val green = frame.index(0, 0)
-        assertEquals(0xFF0CC85A.toInt(), frame.fg[green])
-        assertTrue(frame.flags[green] and TerminalFrame.FLAG_BOLD != 0)
-        assertEquals(0, frame.flags[frame.index(1, 0)] and TerminalFrame.FLAG_BOLD)
+        val row0 = frame.row(0)
+        assertEquals(0xFF0CC85A.toInt(), row0.fg[0])
+        assertTrue(row0.flags[0] and TerminalFrame.FLAG_BOLD != 0)
+        assertEquals(0, row0.flags[1] and TerminalFrame.FLAG_BOLD)
     }
 
     @Test
@@ -58,8 +61,8 @@ class TerminalSessionTest {
         val frame = session.frameOf()
 
         assertEquals(0xFFFAFAF5.toInt(), frame.background)
-        assertEquals(0xFF111111.toInt(), frame.fg[frame.index(0, 0)])
-        assertNotEquals(0xFF111111.toInt(), frame.fg[frame.index(1, 0)])
+        assertEquals(0xFF111111.toInt(), frame.row(0).fg[0])
+        assertNotEquals(0xFF111111.toInt(), frame.row(0).fg[1])
     }
 
     @Test
@@ -67,10 +70,10 @@ class TerminalSessionTest {
         // Cell 0: ANSI red (1), Cell 1: bright magenta (13), Cell 2: 24-bit truecolor.
         val session = terminal(10, 1, "\u001b[31mr\u001b[95mp\u001b[38;2;12;34;56mt")
         val baseline = session.frameOf()
-        val defaultRed = baseline.fg[baseline.index(0, 0)]
-        val defaultBrightMagenta = baseline.fg[baseline.index(1, 0)]
+        val defaultRed = baseline.row(0).fg[0]
+        val defaultBrightMagenta = baseline.row(0).fg[1]
         val trueColor = 0xFF0C2238.toInt()
-        assertEquals(trueColor, baseline.fg[baseline.index(2, 0)])
+        assertEquals(trueColor, baseline.row(0).fg[2])
 
         val draculaPalette = listOf(
             0xFF21222C.toInt(), 0xFFFF5555.toInt(), 0xFF50FA7B.toInt(), 0xFFFFCB6B.toInt(),
@@ -88,16 +91,16 @@ class TerminalSessionTest {
             palette = draculaPalette,
         )
         val themed = session.frameOf()
-        assertEquals(0xFFFF5555.toInt(), themed.fg[themed.index(0, 0)])
-        assertEquals(0xFFFF92DF.toInt(), themed.fg[themed.index(1, 0)])
-        assertEquals(trueColor, themed.fg[themed.index(2, 0)])
+        assertEquals(0xFFFF5555.toInt(), themed.row(0).fg[0])
+        assertEquals(0xFFFF92DF.toInt(), themed.row(0).fg[1])
+        assertEquals(trueColor, themed.row(0).fg[2])
 
         // Switching to a theme without a custom palette restores libghostty's built-in palette.
         session.theme = TerminalTheme(0xFFF2F2F7.toInt(), 0xFF0A0A0B.toInt(), 0xFF0A84FF.toInt(), 0xFF2C2C2E.toInt())
         val reset = session.frameOf()
-        assertEquals(defaultRed, reset.fg[reset.index(0, 0)])
-        assertEquals(defaultBrightMagenta, reset.fg[reset.index(1, 0)])
-        assertEquals(trueColor, reset.fg[reset.index(2, 0)])
+        assertEquals(defaultRed, reset.row(0).fg[0])
+        assertEquals(defaultBrightMagenta, reset.row(0).fg[1])
+        assertEquals(trueColor, reset.row(0).fg[2])
     }
 
     @Test
@@ -107,11 +110,11 @@ class TerminalSessionTest {
         val session = terminal(10, 1, "\u001b[31mr\u001b[32mg")
         session.theme = TerminalTheme(fg, bg, 0xFFECEFF4.toInt(), 0xFFF8F8F2.toInt())
         val initial = session.frameOf()
-        assertNotEquals(0xFF50FA7B.toInt(), initial.fg[initial.index(1, 0)])
+        assertNotEquals(0xFF50FA7B.toInt(), initial.row(0).fg[1])
 
         // Program overrides ANSI red (1) via OSC 4.
         session.feedOutput("\u001b]4;1;rgb:11/22/33\u0007".toByteArray())
-        assertEquals(0xFF112233.toInt(), session.frameOf().fg[0])
+        assertEquals(0xFF112233.toInt(), session.frameOf().row(0).fg[0])
 
         // Change ONLY palette (identical fg/bg): dirty.palette must redraw cells while preserving OSC 4.
         val palette = listOf(
@@ -119,12 +122,12 @@ class TerminalSessionTest {
         )
         session.theme = TerminalTheme(fg, bg, 0xFFECEFF4.toInt(), 0xFFF8F8F2.toInt(), palette = palette)
         val afterPalette = session.frameOf()
-        assertEquals(0xFF112233.toInt(), afterPalette.fg[afterPalette.index(0, 0)])
-        assertEquals(0xFF50FA7B.toInt(), afterPalette.fg[afterPalette.index(1, 0)])
+        assertEquals(0xFF112233.toInt(), afterPalette.row(0).fg[0])
+        assertEquals(0xFF50FA7B.toInt(), afterPalette.row(0).fg[1])
 
         // Resetting OSC 4 on index 1 falls back to the theme's custom palette red.
         session.feedOutput("\u001b]104;1\u0007".toByteArray())
-        assertEquals(0xFFFF5555.toInt(), session.frameOf().fg[0])
+        assertEquals(0xFFFF5555.toInt(), session.frameOf().row(0).fg[0])
     }
 
     private fun assertNotEquals(unexpected: Int, actual: Int) = assertFalse("$actual", unexpected == actual)
@@ -773,6 +776,296 @@ class TerminalSessionTest {
         session.resize(80, 24, 10, 20, immediate = true)
 
         assertEquals(listOf(listOf(80, 16, 10, 20), listOf(80, 24, 10, 20)), resizes)
+    }
+
+    @Test
+    fun underlineStyleColorOverlineAndBlinkAreParsed() {
+        val session = terminal(20, 4)
+        session.feedOutput("\u001b[4:3;58;2;255;0;128;53;5mA\u001b[0mB".toByteArray())
+        val frame = session.frameOf()
+        val i = frame.index(0, 0)
+        assertEquals(TerminalFrame.UNDERLINE_CURLY, frame.underlineStyle(i))
+        assertEquals(0xFFFF0080.toInt(), frame.underlineColor(i, 0))
+        assertTrue(frame.row(0).flags[0] and TerminalFrame.FLAG_OVERLINE != 0)
+        assertTrue(frame.row(0).flags[0] and TerminalFrame.FLAG_BLINK != 0)
+        assertTrue(frame.hasBlinkingCells)
+        val j = frame.index(1, 0)
+        assertEquals(TerminalFrame.UNDERLINE_NONE, frame.underlineStyle(j))
+        assertEquals(0x123456, frame.underlineColor(j, 0x123456))
+    }
+
+    @Test
+    fun focusReportingEncodesOnlyWhenMode1004Enabled() {
+        val session = terminal(20, 4)
+        assertNull(session.encodeFocus(true))
+        session.feedOutput("\u001b[?1004h".toByteArray())
+        assertArrayEquals("\u001b[I".toByteArray(), session.encodeFocus(true))
+        assertArrayEquals("\u001b[O".toByteArray(), session.encodeFocus(false))
+        session.feedOutput("\u001b[?1004l".toByteArray())
+        assertNull(session.encodeFocus(true))
+    }
+
+    @Test
+    fun scrollPromptJumpsAcrossOsc133Markers() {
+        val session = terminal(40, 4)
+        session.feedOutput("\u001b]133;A\u0007\$ first\r\nl1\r\nl2\r\nl3\r\nl4\r\nl5\r\n\u001b]133;A\u0007\$ second".toByteArray())
+        val bottom = session.frameOf()
+        assertTrue(bottom.scrollOffset > 0)
+        session.scrollPrompt(-1)
+        val jumpedUp = session.frameOf()
+        assertTrue("expected scrollOffset to decrease: ${jumpedUp.scrollOffset} < ${bottom.scrollOffset}", jumpedUp.scrollOffset < bottom.scrollOffset)
+        session.scrollPrompt(1)
+        val jumpedDown = session.frameOf()
+        assertTrue("expected scrollOffset to increase: ${jumpedDown.scrollOffset} > ${jumpedUp.scrollOffset}", jumpedDown.scrollOffset > jumpedUp.scrollOffset)
+    }
+
+    @Test
+    fun partialFrameClearsHasBlinkingCellsWhenLastBlinkIsOverwritten() {
+        val session = terminal(20, 4)
+        session.feedOutput("\u001b[5mblink\u001b[0m\r\nplain".toByteArray())
+        assertTrue(session.frameOf().hasBlinkingCells)
+        // Overwrite only row 0 (partial dirty update) with non-blinking text.
+        session.feedOutput("\u001b[1;1H\u001b[2Ksteady".toByteArray())
+        val next = session.frameOf()
+        assertFalse("expected hasBlinkingCells to clear after partial overwrite", next.hasBlinkingCells)
+    }
+
+    @Test
+    fun themeChangePreservesKittyImages() {
+        val session = terminal(20, 6)
+        session.resize(20, 6, 10, 20, immediate = true)
+        session.feedOutput(kittyImage(11, 1, 1, byteArrayOf(-1, 0, 0, -1)).toByteArray())
+        val before = session.frameOf()
+        assertEquals(1, before.images.size)
+        // Changing foreground/background triggers dirty == 2 in nativeFrame; unchanged images are reused.
+        session.theme = TerminalTheme(0xFF101010.toInt(), 0xFFEEEEEE.toInt(), 0xFF3366FF.toInt(), 0xFF444444.toInt())
+        val after = session.frameOf()
+        assertEquals(1, after.images.size)
+        assertEquals(11, after.images.single().id)
+        assertSame(before.images, after.images)
+    }
+
+    @Test
+    fun paletteUnderlineColorIsResolved() {
+        val session = terminal(20, 2)
+        val palette = List(16) { idx -> if (idx == 1) 0xFF112233.toInt() else 0xFF000000.toInt() }
+        session.theme = TerminalTheme(0xFF000000.toInt(), 0xFFFFFFFF.toInt(), 0xFFFFFFFF.toInt(), 0xFF333333.toInt(), palette = palette)
+        session.feedOutput("\u001b[4;58;5;1mX\u001b[0m".toByteArray())
+        val frame = session.frameOf()
+        val i = frame.index(0, 0)
+        assertEquals(TerminalFrame.UNDERLINE_SINGLE, frame.underlineStyle(i))
+        assertEquals(0xFF112233.toInt(), frame.underlineColor(i, 0))
+    }
+
+    @Test
+    fun chunkedFeedOutputOver16KbAndCompactionStayConsistent() {
+        val session = terminal(40, 4)
+        // > 16 KB payload spanning multiple WRITE_CHUNK_BYTES chunks.
+        val payload = "A".repeat(20_000) + "\r\nEND-MARKER"
+        session.feedOutput(payload.toByteArray())
+        val afterChunked = session.frameOf()
+        val combined = (0 until afterChunked.rows).joinToString("") { afterChunked.rowText(it) }
+        assertTrue("expected END-MARKER after chunked write, got: $combined", combined.contains("END-MARKER"))
+
+        // Repeated partial overwrites replace only the dirty row, keeping textUsed bounded without accumulating stale text.
+        repeat(400) { idx ->
+            session.feedOutput("\u001b[1;1H\u001b[2Kline-$idx".toByteArray())
+            session.frameOf()
+        }
+        val compacted = session.frameOf()
+        assertTrue("expected compacted textUsed <= 2 * cells + 160, got ${compacted.textUsed}", compacted.textUsed <= compacted.columns * compacted.rows * 2 + 160)
+    }
+
+    @Test
+    fun terminalFrameParseRejectsUnknownDirtyModeAndNonZeroCleanCellCount() {
+        val base = terminal(4, 2).apply { feedOutput("hi".toByteArray()) }.frameOf()
+        fun header(dirty: Int, cellCount: Int): IntArray = IntArray(17).apply {
+            this[0] = base.columns
+            this[1] = base.rows
+            this[4] = base.foreground
+            this[5] = base.background
+            this[10] = cellCount
+            this[16] = dirty
+        }
+        assertThrows(IllegalArgumentException::class.java) {
+            TerminalFrame.parse(header(dirty = 3, cellCount = 0), base)
+        }
+        assertThrows(IllegalArgumentException::class.java) {
+            TerminalFrame.parse(header(dirty = 0, cellCount = 1), base)
+        }
+    }
+
+    @Test
+    fun partialFrameSharesCleanRowsAndRejectsCellInNonDirtyRow() {
+        val session = terminal(20, 4)
+        session.feedOutput("row0\r\nrow1\r\nrow2\u001b[1;1H".toByteArray())
+        val prev = session.frameOf()
+        session.feedOutput("\u001b[2Kupdated".toByteArray())
+        val next = session.frameOf()
+        assertNotSame(prev.row(0), next.row(0))
+        assertSame(prev.row(1), next.row(1))
+        assertSame(prev.row(2), next.row(2))
+        assertEquals("updated", next.rowText(0).trimEnd())
+        assertEquals("row0", prev.rowText(0).trimEnd())
+
+        // Malformed DIRTY_PARTIAL packet placing a cell in row 1 when dirtyRows = 0 must not mutate prev.
+        val bad = IntArray(17 + 1 + 5 + 1).apply {
+            this[0] = prev.columns
+            this[1] = prev.rows
+            this[4] = prev.foreground
+            this[5] = prev.background
+            this[10] = 1 // cellCount
+            this[12] = -1 // reuse images
+            this[16] = 1 // DIRTY_PARTIAL
+            this[17] = 0 // dirtyRows
+            this[18] = (1 shl 16) or 0 // y=1, x=0
+            this[19] = TerminalFrame.DEFAULT_CELL_FLAGS
+            this[20] = prev.foreground
+            this[21] = prev.background
+            this[22] = 1 or (1 shl 8) // width=1, glyphs=1
+            this[23] = 'Z'.code
+        }
+        assertThrows(IllegalArgumentException::class.java) {
+            TerminalFrame.parse(bad, prev)
+        }
+        assertEquals("row1", prev.rowText(1).trimEnd())
+    }
+
+    @Test
+    fun terminalFrameParseReusesImagesOnDirtyFullWhenPreviousPresent() {
+        val session = terminal(20, 6)
+        session.resize(20, 6, 10, 20, immediate = true)
+        session.feedOutput(kittyImage(19, 1, 1, byteArrayOf(-1, 0, 0, -1)).toByteArray())
+        val base = session.frameOf()
+        val words = IntArray(17).apply {
+            this[0] = base.columns
+            this[1] = base.rows
+            this[4] = base.foreground xor 0x00010101 // incompatible fg for grid reuse
+            this[5] = base.background
+            this[12] = -1 // reuse images
+            this[16] = 2 // DIRTY_FULL
+        }
+        val parsed = TerminalFrame.parse(words, base)
+        assertSame(base.images, parsed.images)
+        assertThrows(IllegalArgumentException::class.java) {
+            TerminalFrame.parse(words, null)
+        }
+    }
+
+    @Test
+    fun scrollReturnsFalseWhenZeroClosedOrKnownClamped() {
+        val session = terminal(20, 3)
+        session.feedOutput("1\r\n2\r\n3\r\n4\r\n5\r\n6".toByteArray())
+        session.frameOf()
+        assertFalse(session.scroll(0))
+        assertFalse(session.scroll(1)) // known to be at bottom against latest published frame
+        assertTrue(session.scroll(-2))
+        assertTrue(session.scroll(-100)) // not yet clamped against latest published frame
+        session.frameOf()
+        assertFalse(session.scroll(-1)) // known to be at top against latest published frame
+        assertTrue(session.scroll(1))
+        session.close()
+        assertFalse(session.scroll(-1))
+    }
+
+    @Test
+    fun detachClearsCallbacksAndIsIdempotentWithClose() {
+        val session = requireNotNull(TerminalSession.create(20, 4, remoteSized = true)).also { sessions += it }
+        assertNotNull(session.frame())
+        var transportCalls = 0
+        var changedCalls = 0
+        var scrollJumpCalls = 0
+        session.transport = object : TerminalSession.Transport {
+            override fun sendInput(data: ByteArray) { transportCalls++ }
+            override fun sendResize(columns: Int, rows: Int, cellWidthPx: Int, cellHeightPx: Int) { transportCalls++ }
+        }
+        session.clipboard = object : TerminalSession.Clipboard {
+            override fun write(text: String): Boolean = true
+            override fun read(): String = "clip"
+        }
+        session.onChanged = { changedCalls++ }
+        session.onScrollJump = { scrollJumpCalls++ }
+        session.selection = { "selected" }
+        session.resize(30, 5, 10, 20)
+
+        session.detach()
+        assertNull(session.transport)
+        assertNull(session.clipboard)
+        assertNull(session.onChanged)
+        assertNull(session.onScrollJump)
+        assertNull(session.selection)
+        assertEquals("", session.selectionText())
+        assertNull(session.latestFrame())
+        assertNull(session.frame())
+
+        session.feedOutput("more".toByteArray())
+        session.resize(40, 6, 10, 20, immediate = true)
+        session.sendText("hi")
+        assertEquals(0, transportCalls)
+        assertEquals(0, changedCalls)
+        assertEquals(0, scrollJumpCalls)
+
+        session.detach()
+        session.close()
+        session.close()
+    }
+
+    @Test
+    fun terminalFrameParseSharesSingleBlankRowAndDoesNotMutatePrevious() {
+        val fg = 0xFFEEEEEE.toInt()
+        val bg = 0xFF111111.toInt()
+        val fullWords = IntArray(17 + 5 + 1).apply {
+            this[0] = 10 // columns
+            this[1] = 4 // rows
+            this[4] = fg
+            this[5] = bg
+            this[10] = 1 // cellCount
+            this[16] = 2 // DIRTY_FULL
+            this[17] = (0 shl 16) or 0 // y=0, x=0
+            this[18] = TerminalFrame.DEFAULT_CELL_FLAGS
+            this[19] = fg
+            this[20] = bg
+            this[21] = 1 or (1 shl 8) // width=1, glyphs=1
+            this[22] = 'A'.code
+        }
+        val full = TerminalFrame.parse(fullWords)
+        assertEquals("A", full.rowText(0).trimEnd())
+        assertSame(full.row(1), full.row(2))
+        assertSame(full.row(2), full.row(3))
+        assertNotSame(full.row(0), full.row(1))
+        assertEquals(10, full.row(1).fg.size)
+        assertEquals(fg, full.row(1).fg[0])
+        assertEquals(bg, full.row(1).bg[0])
+
+        // Mark rows 0, 1, 2 dirty; write only row 2 so rows 0 and 1 share a single newly allocated blank row.
+        val partialWords = IntArray(17 + 1 + 3 + 5 + 1).apply {
+            this[0] = 10
+            this[1] = 4
+            this[4] = fg
+            this[5] = bg
+            this[10] = 1 // cellCount
+            this[12] = -1 // reuse images
+            this[16] = 1 // DIRTY_PARTIAL
+            this[17] = 3 // dirtyRows
+            this[18] = 0
+            this[19] = 1
+            this[20] = 2
+            this[21] = (2 shl 16) or 0 // y=2, x=0
+            this[22] = TerminalFrame.DEFAULT_CELL_FLAGS
+            this[23] = fg
+            this[24] = bg
+            this[25] = 1 or (1 shl 8)
+            this[26] = 'B'.code
+        }
+        val partial = TerminalFrame.parse(partialWords, full)
+        assertSame(partial.row(0), partial.row(1))
+        assertNotSame(full.row(0), partial.row(0))
+        assertNotSame(partial.row(0), partial.row(2))
+        assertSame(full.row(3), partial.row(3))
+        assertEquals("", partial.rowText(0).trimEnd())
+        assertEquals("B", partial.rowText(2).trimEnd())
+        assertEquals("A", full.rowText(0).trimEnd())
+        assertEquals("", full.rowText(2).trimEnd())
     }
 
     private companion object {

@@ -64,6 +64,7 @@ class TerminalViewTest {
 
     private fun feed(text: String) {
         session.feedOutput(text.toByteArray())
+        session.frame()
         onMain { view.invalidate() }
     }
 

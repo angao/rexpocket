@@ -143,6 +143,20 @@ class SnapshotStreamTest {
         assertNull(wrongVersion.ready())
     }
 
+    @Test
+    fun feedWithOffsetDefaultsLengthToRemainingBytes() {
+        val snapshot = realSnapshot()
+        val padded = ByteArray(16 + snapshot.size)
+        System.arraycopy(snapshot, 0, padded, 16, snapshot.size)
+        val decoder = SnapshotStream().also { streams += it }
+        assertEquals(SnapshotStream.WHOLE, decoder.feed(padded, offset = 16))
+        val session = requireNotNull(decoder.ready())
+        sessions += session
+        val frame = requireNotNull(session.frame())
+        val text = (0 until frame.rows).joinToString("\n") { frame.rowText(it).trimEnd() }
+        assertTrue(text, text.contains("λ🦀"))
+    }
+
     private companion object {
         const val SNAPSHOT_BYTES = 1260
     }

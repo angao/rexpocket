@@ -42,6 +42,7 @@ internal class EchoPredictor {
         private set
 
     val hasPredictions: Boolean get() = pending.isNotEmpty()
+    val isRemoteEchoEnabled: Boolean get() = remoteEchoEnabled
 
     /** Milliseconds until the oldest pending prediction expires, or -1 when nothing is pending. */
     fun nextExpiryDelayMs(nowMs: Long, srttMs: Long): Long {

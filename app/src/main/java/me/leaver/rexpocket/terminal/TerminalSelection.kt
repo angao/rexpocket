@@ -40,16 +40,47 @@ internal class TerminalSelection(frame: TerminalFrame, column: Int, viewportRow:
         return true
     }
 
-    /** Selects the run of non-blank cells around the anchor; a blank cell selects itself only. */
+    private fun charClass(frame: TerminalFrame, column: Int, viewportRow: Int): Int {
+        val i = frame.index(column, viewportRow)
+        if (frame.width(i) == 0) return -1
+        if (frame.isBlank(i)) return 0
+        val cp = frame.singleCodePoint(i)
+        if (cp < 0) return 1 // grapheme cluster
+        return if (Character.isLetterOrDigit(cp) || cp == '_'.code || cp == '-'.code || cp == '.'.code || cp == '/'.code) 1 else 2
+    }
+
+    /** Selects the run of matching-class cells around the anchor (word, punctuation, or blank). */
     fun word(frame: TerminalFrame) {
         val r = anchor.screenRow - frame.scrollOffset
-        if (r !in 0 until frame.rows || blank(frame, anchor.column, r)) return
+        if (r !in 0 until frame.rows) return
+        val cls = charClass(frame, anchor.column, r)
+        if (cls <= 0) return
         var left = anchor.column
         var right = anchor.column
-        while (left > 0 && !blank(frame, left - 1, r)) left--
-        while (right < frame.columns - 1 && !blank(frame, right + 1, r)) right++
+        while (left > 0) {
+            var probe = left - 1
+            while (probe > 0 && frame.width(frame.index(probe, r)) == 0) probe--
+            if (charClass(frame, probe, r) != cls) break
+            left = probe
+        }
+        while (right < frame.columns - 1) {
+            val c = charClass(frame, right + 1, r)
+            if (c != cls && c != -1) break
+            right++
+        }
         anchor = point(frame, left, r)
         extent = point(frame, right, r)
+    }
+
+    /** Selects the entire logical line (following soft wraps) around the anchor in [frame]. */
+    fun line(frame: TerminalFrame) {
+        val r = (anchor.screenRow - frame.scrollOffset).coerceIn(0, frame.rows - 1)
+        var top = r
+        while (top > 0 && frame.wrapped(top - 1)) top--
+        var bottom = r
+        while (bottom < frame.rows - 1 && frame.wrapped(bottom)) bottom++
+        anchor = point(frame, 0, top)
+        extent = point(frame, frame.columns - 1, bottom)
     }
 
     /** Expands to the contiguous non-blank paragraph around the current selection in [frame]. */

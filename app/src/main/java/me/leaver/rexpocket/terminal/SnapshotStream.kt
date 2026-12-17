@@ -31,7 +31,7 @@ internal open class SnapshotStream(
     private var received: Long = 0L
 
     /** Feeds the next chunk of snapshot bytes. Returns [MORE_TO_COME], [SCREEN_IN], [WHOLE], [NOT_A_SNAPSHOT], or [OVER_BUDGET]. */
-    fun feed(bytes: ByteArray, offset: Int = 0, length: Int = bytes.size): Int = synchronized(lock) {
+    fun feed(bytes: ByteArray, offset: Int = 0, length: Int = bytes.size - offset): Int = synchronized(lock) {
         val handle = decoder
         if (handle == 0L) return NOT_A_SNAPSHOT
         if (offset < 0 || length < 0 || offset > bytes.size || length > bytes.size - offset) {
