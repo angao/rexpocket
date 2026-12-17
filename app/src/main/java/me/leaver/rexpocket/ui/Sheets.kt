@@ -41,7 +41,6 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.navigationBars
-import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -586,7 +585,6 @@ internal fun SheetGlassCircleButton(
     spoken: String,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
-    tint: Color = Colors.ink,
     enabled: Boolean = true,
     prominent: Boolean = false,
 ) {
@@ -600,7 +598,7 @@ internal fun SheetGlassCircleButton(
     val iconTint by animateColorAsState(
         targetValue = when {
             prominent -> Colors.onAccent
-            enabled -> tint
+            enabled -> Colors.ink
             else -> Colors.muted.copy(alpha = 0.65f)
         },
         animationSpec = tween(160),
@@ -1047,28 +1045,15 @@ internal fun SheetScope.SheetItem(
     }
 }
 
-/** Standard two-button confirmation/input [RexAlertDialog] with a default Cancel button. */
+/** Muted explanatory footer placed below a grouped sheet section or empty state. */
 @Composable
-internal fun ConfirmDialog(
-    title: String,
-    confirmLabel: String,
-    onDismiss: () -> Unit,
-    onConfirm: () -> Unit,
-    body: String? = null,
-    destructive: Boolean = false,
-    imeAware: Boolean = false,
-    confirmEnabled: Boolean = true,
-    dismissLabel: String = stringResource(R.string.action_cancel),
-    content: (@Composable () -> Unit)? = null,
-) {
-    RexAlertDialog(
-        onDismissRequest = onDismiss,
-        destructive = destructive,
-        imeAware = imeAware,
-        title = { Text(title, color = Colors.ink) },
-        text = content ?: body?.let { { Text(it, color = Colors.muted) } },
-        confirmButton = { GlassTextButton(enabled = confirmEnabled, onClick = onConfirm) { Text(confirmLabel) } },
-        dismissButton = { GlassTextButton(onClick = onDismiss) { Text(dismissLabel) } },
+internal fun SheetFooter(text: String, verticalPadding: Dp = Space.s) {
+    Text(
+        text,
+        color = Colors.muted,
+        fontSize = TextStyles.label,
+        lineHeight = labelLeading,
+        modifier = Modifier.padding(horizontal = Space.l, vertical = verticalPadding),
     )
 }
 

@@ -203,9 +203,6 @@ object Colors {
     /** Recessed tonal input well inside compact alert dialogs. */
     val dialogWell: Color @Composable @ReadOnlyComposable get() = current().dialogWell
 
-    /** The pane's own paper: white in the day, the page at night. */
-    val terminal: Color @Composable @ReadOnlyComposable get() = current().terminal
-
     /** A key in the dock, the plus, an inactive plate. */
     val key: Color @Composable @ReadOnlyComposable get() = current().key
 

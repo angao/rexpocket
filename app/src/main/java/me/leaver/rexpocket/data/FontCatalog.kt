@@ -8,7 +8,6 @@ internal data class TerminalFont(
     val source: String,
     val assets: List<FontAsset>,
     val downloadMb: Int,
-    val nerd: Boolean = false,
     val bundledAssetDir: String? = null,
 ) {
     val bundled: Boolean get() = bundledAssetDir != null
@@ -32,30 +31,29 @@ internal object FontCatalog {
             FontAsset("JetBrainsMonoNerdFontMono-Bold.ttf", "5bdd4a873f3cd32f882d2c55545089123926e27707d5880fc9eaf84eb01b6686", "Bold", 700),
             FontAsset("JetBrainsMonoNerdFontMono-Italic.ttf", "ccd88b36d325e6a905edc8dd3f2522718d9690d9bed3fbb4684c7e746c34f846", "Italic", italic = true),
             FontAsset("JetBrainsMonoNerdFontMono-BoldItalic.ttf", "d931df2928b3216892d35980cddcad9edade1b9c9cd2e09a6c2937139f474742", "BoldItalic", 700, true),
-        ), 10, nerd = true),
+        ), 10),
         TerminalFont("fira-code-nerd", "Fira Code Nerd Font", "$NERD/FiraCode", listOf(
             FontAsset("FiraCodeNerdFontMono-Regular.ttf", "ad88c69cb6a497db9f2714e4b414817aabbee621484a1560bfdb3fd73abdd564", "Regular"),
             FontAsset("FiraCodeNerdFontMono-Bold.ttf", "bd014a21f3cd64203dd0850437091d716e929a4518b0e5848d6d3ad6af12b21d", "Bold", 700),
-        ), 5, nerd = true),
+        ), 5),
         TerminalFont("hack-nerd", "Hack Nerd Font", "$NERD/Hack", listOf(
             FontAsset("HackNerdFontMono-Regular.ttf", "03e60d3c1a9f8bef4e1f78836f80aacb9ec005260a6b094f5bfc10043bb115ab", "Regular"),
             FontAsset("HackNerdFontMono-Bold.ttf", "711084fdea9f9eb4e5dbca372a19e6a5af996fc88bfce55918eeef560f0f6722", "Bold", 700),
             FontAsset("HackNerdFontMono-Italic.ttf", "86c6e1b14e2cb02ac8041269c53dac3673c70ff58375d1aafe0ecff8087f8126", "Italic", italic = true),
             FontAsset("HackNerdFontMono-BoldItalic.ttf", "82fca6ff9e87bc65b6abb1bbde1e3884fa9418bfb14f15b9db2d3274b87bf44e", "BoldItalic", 700, true),
-        ), 11, nerd = true),
+        ), 11),
         TerminalFont("meslo-nerd", "Meslo LGL Nerd Font", "$NERD/Meslo/L", listOf(
             FontAsset("MesloLGLNerdFontMono-Regular.ttf", "de03898cc08f9922bc69c98b24c54c69ee0f2e65eabb399a29e2396912a56a51", "Regular"),
             FontAsset("MesloLGLNerdFontMono-Bold.ttf", "175f82836af6bed1fb9b1f1f76d6cf91007b4fe54d4daebb282233058580196e", "Bold", 700),
             FontAsset("MesloLGLNerdFontMono-Italic.ttf", "abc8011f5060f1315146b4a55a3aa7700fd53d07028c243bc2cfe8379bcacc2d", "Italic", italic = true),
             FontAsset("MesloLGLNerdFontMono-BoldItalic.ttf", "51ae8c922457fd0c87a88657afe04fcfbd25585f76a4aefe1b51f50e6dc4700b", "Bold-Italic", 700, true),
-        ), 11, nerd = true),
+        ), 11),
         TerminalFont(
             "roboto-mono-nerd", "Roboto Mono Nerd Font", "$NERD/RobotoMono",
             listOf(
                 FontAsset("RobotoMonoNerdFontMono-Regular.ttf", "b34b5b95d78fb5788d52af55339adb2e2ca91279c2043c60d0fb1208b88c7533", "Regular"),
             ),
             downloadMb = 0,
-            nerd = true,
             bundledAssetDir = "fonts/roboto-mono-nerd",
         ),
     )

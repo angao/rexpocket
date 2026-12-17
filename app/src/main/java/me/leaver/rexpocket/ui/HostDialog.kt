@@ -223,10 +223,7 @@ internal fun SheetScope.HostEditor(
         onChange = { address = it },
     )
 
-    val hasAddressFooter = parsed != null ||
-            address.isNotBlank() ||
-            duplicateHost != null ||
-            (parsed?.plaintext == true && !ssh)
+    val hasAddressFooter = parsed != null || address.isNotBlank()
     if (hasAddressFooter) {
         Column(
             Modifier.padding(start = 16.dp, end = 16.dp, top = 8.dp),

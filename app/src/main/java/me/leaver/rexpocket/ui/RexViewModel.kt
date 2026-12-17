@@ -86,7 +86,6 @@ import me.leaver.rexpocket.data.clampFontSizeSp
 import me.leaver.rexpocket.diagnostics.Diagnostics
 import me.leaver.rexpocket.net.NetworkWatcher
 import me.leaver.rexpocket.net.TailscaleBox
-import me.leaver.rexpocket.net.TailscaleConfig
 import me.leaver.rexpocket.net.TailscaleStatus
 import me.leaver.rexpocket.update.InstallResult
 import me.leaver.rexpocket.update.UpdateState
@@ -603,7 +602,7 @@ class RexViewModel(app: Application) : AndroidViewModel(app) {
             throw CancellationException("Tailnet settings changed")
         }
         val port = withContext(Dispatchers.IO) {
-            tailscaleBox.start(TailscaleConfig(authKey = "", hostname = settings.hostname))
+            tailscaleBox.start(settings.hostname)
         }
         if (tailscale.value != settings) throw CancellationException("Tailnet settings changed")
         port

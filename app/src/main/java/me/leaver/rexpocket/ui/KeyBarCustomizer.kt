@@ -22,7 +22,6 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
@@ -476,7 +475,7 @@ internal fun SheetScope.CustomKeyEditor(
     isNew: Boolean,
     onCancel: () -> Unit,
     onSave: (KeyBarItem.Custom) -> Unit,
-    onDelete: (() -> Unit)? = null,
+    onDelete: () -> Unit,
 ) {
     val initialIsNew = remember(initial.id) { isNew }
     val initialKeyAction = initial.action as? CustomKeyAction.Key
@@ -490,12 +489,11 @@ internal fun SheetScope.CustomKeyEditor(
     var shortcutMods by remember(initial.id) {
         mutableStateOf(initialKeyAction?.modifierSet() ?: setOf(Mod.Ctrl))
     }
-    var selectedSpecial by remember(initial.id) {
-        mutableStateOf(initialKeyAction?.let { ShortcutSpecialKey.fromCode(it.code) })
-    }
+    val initialSpecial = initialKeyAction?.let { ShortcutSpecialKey.fromCode(it.code) }
+    var selectedSpecial by remember(initial.id) { mutableStateOf(initialSpecial) }
     var shortcutChar by remember(initial.id) {
         mutableStateOf(
-            if (initialKeyAction != null && ShortcutSpecialKey.fromCode(initialKeyAction.code) == null) {
+            if (initialKeyAction != null && initialSpecial == null) {
                 KeyModifiers().event(initialKeyAction.toKeyPress()).text.ifEmpty {
                     initialKeyAction.code.removePrefix("key_").removePrefix("digit_")
                 }.take(1)
@@ -550,8 +548,7 @@ internal fun SheetScope.CustomKeyEditor(
                 CustomKeyMode.Text -> CustomKeyAction.Text(textValue)
                 CustomKeyMode.Shortcut -> resolvedShortcutAction ?: return@SheetActionHeader
             }
-            val finalLabel = label.trim().ifEmpty { defaultLabel }
-            onSave(KeyBarItem.Custom(id = initial.id, label = finalLabel, action = action))
+            onSave(KeyBarItem.Custom(id = initial.id, label = effectiveLabel, action = action))
         },
     )
 
@@ -724,7 +721,7 @@ internal fun SheetScope.CustomKeyEditor(
         }
     }
 
-    if (!initialIsNew && onDelete != null) {
+    if (!initialIsNew) {
         Spacer(Modifier.height(Space.l))
         SheetDangerCapsule(
             label = stringResource(R.string.keybar_custom_delete),

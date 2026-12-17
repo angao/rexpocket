@@ -4,20 +4,16 @@ import org.junit.Assert.assertEquals
 import org.junit.Test
 
 class AttentionLedgerTest {
-    private fun record(state: String, kind: String? = null, msg: String? = null, title: String? = null) =
-        ProgramRecord(id = "r", state = state, kind = kind, app = "pi", title = title, msg = msg, progress = null)
+    private fun record(state: String, kind: String? = null, msg: String? = null) =
+        ProgramRecord(id = "r", state = state, kind = kind, app = "pi", msg = msg)
 
     @Test
     fun aPaneThatStartsWaitingIsRaisedOnce() {
         val ledger = AttentionLedger()
         assertEquals(emptyList<String>(), ledger.observe(mapOf("a" to record("working"))).raised)
         assertEquals(listOf("a"), ledger.observe(mapOf("a" to record("blocked", "permission"))).raised)
-        // The same request reported again, or with a new title while it animates, is not news.
+        // The same request reported again is not news.
         assertEquals(emptyList<String>(), ledger.observe(mapOf("a" to record("blocked", "permission"))).raised)
-        assertEquals(
-            emptyList<String>(),
-            ledger.observe(mapOf("a" to record("blocked", "permission", title = "⠋ pi"))).raised,
-        )
     }
 
     @Test

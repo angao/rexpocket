@@ -124,7 +124,6 @@ import me.leaver.rexpocket.core.TerminalFeed
 import me.leaver.rexpocket.core.UploadPhase
 import me.leaver.rexpocket.core.WindowInfo
 import me.leaver.rexpocket.core.activeModifiers
-import me.leaver.rexpocket.core.defaultKeyBarItems
 import me.leaver.rexpocket.core.hasBuiltin
 import me.leaver.rexpocket.core.keyPressFor
 import me.leaver.rexpocket.core.programMark
@@ -255,7 +254,7 @@ internal fun TermScreen(
     cjkFallbackTypeface: android.graphics.Typeface? = null,
     cursorSettings: TerminalCursorSettings = TerminalCursorSettings(),
     quickCommands: List<QuickCommand> = emptyList(),
-    quickCommandsSheet: (@Composable (onDismiss: () -> Unit) -> Unit)? = null,
+    quickCommandsSheet: @Composable (onDismiss: () -> Unit) -> Unit,
     onFont: (Float) -> Unit,
     onBack: () -> Unit,
     onOpenSession: (String) -> Unit,
@@ -270,7 +269,7 @@ internal fun TermScreen(
     onRetryUpload: () -> Unit,
     /** True when the key bar is kept even with a keyboard on the desk. */
     keyBarWithKeyboard: Boolean = false,
-    keyBarItems: List<KeyBarItem> = defaultKeyBarItems(),
+    keyBarItems: List<KeyBarItem>,
     /** True while the side host list is collapsed in two-pane mode so the terminal takes the full width. */
     sidebarCollapsed: Boolean = false,
     /** Collapses or expands the side host list in two-pane mode; null in single-column layouts (shows Back instead). */
@@ -282,7 +281,7 @@ internal fun TermScreen(
     /** True just after the shown pane changed: draw where the pane sits in its tab for a moment. */
     paneHint: Boolean = false,
     /** Renders the app settings sheet inside the terminal's shared modal window so transitions never flash. */
-    settingsSheet: (@Composable (onDismiss: () -> Unit) -> Unit)? = null,
+    settingsSheet: @Composable (onDismiss: () -> Unit) -> Unit,
     /** Interaction generation for the active pane; passed to [TerminalPane] so views stay mounted across switches. */
     epoch: Long = 0L,
     /** Sends raw terminal bytes to the shown pane; buffers while a resumable control link reconnects. */
@@ -524,7 +523,7 @@ internal fun TermScreen(
 
     var panePx by remember { mutableIntStateOf(0) }
     val cachedPreview = remember(epoch, sessionId, shown) { shown?.let(TerminalFrameCache::get) }
-    var contentBottomRow by remember(epoch, sessionId, shown) { mutableStateOf(cachedPreview?.contentBottomRow()) }
+    var contentBottomRow by remember(epoch, sessionId, shown) { mutableStateOf(cachedPreview?.cachedContentBottomRow) }
     var cellHeightPx by remember(epoch, sessionId, shown) { mutableFloatStateOf(0f) }
     var unscaledCellHeightPx by remember(epoch, sessionId, shown) { mutableFloatStateOf(0f) }
     var alternateScreen by remember(epoch, sessionId, shown) { mutableStateOf(cachedPreview?.alternateScreen == true) }
@@ -828,8 +827,6 @@ internal fun TermScreen(
     val modalSheet = when (val open = sheet) {
         null -> null
         Sheet.Navigator -> if (view != null) open else null
-        Sheet.Settings -> if (settingsSheet != null) open else null
-        Sheet.QuickCommands -> if (quickCommandsSheet != null) open else null
         is Sheet.TabActions -> if (tabActionWindow != null) open else null
         is Sheet.PaneActions -> if (paneActionBlock != null) open else null
         else -> open
@@ -911,11 +908,9 @@ internal fun TermScreen(
                             )
                         }
                     }
-                    if (settingsSheet != null) {
-                        Group {
-                            SheetItem(stringResource(R.string.settings), icon = R.drawable.ic_settings) {
-                                sheet = Sheet.Settings
-                            }
+                    Group {
+                        SheetItem(stringResource(R.string.settings), icon = R.drawable.ic_settings) {
+                            sheet = Sheet.Settings
                         }
                     }
                     if (view != null) {
@@ -929,11 +924,9 @@ internal fun TermScreen(
                             )
                         }
                     }
-                    if (quickCommandsSheet != null) {
-                        Group {
-                            SheetItem(stringResource(R.string.quick_commands_title), icon = R.drawable.ic_bolt) {
-                                sheet = Sheet.QuickCommands
-                            }
+                    Group {
+                        SheetItem(stringResource(R.string.quick_commands_title), icon = R.drawable.ic_bolt) {
+                            sheet = Sheet.QuickCommands
                         }
                     }
                     // The bar's keys are the only way to these while it is there; a hardware keyboard
@@ -967,19 +960,13 @@ internal fun TermScreen(
 
                 Sheet.CommandPalette -> {
                     val uploadRunning = upload?.running == true
-                    val hasQuickCommandsSheet = quickCommandsSheet != null
-                    val hasSidebarToggle = onToggleSidebar != null
-                    val hasSettingsSheet = settingsSheet != null
                     val tabTitles = view?.windows?.associate { it.id to tabTitle(view, it, state).text }.orEmpty()
                     val commands = remember(
                         resources,
-                        epoch,
                         onAct,
                         onOpenSession,
                         onToggleSidebar,
                         quickCommands,
-                        hasQuickCommandsSheet,
-                        hasSidebarToggle,
                         sidebarCollapsed,
                         view,
                         tab,
@@ -990,10 +977,8 @@ internal fun TermScreen(
                         state.phase,
                         state.owning,
                         state.serverActions,
-                        state.programs,
                         tabTitles,
                         uploadRunning,
-                        hasSettingsSheet,
                         hardwareKeys,
                         hostView,
                     ) {
@@ -1034,10 +1019,8 @@ internal fun TermScreen(
                                     subtitle = qc.command.replace('\n', ' ').takeIf { it != qc.label },
                                 ) { runQuickCommand(qc) }
                             }
-                            if (hasQuickCommandsSheet) {
-                                cmdRes(quickGroup, R.string.quick_commands_manage, R.drawable.ic_edit, "snippet quick commands manage edit add") {
-                                    sheet = Sheet.QuickCommands
-                                }
+                            cmdRes(quickGroup, R.string.quick_commands_manage, R.drawable.ic_edit, "snippet quick commands manage edit add") {
+                                sheet = Sheet.QuickCommands
                             }
                             if (onToggleSidebar != null) {
                                 cmdRes(
@@ -1152,10 +1135,8 @@ internal fun TermScreen(
                                     dialog = TermDialog.ConfirmTarget(Confirm(Level.Session, view.sessionId, view.label))
                                 }
                             }
-                            if (hasSettingsSheet) {
-                                cmdRes(termGroup, R.string.settings, R.drawable.ic_settings, "settings preferences theme font keyboard") {
-                                    sheet = Sheet.Settings
-                                }
+                            cmdRes(termGroup, R.string.settings, R.drawable.ic_settings, "settings preferences theme font keyboard") {
+                                sheet = Sheet.Settings
                             }
                             state.serverActions.forEach { action ->
                                 cmd(
@@ -1177,9 +1158,9 @@ internal fun TermScreen(
                     )
                 }
 
-                Sheet.Settings -> settingsSheet?.invoke { sheet = null }
+                Sheet.Settings -> settingsSheet { sheet = null }
 
-                Sheet.QuickCommands -> quickCommandsSheet?.invoke { sheet = null }
+                Sheet.QuickCommands -> quickCommandsSheet { sheet = null }
 
                 Sheet.Navigator -> if (view != null) {
                     SessionGridSheet(

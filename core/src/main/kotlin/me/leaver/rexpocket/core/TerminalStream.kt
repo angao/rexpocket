@@ -49,7 +49,6 @@ class TerminalStream(
     @Volatile private var active: WebSocket? = null
     @Volatile private var stopped = false
     internal var clockNs: () -> Long = System::nanoTime
-    internal var maxQueuedBytes: Long = MAX_QUEUED_BYTES
     internal var maxQueuedFrames: Int = MAX_QUEUED_FRAMES
 
     /** Wakes a wait between attempts, and cuts an attempt short; see [retryNow]. */
@@ -277,7 +276,7 @@ class TerminalStream(
             if (frame is Frame.Bytes) {
                 val nextBytes = queuedBytes.addAndGet(frame.bytes.size.toLong())
                 val nextFrames = queuedFrames.incrementAndGet()
-                if (nextBytes > maxQueuedBytes || nextFrames > maxQueuedFrames) {
+                if (nextBytes > MAX_QUEUED_BYTES || nextFrames > maxQueuedFrames) {
                     if (overflowed.compareAndSet(false, true)) {
                         queuedBytes.addAndGet(-frame.bytes.size.toLong())
                         queuedFrames.decrementAndGet()

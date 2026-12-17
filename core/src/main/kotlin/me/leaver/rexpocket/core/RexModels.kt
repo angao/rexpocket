@@ -63,7 +63,6 @@ data class BlockInfo(
     val id: String,
     val label: String,
     val creator: String?,
-    val flavor: String?,
     val owner: String?,
 )
 
@@ -80,7 +79,6 @@ data class WindowInfo(
     val id: String,
     val label: String,
     val focusedBlockId: String?,
-    val zoomedBlockId: String?,
     val blocks: List<BlockInfo>,
     /** The tab's split layout, in [blocks] order; empty when Rex sent no layout tree. */
     val placements: List<PanePlacement> = emptyList(),
@@ -191,9 +189,7 @@ data class ProgramRecord(
     val state: String,
     val kind: String?,
     val app: String?,
-    val title: String?,
     val msg: String?,
-    val progress: Int?,
 ) {
     val isActive: Boolean get() = state == "working" || state == "blocked"
 }
@@ -234,7 +230,6 @@ fun parseView(obj: JSONObject): SessionView {
                             id = id,
                             label = b.optNullableString("label") ?: shortId(id),
                             creator = b.optNullableString("creator_name"),
-                            flavor = b.optNullableString("flavor"),
                             owner = b.optNullableString("owner"),
                         ),
                     )
@@ -246,7 +241,6 @@ fun parseView(obj: JSONObject): SessionView {
                     id = id,
                     label = w.optNullableString("label") ?: shortId(id),
                     focusedBlockId = w.optNullableString("focused_block_id"),
-                    zoomedBlockId = w.optNullableString("zoomed_block_id"),
                     blocks = blocks,
                     placements = placements,
                 ),
@@ -286,9 +280,7 @@ private fun parseProgramRecord(o: JSONObject, id: String) = ProgramRecord(
     state = o.optNullableString("state") ?: "idle",
     kind = o.optNullableString("kind"),
     app = o.optNullableString("effective_app") ?: o.optNullableString("app"),
-    title = o.optNullableString("title"),
     msg = o.optNullableString("msg"),
-    progress = if (o.has("progress") && !o.isNull("progress")) o.optInt("progress") else null,
 )
 
 /**
@@ -480,4 +472,4 @@ private fun collectPlacements(node: JSONObject, bounds: Rect, into: MutableList<
     split.optJSONObject("after")?.let { collectPlacements(it, bounds, into) }
 }
 
-class RexCallException(val code: String, val status: Int, message: String) : Exception(message)
+class RexCallException(val code: String, message: String) : Exception(message)

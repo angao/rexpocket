@@ -57,12 +57,6 @@ class SecretBox {
         }
     }
 
-    /**
-     * Decrypts [sealed], returning `""` when [sealed] is empty and `null` when non-empty
-     * ciphertext could not be opened (e.g. transient keystore failure or restored backup).
-     */
-    fun open(sealed: String): String? = (openResult(sealed) as? OpenResult.Ok)?.plain
-
     /** Decrypts [sealed], distinguishing permanent key mismatch/corruption from transient keystore failures. */
     fun openResult(sealed: String): OpenResult {
         if (sealed.isEmpty()) return OpenResult.Ok("")

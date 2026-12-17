@@ -163,7 +163,7 @@ internal fun TerminalPane(
     val paneKey = Triple(epoch, sessionId, blockId)
     val currentPaneKey = rememberUpdatedState(paneKey)
     val sendForPane = remember(epoch, sessionId, blockId) { onInput }
-    val input = remember(epoch, sessionId, blockId) { InputBatcher(sendForPane) }
+    val input = remember(epoch, sessionId, blockId) { InputBatcher(mainHandler, sendForPane) }
     val currentBatcher = rememberUpdatedState(input)
     val echoProbeRequests = remember(epoch, sessionId, blockId) { Channel<Long>(Channel.CONFLATED) }
     val lastTypingAtMs = remember(epoch, sessionId, blockId) { AtomicLong(0L) }
@@ -208,7 +208,7 @@ internal fun TerminalPane(
     }
     LaunchedEffect(epoch, sessionId, blockId) {
         if (blockId.isBlank()) return@LaunchedEffect
-        val activeKey = Triple(epoch, sessionId, blockId)
+        val activeKey = paneKey
         echoProbeRequests.receiveAsFlow().collectLatest { delayMs ->
             val probe = currentProbeEcho.value ?: return@collectLatest
             if (delayMs > 0L) delay(delayMs.milliseconds)
@@ -432,9 +432,6 @@ internal suspend fun collectTerminalFeeds(
     onEvent: (String) -> Unit = {},
     onOutputBytes: (Int) -> Unit = {},
     decoderFactory: () -> SnapshotStream = { SnapshotStream(remoteSized = true) },
-    createEmpty: (Int, Int) -> TerminalSession? = { cols, rows ->
-        TerminalSession.create(cols, rows, remoteSized = true)
-    },
     ioDispatcher: CoroutineDispatcher = Dispatchers.Default,
     clockMs: () -> Long = SystemClock::elapsedRealtime,
 ) {
@@ -459,7 +456,7 @@ internal suspend fun collectTerminalFeeds(
         rows: Int = DEFAULT_EMPTY_ROWS,
         prepare: (TerminalSession) -> Unit = {},
     ): TerminalSession? {
-        val empty = createEmpty(columns, rows) ?: return null
+        val empty = TerminalSession.create(columns, rows, remoteSized = true) ?: return null
         prepare(empty)
         onEvent("pane $blockId: no snapshot, starting empty")
         attach(empty)
@@ -735,8 +732,10 @@ private class StreamMeter(private val blockId: String) {
  *   synchronous IME edits atomic without imposing a 16ms per-keystroke latency tax.
  * - [postGesture] batches continuous mouse-wheel reports over a single 16ms display frame.
  */
-private class InputBatcher(private val send: (ByteArray) -> Unit) {
-    private val handler = Handler(Looper.getMainLooper())
+private class InputBatcher(
+    private val handler: Handler,
+    private val send: (ByteArray) -> Unit,
+) {
     private val buffer = ByteArrayOutputStream()
     private val flushTask = Runnable { flush() }
     private var scheduledMode = Mode.None

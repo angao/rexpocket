@@ -687,17 +687,14 @@ class CorePropertyTest {
                         state = st,
                         kind = if (rng.nextBoolean()) "perm" else "ask",
                         app = "pi",
-                        title = "animated-${rng.nextInt(100)}",
                         msg = if (rng.nextBoolean()) "m1" else "m2",
-                        progress = null,
                     )
                 }
                 val changes = ledger.observe(map)
                 val expectedPending = map.filterValues { it.state == "blocked" || it.state == "error" }.keys
                 assertEquals(expectedPending, ledger.pendingBlocks())
-                // Observing identical statuses with only animated title changes must raise/settle nothing.
-                val animated = map.mapValues { (_, r) -> r.copy(title = "spinner-${rng.nextInt(9999)}") }
-                val repeatChanges = ledger.observe(animated)
+                // Observing identical statuses again must raise/settle nothing.
+                val repeatChanges = ledger.observe(map)
                 assertTrue(repeatChanges.raised.isEmpty())
                 assertTrue(repeatChanges.settled.isEmpty())
                 // Every settled block must have been previously pending.

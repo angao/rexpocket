@@ -155,13 +155,7 @@ internal fun SheetScope.FontSettingsBody(
         }
     }
 
-    Text(
-        stringResource(R.string.terminal_font_credit),
-        color = Colors.muted,
-        fontSize = TextStyles.label,
-        lineHeight = labelLeading,
-        modifier = Modifier.padding(horizontal = Space.l, vertical = Space.l),
-    )
+    SheetFooter(stringResource(R.string.terminal_font_credit), verticalPadding = Space.l)
 }
 
 @Composable

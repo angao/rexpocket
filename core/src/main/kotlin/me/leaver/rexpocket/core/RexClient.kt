@@ -237,7 +237,6 @@ class RexClient(
                 val err = response.getJSONObject("error")
                 throw RexCallException(
                     code = err.optString("code", "internal"),
-                    status = err.optInt("status", 500),
                     message = err.optString("message", "request failed"),
                 )
             }

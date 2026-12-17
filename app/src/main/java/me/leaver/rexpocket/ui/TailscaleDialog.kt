@@ -177,12 +177,6 @@ internal fun SheetScope.TailscaleEditor(
             )
         }
     } else {
-        Text(
-            stringResource(R.string.tailscale_external_hint),
-            color = Colors.muted,
-            fontSize = TextStyles.label,
-            lineHeight = labelLeading,
-            modifier = Modifier.padding(horizontal = 16.dp),
-        )
+        SheetFooter(stringResource(R.string.tailscale_external_hint), verticalPadding = 0.dp)
     }
 }

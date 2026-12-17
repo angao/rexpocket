@@ -104,7 +104,6 @@ import me.leaver.rexpocket.core.KeyModifiers
 import me.leaver.rexpocket.core.KeyPress
 import me.leaver.rexpocket.core.Latch
 import me.leaver.rexpocket.core.Mod
-import me.leaver.rexpocket.core.defaultKeyBarItems
 import me.leaver.rexpocket.data.QuickCommand
 
 // The bar under the terminal: the keys a phone keyboard does not have, in floating groups.
@@ -141,7 +140,7 @@ internal fun KeyBar(
     /** False while an upload is running: a second file would only be dropped. */
     attachReady: Boolean,
     onKeyboard: () -> Unit,
-    items: List<KeyBarItem> = defaultKeyBarItems(),
+    items: List<KeyBarItem>,
 ) {
     val haptics = LocalHapticFeedback.current
     val scroll = rememberScrollState()

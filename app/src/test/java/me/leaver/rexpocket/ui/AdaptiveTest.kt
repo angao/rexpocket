@@ -1,6 +1,7 @@
 package me.leaver.rexpocket.ui
 
 import androidx.compose.ui.unit.dp
+import androidx.window.core.layout.WindowSizeClass
 import org.junit.Assert.assertEquals
 import org.junit.Test
 
@@ -10,12 +11,16 @@ import org.junit.Test
  * for two panes. This is the one part of the layout a computer can check: the rest is the screen.
  */
 class AdaptiveTest {
-    private fun window(width: WindowWidth, height: WindowHeight) = WindowSize(width, height)
-
-    private val phone = window(WindowWidth.Compact, WindowHeight.Expanded)
-    private val phoneSideways = window(WindowWidth.Expanded, WindowHeight.Compact)
-    private val foldable = window(WindowWidth.Medium, WindowHeight.Expanded)
-    private val tablet = window(WindowWidth.Expanded, WindowHeight.Expanded)
+    private val phone = WindowSizeClass(0, WindowSizeClass.HEIGHT_DP_EXPANDED_LOWER_BOUND)
+    private val phoneSideways = WindowSizeClass(WindowSizeClass.WIDTH_DP_EXPANDED_LOWER_BOUND, 0)
+    private val foldable = WindowSizeClass(
+        WindowSizeClass.WIDTH_DP_MEDIUM_LOWER_BOUND,
+        WindowSizeClass.HEIGHT_DP_EXPANDED_LOWER_BOUND,
+    )
+    private val tablet = WindowSizeClass(
+        WindowSizeClass.WIDTH_DP_EXPANDED_LOWER_BOUND,
+        WindowSizeClass.HEIGHT_DP_EXPANDED_LOWER_BOUND,
+    )
 
     @Test
     fun `a phone keeps one column, with or without a pane open`() {

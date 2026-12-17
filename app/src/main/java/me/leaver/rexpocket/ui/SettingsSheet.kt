@@ -856,13 +856,7 @@ private fun SheetScope.SettingsRemoteHostsPage(
             Glyph(R.drawable.ic_chevron_right, Colors.muted, size = 20.dp)
         }
     }
-    Text(
-        stringResource(R.string.ssh_key_remote_hosts_footer),
-        color = Colors.muted,
-        fontSize = TextStyles.label,
-        lineHeight = labelLeading,
-        modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
-    )
+    SheetFooter(stringResource(R.string.ssh_key_remote_hosts_footer))
 }
 
 @Composable

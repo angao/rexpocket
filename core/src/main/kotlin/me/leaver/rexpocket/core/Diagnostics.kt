@@ -29,8 +29,6 @@ class EventLog(private val limit: Int = 400) {
     /** The lines kept so far, oldest first. */
     fun snapshot(): List<String> = synchronized(lines) { lines.toList() }
 
-    fun clear() = synchronized(lines) { lines.clear() }
-
     private companion object {
         /** Month and day are enough to line events up inside one report; the year only adds noise. */
         val STAMP: DateTimeFormatter = DateTimeFormatter.ofPattern("MM-dd HH:mm:ss.SSS").withZone(ZoneId.systemDefault())

@@ -131,7 +131,7 @@ internal fun PrimaryButton(label: String, modifier: Modifier = Modifier, enabled
 /**
  * Unified Liquid Glass input field:
  * - Single-line uses a full-capsule (`RoundedCornerShape(50)`); multiline uses `Radius.card`.
- * - Inside [RexAlertDialog] ([LocalInAlertDialog]): renders as a recessed soft tonal well (`48 dp`)
+ * - Inside [ConfirmDialog] ([LocalInAlertDialog]): renders as a recessed soft tonal well (`48 dp`)
  *   with subtle animated focus border so controls never stack glass-on-glass.
  * - On sheets: renders as a luminous frosted `glassCard` capsule (`50 dp`) matching [HostDialog].
  */

@@ -101,8 +101,7 @@ class TerminalRouteTest {
                 id = "win:1",
                 label = "tab",
                 focusedBlockId = blocks.firstOrNull(),
-                zoomedBlockId = null,
-                blocks = blocks.map { BlockInfo(it, it, null, null, null) },
+                blocks = blocks.map { BlockInfo(it, it, null, null) },
             ),
         ),
     )
@@ -161,8 +160,8 @@ class TerminalRouteTest {
 
     @Test
     fun `pane title uses resolved program for default shell label and preserves custom labels`() {
-        val shellPane = BlockInfo("b1", "shell", null, null, null)
-        val customPane = BlockInfo("b2", "dispatcher", null, null, null)
+        val shellPane = BlockInfo("b1", "shell", null, null)
+        val customPane = BlockInfo("b2", "dispatcher", null, null)
 
         assertEquals("zsh", paneTitle(shellPane, "zsh"))
         assertEquals("shell", paneTitle(shellPane, null))

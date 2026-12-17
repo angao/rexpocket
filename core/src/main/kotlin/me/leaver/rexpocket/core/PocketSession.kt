@@ -103,12 +103,10 @@ class PocketSession(
     private val endpoint: Endpoint,
     /** The list this host had last time, shown until the live one arrives with the bootstrap. */
     cachedSessions: List<ListedSession> = emptyList(),
-    /** The app's own Tailscale inbound, when a terminal stream has to go through it like the control one. */
-    private val socksPort: Int = 0,
     /** Diagnostics for the terminal stream and the calls a pane waits on; silent by default. */
     private val trace: (String) -> Unit = {},
     /** Every Rex connection of this host: direct, through the tailnet, or through SSH. */
-    private val httpFactory: () -> OkHttpClient = { RexClient.defaultHttp(socksPort) },
+    private val httpFactory: () -> OkHttpClient = { RexClient.defaultHttp() },
     /** Uploads speak API revision 11 on their own connection, so the live one keeps its contract. */
     private val uploadClientFactory: () -> RexClient = { RexClient(httpFactory(), apiRevision = FileUpload.API_REVISION) },
     /** Optional shared cap on simultaneous control handshakes across monitored hosts. */
@@ -763,31 +761,26 @@ class PocketSession(
         view.paneToShow(remembered, windowId)?.id
     }
 
-    /** Closes a pane, the shown one by default. Closing a session's last pane destroys the session. */
-    suspend fun closeBlock(blockId: String? = null) {
+    /** Closes a pane. Closing a session's last pane destroys the session. */
+    suspend fun closeBlock(blockId: String) {
         val sid = requireSession()
-        val view = _state.value.view?.takeIf { it.sessionId == sid }
-        val block = blockId ?: view?.focusedBlock()?.id ?: return
-        val blocks = view?.allBlocks()
-        if (blocks != null && blocks.size == 1 && blocks[0].id == block) {
+        val blocks = _state.value.view?.takeIf { it.sessionId == sid }?.allBlocks()
+        if (blocks != null && blocks.size == 1 && blocks[0].id == blockId) {
             destroySession(sid)
             return
         }
-        rpc("block.close", blockPayload(sid, block))
+        rpc("block.close", blockPayload(sid, blockId))
     }
 
-    /** Closes a tab and every pane in it, the shown tab by default. Closing a session's last tab destroys the session. */
-    suspend fun closeWindow(windowId: String? = null) {
+    /** Closes a tab and every pane in it. Closing a session's last tab destroys the session. */
+    suspend fun closeWindow(windowId: String) {
         val sid = requireSession()
-        val view = _state.value.view?.takeIf { it.sessionId == sid }
-        val window = windowId ?: view?.activeWindow()?.id
-        val windows = view?.windows
-        if (window != null && windows != null && windows.size == 1 && windows[0].id == window) {
+        val windows = _state.value.view?.takeIf { it.sessionId == sid }?.windows
+        if (windows != null && windows.size == 1 && windows[0].id == windowId) {
             destroySession(sid)
             return
         }
-        val body = sessionPayload(sid).apply { if (window != null) put("window_id", window) }
-        rpc("session.close_window", body)
+        rpc("session.close_window", sessionPayload(sid).put("window_id", windowId))
     }
 
     suspend fun destroySession(sessionId: String? = null) {
@@ -817,16 +810,14 @@ class PocketSession(
         rpc("session.set_label", sessionPayload(sid).put("label", label))
     }
 
-    suspend fun renameWindow(label: String, windowId: String? = null) {
+    suspend fun renameWindow(label: String, windowId: String) {
         val sid = requireSession()
-        val window = windowId ?: _state.value.view?.activeWindow()?.id ?: return
-        rpc("session.set_window_label", sessionPayload(sid).put("window_id", window).put("label", label))
+        rpc("session.set_window_label", sessionPayload(sid).put("window_id", windowId).put("label", label))
     }
 
-    suspend fun renameBlock(label: String, blockId: String? = null) {
+    suspend fun renameBlock(label: String, blockId: String) {
         val sid = requireSession()
-        val block = blockId ?: _state.value.view?.focusedBlock()?.id ?: return
-        rpc("session.set_block_label", blockPayload(sid, block).put("label", label))
+        rpc("session.set_block_label", blockPayload(sid, blockId).put("label", label))
     }
 
     /** Types [text] into the shown pane, after everything typed before it. */
@@ -945,13 +936,11 @@ class PocketSession(
     fun upload(
         file: File,
         name: String,
-        sessionId: String? = null,
-        blockId: String? = null,
+        sessionId: String,
+        blockId: String,
     ): Flow<UploadProgress> = channelFlow {
-        val sid = sessionId ?: requireSession()
+        val sid = sessionId
         val block = blockId
-            ?: _state.value.view?.focusedBlock()?.id
-            ?: throw NotReadyException("No terminal in this window")
         val uploader = FileUpload(
             endpoint,
             httpFactory,

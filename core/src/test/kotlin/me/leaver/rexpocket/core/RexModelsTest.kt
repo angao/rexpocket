@@ -170,7 +170,7 @@ class RexModelsTest {
         assertEquals("nvim", foregroundProgram(vim))
         assertNull(foregroundProgram(org.json.JSONObject("{}")))
 
-        val reported = ProgramRecord("", "working", null, "claude", null, null, null)
+        val reported = ProgramRecord("", "working", null, "claude", null)
         assertEquals("claude", paneProgram(reported, "node"))
         assertEquals("node", paneProgram(null, "node"))
         assertNull(paneProgram(null, null))
@@ -179,7 +179,7 @@ class RexModelsTest {
     @Test
     fun shellForegroundOverridesRestingStatusFromExitedAgent() {
         for (state in listOf("idle", "done", "error")) {
-            val resting = ProgramRecord("", state, null, "antigravity", null, null, null)
+            val resting = ProgramRecord("", state, null, "antigravity", null)
             assertEquals("zsh", paneProgram(resting, "zsh"))
             assertEquals("fish", paneProgram(resting, "fish"))
             assertEquals("antigravity", paneProgram(resting, "node"))
@@ -187,7 +187,7 @@ class RexModelsTest {
             assertEquals("antigravity", paneProgram(resting, "   "))
         }
         for (state in listOf("working", "blocked")) {
-            val active = ProgramRecord("", state, null, "antigravity", null, null, null)
+            val active = ProgramRecord("", state, null, "antigravity", null)
             assertEquals("antigravity", paneProgram(active, "zsh"))
         }
     }
@@ -340,9 +340,8 @@ class RexModelsTest {
         id = id,
         label = id,
         focusedBlockId = focused,
-        zoomedBlockId = null,
-        blocks = blocks.map { BlockInfo(it, it, null, null, null) },
+        blocks = blocks.map { BlockInfo(it, it, null, null) },
     )
 
-    private fun record(state: String) = ProgramRecord("r", state, null, null, null, null, null)
+    private fun record(state: String) = ProgramRecord("r", state, null, null, null)
 }

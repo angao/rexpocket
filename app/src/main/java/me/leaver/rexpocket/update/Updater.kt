@@ -45,14 +45,12 @@ sealed interface UpdateState {
     data object UpToDate : UpdateState
 
     /** A newer release is published; nothing has been downloaded yet. */
-    data class Available(val tag: String, val size: Long) : UpdateState
+    data class Available(val tag: String) : UpdateState
 
-    data class Downloading(val tag: String, val received: Long, val total: Long) : UpdateState {
-        val percent: Int get() = if (total <= 0) 0 else (received * 100 / total).toInt().coerceIn(0, 100)
-    }
+    data class Downloading(val tag: String, val percent: Int) : UpdateState
 
     data class Ready(val tag: String, val file: File) : UpdateState
-    data class Failed(val detail: String) : UpdateState
+    data object Failed : UpdateState
 }
 
 /** What became of a tap on Install. */
@@ -140,7 +138,7 @@ class Updater(
             val running = current
             if (running == null) {
                 Diagnostics.event(TAG, "running version is not a version: ${BuildConfig.VERSION_NAME}")
-                synchronized(stateLock) { _state.value = UpdateState.Failed("unreadable version") }
+                synchronized(stateLock) { _state.value = UpdateState.Failed }
                 return@withLock
             }
             // Something is already offered or on its way: the tap on it is next, not another check.
@@ -166,11 +164,11 @@ class Updater(
             } catch (e: IOException) {
                 // Offline or GitHub is down: nothing to say while it is only the app starting up.
                 Diagnostics.event(TAG, "check failed: ${e.message}")
-                publishState(gen, UpdateState.Failed(e.message ?: "unreachable"))
+                publishState(gen, UpdateState.Failed)
                 return@withLock
             } catch (e: JSONException) {
                 Diagnostics.event(TAG, "check failed (invalid feed): ${e.message}")
-                publishState(gen, UpdateState.Failed("unreadable release feed"))
+                publishState(gen, UpdateState.Failed)
                 return@withLock
             }
             val apk = release?.apk
@@ -181,7 +179,7 @@ class Updater(
                     _state.value = UpdateState.UpToDate
                 } else {
                     offered = release
-                    _state.value = UpdateState.Available(release.tag, apk.size)
+                    _state.value = UpdateState.Available(release.tag)
                 }
                 true
             }
@@ -244,8 +242,7 @@ class Updater(
         fun ensureSameChannel() {
             if (channelGeneration.get() != gen) throw CancellationException("update channel changed")
         }
-        ensureSameChannel()
-        if (!publishState(gen, UpdateState.Downloading(release.tag, 0, apk.size))) {
+        if (!publishState(gen, UpdateState.Downloading(release.tag, 0))) {
             throw CancellationException("update channel changed")
         }
         dir.mkdirs()
@@ -278,7 +275,7 @@ class Updater(
                             if (percent != lastPercent || now - lastEmitAt >= PROGRESS_THROTTLE_MS || (total > 0 && received >= total)) {
                                 lastPercent = percent
                                 lastEmitAt = now
-                                publishState(gen, UpdateState.Downloading(release.tag, received, total))
+                                publishState(gen, UpdateState.Downloading(release.tag, percent))
                             }
                         }
                     }
@@ -312,7 +309,7 @@ class Updater(
         } catch (e: IOException) {
             part.delete()
             Diagnostics.event(TAG, "download failed: ${e.message}")
-            publishState(gen, UpdateState.Failed(e.message ?: "download failed"))
+            publishState(gen, UpdateState.Failed)
         }
     }
 

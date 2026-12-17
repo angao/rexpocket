@@ -29,7 +29,7 @@ class TailnetProxyTest {
             override fun getFilesDir(): File = directory
         })
         try {
-            val port = box.start(TailscaleConfig("", "rexpocket-proxy-test"))
+            val port = box.start("rexpocket-proxy-test")
             // Run the client as the separately installed test APK, outside the target app UID.
             val pipes = instrumentation.uiAutomation.executeShellCommandRw(
                 "run-as ${instrumentation.context.packageName} toybox nc -W 3 127.0.0.1 $port",

@@ -1,7 +1,6 @@
 package me.leaver.rexpocket.ui
 
 import me.leaver.rexpocket.core.HostAddressParser
-import me.leaver.rexpocket.core.SshKeySummary
 import me.leaver.rexpocket.data.HostIcon
 import me.leaver.rexpocket.data.SavedHost
 import me.leaver.rexpocket.data.SavedSshKey
@@ -99,14 +98,6 @@ class HostDialogTest {
     }
 
     @Test
-    fun authorizedKeysInstallCommandEscapesSingleQuotesSafely() {
-        val cmd = authorizedKeysInstallCommand("ssh-ed25519 AAAAC3NzaC1lZDI1NTE5 bob's phone\n")
-        assertTrue(cmd.contains("'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5 bob'\"'\"'s phone'"))
-        assertTrue(cmd.contains("~/.ssh/authorized_keys"))
-        assertFalse(cmd.contains('\n'))
-    }
-
-    @Test
     fun shortFingerprintTruncatesLongFingerprintsOnly() {
         assertEquals("SHA256:short", shortFingerprint("SHA256:short"))
         assertEquals(
@@ -165,18 +156,6 @@ class HostDialogTest {
         assertEquals("LIB_KEY", fromDefault.privateKey)
         assertEquals("secret", fromDefault.passphrase)
         assertNull(fromDefault.password)
-    }
-
-    @Test
-    fun sshKeyMetaLabelOmitsNullFingerprintForLockedSummary() {
-        val locked = SshKeySummary(
-            publicKey = null,
-            fingerprint = null,
-            algorithm = "RSA",
-            encrypted = true,
-            passphraseValid = false,
-        )
-        assertEquals("RSA · Passphrase", sshKeyMetaLabel(locked, protectedLabel = "Passphrase"))
     }
 
     @Test

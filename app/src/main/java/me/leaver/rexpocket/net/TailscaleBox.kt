@@ -54,9 +54,6 @@ internal object TailnetProxyAuth : Authenticator() {
     }
 }
 
-/** What the user filled in for the built-in Tailscale node. */
-data class TailscaleConfig(val authKey: String, val hostname: String)
-
 /** What the node reports about itself: Tailscale's own state machine. */
 data class TailscaleStatus(
     val backendState: String = "",
@@ -81,18 +78,12 @@ const val LOG_TAG = "RexPocketTS"
  * does not have to run, and why this composes with whatever VPN the phone already uses.
  */
 class TailscaleBox(private val context: Context) {
-    /**
-     * Whether the node's own UDP sockets skip a VPN on the phone and use the network under it. On
-     * by default: a proxy VPN turns every direct path into a DERP relay. Read for every socket.
-     */
-    @Volatile var bypassVpn: Boolean = true
-
     private val _status = MutableStateFlow(TailscaleStatus())
     /** Live node state, so the home screen can say whether it still needs a login. */
     val status: StateFlow<TailscaleStatus> = _status
 
     @Volatile private var node: Node? = null
-    @Volatile private var running: TailscaleConfig? = null
+    @Volatile private var runningHostname: String? = null
     @Volatile private var port: Int = 0
 
     private val connectivity = context.getSystemService(ConnectivityManager::class.java)
@@ -113,26 +104,26 @@ class TailscaleBox(private val context: Context) {
         }.apply { allowCoreThreadTimeOut(true) }
 
     /**
-     * Starts the node for [config] and returns the SOCKS5 port, or reuses the running one when the
-     * config has not changed. Blocking: call from an IO dispatcher.
+     * Starts the node for [hostname] and returns the SOCKS5 port, or reuses the running one when
+     * the hostname has not changed. Blocking: call from an IO dispatcher.
      */
     @Synchronized
-    fun start(config: TailscaleConfig): Int {
-        running?.let {
-            if (it == config && node != null) {
-                Diagnostics.event(LOG_TAG, "reusing the node on port $port (hostname=${config.hostname.ifBlank { "default" }})")
+    fun start(hostname: String): Int {
+        runningHostname?.let {
+            if (it == hostname && node != null) {
+                Diagnostics.event(LOG_TAG, "reusing the node on port $port (hostname=${hostname.ifBlank { "default" }})")
                 return port
             }
-            Diagnostics.event(LOG_TAG, "restarting the node: config changed (hostname=${config.hostname.ifBlank { "default" }})")
+            Diagnostics.event(LOG_TAG, "restarting the node: hostname changed (hostname=${hostname.ifBlank { "default" }})")
         }
-        Diagnostics.event(LOG_TAG, "starting the node (hostname=${config.hostname.ifBlank { "default" }})")
+        Diagnostics.event(LOG_TAG, "starting the node (hostname=${hostname.ifBlank { "default" }})")
         stopLocked()
         dropSingBoxLeftovers()
         val started = try {
             Tailnet.start(
                 stateDirectory().apply { mkdirs() }.absolutePath,
-                sanitizeHostname(config.hostname).ifBlank { defaultHostname() },
-                config.authKey,
+                sanitizeHostname(hostname).ifBlank { defaultHostname() },
+                "",
                 platform,
                 BuildConfig.DEBUG,
             )
@@ -140,7 +131,7 @@ class TailscaleBox(private val context: Context) {
             throw TailscaleException(tailscaleMessage(e), e)
         }
         node = started
-        running = config
+        runningHostname = hostname
         val proxyPort = started.proxyPort()
         TailnetProxyAuth.register(proxyPort, started.proxyPassword())
         port = proxyPort
@@ -333,7 +324,7 @@ class TailscaleBox(private val context: Context) {
         unwatchNetwork()
         val current = node
         node = null
-        running = null
+        runningHostname = null
         synchronized(resetLock) {
             pendingResetReason = ""
             lastResetNetwork = null
@@ -497,7 +488,7 @@ class TailscaleBox(private val context: Context) {
         }
 
         /**
-         * A UDP socket the node is about to punch holes with, bound - with [bypassVpn] - to the
+         * A UDP socket the node is about to punch holes with, bound to the
          * phone's network under any VPN. A hole punched through a proxy VPN opens on the proxy's
          * address, which the peer can never reach, so every packet falls back to DERP. Android lets
          * an app leave a VPN this way only when the VPN allows it ("bypassable"); otherwise this
@@ -505,7 +496,6 @@ class TailscaleBox(private val context: Context) {
          * handed here: where tailscale.com is blocked, the VPN is what reaches it at all.
          */
         override fun bindUDP(fd: Int) {
-            if (!bypassVpn) return
             val network = underlyingNetwork() ?: return
             // fromFd duplicates the descriptor, so closing the copy leaves the node's own socket.
             ParcelFileDescriptor.fromFd(fd).use { network.bindSocket(it.fileDescriptor) }

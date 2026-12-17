@@ -43,6 +43,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.adaptive.currentWindowAdaptiveInfo
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.State
@@ -148,8 +149,11 @@ fun RexPocketApp(model: RexViewModel) {
     }
     TailscaleAuthUrlEffect(model)
 
-    val window = windowSize()
-    val layout = layoutFor(window, hasHosts = hasHosts, terminalOpen = route == Route.Term)
+    val layout = layoutFor(
+        currentWindowAdaptiveInfo().windowSizeClass,
+        hasHosts = hasHosts,
+        terminalOpen = route == Route.Term,
+    )
     val terminalFullWindow = route == Route.Term && (
         layout == WindowLayout.OneColumn ||
             (layout == WindowLayout.ListDetail && !showListSidebar(terminalOpen = true, sidebarCollapsed = sidebarCollapsed))
@@ -711,12 +715,18 @@ private fun SshHostKeyDialogHost(model: RexViewModel) {
     }
     if (match != null) {
         val (sshHost, sshProblem) = match
-        SshHostKeyDialog(
-            host = sshHost,
-            changed = sshProblem.trouble == Trouble.SshHostKeyChanged,
-            fingerprint = sshProblem.detail.orEmpty(),
-            onTrust = { fingerprint -> model.trustSshHostKey(sshHost.id, fingerprint) },
-            onCancel = { model.disconnect(sshHost.id) },
+        val changed = sshProblem.trouble == Trouble.SshHostKeyChanged
+        val fingerprint = sshProblem.detail.orEmpty()
+        ConfirmDialog(
+            title = stringResource(R.string.ssh_host_key_title, sshHost.label),
+            body = stringResource(
+                if (changed) R.string.ssh_host_key_changed_body else R.string.ssh_host_key_unknown_body,
+                fingerprint,
+            ),
+            confirmLabel = stringResource(R.string.action_trust),
+            destructive = changed,
+            onDismiss = { model.disconnect(sshHost.id) },
+            onConfirm = { model.trustSshHostKey(sshHost.id, fingerprint) },
         )
     }
 }
@@ -896,40 +906,4 @@ private fun NoPaneOpen() {
             )
         }
     }
-}
-
-/**
- * The SSH key of the machine, before anything about the account is sent. First use and a changed
- * key take the same dialog; only the wording, and how loudly it warns, differ.
- */
-@Composable
-private fun SshHostKeyDialog(
-    host: SavedHost,
-    changed: Boolean,
-    fingerprint: String,
-    onTrust: (String) -> Unit,
-    onCancel: () -> Unit,
-) {
-    RexAlertDialog(
-        onDismissRequest = onCancel,
-        destructive = changed,
-        title = { Text(stringResource(R.string.ssh_host_key_title, host.label), color = Colors.ink) },
-        text = {
-            Text(
-                stringResource(
-                    if (changed) R.string.ssh_host_key_changed_body else R.string.ssh_host_key_unknown_body,
-                    fingerprint,
-                ),
-                color = Colors.muted,
-            )
-        },
-        confirmButton = {
-            GlassTextButton(onClick = { onTrust(fingerprint) }) {
-                Text(stringResource(R.string.action_trust))
-            }
-        },
-        dismissButton = {
-            GlassTextButton(onClick = onCancel) { Text(stringResource(R.string.action_cancel)) }
-        },
-    )
 }

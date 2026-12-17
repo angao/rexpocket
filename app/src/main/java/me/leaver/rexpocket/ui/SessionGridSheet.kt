@@ -150,11 +150,10 @@ internal fun SessionGridSheet(
                     val currentSessions by rememberUpdatedState(state.sessions)
                     val currentSessionId by rememberUpdatedState(state.activeSessionId)
                     val currentOpenSession by rememberUpdatedState(onOpenSession)
-                    val canSwipeSessions = state.sessions.size > 1
                     val dragScope = rememberCoroutineScope()
                     val dragOffset = remember { Animatable(0f) }
                     var settleJob by remember { mutableStateOf<Job?>(null) }
-                    LaunchedEffect(canSwipeSessions, isRtl, maxDragVisualPx) {
+                    LaunchedEffect(hasSessionDots, isRtl, maxDragVisualPx) {
                         settleJob?.cancel()
                         dragOffset.snapTo(0f)
                     }
@@ -163,7 +162,7 @@ internal fun SessionGridSheet(
                         modifier = Modifier
                             .fillMaxSize()
                             .then(
-                                if (canSwipeSessions) {
+                                if (hasSessionDots) {
                                     Modifier.pointerInput(swipeThresholdPx, maxDragVisualPx, isRtl) {
                                         var dragTotal = 0f
                                         fun resetDrag() {
@@ -338,14 +337,11 @@ internal fun SessionGridSheet(
                         ),
                     horizontalAlignment = Alignment.CenterHorizontally,
                 ) {
-                    val switcherInteraction = remember { MutableInteractionSource() }
                     Row(
                         Modifier
                             .heightIn(min = 48.dp)
                             .floating(CapsuleShape, touch = GlassTouch.Lift)
                             .clickable(
-                                interactionSource = switcherInteraction,
-                                indication = LocalIndication.current,
                                 role = Role.Button,
                                 onClick = onOpenSessionsList,
                             )

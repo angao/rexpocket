@@ -287,13 +287,7 @@ private fun SheetScope.SshKeyOverviewContent(
                 onClick = { onRequestDelete(primaryKey) },
             )
         }
-        Text(
-            stringResource(R.string.ssh_key_detail_footer),
-            color = Colors.muted,
-            fontSize = TextStyles.label,
-            lineHeight = labelLeading,
-            modifier = Modifier.padding(horizontal = Space.l, vertical = Space.s),
-        )
+        SheetFooter(stringResource(R.string.ssh_key_detail_footer))
     } else {
         Group {
             SheetItem(
@@ -310,13 +304,7 @@ private fun SheetScope.SshKeyOverviewContent(
                 onClick = onImport,
             )
         }
-        Text(
-            stringResource(R.string.ssh_keys_empty),
-            color = Colors.muted,
-            fontSize = TextStyles.label,
-            lineHeight = labelLeading,
-            modifier = Modifier.padding(horizontal = Space.l, vertical = Space.s),
-        )
+        SheetFooter(stringResource(R.string.ssh_keys_empty))
     }
 
     val trustedHosts = hosts.filter { it.viaSsh && it.sshHostKey.isNotBlank() }
@@ -337,13 +325,7 @@ private fun SheetScope.SshKeyOverviewContent(
                 }
             }
         }
-        Text(
-            stringResource(R.string.ssh_trusted_hosts_footer),
-            color = Colors.muted,
-            fontSize = TextStyles.label,
-            lineHeight = labelLeading,
-            modifier = Modifier.padding(horizontal = Space.l, vertical = Space.s),
-        )
+        SheetFooter(stringResource(R.string.ssh_trusted_hosts_footer))
     }
     Spacer(Modifier.height(Space.m))
 }
@@ -666,22 +648,6 @@ internal suspend fun readSshKeyFile(context: Context, uri: Uri): String? = withC
     runCatching {
         context.contentResolver.openInputStream(uri)?.use { readBoundedSshKey(it) }
     }.getOrNull()
-}
-
-internal fun sshKeyMetaLabel(
-    summary: SshKeySummary?,
-    protectedLabel: String? = null,
-    usageLabel: String? = null,
-): String = listOfNotNull(
-    summary?.algorithm,
-    summary?.fingerprint?.let(::shortFingerprint),
-    protectedLabel,
-    usageLabel,
-).joinToString(" · ")
-
-internal fun authorizedKeysInstallCommand(publicKey: String): String {
-    val escaped = publicKey.trim().replace("'", "'\"'\"'")
-    return "mkdir -p ~/.ssh && chmod 700 ~/.ssh && printf '%s\\n' '$escaped' >> ~/.ssh/authorized_keys && chmod 600 ~/.ssh/authorized_keys"
 }
 
 internal fun shortFingerprint(fingerprint: String): String =

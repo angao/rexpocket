@@ -471,7 +471,7 @@ class ProblemTest {
 
     @Test
     fun anErrorFromRexKeepsItsMessage() {
-        val p = RexCallException("not_found", 404, "block not found").toProblem()
+        val p = RexCallException("not_found", "block not found").toProblem()
         assertEquals(Trouble.Rejected, p.trouble)
         assertEquals("block not found", p.detail)
     }

@@ -447,7 +447,6 @@ internal fun HomeScreen(
                     LaunchedEffect(searchOpen, pullToRefresh) {
                         if (searchOpen) {
                             pullToRefresh.cancelAndClear()
-                            pullArmed = false
                             pullPx.snapTo(0f)
                         }
                     }

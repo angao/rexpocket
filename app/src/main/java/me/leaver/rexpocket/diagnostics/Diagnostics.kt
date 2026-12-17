@@ -140,7 +140,6 @@ object Diagnostics {
     fun start(context: Context, onStarted: ((Capture?) -> Unit)? = null) {
         val app = context.applicationContext
         val gen = startGen.incrementAndGet()
-        val main = if (onStarted != null) Handler(Looper.getMainLooper()) else null
         val runStart = {
             val shouldOpen = synchronized(sessionLock) { startGen.get() == gen && session.get() == null }
             if (shouldOpen) {
@@ -169,7 +168,7 @@ object Diagnostics {
             if (onStarted != null) {
                 val sameGen = synchronized(sessionLock) { startGen.get() == gen }
                 val current = if (sameGen) capture(app) else null
-                main?.post { onStarted(current) }
+                mainHandler.post { onStarted(current) }
             }
         }
         if (Thread.currentThread() === ioThread) runStart() else ioExecutor.execute(runStart)
@@ -283,10 +282,9 @@ object Diagnostics {
      */
     fun shareAsync(context: Context, text: String, onFailed: () -> Unit) {
         val appContext = context.applicationContext
-        val main = Handler(Looper.getMainLooper())
         ioExecutor.execute {
             val file = prepareShareFile(appContext, text)
-            main.post {
+            mainHandler.post {
                 if (file == null || !shareFile(appContext, file)) {
                     onFailed()
                 }

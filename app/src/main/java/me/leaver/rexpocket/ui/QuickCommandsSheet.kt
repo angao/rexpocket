@@ -192,13 +192,7 @@ internal fun SheetScope.QuickCommandsList(
             }
         }
     } else {
-        Text(
-            stringResource(R.string.quick_commands_empty),
-            color = Colors.muted,
-            fontSize = TextStyles.label,
-            lineHeight = labelLeading,
-            modifier = Modifier.padding(horizontal = Space.l, vertical = Space.m),
-        )
+        SheetFooter(stringResource(R.string.quick_commands_empty), verticalPadding = Space.m)
     }
 }
 

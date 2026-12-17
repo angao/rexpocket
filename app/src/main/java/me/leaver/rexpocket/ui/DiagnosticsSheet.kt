@@ -70,18 +70,14 @@ internal fun SheetScope.DiagnosticsBody(
     }
 
     val running = capture
-    Column(Modifier.padding(horizontal = 16.dp, vertical = 12.dp)) {
-        Text(
-            if (running == null) {
-                stringResource(R.string.diagnostics_what)
-            } else {
-                stringResource(R.string.diagnostics_recording_what, elapsed(running), running.lines)
-            },
-            color = Colors.muted,
-            fontSize = TextStyles.label,
-            lineHeight = labelLeading,
-        )
-    }
+    SheetFooter(
+        if (running == null) {
+            stringResource(R.string.diagnostics_what)
+        } else {
+            stringResource(R.string.diagnostics_recording_what, elapsed(running), running.lines)
+        },
+        verticalPadding = Space.m,
+    )
     Group(stringResource(R.string.diagnostics_group_report)) {
         SheetItem(
             stringResource(if (running != null) R.string.diagnostics_stop_share else R.string.diagnostics_share),
@@ -154,13 +150,7 @@ internal fun SheetScope.ReportPreviewBody(
         }
     }
     Column(Modifier.padding(top = 12.dp)) {
-        Text(
-            stringResource(R.string.diagnostics_preview_hint),
-            color = Colors.muted,
-            fontSize = TextStyles.label,
-            lineHeight = labelLeading,
-            modifier = Modifier.padding(horizontal = 16.dp),
-        )
+        SheetFooter(stringResource(R.string.diagnostics_preview_hint), verticalPadding = 0.dp)
         Spacer(Modifier.height(8.dp))
         val chunks = remember(text) { chunkReportText(text) }
         Box(Modifier.fillMaxWidth().glassCard().padding(14.dp)) {

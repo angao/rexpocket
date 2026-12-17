@@ -3,50 +3,16 @@ package me.leaver.rexpocket.ui
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.widthIn
-import androidx.compose.material3.adaptive.currentWindowAdaptiveInfo
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
-import androidx.window.core.layout.WindowHeightSizeClass
-import androidx.window.core.layout.WindowWidthSizeClass
+import androidx.window.core.layout.WindowSizeClass
 
 // What the window has room for. The app is one column on a phone, one column held to a readable
 // width on a small tablet or an unfolded foldable, and a list beside its pane on a tablet or a desk
 // window - including a window resized to either side of the lines.
-
-/** The window's width, in the platform's three classes. */
-internal enum class WindowWidth { Compact, Medium, Expanded }
-
-/** The window's height, in the platform's three classes. */
-internal enum class WindowHeight { Compact, Medium, Expanded }
-
-/** What the window is, as the platform classifies it. */
-internal data class WindowSize(val width: WindowWidth, val height: WindowHeight) {
-    /**
-     * Room for the list beside its pane: a tablet or a desk window, but not a phone held sideways,
-     * which is wide enough by the class and has no height to spare for two panes.
-     */
-    val twoPanes: Boolean get() = width == WindowWidth.Expanded && height != WindowHeight.Compact
-}
-
-@Composable
-internal fun windowSize(): WindowSize {
-    val sizeClass = currentWindowAdaptiveInfo().windowSizeClass
-    return WindowSize(
-        width = when (sizeClass.windowWidthSizeClass) {
-            WindowWidthSizeClass.EXPANDED -> WindowWidth.Expanded
-            WindowWidthSizeClass.MEDIUM -> WindowWidth.Medium
-            else -> WindowWidth.Compact
-        },
-        height = when (sizeClass.windowHeightSizeClass) {
-            WindowHeightSizeClass.EXPANDED -> WindowHeight.Expanded
-            WindowHeightSizeClass.MEDIUM -> WindowHeight.Medium
-            else -> WindowHeight.Compact
-        },
-    )
-}
 
 /** The list beside the pane: wide enough for a title, never more than this share of the window. */
 private const val LIST_SHARE = 0.4f
@@ -76,10 +42,13 @@ internal enum class WindowLayout {
  * window when there is no room beside it, and a host list with nothing in it has nothing to put
  * beside a pane either.
  */
-internal fun layoutFor(size: WindowSize, hasHosts: Boolean, terminalOpen: Boolean): WindowLayout = when {
-    size.twoPanes && hasHosts -> WindowLayout.ListDetail
+internal fun layoutFor(size: WindowSizeClass, hasHosts: Boolean, terminalOpen: Boolean): WindowLayout = when {
+    size.isAtLeastBreakpoint(
+        WindowSizeClass.WIDTH_DP_EXPANDED_LOWER_BOUND,
+        WindowSizeClass.HEIGHT_DP_MEDIUM_LOWER_BOUND,
+    ) && hasHosts -> WindowLayout.ListDetail
     terminalOpen -> WindowLayout.OneColumn
-    size.width != WindowWidth.Compact -> WindowLayout.CappedColumn
+    size.isWidthAtLeastBreakpoint(WindowSizeClass.WIDTH_DP_MEDIUM_LOWER_BOUND) -> WindowLayout.CappedColumn
     else -> WindowLayout.OneColumn
 }
 

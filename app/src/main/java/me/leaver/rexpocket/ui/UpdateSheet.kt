@@ -1,6 +1,5 @@
 package me.leaver.rexpocket.ui
 
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.res.stringResource
 import me.leaver.rexpocket.R
@@ -15,7 +14,7 @@ internal fun updateDetail(state: UpdateState): String? = when (state) {
     is UpdateState.Available -> stringResource(R.string.update_available, state.tag)
     is UpdateState.Downloading -> stringResource(R.string.update_downloading, state.tag, state.percent)
     is UpdateState.Ready -> stringResource(R.string.update_ready, state.tag)
-    is UpdateState.Failed -> stringResource(R.string.update_failed)
+    UpdateState.Failed -> stringResource(R.string.update_failed)
 }
 
 /**
@@ -29,28 +28,12 @@ internal fun UpdateOfferDialog(
     onConfirm: () -> Unit,
     onLater: () -> Unit,
 ) {
-    RexAlertDialog(
-        onDismissRequest = onLater,
-        title = {
-            Text(
-                stringResource(if (downloaded) R.string.update_ready_title else R.string.update_available_title, tag),
-                color = Colors.ink,
-            )
-        },
-        text = {
-            Text(
-                stringResource(if (downloaded) R.string.update_ready_body else R.string.update_available_body),
-                color = Colors.muted,
-                lineHeight = labelLeading,
-            )
-        },
-        confirmButton = {
-            GlassTextButton(onClick = onConfirm) {
-                Text(stringResource(if (downloaded) R.string.update_install else R.string.update_download))
-            }
-        },
-        dismissButton = {
-            GlassTextButton(onClick = onLater) { Text(stringResource(R.string.update_later)) }
-        },
+    ConfirmDialog(
+        title = stringResource(if (downloaded) R.string.update_ready_title else R.string.update_available_title, tag),
+        body = stringResource(if (downloaded) R.string.update_ready_body else R.string.update_available_body),
+        confirmLabel = stringResource(if (downloaded) R.string.update_install else R.string.update_download),
+        dismissLabel = stringResource(R.string.update_later),
+        onDismiss = onLater,
+        onConfirm = onConfirm,
     )
 }

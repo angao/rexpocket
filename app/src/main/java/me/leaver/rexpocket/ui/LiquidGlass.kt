@@ -64,6 +64,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.LocalTextStyle
+import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
@@ -126,6 +127,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.ProgressBarRangeInfo
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.progressBarRangeInfo
@@ -144,8 +146,6 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.window.DialogWindowProvider
-import androidx.compose.ui.window.Popup
-import androidx.compose.ui.window.PopupProperties
 import androidx.core.view.WindowCompat
 import com.kyant.backdrop.Backdrop
 import com.kyant.backdrop.BackdropEffectScope
@@ -1049,7 +1049,6 @@ internal fun Modifier.liquidGlass(
     blurRadius: Dp = GLASS_BLUR_RADIUS,
     refractionHeight: Dp = GLASS_REFRACT_HEIGHT,
     refractionAmount: Dp = GLASS_REFRACT_AMOUNT,
-    chromaticAberration: Boolean = true,
     surfaceColor: Color? = null,
     touch: GlassTouch = GlassTouch.None,
 ): Modifier {
@@ -1066,7 +1065,7 @@ internal fun Modifier.liquidGlass(
     if (liveBackdrop == null) {
         // API 28–30 or popups without a live backdrop: render a crisp high-opacity frosted pill
         // without running GPU blur/lens refraction over a flat solid color.
-        val fill = surfaceColor?.takeIf { it.alpha >= 0.90f } ?: Colors.glassFillSolid
+        val fill = Colors.glassFillSolid
         val rim = remember(dark) { glassSheetRimBrush(dark) }
         val sheen = remember(dark) { glassSheenBrush(dark) }
         return this
@@ -1109,7 +1108,7 @@ internal fun Modifier.liquidGlass(
                     refractionHeight = refractionHeight.toPx() * (1f + 0.25f * p),
                     refractionAmount = refractionAmount.toPx() * (1f + 0.5f * p),
                     depthEffect = true,
-                    chromaticAberration = chromaticAberration,
+                    chromaticAberration = true,
                 )
                 if (touchState != null) liquidWave(touchState)
             },
@@ -1478,10 +1477,9 @@ internal fun GlassSelectionCircle(
 
 /**
  * Apple iOS 26 floating Liquid Glass popover menu replacing Material DropdownMenu.
- * - Inside [RexModalSheet]: renders in-window over the sheet's live [LayerBackdrop] with real-time
- *   Kyant0 blur, curved-edge lens refraction, chromatic dispersion, and a bouncy liquid droplet
- *   bloom/contract animation anchored directly to the trigger control.
- * - Outside sheets: falls back cleanly to a Compose [Popup] with frosted glass styling.
+ * Renders in-window inside [RexModalSheet] over the sheet's live [LayerBackdrop] with real-time
+ * Kyant0 blur, curved-edge lens refraction, chromatic dispersion, and a bouncy liquid droplet
+ * bloom/contract animation anchored directly to the trigger control.
  */
 @Composable
 internal fun GlassDropdownMenu(
@@ -1492,7 +1490,7 @@ internal fun GlassDropdownMenu(
     maxWidth: Dp = 248.dp,
     content: @Composable ColumnScope.() -> Unit,
 ) {
-    val overlay = LocalSheetOverlay.current
+    val overlay = checkNotNull(LocalSheetOverlay.current) { "GlassDropdownMenu requires an enclosing RexModalSheet" }
     val currentOnDismiss by rememberUpdatedState(onDismissRequest)
     val currentContent by rememberUpdatedState(content)
     val currentAlignment by rememberUpdatedState(alignment)
@@ -1500,122 +1498,79 @@ internal fun GlassDropdownMenu(
     val currentMaxWidth by rememberUpdatedState(maxWidth)
     val currentExpanded by rememberUpdatedState(expanded)
 
-    if (overlay != null) {
-        val anchorRef = remember { arrayOfNulls<Rect>(1) }
-        var mounted by remember { mutableStateOf(expanded) }
-        var liveAnchor by remember { mutableStateOf<Rect?>(null) }
+    val anchorRef = remember { arrayOfNulls<Rect>(1) }
+    var mounted by remember { mutableStateOf(expanded) }
+    var liveAnchor by remember { mutableStateOf<Rect?>(null) }
 
-        // Capture the parent anchor Box's coordinates in the enclosing window root without triggering
-        // recomposition while closed during scrolling; publish to snapshot state only while mounted
-        // so rotation, window resize, or IME animations reposition open popovers immediately.
-        Box(
-            Modifier.onGloballyPositioned { coords ->
-                val rect = coords.parentLayoutCoordinates?.boundsInRoot()
-                anchorRef[0] = rect
-                if (mounted && liveAnchor != rect) liveAnchor = rect
-            },
-        )
-        val entryId = remember { Any() }
-        val scale = remember { Animatable(0.36f) }
-        val alpha = remember { Animatable(0f) }
-        val shiftY = remember { Animatable(-12f) }
+    // Capture the parent anchor Box's coordinates in the enclosing window root without triggering
+    // recomposition while closed during scrolling; publish to snapshot state only while mounted
+    // so rotation, window resize, or IME animations reposition open popovers immediately.
+    Box(
+        Modifier.onGloballyPositioned { coords ->
+            val rect = coords.parentLayoutCoordinates?.boundsInRoot()
+            anchorRef[0] = rect
+            if (mounted && liveAnchor != rect) liveAnchor = rect
+        },
+    )
+    val entryId = remember { Any() }
+    val scale = remember { Animatable(0.36f) }
+    val alpha = remember { Animatable(0f) }
+    val shiftY = remember { Animatable(-12f) }
 
-        LaunchedEffect(expanded) {
-            if (expanded) {
-                liveAnchor = anchorRef[0]
-                mounted = true
-                scale.snapTo(0.36f)
-                alpha.snapTo(0f)
-                shiftY.snapTo(-12f)
-                launch {
-                    scale.animateTo(
-                        targetValue = 1f,
-                        animationSpec = spring(dampingRatio = 0.72f, stiffness = 360f),
-                    )
-                }
-                launch {
-                    alpha.animateTo(1f, tween(durationMillis = 130))
-                }
-                launch {
-                    shiftY.animateTo(
-                        targetValue = 0f,
-                        animationSpec = spring(dampingRatio = 0.76f, stiffness = 380f),
-                    )
-                }
-            } else if (mounted) {
-                val j1 = launch { scale.animateTo(0.58f, tween(durationMillis = 130)) }
-                val j2 = launch { alpha.animateTo(0f, tween(durationMillis = 110)) }
-                val j3 = launch { shiftY.animateTo(-8f, tween(durationMillis = 130)) }
-                j1.join()
-                j2.join()
-                j3.join()
-                mounted = false
-            }
-        }
-
-        BackHandler(enabled = mounted) { if (currentExpanded) currentOnDismiss() }
-
-        DisposableEffect(overlay, entryId, mounted) {
-            if (mounted) {
-                overlay.put(entryId) {
-                    LiveGlassPopoverOverlay(
-                        anchor = { liveAnchor ?: anchorRef[0] },
-                        alignment = currentAlignment,
-                        minWidth = currentMinWidth,
-                        maxWidth = currentMaxWidth,
-                        interactive = currentExpanded,
-                        scale = { scale.value },
-                        alpha = { alpha.value },
-                        shiftYDp = { shiftY.value },
-                        onDismiss = { currentOnDismiss() },
-                        content = { currentContent() },
-                    )
-                }
-                onDispose { overlay.remove(entryId) }
-            } else {
-                onDispose {}
-            }
-        }
-        return
-    }
-
-    if (!expanded) return
-    Popup(
-        alignment = alignment,
-        onDismissRequest = onDismissRequest,
-        properties = PopupProperties(focusable = true, dismissOnClickOutside = true),
-    ) {
-        val scale = remember { Animatable(0.42f) }
-        val alpha = remember { Animatable(0f) }
-        LaunchedEffect(Unit) {
-            launch { scale.animateTo(1f, spring(dampingRatio = 0.72f, stiffness = 360f)) }
-            launch { alpha.animateTo(1f, tween(durationMillis = 130)) }
-        }
-        val isRtl = LocalLayoutDirection.current == LayoutDirection.Rtl
-        val alignStart = alignment == Alignment.TopStart ||
-                alignment == Alignment.CenterStart ||
-                alignment == Alignment.BottomStart
-        val alignLeft = if (alignStart) !isRtl else isRtl
-        val origin = if (alignLeft) TransformOrigin(0f, 0f) else TransformOrigin(1f, 0f)
-        CompositionLocalProvider(LocalGlassBackdrop provides null) {
-            Box(
-                Modifier
-                    .padding(14.dp)
-                    .graphicsLayer {
-                        scaleX = scale.value
-                        scaleY = scale.value
-                        this.alpha = alpha.value
-                        transformOrigin = origin
-                    },
-            ) {
-                Column(
-                    Modifier
-                        .widthIn(min = minWidth, max = maxWidth)
-                        .liquidGlass(shape = RoundedCornerShape(22.dp), elevation = 18.dp)
-                        .padding(vertical = 6.dp),
-                    content = content,
+    LaunchedEffect(expanded) {
+        if (expanded) {
+            liveAnchor = anchorRef[0]
+            mounted = true
+            scale.snapTo(0.36f)
+            alpha.snapTo(0f)
+            shiftY.snapTo(-12f)
+            launch {
+                scale.animateTo(
+                    targetValue = 1f,
+                    animationSpec = spring(dampingRatio = 0.72f, stiffness = 360f),
                 )
             }
+            launch {
+                alpha.animateTo(1f, tween(durationMillis = 130))
+            }
+            launch {
+                shiftY.animateTo(
+                    targetValue = 0f,
+                    animationSpec = spring(dampingRatio = 0.76f, stiffness = 380f),
+                )
+            }
+        } else if (mounted) {
+            val j1 = launch { scale.animateTo(0.58f, tween(durationMillis = 130)) }
+            val j2 = launch { alpha.animateTo(0f, tween(durationMillis = 110)) }
+            val j3 = launch { shiftY.animateTo(-8f, tween(durationMillis = 130)) }
+            j1.join()
+            j2.join()
+            j3.join()
+            mounted = false
+        }
+    }
+
+    BackHandler(enabled = mounted) { if (currentExpanded) currentOnDismiss() }
+
+    DisposableEffect(overlay, entryId, mounted) {
+        if (mounted) {
+            overlay.put(entryId) {
+                LiveGlassPopoverOverlay(
+                    anchor = { liveAnchor ?: anchorRef[0] },
+                    alignment = currentAlignment,
+                    minWidth = currentMinWidth,
+                    maxWidth = currentMaxWidth,
+                    interactive = currentExpanded,
+                    scale = { scale.value },
+                    alpha = { alpha.value },
+                    shiftYDp = { shiftY.value },
+                    onDismiss = { currentOnDismiss() },
+                    content = { currentContent() },
+                )
+            }
+            onDispose { overlay.remove(entryId) }
+        } else {
+            onDispose {}
         }
     }
 }
@@ -1723,7 +1678,6 @@ private fun LiveGlassPopoverOverlay(
                             blurRadius = 10.dp,
                             refractionHeight = 16.dp,
                             refractionAmount = 32.dp,
-                            chromaticAberration = true,
                             surfaceColor = popoverTint,
                         )
                         .clickable(
@@ -1890,12 +1844,12 @@ private enum class DialogButtonRole { None, Dismiss, Confirm, Destructive }
 
 private val LocalDialogButtonRole = compositionLocalOf { DialogButtonRole.None }
 
-/** True inside [RexAlertDialog] so shared [Field] switches to a recessed tonal capsule well. */
+/** True inside [ConfirmDialog] so shared [Field] switches to a recessed tonal capsule well. */
 internal val LocalInAlertDialog = compositionLocalOf { false }
 
 /**
  * Apple iOS 26 capsule button:
- * - Inside [RexAlertDialog]: full-width `48.dp` concentric capsule — solid [Colors.accentFill]
+ * - Inside [ConfirmDialog]: full-width `48.dp` concentric capsule — solid [Colors.accentFill]
  *   (or [Colors.dangerFill] when destructive) with white [Colors.onAccent] ink for confirm,
  *   muted translucent accent ghost when disabled, and quiet [Colors.key] tonal pill for dismiss.
  * - Standalone (`DialogButtonRole.None`): tactile capsule action with damped spring press scale.
@@ -2081,14 +2035,6 @@ internal fun HostedModalWindow(
     }
 }
 
-/**
- * Unified non-Material Apple iOS 26 Liquid Glass alert dialog:
- * - Edge-to-edge full-screen raw [Dialog] with 32 dp cross-window blur behind a light translucent
- *   scrim (no platform black dim or landscape status-bar strips).
- * - Concentric corners (`14 dp` inset + `24 dp` capsule radius = `38 dp`), razor-thin optical rim,
- *   gentle overshoot spring entrance (`0.92 -> 1.0`), centered title and scrollable body, and
- *   equal-width 50/50 `48 dp` full-capsule buttons (no glass-on-glass double borders).
- */
 internal fun Modifier.blockPointersWhen(blocked: Boolean): Modifier = if (!blocked) {
     this
 } else {
@@ -2101,22 +2047,33 @@ internal fun Modifier.blockPointersWhen(blocked: Boolean): Modifier = if (!block
     }
 }
 
+/**
+ * Unified non-Material Apple iOS 26 Liquid Glass alert dialog:
+ * - Edge-to-edge full-screen raw [Dialog] with 32 dp cross-window blur behind a light translucent
+ *   scrim (no platform black dim or landscape status-bar strips).
+ * - Concentric corners (`14 dp` inset + `24 dp` capsule radius = `38 dp`), razor-thin optical rim,
+ *   gentle overshoot spring entrance (`0.93 -> 1.0`), centered title and scrollable body, and
+ *   equal-width 50/50 `48 dp` full-capsule buttons (no glass-on-glass double borders).
+ */
 @Composable
-internal fun RexAlertDialog(
-    onDismissRequest: () -> Unit,
-    confirmButton: @Composable () -> Unit,
-    dismissButton: (@Composable () -> Unit)? = null,
-    title: (@Composable () -> Unit)? = null,
-    text: (@Composable () -> Unit)? = null,
+internal fun ConfirmDialog(
+    title: String,
+    confirmLabel: String,
+    onDismiss: () -> Unit,
+    onConfirm: () -> Unit,
+    body: String? = null,
     destructive: Boolean = false,
     imeAware: Boolean = false,
+    confirmEnabled: Boolean = true,
+    dismissLabel: String = stringResource(R.string.action_cancel),
+    content: (@Composable () -> Unit)? = null,
 ) {
     val shape = RoundedCornerShape(Radius.dialog)
     val scale = remember { Animatable(0.93f) }
     val alpha = remember { Animatable(0f) }
     val scope = rememberCoroutineScope()
     val scrimInteraction = remember { MutableInteractionSource() }
-    val currentOnDismiss by rememberUpdatedState(onDismissRequest)
+    val currentOnDismiss by rememberUpdatedState(onDismiss)
     var dismissing by remember { mutableStateOf(false) }
 
     fun dismissAnimated() {
@@ -2142,7 +2099,7 @@ internal fun RexAlertDialog(
 
     BackHandler(enabled = LocalModalWindowBlur.current != null) { dismissAnimated() }
 
-    HostedModalWindow(onDismissRequest = ::dismissAnimated, blurRadius = 32.dp, imeAware = imeAware) { blurActive ->
+    HostedModalWindow(onDismissRequest = ::dismissAnimated, imeAware = imeAware) { blurActive ->
         val dark = Colors.isDark
         val fill = if (blurActive) Colors.glassAlert else Colors.glassSheetOpaque
         val rim = remember(dark) { glassSheetRimBrush(dark) }
@@ -2186,24 +2143,23 @@ internal fun RexAlertDialog(
                     .padding(start = 14.dp, end = 14.dp, top = 23.dp, bottom = 14.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {
-                if (title != null) {
-                    CompositionLocalProvider(
-                        LocalContentColor provides Colors.ink,
-                        LocalTextStyle provides TextStyle(
-                            color = Colors.ink,
-                            fontSize = TextStyles.body,
-                            fontWeight = FontWeight.SemiBold,
-                            textAlign = TextAlign.Center,
-                        ),
-                    ) {
-                        Box(
-                            Modifier.fillMaxWidth().padding(horizontal = 8.dp),
-                            contentAlignment = Alignment.Center,
-                        ) { title() }
-                    }
-                    Spacer(Modifier.height(8.dp))
+                CompositionLocalProvider(
+                    LocalContentColor provides Colors.ink,
+                    LocalTextStyle provides TextStyle(
+                        color = Colors.ink,
+                        fontSize = TextStyles.body,
+                        fontWeight = FontWeight.SemiBold,
+                        textAlign = TextAlign.Center,
+                    ),
+                ) {
+                    Box(
+                        Modifier.fillMaxWidth().padding(horizontal = 8.dp),
+                        contentAlignment = Alignment.Center,
+                    ) { Text(title, color = Colors.ink) }
                 }
-                if (text != null) {
+                Spacer(Modifier.height(8.dp))
+                val bodyContent = content ?: body?.let { { Text(it, color = Colors.muted) } }
+                if (bodyContent != null) {
                     CompositionLocalProvider(
                         LocalInAlertDialog provides true,
                         LocalContentColor provides Colors.muted,
@@ -2221,7 +2177,7 @@ internal fun RexAlertDialog(
                                 .verticalScroll(rememberScrollState())
                                 .padding(horizontal = 8.dp),
                             contentAlignment = Alignment.Center,
-                        ) { text() }
+                        ) { bodyContent() }
                     }
                     Spacer(Modifier.height(20.dp))
                 }
@@ -2230,18 +2186,16 @@ internal fun RexAlertDialog(
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    if (dismissButton != null) {
-                        Box(Modifier.weight(1f).fillMaxHeight()) {
-                            CompositionLocalProvider(LocalDialogButtonRole provides DialogButtonRole.Dismiss) {
-                                dismissButton()
-                            }
+                    Box(Modifier.weight(1f).fillMaxHeight()) {
+                        CompositionLocalProvider(LocalDialogButtonRole provides DialogButtonRole.Dismiss) {
+                            GlassTextButton(onClick = onDismiss) { Text(dismissLabel) }
                         }
                     }
                     Box(Modifier.weight(1f).fillMaxHeight()) {
                         CompositionLocalProvider(
                             LocalDialogButtonRole provides if (destructive) DialogButtonRole.Destructive else DialogButtonRole.Confirm,
                         ) {
-                            confirmButton()
+                            GlassTextButton(enabled = confirmEnabled, onClick = onConfirm) { Text(confirmLabel) }
                         }
                     }
                 }
