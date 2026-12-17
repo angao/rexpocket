@@ -73,10 +73,10 @@ jobs:
       - name: Set up Android SDK & NDK
         uses: android-actions/setup-android@v4
 
-      - name: Install platform 36, build-tools 36.1.0 & NDK
+      - name: Install platform 36, build-tools 36.0.0 & NDK
         run: |
           yes | sdkmanager --licenses >/dev/null || true
-          sdkmanager "platforms;android-36" "build-tools;36.1.0" "ndk;${NDK_VERSION}"
+          sdkmanager "platforms;android-36" "build-tools;36.0.0" "ndk;${NDK_VERSION}"
           echo "ANDROID_NDK_HOME=${ANDROID_HOME}/ndk/${NDK_VERSION}" >> "$GITHUB_ENV"
 
       - name: Set up Gradle
@@ -144,7 +144,7 @@ jobs:
       - name: Check the APK carries the published certificate
         run: |
           set -eu
-          apksigner="$ANDROID_HOME/build-tools/36.1.0/apksigner"
+          apksigner="$ANDROID_HOME/build-tools/36.0.0/apksigner"
           actual=$("$apksigner" verify --print-certs app/build/outputs/apk/release/app-release.apk \
             | sed -n 's/^Signer #1 certificate SHA-256 digest: //p' | tr -d ':' | tr 'A-Z' 'a-z')
           expected=$(printf '%s' "${{ vars.REXPOCKET_CERT_SHA256 }}" | tr -d ':' | tr 'A-Z' 'a-z')

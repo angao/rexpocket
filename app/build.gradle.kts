@@ -4,7 +4,6 @@ import org.gradle.api.tasks.TaskProvider
 
 plugins {
     alias(libs.plugins.android.application)
-    alias(libs.plugins.kotlin.android)
     alias(libs.plugins.kotlin.compose)
 }
 
@@ -15,7 +14,8 @@ plugins {
 // A release build stops when the key is not set, instead of falling back to the debug key.
 // local.properties is not tracked, so the key's location and passwords can live there on a build machine.
 val localProperties: Properties = Properties().apply {
-    rootProject.file("local.properties").takeIf { it.isFile }?.reader()?.use { load(it) }
+    providers.fileContents(rootProject.layout.projectDirectory.file("local.properties"))
+        .asText.orNull?.reader()?.use { load(it) }
 }
 
 fun signingSetting(name: String): String? =
@@ -63,7 +63,7 @@ android {
             matchingFallbacks += "debug"
         }
         release {
-            // Kept off until AGP/R8 is upgraded to parse Kotlin 2.4 metadata cleanly.
+            // Kept off for now; enabling R8 requires keep rules for JNI, gomobile, and JSch reflection.
             isMinifyEnabled = false
             signingConfig = signingConfigs.getByName("release")
         }
