@@ -139,7 +139,7 @@ jobs:
               exit 1
             fi
           done
-          ./gradlew :core:test :app:testReleaseUnitTest :app:assembleRelease --stacktrace
+          ./gradlew :core:test :app:testDebugUnitTest :app:assembleRelease --stacktrace
 
       - name: Check the APK carries the published certificate
         run: |
