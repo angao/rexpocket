@@ -1,5 +1,6 @@
 package me.leaver.rexpocket.ui
 
+import android.content.res.Resources
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.SizeTransform
@@ -39,6 +40,7 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -47,7 +49,10 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.Stable
+import androidx.compose.runtime.State
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
@@ -70,6 +75,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.hapticfeedback.HapticFeedback
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
@@ -98,6 +104,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -166,6 +173,27 @@ private val HostFilterSaver = Saver<HostFilter, List<String>>(
     },
 )
 
+@Immutable
+internal data class HomeActions(
+    val cachedSessions: (String) -> List<ListedSession>,
+    val onBrowse: () -> Unit,
+    val onConnect: (SavedHost) -> Unit,
+    val onOpenSession: (SavedHost, String) -> Unit,
+    val onOpenTab: (SavedHost, String, String) -> Unit,
+    val onNewSession: (SavedHost) -> Unit,
+    val onNewTab: (SavedHost, String) -> Unit,
+    val onDisconnect: (String) -> Unit,
+    val onRetry: (String) -> Unit,
+    val onProbePath: (String) -> Unit,
+    val onDismissHostNotice: (String, Long) -> Unit,
+    val onAddHost: () -> Unit,
+    val onEditHost: (SavedHost) -> Unit,
+    val onOpenSettings: () -> Unit,
+    val onRefresh: () -> Unit = {},
+    val onRenameSession: (hostId: String, sessionId: String, label: String) -> Unit = { _, _, _ -> },
+    val onCloseSession: (hostId: String, sessionId: String) -> Unit = { _, _ -> },
+)
+
 @Composable
 internal fun HomeScreen(
     hosts: List<SavedHost>,
@@ -179,23 +207,7 @@ internal fun HomeScreen(
     contentMaxWidth: Dp = Dp.Unspecified,
     tailnetPaths: Map<String, TailnetPath>,
     opening: Opening?,
-    cachedSessions: (String) -> List<ListedSession>,
-    onBrowse: () -> Unit,
-    onConnect: (SavedHost) -> Unit,
-    onOpenSession: (SavedHost, String) -> Unit,
-    onOpenTab: (SavedHost, String, String) -> Unit,
-    onNewSession: (SavedHost) -> Unit,
-    onNewTab: (SavedHost, String) -> Unit,
-    onDisconnect: (String) -> Unit,
-    onRetry: (String) -> Unit,
-    onProbePath: (String) -> Unit,
-    onDismissHostNotice: (String, Long) -> Unit,
-    onAddHost: () -> Unit,
-    onEditHost: (SavedHost) -> Unit,
-    onOpenSettings: () -> Unit,
-    onRefresh: () -> Unit = {},
-    onRenameSession: (hostId: String, sessionId: String, label: String) -> Unit = { _, _, _ -> },
-    onCloseSession: (hostId: String, sessionId: String) -> Unit = { _, _ -> },
+    actions: HomeActions,
 ) {
     var menuHost by remember { mutableStateOf<SavedHost?>(null) }
     var hostFilterOpen by remember { mutableStateOf(false) }
@@ -224,63 +236,26 @@ internal fun HomeScreen(
         LaunchedEffect(Unit) {
             if (searchOpen) closeSearch()
         }
-        EmptyHome(onAdd = onAddHost, contentMaxWidth = contentMaxWidth)
+        EmptyHome(onAdd = actions.onAddHost, contentMaxWidth = contentMaxWidth)
     } else {
         val listState = rememberLazyListState()
         // A user's drag supersedes automatic restore. Restoring the list position or
         // scrolling after an explicit open must not cancel that open.
         if (opening == null) {
-            LaunchedEffect(listState, onBrowse) {
+            LaunchedEffect(listState, actions.onBrowse) {
                 listState.interactionSource.interactions.filterIsInstance<DragInteraction.Start>()
-                    .collect { onBrowse() }
+                    .collect { actions.onBrowse() }
             }
         }
         val q = query.trim().lowercase()
         // Visibility is independent from the connections and alerts owned by the model.
         val (visibleHosts, hasAnyActivity) = remember(hosts, hostStates, hostFilter) {
-            var anyActivity = false
-            val visible = ArrayList<SavedHost>(hosts.size)
-            for (host in hosts) {
-                val st = hostStates[host.id]
-                if (hostFilter.includes(host.id, st?.phase)) visible.add(host)
-                if (!anyActivity && st != null && st.phase == Phase.Live) {
-                    anyActivity = st.views.values.any { v ->
-                        v.windows.any { w -> w.blocks.any { st.activityOf(it) != null } }
-                    }
-                }
-            }
-            visible to anyActivity
+            filterHomeHosts(hosts, hostStates, hostFilter)
         }
-        val rows = remember(visibleHosts, hostStates, q, activeOnly, resources) {
-            visibleHosts.mapNotNull { host ->
-                val state = hostStates[host.id] ?: PocketState()
-                val live = state.phase == Phase.Live
-                val allSessions = if (live) state.sessions else cachedSessions(host.id)
-                val hostMatch = q.isEmpty() || host.label.lowercase().contains(q) || host.host.contains(q, ignoreCase = true)
-                val sessions = allSessions.mapNotNull { session ->
-                    val view = if (live) state.views[session.id] else null
-                    val tabs = view?.windows.orEmpty()
-                    val sessionActivity = tabs.any { window -> window.blocks.any { state.activityOf(it) != null } }
-                    if (activeOnly && !sessionActivity) return@mapNotNull null
-                    val labelMatch = hostMatch || session.label.lowercase().contains(q)
-                    // The eye keeps the tabs that are doing something; search then narrows by name.
-                    val activeTabs =
-                        if (activeOnly) tabs.filter { window -> window.blocks.any { state.activityOf(it) != null } } else tabs
-                    val shownTabs = if (labelMatch || view == null) {
-                        activeTabs
-                    } else {
-                        activeTabs.filter {
-                            resolveTabTitle(view, it, state) { n -> resources.getString(R.string.tab_number, n) }
-                                .text.lowercase().contains(q)
-                        }
-                    }
-                    if (!labelMatch && shownTabs.isEmpty()) return@mapNotNull null
-                    HomeSession(session, view, shownTabs, sessionActivity)
-                }
-                if (sessions.isEmpty() && (activeOnly || !hostMatch)) return@mapNotNull null
-                host to sessions
-            }
+        val rows = remember(visibleHosts, hostStates, q, activeOnly, resources, actions.cachedSessions) {
+            buildHomeRows(visibleHosts, hostStates, q, activeOnly, resources, actions.cachedSessions)
         }
+        val pull = rememberHomePullToRefresh(listState, searchOpen, actions.onRefresh)
         val navBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
         val listBackdrop = rememberGlassBackdrop(baseColor = Colors.bg)
         BoxWithConstraints(Modifier.fillMaxSize()) {
@@ -303,350 +278,63 @@ internal fun HomeScreen(
                         .imePadding(),
                     horizontalAlignment = Alignment.CenterHorizontally,
                 ) {
-                    val currentCollapseSidebar by rememberUpdatedState(onCollapseSidebar)
-                    val topHeader = when {
-                        searchOpen -> 2
-                        onCollapseSidebar != null -> 1
-                        else -> 0
-                    }
-                    AnimatedContent(
-                        targetState = topHeader,
-                        transitionSpec = {
-                            fadeIn(tween(200, easing = SheetEaseOut)) togetherWith
-                                fadeOut(tween(150, easing = SheetEaseOut)) using
-                                SizeTransform(clip = true) { _, _ ->
-                                    spring(dampingRatio = 0.90f, stiffness = 360f)
-                                }
-                        },
-                        contentAlignment = Alignment.TopCenter,
-                        label = "homeTopHeader",
-                        modifier = Modifier.fillMaxWidth(),
-                    ) { header ->
-                        when (header) {
-                            2 -> SearchBar(
-                                query = query,
-                                onQuery = { query = it },
-                                onClose = closeSearch,
-                                horizontalPadding = sideInset,
-                            )
-                            1 -> Row(
-                                Modifier.fillMaxWidth().padding(start = PAGE, end = 10.dp, top = 10.dp),
-                                horizontalArrangement = Arrangement.End,
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                SidebarToggleButton(
-                                    collapsed = false,
-                                    onClick = { currentCollapseSidebar?.invoke() },
-                                )
-                            }
-                            else -> Spacer(Modifier.fillMaxWidth())
-                        }
-                    }
-                    val pullScope = rememberCoroutineScope()
-                    val density = LocalDensity.current
-                    val haptics = LocalHapticFeedback.current
-                    val pullTriggerPx = with(density) { 64.dp.toPx() }
-                    val pullMaxPx = with(density) { 96.dp.toPx() }
-                    val pullPx = remember { Animatable(0f) }
-                    var pullArmed by remember { mutableStateOf(false) }
-                    var refreshing by remember { mutableStateOf(false) }
-                    val currentSearchOpen by rememberUpdatedState(searchOpen)
-                    val currentOnRefresh by rememberUpdatedState(onRefresh)
-                    val pullToRefresh = remember(pullTriggerPx, pullMaxPx, haptics) {
-                        object : NestedScrollConnection {
-                            var rawPull = 0f
-                            var settleJob: Job? = null
-
-                            fun syncFromActiveSettle() {
-                                if (settleJob?.isActive == true) {
-                                    settleJob?.cancel()
-                                    rawPull = pullPx.value
-                                }
-                            }
-
-                            fun cancelAndClear() {
-                                rawPull = 0f
-                                pullArmed = false
-                                settleJob?.cancel()
-                                settleJob = null
-                                refreshing = false
-                            }
-
-                            fun resetIfAbandoned() {
-                                if (rawPull <= 0f || refreshing) return
-                                rawPull = 0f
-                                pullArmed = false
-                                settleJob?.cancel()
-                                settleJob = pullScope.launch {
-                                    pullPx.animateTo(0f, spring(dampingRatio = 0.85f, stiffness = 420f))
-                                }
-                            }
-
-                            override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
-                                if (currentSearchOpen || refreshing || source != NestedScrollSource.UserInput || available.y >= 0f) {
-                                    return Offset.Zero
-                                }
-                                syncFromActiveSettle()
-                                if (rawPull <= 0f) return Offset.Zero
-                                val consumedY = maxOf(available.y, -rawPull)
-                                rawPull = (rawPull + consumedY).coerceAtLeast(0f)
-                                pullArmed = rawPull >= pullTriggerPx
-                                pullScope.launch(start = CoroutineStart.UNDISPATCHED) { pullPx.snapTo(rawPull) }
-                                return Offset(0f, consumedY)
-                            }
-
-                            override fun onPostScroll(
-                                consumed: Offset,
-                                available: Offset,
-                                source: NestedScrollSource,
-                            ): Offset {
-                                if (currentSearchOpen || refreshing || source != NestedScrollSource.UserInput || available.y <= 0f) {
-                                    return Offset.Zero
-                                }
-                                syncFromActiveSettle()
-                                val next = (rawPull + available.y * 0.55f).coerceIn(0f, pullMaxPx)
-                                if (rawPull < pullTriggerPx && next >= pullTriggerPx) {
-                                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                }
-                                rawPull = next
-                                pullArmed = rawPull >= pullTriggerPx
-                                pullScope.launch(start = CoroutineStart.UNDISPATCHED) { pullPx.snapTo(rawPull) }
-                                return Offset(0f, available.y)
-                            }
-
-                            override suspend fun onPreFling(available: Velocity): Velocity {
-                                if (rawPull <= 0f) return Velocity.Zero
-                                val shouldRefresh = !currentSearchOpen && !refreshing && rawPull >= pullTriggerPx
-                                rawPull = 0f
-                                pullArmed = false
-                                settleJob?.cancel()
-                                if (shouldRefresh) {
-                                    refreshing = true
-                                    currentOnRefresh()
-                                    settleJob = pullScope.launch {
-                                        try {
-                                            pullPx.animateTo(pullTriggerPx * 0.8f, spring(dampingRatio = 0.85f, stiffness = 420f))
-                                            delay(600L)
-                                            pullPx.animateTo(0f, spring(dampingRatio = 0.85f, stiffness = 420f))
-                                        } finally {
-                                            refreshing = false
-                                        }
-                                    }
-                                    return available
-                                }
-                                settleJob = pullScope.launch {
-                                    pullPx.animateTo(0f, spring(dampingRatio = 0.85f, stiffness = 420f))
-                                }
-                                return if (available.y > 0f) Velocity(0f, available.y) else Velocity.Zero
-                            }
-                        }
-                    }
-                    DisposableEffect(pullToRefresh) {
-                        onDispose { pullToRefresh.cancelAndClear() }
-                    }
-                    LaunchedEffect(searchOpen, pullToRefresh) {
-                        if (searchOpen) {
-                            pullToRefresh.cancelAndClear()
-                            pullPx.snapTo(0f)
-                        }
-                    }
-                    LaunchedEffect(listState, pullToRefresh) {
-                        snapshotFlow { listState.isScrollInProgress }
-                            .collect { scrolling ->
-                                if (!scrolling && !currentSearchOpen) {
-                                    pullToRefresh.resetIfAbandoned()
-                                }
-                            }
-                    }
+                    HomeTopHeader(
+                        searchOpen = searchOpen,
+                        query = query,
+                        onQuery = { query = it },
+                        onCloseSearch = closeSearch,
+                        onCollapseSidebar = onCollapseSidebar,
+                        sideInset = sideInset,
+                    )
                     Box(
                         Modifier
                             .weight(1f)
                             .fillMaxWidth()
-                            .nestedScroll(pullToRefresh),
+                            .nestedScroll(pull),
                     ) {
-                        LazyColumn(
-                            Modifier
-                                .fillMaxSize()
-                                .graphicsLayer { translationY = pullPx.value * 0.55f },
-                            state = listState,
-                            contentPadding = PaddingValues(
-                                start = sideInset,
-                                end = sideInset,
-                                top = if (searchOpen || onCollapseSidebar != null) 0.dp else 8.dp,
-                                // Clear of the floating controls, so the last tab can be scrolled above them.
-                                bottom = if (searchOpen) 16.dp else navBottom + 110.dp,
-                            ),
-                        ) {
-                        rows.forEachIndexed { index, (host, sessions) ->
-                            val state = hostStates[host.id] ?: PocketState()
-                            val connected = host.id in hostStates
-                            val live = state.phase == Phase.Live
-                            val hostExpanded = host.id !in collapsedHosts || searchOpen
-                            item(key = "host-${host.id}", contentType = "host") {
-                                Column(Modifier.animateItem()) {
-                                    if (index > 0) Spacer(Modifier.height(12.dp))
-                                    HostHeader(
-                                        host = host,
-                                        live = connected,
-                                        status = if (connected) phaseText(state) else null,
-                                        phase = if (connected) state.phase else null,
-                                        sessionCount = sessions.size,
-                                        expanded = hostExpanded,
-                                        onToggle = {
-                                            if (connected) {
-                                                onBrowse()
-                                                collapsedHosts =
-                                                    if (hostExpanded) collapsedHosts + host.id else collapsedHosts - host.id
-                                            } else {
-                                                onConnect(host)
-                                            }
-                                        },
-                                        onMenu = { onBrowse(); menuHost = host },
-                                    )
-                                    if (connected) HostStatus(
-                                        state,
-                                        tailnetPaths[host.id],
-                                        { onRetry(host.id) },
-                                        { onProbePath(host.id) },
-                                        { onDismissHostNotice(host.id, it) })
-                                }
-                            }
-                            if (hostExpanded) {
-                                sessions.forEach { row ->
-                                    val sessionKey = sessionRowKey(host.id, row.session.id)
-                                    val sessionExpanded = sessionKey !in collapsedSessions || searchOpen
-                                    val sessionOpening =
-                                        opening?.takeIf { it.hostId == host.id && it.sessionId == row.session.id }
-                                    val openingThis = sessionOpening != null
-                                    item(key = sessionKey, contentType = "session") {
-                                        Box(Modifier.animateItem()) {
-                                            SwipeableSessionRow(
-                                                enabled = live && !searchOpen,
-                                                onRename = {
-                                                    renamingSession = Triple(host.id, row.session.id, row.session.label)
-                                                },
-                                                onClose = {
-                                                    closingSession = Triple(host.id, row.session.id, row.session.label)
-                                                },
-                                            ) {
-                                                SessionHeader(
-                                                    row = row,
-                                                    live = live,
-                                                    opening = openingThis,
-                                                    expanded = sessionExpanded,
-                                                    onToggle = {
-                                                        if (row.view == null) {
-                                                            onOpenSession(host, row.session.id)
-                                                        } else {
-                                                            onBrowse()
-                                                            collapsedSessions =
-                                                                if (sessionExpanded) collapsedSessions + sessionKey else collapsedSessions - sessionKey
-                                                        }
-                                                    },
-                                                    onNewTab = { onNewTab(host, row.session.id) },
-                                                )
-                                            }
-                                        }
-                                    }
-                                    if (sessionExpanded) {
-                                        item(key = tabsRowKey(host.id, row.session.id), contentType = "tabs") {
-                                            Column(Modifier.animateItem()) {
-                                                if (row.tabs.isEmpty()) {
-                                                    EmptyTabs(
-                                                        text = when {
-                                                            openingThis -> stringResource(R.string.session_opening)
-                                                            !live -> stringResource(R.string.session_cached)
-                                                            row.view == null -> stringResource(R.string.session_open_to_load)
-                                                            else -> stringResource(R.string.no_tabs)
-                                                        },
-                                                        canOpen = row.view == null && !openingThis,
-                                                        onOpen = { onOpenSession(host, row.session.id) },
-                                                    )
-                                                } else {
-                                                    TabCard(
-                                                        hostId = host.id,
-                                                        row = row,
-                                                        state = state,
-                                                        opening = sessionOpening,
-                                                        open = detail && live && selectedHostId == host.id && state.activeSessionId == row.session.id,
-                                                        onOpen = { windowId ->
-                                                            onOpenTab(
-                                                                host,
-                                                                row.session.id,
-                                                                windowId
-                                                            )
-                                                        },
-                                                    )
-                                                }
-                                                Spacer(Modifier.height(4.dp))
-                                            }
-                                        }
-                                    }
-                                }
-                            }
+                        HomeHostList(
+                            rows = rows,
+                            visibleHostsEmpty = visibleHosts.isEmpty(),
+                            hostFilterMode = hostFilter.mode,
+                            activeOnly = activeOnly,
+                            searchOpen = searchOpen,
+                            hasSidebarToggle = onCollapseSidebar != null,
+                            sideInset = sideInset,
+                            navBottom = navBottom,
+                            listState = listState,
+                            pullOffsetPx = { pull.offsetPx },
+                            selectedHostId = selectedHostId,
+                            detail = detail,
+                            hostStates = hostStates,
+                            tailnetPaths = tailnetPaths,
+                            opening = opening,
+                            collapsedHosts = collapsedHosts,
+                            collapsedSessions = collapsedSessions,
+                            onToggleHostCollapse = { id, expanded ->
+                                collapsedHosts = if (expanded) collapsedHosts + id else collapsedHosts - id
+                            },
+                            onToggleSessionCollapse = { key, expanded ->
+                                collapsedSessions = if (expanded) collapsedSessions + key else collapsedSessions - key
+                            },
+                            onMenuHost = { menuHost = it },
+                            onRenameRequest = { hostId, sessionId, label ->
+                                renamingSession = Triple(hostId, sessionId, label)
+                            },
+                            onCloseRequest = { hostId, sessionId, label ->
+                                closingSession = Triple(hostId, sessionId, label)
+                            },
+                            onResetFilters = {
+                                actions.onBrowse()
+                                hostFilter = hostFilter.copy(mode = HostFilterMode.All)
+                                activeOnly = false
+                                closeSearch()
+                            },
+                            actions = actions,
+                        )
+                        val pullVisible by remember(pull) { derivedStateOf { pull.offsetPx > 0.5f || pull.refreshing } }
+                        if (!searchOpen && pullVisible) {
+                            PullToRefreshPill(pull, Modifier.align(Alignment.TopCenter))
                         }
-                        if (rows.isEmpty()) {
-                            item(key = "no-matching-hosts", contentType = "empty") {
-                                NotFound(
-                                    text = stringResource(
-                                        when {
-                                            visibleHosts.isEmpty() && hostFilter.mode == HostFilterMode.Online -> R.string.host_filter_no_online
-                                            visibleHosts.isEmpty() && hostFilter.mode == HostFilterMode.Selected -> R.string.host_filter_no_selected
-                                            activeOnly -> R.string.no_activity
-                                            else -> R.string.search_none
-                                        }
-                                    ),
-                                    onReset = {
-                                        onBrowse()
-                                        hostFilter = hostFilter.copy(mode = HostFilterMode.All)
-                                        activeOnly = false
-                                        closeSearch()
-                                    },
-                                )
-                            }
-                        }
-                    }
-                    val pullVisible by remember { derivedStateOf { pullPx.value > 0.5f || refreshing } }
-                    if (!searchOpen && pullVisible) {
-                        Row(
-                            Modifier
-                                .align(Alignment.TopCenter)
-                                .padding(top = 6.dp)
-                                .clearAndSetSemantics {}
-                                .graphicsLayer {
-                                    val p = (pullPx.value / pullTriggerPx).coerceIn(0f, 1f)
-                                    alpha = p
-                                    val s = 0.78f + 0.22f * p
-                                    scaleX = s
-                                    scaleY = s
-                                    translationY = pullPx.value * 0.15f - 10.dp.toPx() * (1f - p)
-                                }
-                                .height(40.dp)
-                                .glassCard(CapsuleShape)
-                                .padding(horizontal = 16.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            Glyph(
-                                R.drawable.ic_swap,
-                                if (pullArmed || refreshing) Colors.accent else Colors.muted,
-                                size = 18.dp,
-                            )
-                            Text(
-                                stringResource(
-                                    when {
-                                        refreshing -> R.string.refreshing
-                                        pullArmed -> R.string.release_to_refresh
-                                        else -> R.string.pull_to_refresh
-                                    },
-                                ),
-                                color = if (pullArmed || refreshing) Colors.ink else Colors.muted,
-                                fontSize = TextStyles.label,
-                                fontWeight = if (pullArmed || refreshing) FontWeight.Medium else FontWeight.Normal,
-                                maxLines = 1,
-                            )
-                        }
-                    }
                     }
                 }
             }
@@ -656,10 +344,10 @@ internal fun HomeScreen(
                         activeOnly = activeOnly,
                         hasAnyActivity = hasAnyActivity,
                         hostFilterMode = hostFilter.mode,
-                        onHostFilter = { onBrowse(); hostFilterOpen = true },
-                        onSettings = { onBrowse(); onOpenSettings() },
-                        onEye = { onBrowse(); activeOnly = !activeOnly },
-                        onSearch = { onBrowse(); searchOpen = true },
+                        onHostFilter = { actions.onBrowse(); hostFilterOpen = true },
+                        onSettings = { actions.onBrowse(); actions.onOpenSettings() },
+                        onEye = { actions.onBrowse(); activeOnly = !activeOnly },
+                        onSearch = { actions.onBrowse(); searchOpen = true },
                         modifier = barWidthModifier.align(Alignment.BottomCenter),
                     )
                 }
@@ -667,14 +355,489 @@ internal fun HomeScreen(
         }
     }
 
+    HomeOverlays(
+        hosts = hosts,
+        hostStates = hostStates,
+        hostFilter = hostFilter,
+        hostFilterOpen = hostFilterOpen,
+        onHostFilterChange = { hostFilter = it },
+        onDismissHostFilter = { hostFilterOpen = false },
+        renamingSession = renamingSession,
+        onDismissRename = { renamingSession = null },
+        closingSession = closingSession,
+        onDismissClose = { closingSession = null },
+        menuHost = menuHost,
+        onDismissMenu = { menuHost = null },
+        actions = actions,
+    )
+}
+
+private fun filterHomeHosts(
+    hosts: List<SavedHost>,
+    hostStates: Map<String, PocketState>,
+    hostFilter: HostFilter,
+): Pair<List<SavedHost>, Boolean> {
+    var anyActivity = false
+    val visible = ArrayList<SavedHost>(hosts.size)
+    for (host in hosts) {
+        val st = hostStates[host.id]
+        if (hostFilter.includes(host.id, st?.phase)) visible.add(host)
+        if (!anyActivity && st != null && st.phase == Phase.Live) {
+            anyActivity = st.views.values.any { v ->
+                v.windows.any { w -> w.blocks.any { st.activityOf(it) != null } }
+            }
+        }
+    }
+    return visible to anyActivity
+}
+
+private fun buildHomeRows(
+    visibleHosts: List<SavedHost>,
+    hostStates: Map<String, PocketState>,
+    q: String,
+    activeOnly: Boolean,
+    resources: Resources,
+    cachedSessions: (String) -> List<ListedSession>,
+): List<Pair<SavedHost, List<HomeSession>>> = visibleHosts.mapNotNull { host ->
+    val state = hostStates[host.id] ?: PocketState()
+    val live = state.phase == Phase.Live
+    val allSessions = if (live) state.sessions else cachedSessions(host.id)
+    val hostMatch = q.isEmpty() || host.label.lowercase().contains(q) || host.host.contains(q, ignoreCase = true)
+    val sessions = allSessions.mapNotNull { session ->
+        val view = if (live) state.views[session.id] else null
+        val tabs = view?.windows.orEmpty()
+        val sessionActivity = tabs.any { window -> window.blocks.any { state.activityOf(it) != null } }
+        if (activeOnly && !sessionActivity) return@mapNotNull null
+        val labelMatch = hostMatch || session.label.lowercase().contains(q)
+        // The eye keeps the tabs that are doing something; search then narrows by name.
+        val activeTabs =
+            if (activeOnly) tabs.filter { window -> window.blocks.any { state.activityOf(it) != null } } else tabs
+        val shownTabs = if (labelMatch || view == null) {
+            activeTabs
+        } else {
+            activeTabs.filter {
+                resolveTabTitle(view, it, state) { n -> resources.getString(R.string.tab_number, n) }
+                    .text.lowercase().contains(q)
+            }
+        }
+        if (!labelMatch && shownTabs.isEmpty()) return@mapNotNull null
+        HomeSession(session, view, shownTabs, sessionActivity)
+    }
+    if (sessions.isEmpty() && (activeOnly || !hostMatch)) return@mapNotNull null
+    host to sessions
+}
+
+@Composable
+private fun HomeTopHeader(
+    searchOpen: Boolean,
+    query: String,
+    onQuery: (String) -> Unit,
+    onCloseSearch: () -> Unit,
+    onCollapseSidebar: (() -> Unit)?,
+    sideInset: Dp,
+) {
+    val currentCollapseSidebar by rememberUpdatedState(onCollapseSidebar)
+    val topHeader = when {
+        searchOpen -> 2
+        onCollapseSidebar != null -> 1
+        else -> 0
+    }
+    AnimatedContent(
+        targetState = topHeader,
+        transitionSpec = {
+            fadeIn(tween(200, easing = SheetEaseOut)) togetherWith
+                fadeOut(tween(150, easing = SheetEaseOut)) using
+                SizeTransform(clip = true) { _, _ ->
+                    spring(dampingRatio = 0.90f, stiffness = 360f)
+                }
+        },
+        contentAlignment = Alignment.TopCenter,
+        label = "homeTopHeader",
+        modifier = Modifier.fillMaxWidth(),
+    ) { header ->
+        when (header) {
+            2 -> SearchBar(
+                query = query,
+                onQuery = onQuery,
+                onClose = onCloseSearch,
+                horizontalPadding = sideInset,
+            )
+            1 -> Row(
+                Modifier.fillMaxWidth().padding(start = PAGE, end = 10.dp, top = 10.dp),
+                horizontalArrangement = Arrangement.End,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                SidebarToggleButton(
+                    collapsed = false,
+                    onClick = { currentCollapseSidebar?.invoke() },
+                )
+            }
+            else -> Spacer(Modifier.fillMaxWidth())
+        }
+    }
+}
+
+@Stable
+private class HomePullToRefresh(
+    val triggerPx: Float,
+    private val maxPx: Float,
+    private val scope: CoroutineScope,
+    private val haptics: HapticFeedback,
+    private val searchOpenState: State<Boolean>,
+    private val onRefreshState: State<() -> Unit>,
+) : NestedScrollConnection {
+    private val pullPx = Animatable(0f)
+    private var rawPull = 0f
+    private var settleJob: Job? = null
+
+    val offsetPx: Float get() = pullPx.value
+    var armed by mutableStateOf(false)
+        private set
+    var refreshing by mutableStateOf(false)
+        private set
+
+    private fun syncFromActiveSettle() {
+        if (settleJob?.isActive == true) {
+            settleJob?.cancel()
+            rawPull = pullPx.value
+        }
+    }
+
+    fun cancelAndClear() {
+        rawPull = 0f
+        armed = false
+        settleJob?.cancel()
+        settleJob = null
+        refreshing = false
+    }
+
+    suspend fun snapToZero() {
+        pullPx.snapTo(0f)
+    }
+
+    fun resetIfAbandoned() {
+        if (rawPull <= 0f || refreshing) return
+        rawPull = 0f
+        armed = false
+        settleJob?.cancel()
+        settleJob = scope.launch {
+            pullPx.animateTo(0f, spring(dampingRatio = 0.85f, stiffness = 420f))
+        }
+    }
+
+    override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
+        if (searchOpenState.value || refreshing || source != NestedScrollSource.UserInput || available.y >= 0f) {
+            return Offset.Zero
+        }
+        syncFromActiveSettle()
+        if (rawPull <= 0f) return Offset.Zero
+        val consumedY = maxOf(available.y, -rawPull)
+        rawPull = (rawPull + consumedY).coerceAtLeast(0f)
+        armed = rawPull >= triggerPx
+        scope.launch(start = CoroutineStart.UNDISPATCHED) { pullPx.snapTo(rawPull) }
+        return Offset(0f, consumedY)
+    }
+
+    override fun onPostScroll(consumed: Offset, available: Offset, source: NestedScrollSource): Offset {
+        if (searchOpenState.value || refreshing || source != NestedScrollSource.UserInput || available.y <= 0f) {
+            return Offset.Zero
+        }
+        syncFromActiveSettle()
+        val next = (rawPull + available.y * 0.55f).coerceIn(0f, maxPx)
+        if (rawPull < triggerPx && next >= triggerPx) {
+            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+        }
+        rawPull = next
+        armed = rawPull >= triggerPx
+        scope.launch(start = CoroutineStart.UNDISPATCHED) { pullPx.snapTo(rawPull) }
+        return Offset(0f, available.y)
+    }
+
+    override suspend fun onPreFling(available: Velocity): Velocity {
+        if (rawPull <= 0f) return Velocity.Zero
+        val shouldRefresh = !searchOpenState.value && !refreshing && rawPull >= triggerPx
+        rawPull = 0f
+        armed = false
+        settleJob?.cancel()
+        if (shouldRefresh) {
+            refreshing = true
+            onRefreshState.value()
+            settleJob = scope.launch {
+                try {
+                    pullPx.animateTo(triggerPx * 0.8f, spring(dampingRatio = 0.85f, stiffness = 420f))
+                    delay(600L)
+                    pullPx.animateTo(0f, spring(dampingRatio = 0.85f, stiffness = 420f))
+                } finally {
+                    refreshing = false
+                }
+            }
+            return available
+        }
+        settleJob = scope.launch {
+            pullPx.animateTo(0f, spring(dampingRatio = 0.85f, stiffness = 420f))
+        }
+        return if (available.y > 0f) Velocity(0f, available.y) else Velocity.Zero
+    }
+}
+
+@Composable
+private fun rememberHomePullToRefresh(
+    listState: LazyListState,
+    searchOpen: Boolean,
+    onRefresh: () -> Unit,
+): HomePullToRefresh {
+    val scope = rememberCoroutineScope()
+    val density = LocalDensity.current
+    val haptics = LocalHapticFeedback.current
+    val triggerPx = with(density) { 64.dp.toPx() }
+    val maxPx = with(density) { 96.dp.toPx() }
+    val searchOpenState = rememberUpdatedState(searchOpen)
+    val onRefreshState = rememberUpdatedState(onRefresh)
+    val pull = remember(triggerPx, maxPx, scope, haptics) {
+        HomePullToRefresh(triggerPx, maxPx, scope, haptics, searchOpenState, onRefreshState)
+    }
+    DisposableEffect(pull) {
+        onDispose { pull.cancelAndClear() }
+    }
+    LaunchedEffect(searchOpen, pull) {
+        if (searchOpen) {
+            pull.cancelAndClear()
+            pull.snapToZero()
+        }
+    }
+    LaunchedEffect(listState, pull) {
+        snapshotFlow { listState.isScrollInProgress }
+            .collect { scrolling ->
+                if (!scrolling && !searchOpenState.value) {
+                    pull.resetIfAbandoned()
+                }
+            }
+    }
+    return pull
+}
+
+@Composable
+private fun HomeHostList(
+    rows: List<Pair<SavedHost, List<HomeSession>>>,
+    visibleHostsEmpty: Boolean,
+    hostFilterMode: HostFilterMode,
+    activeOnly: Boolean,
+    searchOpen: Boolean,
+    hasSidebarToggle: Boolean,
+    sideInset: Dp,
+    navBottom: Dp,
+    listState: LazyListState,
+    pullOffsetPx: () -> Float,
+    selectedHostId: String?,
+    detail: Boolean,
+    hostStates: Map<String, PocketState>,
+    tailnetPaths: Map<String, TailnetPath>,
+    opening: Opening?,
+    collapsedHosts: Set<String>,
+    collapsedSessions: Set<String>,
+    onToggleHostCollapse: (String, Boolean) -> Unit,
+    onToggleSessionCollapse: (String, Boolean) -> Unit,
+    onMenuHost: (SavedHost) -> Unit,
+    onRenameRequest: (String, String, String) -> Unit,
+    onCloseRequest: (String, String, String) -> Unit,
+    onResetFilters: () -> Unit,
+    actions: HomeActions,
+) {
+    LazyColumn(
+        Modifier
+            .fillMaxSize()
+            .graphicsLayer { translationY = pullOffsetPx() * 0.55f },
+        state = listState,
+        contentPadding = PaddingValues(
+            start = sideInset,
+            end = sideInset,
+            top = if (searchOpen || hasSidebarToggle) 0.dp else 8.dp,
+            // Clear of the floating controls, so the last tab can be scrolled above them.
+            bottom = if (searchOpen) 16.dp else navBottom + 110.dp,
+        ),
+    ) {
+        rows.forEachIndexed { index, (host, sessions) ->
+            val state = hostStates[host.id] ?: PocketState()
+            val connected = host.id in hostStates
+            val live = state.phase == Phase.Live
+            val hostExpanded = host.id !in collapsedHosts || searchOpen
+            item(key = "host-${host.id}", contentType = "host") {
+                Column(Modifier.animateItem()) {
+                    if (index > 0) Spacer(Modifier.height(12.dp))
+                    HostHeader(
+                        host = host,
+                        live = connected,
+                        status = if (connected) phaseText(state) else null,
+                        phase = if (connected) state.phase else null,
+                        sessionCount = sessions.size,
+                        expanded = hostExpanded,
+                        onToggle = {
+                            if (connected) {
+                                actions.onBrowse()
+                                onToggleHostCollapse(host.id, hostExpanded)
+                            } else {
+                                actions.onConnect(host)
+                            }
+                        },
+                        onMenu = { actions.onBrowse(); onMenuHost(host) },
+                    )
+                    if (connected) HostStatus(
+                        state,
+                        tailnetPaths[host.id],
+                        { actions.onRetry(host.id) },
+                        { actions.onProbePath(host.id) },
+                        { actions.onDismissHostNotice(host.id, it) },
+                    )
+                }
+            }
+            if (hostExpanded) {
+                sessions.forEach { row ->
+                    val sessionKey = sessionRowKey(host.id, row.session.id)
+                    val sessionExpanded = sessionKey !in collapsedSessions || searchOpen
+                    val sessionOpening =
+                        opening?.takeIf { it.hostId == host.id && it.sessionId == row.session.id }
+                    val openingThis = sessionOpening != null
+                    item(key = sessionKey, contentType = "session") {
+                        Box(Modifier.animateItem()) {
+                            SwipeableSessionRow(
+                                enabled = live && !searchOpen,
+                                onRename = { onRenameRequest(host.id, row.session.id, row.session.label) },
+                                onClose = { onCloseRequest(host.id, row.session.id, row.session.label) },
+                            ) {
+                                SessionHeader(
+                                    row = row,
+                                    live = live,
+                                    opening = openingThis,
+                                    expanded = sessionExpanded,
+                                    onToggle = {
+                                        if (row.view == null) {
+                                            actions.onOpenSession(host, row.session.id)
+                                        } else {
+                                            actions.onBrowse()
+                                            onToggleSessionCollapse(sessionKey, sessionExpanded)
+                                        }
+                                    },
+                                    onNewTab = { actions.onNewTab(host, row.session.id) },
+                                )
+                            }
+                        }
+                    }
+                    if (sessionExpanded) {
+                        item(key = tabsRowKey(host.id, row.session.id), contentType = "tabs") {
+                            Column(Modifier.animateItem()) {
+                                if (row.tabs.isEmpty()) {
+                                    EmptyTabs(
+                                        text = when {
+                                            openingThis -> stringResource(R.string.session_opening)
+                                            !live -> stringResource(R.string.session_cached)
+                                            row.view == null -> stringResource(R.string.session_open_to_load)
+                                            else -> stringResource(R.string.no_tabs)
+                                        },
+                                        canOpen = row.view == null && !openingThis,
+                                        onOpen = { actions.onOpenSession(host, row.session.id) },
+                                    )
+                                } else {
+                                    TabCard(
+                                        hostId = host.id,
+                                        row = row,
+                                        state = state,
+                                        opening = sessionOpening,
+                                        open = detail && live && selectedHostId == host.id && state.activeSessionId == row.session.id,
+                                        onOpen = { windowId ->
+                                            actions.onOpenTab(host, row.session.id, windowId)
+                                        },
+                                    )
+                                }
+                                Spacer(Modifier.height(4.dp))
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        if (rows.isEmpty()) {
+            item(key = "no-matching-hosts", contentType = "empty") {
+                NotFound(
+                    text = stringResource(
+                        when {
+                            visibleHostsEmpty && hostFilterMode == HostFilterMode.Online -> R.string.host_filter_no_online
+                            visibleHostsEmpty && hostFilterMode == HostFilterMode.Selected -> R.string.host_filter_no_selected
+                            activeOnly -> R.string.no_activity
+                            else -> R.string.search_none
+                        },
+                    ),
+                    onReset = onResetFilters,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun PullToRefreshPill(pull: HomePullToRefresh, modifier: Modifier = Modifier) {
+    Row(
+        modifier
+            .padding(top = 6.dp)
+            .clearAndSetSemantics {}
+            .graphicsLayer {
+                val p = (pull.offsetPx / pull.triggerPx).coerceIn(0f, 1f)
+                alpha = p
+                val s = 0.78f + 0.22f * p
+                scaleX = s
+                scaleY = s
+                translationY = pull.offsetPx * 0.15f - 10.dp.toPx() * (1f - p)
+            }
+            .height(40.dp)
+            .glassCard(CapsuleShape)
+            .padding(horizontal = 16.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Glyph(
+            R.drawable.ic_swap,
+            if (pull.armed || pull.refreshing) Colors.accent else Colors.muted,
+            size = 18.dp,
+        )
+        Text(
+            stringResource(
+                when {
+                    pull.refreshing -> R.string.refreshing
+                    pull.armed -> R.string.release_to_refresh
+                    else -> R.string.pull_to_refresh
+                },
+            ),
+            color = if (pull.armed || pull.refreshing) Colors.ink else Colors.muted,
+            fontSize = TextStyles.label,
+            fontWeight = if (pull.armed || pull.refreshing) FontWeight.Medium else FontWeight.Normal,
+            maxLines = 1,
+        )
+    }
+}
+
+@Composable
+private fun HomeOverlays(
+    hosts: List<SavedHost>,
+    hostStates: Map<String, PocketState>,
+    hostFilter: HostFilter,
+    hostFilterOpen: Boolean,
+    onHostFilterChange: (HostFilter) -> Unit,
+    onDismissHostFilter: () -> Unit,
+    renamingSession: Triple<String, String, String>?,
+    onDismissRename: () -> Unit,
+    closingSession: Triple<String, String, String>?,
+    onDismissClose: () -> Unit,
+    menuHost: SavedHost?,
+    onDismissMenu: () -> Unit,
+    actions: HomeActions,
+) {
     if (hostFilterOpen) {
         HostFilterSheet(
             hosts = hosts,
             hostStates = hostStates,
             filter = hostFilter,
-            onMode = { hostFilter = hostFilter.selectMode(it, hosts.map { host -> host.id }) },
-            onToggle = { hostFilter = hostFilter.toggle(it, hosts.map { host -> host.id }) },
-            onDismiss = { hostFilterOpen = false },
+            onMode = { onHostFilterChange(hostFilter.selectMode(it, hosts.map { host -> host.id })) },
+            onToggle = { onHostFilterChange(hostFilter.toggle(it, hosts.map { host -> host.id })) },
+            onDismiss = onDismissHostFilter,
         )
     }
 
@@ -682,15 +845,15 @@ internal fun HomeScreen(
         var text by remember(hostId, sessionId) { mutableStateOf(currentLabel) }
         val trimmed = text.trim()
         val submit = {
-            if (trimmed.isNotEmpty() && trimmed != currentLabel) onRenameSession(hostId, sessionId, trimmed)
-            renamingSession = null
+            if (trimmed.isNotEmpty() && trimmed != currentLabel) actions.onRenameSession(hostId, sessionId, trimmed)
+            onDismissRename()
         }
         ConfirmDialog(
             title = stringResource(R.string.menu_rename_session),
             confirmLabel = stringResource(R.string.action_save),
             imeAware = true,
             confirmEnabled = trimmed.isNotEmpty(),
-            onDismiss = { renamingSession = null },
+            onDismiss = onDismissRename,
             onConfirm = submit,
         ) {
             Field(
@@ -711,30 +874,30 @@ internal fun HomeScreen(
             body = stringResource(R.string.confirm_kill_session_body),
             confirmLabel = stringResource(R.string.action_close),
             destructive = true,
-            onDismiss = { closingSession = null },
+            onDismiss = onDismissClose,
             onConfirm = {
-                closingSession = null
-                onCloseSession(hostId, sessionId)
+                onDismissClose()
+                actions.onCloseSession(hostId, sessionId)
             },
         )
     }
 
     menuHost?.let { host ->
-        ActionSheet(onDismiss = { menuHost = null }, title = host.label) {
+        ActionSheet(onDismiss = onDismissMenu, title = host.label) {
             Group {
                 SheetItem(stringResource(R.string.session_new), icon = R.drawable.ic_add) {
-                    onNewSession(host)
+                    actions.onNewSession(host)
                 }
                 SheetItem(stringResource(R.string.action_edit_host), icon = R.drawable.ic_edit) {
-                    onEditHost(host)
+                    actions.onEditHost(host)
                 }
                 if (host.id in hostStates) {
                     SheetItem(
                         stringResource(R.string.action_disconnect),
                         Colors.danger,
-                        icon = R.drawable.ic_disconnect
+                        icon = R.drawable.ic_disconnect,
                     ) {
-                        onDisconnect(host.id)
+                        actions.onDisconnect(host.id)
                     }
                 }
             }

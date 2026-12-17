@@ -21,8 +21,11 @@ import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.channelFlow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
@@ -136,6 +139,8 @@ class RexViewModel(app: Application) : AndroidViewModel(app) {
     private val tailscaleBox = TailscaleBox(app)
     private val sharedHttp: OkHttpClient by lazy { RexClient.defaultHttp() }
     private val updater = Updater(app) { sharedHttp }
+    private val _toasts = MutableSharedFlow<Int>(extraBufferCapacity = 4)
+    val toasts: SharedFlow<Int> = _toasts.asSharedFlow()
     private var fontPersistJob: Job? = null
 
     private fun hostById(id: String): SavedHost? = hosts.value.firstOrNull { it.id == id }
@@ -165,7 +170,7 @@ class RexViewModel(app: Application) : AndroidViewModel(app) {
             val snapshot = readSnapshot()
             withContext(Dispatchers.Main.immediate) {
                 if (!ok) {
-                    toast(getApplication(), getApplication<Application>().getString(failureMessageRes))
+                    _toasts.tryEmit(failureMessageRes)
                 }
                 onResult(ok, snapshot)
             }
@@ -761,6 +766,7 @@ class RexViewModel(app: Application) : AndroidViewModel(app) {
                         socksPort = socksPort,
                     ),
                     trace,
+                    baseHttp = sharedHttp,
                 ).also { c.sshTunnel = it }
             } else {
                 null

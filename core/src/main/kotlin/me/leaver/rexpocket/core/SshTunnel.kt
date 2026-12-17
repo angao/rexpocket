@@ -98,6 +98,7 @@ object SshFingerprint {
 class SshTunnel(
     private val settings: SshSettings,
     private val trace: (String) -> Unit = {},
+    private val baseHttp: OkHttpClient? = null,
 ) : Closeable {
     private val closed = AtomicBoolean(false)
     private val lock = Any()
@@ -113,11 +114,14 @@ class SshTunnel(
         if (closed.get()) throw SshException("The SSH connection is closed")
         return client ?: synchronized(this) {
             if (closed.get()) throw SshException("The SSH connection is closed")
-            client ?: OkHttpClient.Builder()
+            client ?: (baseHttp?.newBuilder() ?: OkHttpClient.Builder())
                 .socketFactory(ChannelSocketFactory())
-                // Each Rex connection is its own exec channel; a pooled one is a channel whose remote
-                // command may already have ended, so there is nothing worth keeping between requests.
-                .connectionPool(okhttp3.ConnectionPool(0, 1, TimeUnit.NANOSECONDS))
+                .proxy(Proxy.NO_PROXY)
+                // Each Rex connection is its own exec channel; maxIdleConnections = 0 closes idle
+                // channels immediately in RealConnectionPool.connectionBecameIdle. Keep-alive must
+                // stay at a normal interval (not 1 ns): OkHttp's closeConnections() returns
+                // keepAliveDurationNs while any connection is in use, so 1 ns busy-spins TaskRunner.
+                .connectionPool(okhttp3.ConnectionPool(0, 5, TimeUnit.MINUTES))
                 .connectTimeout(CONNECT_TIMEOUT_MS.toLong(), TimeUnit.MILLISECONDS)
                 .readTimeout(0, TimeUnit.MILLISECONDS)
                 .writeTimeout(0, TimeUnit.MILLISECONDS)
@@ -317,7 +321,9 @@ class SshTunnel(
             client.also { client = null }
         }
         existing?.connectionPool?.evictAll()
-        existing?.dispatcher?.executorService?.shutdown()
+        if (baseHttp == null) {
+            existing?.dispatcher?.executorService?.shutdown()
+        }
     }
 
     private inner class ChannelSocketFactory : javax.net.SocketFactory() {

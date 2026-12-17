@@ -140,6 +140,9 @@ fun RexPocketApp(model: RexViewModel) {
     LaunchedEffect(Unit) { model.restore() }
     // Once a day: look for a newer build and say so. Nothing is downloaded until it is asked for.
     LaunchedEffect(Unit) { model.checkForUpdates() }
+    LaunchedEffect(model, context) {
+        model.toasts.collect { resId -> toast(context, resId) }
+    }
 
     LifecycleStartEffect(model) {
         model.setForeground(true)
@@ -280,6 +283,27 @@ private fun HomePaneHost(
     val hostStates by model.hostStates.collectAsStateWithLifecycle()
     val tailnetPaths by model.tailnetPaths.collectAsStateWithLifecycle()
     val opening by model.opening.collectAsStateWithLifecycle()
+    val actions = remember(model, onAddHost, onEditHost, onOpenSettings) {
+        HomeActions(
+            cachedSessions = model::cachedSessions,
+            onBrowse = model::browseHome,
+            onConnect = { model.connect(it) },
+            onOpenSession = model::openSessionOn,
+            onOpenTab = model::openTabOn,
+            onNewSession = model::createSessionOn,
+            onNewTab = model::newTabOn,
+            onDisconnect = model::disconnect,
+            onRetry = model::retryNow,
+            onProbePath = model::probeTailnetPath,
+            onDismissHostNotice = model::dismissHostNotice,
+            onAddHost = onAddHost,
+            onEditHost = onEditHost,
+            onOpenSettings = onOpenSettings,
+            onRefresh = model::refreshAllHosts,
+            onRenameSession = model::renameSessionOnHost,
+            onCloseSession = model::destroySessionOnHost,
+        )
+    }
     HomeScreen(
         detail = detail,
         onCollapseSidebar = onCollapseSidebar,
@@ -289,23 +313,7 @@ private fun HomePaneHost(
         hostStates = hostStates,
         tailnetPaths = tailnetPaths,
         opening = opening,
-        cachedSessions = model::cachedSessions,
-        onBrowse = model::browseHome,
-        onConnect = { model.connect(it) },
-        onOpenSession = model::openSessionOn,
-        onOpenTab = model::openTabOn,
-        onNewSession = model::createSessionOn,
-        onNewTab = model::newTabOn,
-        onDisconnect = model::disconnect,
-        onRetry = model::retryNow,
-        onProbePath = model::probeTailnetPath,
-        onDismissHostNotice = model::dismissHostNotice,
-        onAddHost = onAddHost,
-        onEditHost = onEditHost,
-        onOpenSettings = onOpenSettings,
-        onRefresh = model::refreshAllHosts,
-        onRenameSession = model::renameSessionOnHost,
-        onCloseSession = model::destroySessionOnHost,
+        actions = actions,
     )
 }
 

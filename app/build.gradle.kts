@@ -67,8 +67,12 @@ android {
             matchingFallbacks += "debug"
         }
         release {
-            // Kept off for now; enabling R8 requires keep rules for JNI, gomobile, and JSch reflection.
-            isMinifyEnabled = false
+            isMinifyEnabled = true
+            isShrinkResources = true
+            proguardFiles(
+                getDefaultProguardFile("proguard-android-optimize.txt"),
+                "proguard-rules.pro",
+            )
             signingConfig = signingConfigs.getByName("release")
         }
     }
@@ -93,7 +97,7 @@ android {
         // The native libraries stay uncompressed and 16 KB page-aligned in the APK, and are mapped
         // straight from it. That is what Android 15 checks on a device with 16 KB pages: a
         // compressed library cannot be checked at all, and a debuggable build says so at launch.
-        // The APK is larger to download (about 31 MB instead of 16 MB), smaller once installed,
+        // The APK is larger to download (native libs stay ~22 MB uncompressed), smaller once installed,
         // since nothing is unpacked beside it.
         jniLibs.useLegacyPackaging = false
         resources.excludes += "/META-INF/{AL2.0,LGPL2.1}"
@@ -159,10 +163,15 @@ gradle.taskGraph.whenReady {
 
 dependencies {
     testImplementation(libs.junit)
+    testImplementation(libs.org.json)
     androidTestImplementation(libs.androidx.test.core)
     androidTestImplementation(libs.androidx.test.runner)
     androidTestImplementation(libs.androidx.test.ext.junit)
-    implementation(project(":core"))
+    implementation(project(":core")) {
+        // Android's bootclasspath provides org.json; keep Maven's jar out of the APK so R8
+        // cannot inline its internal fields (e.g. JSONArray.myArrayList) against AOSP's classes.
+        exclude(group = "org.json", module = "json")
+    }
     implementation(platform(libs.androidx.compose.bom))
     implementation(libs.androidx.compose.ui)
     implementation(libs.androidx.compose.material3)

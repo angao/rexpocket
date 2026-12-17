@@ -5,6 +5,7 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
+import okhttp3.OkHttpClient
 import okhttp3.Request
 import org.json.JSONObject
 import org.junit.Assert.assertArrayEquals
@@ -15,6 +16,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Assume.assumeTrue
 import org.junit.Test
 import java.io.File
+import java.net.Proxy
 import java.net.ServerSocket
 import java.net.Socket
 import java.util.concurrent.CopyOnWriteArrayList
@@ -446,6 +448,36 @@ class SshTunnelTest {
         assertNull(auth.promptKeyboardInteractive("d", "", "", arrayOf("OTP password: "), hidden))
         assertNull(auth.promptKeyboardInteractive("d", "Token Auth", "", arrayOf("Password: "), hidden))
         assertNull(auth.promptKeyboardInteractive("d", "", "Enter OTP", arrayOf("Password: "), hidden))
+    }
+
+    @Test
+    fun httpClientReusesSharedDispatcherAndKeepsNonSpinningPool() {
+        val settings = SshSettings(host = "127.0.0.1", port = 22, user = "u", credentials = SshCredentials(password = "p"))
+        val shared = OkHttpClient()
+        try {
+            val tunnel = SshTunnel(settings, baseHttp = shared)
+            val client = tunnel.http()
+            assertTrue(client.dispatcher === shared.dispatcher)
+            assertTrue(client.connectionPool !== shared.connectionPool)
+            assertEquals(Proxy.NO_PROXY, client.proxy)
+
+            val delegateField = client.connectionPool.javaClass.getDeclaredField("delegate").apply { isAccessible = true }
+            val delegate = delegateField.get(client.connectionPool)!!
+            val maxIdle = delegate.javaClass.getDeclaredField("maxIdleConnections").apply { isAccessible = true }.getInt(delegate)
+            val keepAliveNs = delegate.javaClass.getDeclaredField("keepAliveDurationNs").apply { isAccessible = true }.getLong(delegate)
+            assertEquals(0, maxIdle)
+            assertTrue("keepAliveDurationNs must not busy-spin TaskRunner: $keepAliveNs", keepAliveNs >= TimeUnit.MINUTES.toNanos(1))
+
+            tunnel.close()
+            assertFalse(shared.dispatcher.executorService.isShutdown)
+        } finally {
+            shared.dispatcher.executorService.shutdown()
+        }
+
+        val standalone = SshTunnel(settings)
+        val standaloneExecutor = standalone.http().dispatcher.executorService
+        standalone.close()
+        assertTrue(standaloneExecutor.isShutdown)
     }
 
     private fun sshString(bytes: ByteArray): ByteArray =
