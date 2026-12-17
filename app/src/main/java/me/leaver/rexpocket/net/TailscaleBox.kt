@@ -8,6 +8,7 @@ import android.net.NetworkCapabilities
 import android.os.Build
 import android.os.ParcelFileDescriptor
 import android.util.Log
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.first
@@ -100,6 +101,11 @@ class TailscaleBox(private val context: Context) {
     private val reader = singleThreadPool("tailnet-state")
     private val networkResetter = singleThreadPool("tailnet-net")
     private val readPending = AtomicBoolean(false)
+    private val resetLock = Any()
+    private var resetRunning = false
+    private var pendingResetReason = ""
+    private var inFlightReset: CompletableDeferred<Unit>? = null
+    private var lastResetNetwork: Network? = null
 
     private fun singleThreadPool(name: String): ThreadPoolExecutor =
         ThreadPoolExecutor(1, 1, 30L, TimeUnit.SECONDS, LinkedBlockingQueue()) {
@@ -128,6 +134,7 @@ class TailscaleBox(private val context: Context) {
                 sanitizeHostname(config.hostname).ifBlank { defaultHostname() },
                 config.authKey,
                 platform,
+                BuildConfig.DEBUG,
             )
         } catch (e: Exception) {
             throw TailscaleException(tailscaleMessage(e), e)
@@ -194,11 +201,77 @@ class TailscaleBox(private val context: Context) {
      * falls back to DERP until they are found again, so it is only for a network that really
      * changed; [reason] says which one it was, for the report.
      */
-    fun resetNetwork(reason: String) {
+    private fun performNetworkReset(reason: String) {
         val current = node ?: return
         Diagnostics.event(LOG_TAG, "resetting the node's paths: $reason")
         away.reset(networkFingerprint())
         runCatching { current.networkChanged() }.onFailure { Diagnostics.event(LOG_TAG, "network reset failed: ${it.message}") }
+    }
+
+    /**
+     * Schedules a coalesced network reset on the dedicated single-thread executor so bursts of
+     * connectivity callbacks do not queue redundant rebind/restun calls.
+     */
+    fun scheduleNetworkReset(reason: String, network: Network? = null) {
+        val shouldExecute = synchronized(resetLock) {
+            if (node == null) return
+            if (network != null && network == lastResetNetwork) return
+            if (network != null) lastResetNetwork = network
+            pendingResetReason = reason
+            if (resetRunning) {
+                if (inFlightReset == null) inFlightReset = CompletableDeferred()
+                false
+            } else {
+                resetRunning = true
+                inFlightReset = CompletableDeferred()
+                true
+            }
+        }
+        away.resetIfAway(::networkFingerprint)
+        if (!shouldExecute) return
+        networkResetter.execute {
+            try {
+                while (true) {
+                    val next = synchronized(resetLock) {
+                        val r = pendingResetReason
+                        if (r.isEmpty()) {
+                            resetRunning = false
+                            inFlightReset?.complete(Unit)
+                            inFlightReset = null
+                            null
+                        } else {
+                            pendingResetReason = ""
+                            r
+                        }
+                    } ?: break
+                    performNetworkReset(next)
+                }
+            } catch (t: Throwable) {
+                synchronized(resetLock) {
+                    resetRunning = false
+                    inFlightReset?.complete(Unit)
+                    inFlightReset = null
+                }
+                throw t
+            }
+        }
+    }
+
+    /** Records a default-network change before [awaitNetworkReset] so callbacks cannot race ahead. */
+    fun notifyNetworkChanged(network: Network, reason: String) {
+        scheduleNetworkReset(reason, network)
+    }
+
+    /** Schedules a coalesced reset and suspends up to [timeoutMs] until it completes. */
+    suspend fun resetNetworkAndAwait(reason: String, timeoutMs: Long = 5_000L) {
+        scheduleNetworkReset(reason)
+        awaitNetworkReset(timeoutMs)
+    }
+
+    /** Suspends up to [timeoutMs] until any coalesced network reset completes. */
+    suspend fun awaitNetworkReset(timeoutMs: Long = 5_000L) {
+        val deferred = synchronized(resetLock) { inFlightReset } ?: return
+        withTimeoutOrNull(timeoutMs) { deferred.await() }
     }
 
     private val away = AwayCheck()
@@ -220,14 +293,14 @@ class TailscaleBox(private val context: Context) {
         val network = networkFingerprint()
         when (away.returned(network)) {
             AwayCheck.Verdict.Unchanged -> Diagnostics.event(LOG_TAG, "app back on the same network: the node's paths stay")
-            AwayCheck.Verdict.Changed -> resetNetwork("app back on a different network (${networkLabel()})")
+            AwayCheck.Verdict.Changed -> scheduleNetworkReset("app back on a different network (${networkLabel()})")
             AwayCheck.Verdict.Offline -> Diagnostics.event(LOG_TAG, "app back with no network: waiting for one")
         }
     }
 
     /**
      * The default network as the report may show it: which network and what kind. Its addresses
-     * stay out - the report only masks IPv4, and a phone's own IPv6 address names its owner.
+     * stay out here (and `DiagnosticReport` also masks both IPv4 and IPv6 on export).
      */
     private fun networkLabel(): String {
         val manager = connectivity ?: return "no network"
@@ -261,6 +334,12 @@ class TailscaleBox(private val context: Context) {
         val current = node
         node = null
         running = null
+        synchronized(resetLock) {
+            pendingResetReason = ""
+            lastResetNetwork = null
+            inFlightReset?.complete(Unit)
+            inFlightReset = null
+        }
         if (port != 0) TailnetProxyAuth.forget(port)
         port = 0
         peers = emptyMap()
@@ -329,11 +408,10 @@ class TailscaleBox(private val context: Context) {
             private var lastAddresses: Set<String>? = null
 
             override fun onAvailable(network: Network) {
-                if (last != null && last != network) {
+                if (last != network) {
                     lastAddresses = null
-                    networkResetter.execute { resetNetwork("default network changed") }
+                    last = network
                 }
-                last = network
             }
 
             override fun onLinkPropertiesChanged(network: Network, linkProperties: LinkProperties) {
@@ -343,7 +421,7 @@ class TailscaleBox(private val context: Context) {
                 lastAddresses = addresses
                 // Ignore the initial delivery right after registration and DNS/route-only updates.
                 if (previous != null && previous != addresses) {
-                    networkResetter.execute { resetNetwork("link addresses changed") }
+                    scheduleNetworkReset("link addresses changed")
                 }
             }
         }
@@ -353,6 +431,7 @@ class TailscaleBox(private val context: Context) {
     private fun unwatchNetwork() {
         val cb = networkCallback ?: return
         networkCallback = null
+        synchronized(resetLock) { lastResetNetwork = null }
         runCatching { connectivity?.unregisterNetworkCallback(cb) }
     }
 
@@ -439,18 +518,32 @@ class TailscaleBox(private val context: Context) {
         override fun stateChanged() = readState()
     }
 
-    /** The network under any VPN: the one with internet and no VPN transport, preferring the default. */
+    /** The network under any VPN: internet-capable, preferring validated and Wi-Fi/Ethernet. */
     @Suppress("DEPRECATION") // allNetworks lists networks a callback has not reported yet.
     private fun underlyingNetwork(): Network? {
         val manager = connectivity ?: return null
-        fun usable(network: Network): Boolean {
-            val caps = manager.getNetworkCapabilities(network) ?: return false
-            return caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) &&
-                !caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)
+        fun score(network: Network): Int {
+            val caps = manager.getNetworkCapabilities(network) ?: return -1
+            if (!caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) ||
+                caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)
+            ) return -1
+            var s = if (caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)) 100 else 0
+            s += when {
+                caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET) -> 30
+                caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) -> 20
+                caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) -> 10
+                else -> 0
+            }
+            // Prefer the OS-selected active network over background transports (delta > 30 - 10).
+            if (network == manager.activeNetwork) s += 50
+            return s
         }
-        val active = manager.activeNetwork
-        if (active != null && usable(active)) return active
-        return manager.allNetworks.firstOrNull(::usable)
+        val candidates = buildList {
+            manager.activeNetwork?.let(::add)
+            addAll(manager.allNetworks)
+        }
+        return candidates.distinct().mapNotNull { net -> score(net).takeIf { it >= 0 }?.let { net to it } }
+            .maxByOrNull { it.second }?.first
     }
 
     companion object {

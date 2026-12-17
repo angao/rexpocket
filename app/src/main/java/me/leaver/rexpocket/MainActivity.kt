@@ -1,5 +1,6 @@
 package me.leaver.rexpocket
 
+import android.content.ComponentCallbacks2
 import android.content.Context
 import android.content.Intent
 import android.os.Bundle
@@ -10,6 +11,7 @@ import androidx.activity.viewModels
 import me.leaver.rexpocket.alerts.Alerts
 import me.leaver.rexpocket.data.AppLocales
 import me.leaver.rexpocket.diagnostics.Diagnostics
+import me.leaver.rexpocket.terminal.TerminalFrameCache
 import me.leaver.rexpocket.ui.RexPocketApp
 import me.leaver.rexpocket.ui.RexViewModel
 
@@ -63,6 +65,13 @@ class MainActivity : ComponentActivity() {
     override fun onStop() {
         if (activityOwners.current === this) Diagnostics.event(LIFECYCLE_TAG, "background")
         super.onStop()
+    }
+
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        if (level >= ComponentCallbacks2.TRIM_MEMORY_BACKGROUND) {
+            TerminalFrameCache.clear()
+        }
     }
 
     override fun onDestroy() {

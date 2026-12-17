@@ -10,7 +10,11 @@ import me.leaver.rexpocket.diagnostics.Diagnostics
  * or back after a gap. A socket on the network that went away can take a minute of pings to notice,
  * so the connection is better redialed at once. The first network seen after [start] is not a change.
  */
-class NetworkWatcher(context: Context, private val onChange: () -> Unit) {
+class NetworkWatcher(
+    context: Context,
+    private val onLost: () -> Unit = {},
+    private val onChange: (Network) -> Unit,
+) {
     private val connectivity = context.getSystemService(ConnectivityManager::class.java)
     private val lock = Any()
     private var current: Network? = null
@@ -30,26 +34,30 @@ class NetworkWatcher(context: Context, private val onChange: () -> Unit) {
                 started = true
             }
             Diagnostics.event(TAG, "network available (was $hadPrevious)")
-            if (shouldNotify) onChange()
+            if (shouldNotify) onChange(network)
         }
 
         override fun onLost(network: Network) {
+            val lostCurrent: Boolean
             synchronized(lock) {
                 if (!active) return
-                if (current == network) current = null
+                lostCurrent = current == network
+                if (lostCurrent) current = null
             }
-            Diagnostics.event(TAG, "network lost")
+            Diagnostics.event(TAG, "network lost (current=$lostCurrent)")
+            if (lostCurrent) onLost()
         }
     }
 
     fun start() {
+        val cm = connectivity ?: return
         synchronized(lock) {
             if (active) return
             active = true
             started = false
             current = null
         }
-        val registered = runCatching { connectivity?.registerDefaultNetworkCallback(callback) }.isSuccess
+        val registered = runCatching { cm.registerDefaultNetworkCallback(callback) }.isSuccess
         if (!registered) synchronized(lock) { active = false }
     }
 

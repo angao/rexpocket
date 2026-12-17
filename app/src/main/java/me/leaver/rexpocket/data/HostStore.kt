@@ -1,14 +1,18 @@
 package me.leaver.rexpocket.data
 
 import android.content.Context
+import android.content.SharedPreferences
+import android.util.Log
 import me.leaver.rexpocket.core.KeyBarCodec
 import me.leaver.rexpocket.core.KeyBarItem
 import me.leaver.rexpocket.core.ListedSession
 import me.leaver.rexpocket.core.TailscaleMode
 import me.leaver.rexpocket.core.defaultKeyBarItems
 import org.json.JSONArray
+import org.json.JSONException
 import org.json.JSONObject
 import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
 
 /** Visual icon for a saved host, shown in the home list, settings, and session switcher. */
 enum class HostIcon {
@@ -46,6 +50,13 @@ data class SavedHost(
     val icon: HostIcon = HostIcon.Desktop,
 ) {
     val viaSsh: Boolean get() = sshUser.isNotBlank()
+
+    override fun toString(): String =
+        "SavedHost(id=$id, label=$label, host=$host, port=$port, plaintext=$plaintext, " +
+            "viaTailscale=$viaTailscale, sshUser=$sshUser, sshPassword=${if (sshPassword.isEmpty()) "" else "[REDACTED]"}, " +
+            "sshKeyId=$sshKeyId, sshPrivateKey=${if (sshPrivateKey.isEmpty()) "" else "[REDACTED]"}, " +
+            "sshPassphrase=${if (sshPassphrase.isEmpty()) "" else "[REDACTED]"}, " +
+            "sshHostKey=$sshHostKey, icon=$icon)"
 }
 
 /** A reusable SSH private key stored encrypted in [HostStore], shared across any number of hosts. */
@@ -54,7 +65,11 @@ data class SavedSshKey(
     val label: String,
     val privateKey: String,
     val passphrase: String = "",
-)
+) {
+    override fun toString(): String =
+        "SavedSshKey(id=$id, label=$label, privateKey=${if (privateKey.isEmpty()) "" else "[REDACTED]"}, " +
+            "passphrase=${if (passphrase.isEmpty()) "" else "[REDACTED]"})"
+}
 
 /** Settings for reaching tailnet hosts: built-in tsnet node (and its name) or the phone's Tailscale app. */
 data class TailscaleSettings(
@@ -96,18 +111,97 @@ data class TerminalCursorSettings(
     val forceStyle: Boolean = false,
 )
 
-class HostStore(context: Context) {
-    private val prefs = context.applicationContext.getSharedPreferences("rexpocket", Context.MODE_PRIVATE)
-    private val secrets = SecretBox()
+class HostStore internal constructor(
+    private val prefs: SharedPreferences,
+    private val statePrefs: SharedPreferences,
+    private val sealSecret: (String) -> String?,
+    private val openSecret: (String) -> SecretBox.OpenResult,
+) {
+    constructor(context: Context) : this(
+        prefs = context.applicationContext.getSharedPreferences("rexpocket", Context.MODE_PRIVATE),
+        statePrefs = context.applicationContext.getSharedPreferences("rexpocket_state", Context.MODE_PRIVATE),
+        secrets = SecretBox(),
+    )
+
+    private constructor(prefs: SharedPreferences, statePrefs: SharedPreferences, secrets: SecretBox) : this(
+        prefs = prefs,
+        statePrefs = statePrefs,
+        sealSecret = secrets::seal,
+        openSecret = secrets::openResult,
+    )
+    // Lock ordering: writeLock -> cacheLock; sessionsLock -> migrationLock; monitoringLock is independent.
+    // Keystore IPC (secrets.seal/openResult) never runs under cacheLock so readers never block on it.
     private val cacheLock = Any()
-    private var cachedHosts: List<SavedHost>? = null
-    private var cachedSshKeys: List<SavedSshKey>? = null
+    private val writeLock = Any()
+    private val migrationLock = Any()
+    private val monitoringLock = Any()
+    private val sessionsLock = Any()
+    @Volatile private var cachedHosts: List<SavedHost>? = null
+    @Volatile private var cachedSshKeys: List<SavedSshKey>? = null
+    private var hostsVersion = 0L
+    private var sshKeysVersion = 0L
+    private var corruptHosts = false
+    private var corruptSshKeys = false
     private val unopenedHostFields = HashMap<String, MutableSet<String>>()
     private val unopenedSshKeyIds = HashSet<String>()
-    private val cachedSessionsByHost = HashMap<String, List<ListedSession>>()
+    private val cachedSessionsByHost = ConcurrentHashMap<String, List<ListedSession>>()
+    @Volatile private var stateMigrated = false
 
-    private inline fun edit(block: android.content.SharedPreferences.Editor.() -> Unit) {
+    private inline fun edit(block: SharedPreferences.Editor.() -> Unit) {
         prefs.edit().apply(block).apply()
+    }
+
+    private inline fun editState(block: SharedPreferences.Editor.() -> Unit) {
+        ensureStateMigrated()
+        statePrefs.edit().apply(block).apply()
+    }
+
+    /** Copies volatile UI state keys out of the main preferences file once, atomically committing before cleanup. */
+    internal fun ensureStateMigrated() {
+        if (stateMigrated) return
+        synchronized(migrationLock) {
+            if (stateMigrated) return
+            if (!statePrefs.getBoolean(KEY_STATE_MIGRATED, false)) {
+                val stateEditor = statePrefs.edit()
+                val legacyEditor = prefs.edit()
+                var anyLegacy = false
+                for ((key, value) in prefs.all) {
+                    val isState = key == KEY_LAST_HOST || key == KEY_TERMINAL_OPEN ||
+                        key.startsWith("sessions:") || key.startsWith("last:") || key.startsWith("panes:")
+                    if (!isState) continue
+                    anyLegacy = true
+                    if (!statePrefs.contains(key)) {
+                        when (value) {
+                            is String -> stateEditor.putString(key, value)
+                            is Boolean -> stateEditor.putBoolean(key, value)
+                        }
+                    }
+                    legacyEditor.remove(key)
+                }
+                stateEditor.putBoolean(KEY_STATE_MIGRATED, true)
+                if (!anyLegacy) {
+                    stateEditor.apply()
+                    stateMigrated = true
+                } else {
+                    if (stateEditor.commit()) legacyEditor.apply()
+                    // Avoid repeating blocking prefs.all + commit() on every state touch if storage is full;
+                    // KEY_STATE_MIGRATED stays false so migration is retried on the next process start.
+                    stateMigrated = true
+                }
+                return
+            }
+            stateMigrated = true
+        }
+    }
+
+    private fun readStateString(key: String): String? {
+        ensureStateMigrated()
+        return statePrefs.getString(key, null)
+    }
+
+    private fun readStateBoolean(key: String, default: Boolean): Boolean {
+        ensureStateMigrated()
+        return statePrefs.getBoolean(key, default)
     }
 
     private inline fun <reified E : Enum<E>> getEnum(key: String, default: E): E {
@@ -115,14 +209,27 @@ class HostStore(context: Context) {
         return enumValues<E>().firstOrNull { it.name == saved } ?: default
     }
 
-    private fun readJsonArray(key: String, default: String? = null): JSONArray? {
-        val raw = prefs.getString(key, default) ?: default ?: return null
-        return runCatching { JSONArray(raw) }.getOrNull()
+    private fun parseJsonArray(key: String, raw: String): JSONArray? = try {
+        JSONArray(raw)
+    } catch (_: JSONException) {
+        Log.e(TAG, "Corrupt JSON for $key (length=${raw.length})")
+        null
     }
+
+    private fun readJsonArray(key: String): JSONArray? =
+        prefs.getString(key, null)?.let { parseJsonArray(key, it) }
 
     private inline fun JSONArray.forEachObject(action: (JSONObject) -> Unit) {
         for (i in 0 until length()) optJSONObject(i)?.let(action)
     }
+
+    private fun indexById(arr: JSONArray): LinkedHashMap<String, JSONObject> =
+        LinkedHashMap<String, JSONObject>(arr.length()).apply {
+            arr.forEachObject { o ->
+                val id = o.optString("id").takeIf { it.isNotBlank() } ?: return@forEachObject
+                put(id, o)
+            }
+        }
 
     private inline fun <T> writeJsonList(key: String, items: List<T>, encode: (T) -> JSONObject) {
         val arr = JSONArray()
@@ -130,124 +237,162 @@ class HostStore(context: Context) {
         edit { putString(key, arr.toString()) }
     }
 
-    private fun readJsonObjects(prefKey: String): LinkedHashMap<String, JSONObject> {
-        val arr = readJsonArray(prefKey) ?: return LinkedHashMap()
-        return LinkedHashMap<String, JSONObject>(arr.length()).apply {
-            arr.forEachObject { o ->
-                val id = o.optString("id").takeIf { it.isNotBlank() } ?: return@forEachObject
-                put(id, o)
-            }
-        }
-    }
-
-    fun list(): List<SavedHost> = synchronized(cacheLock) {
+    fun list(): List<SavedHost> {
         cachedHosts?.let { return it }
-        val arr = readJsonArray(KEY_HOSTS, "[]") ?: return emptyList()
-        unopenedHostFields.clear()
-        val decoded = buildList {
-            arr.forEachObject { o ->
-                val id = o.optString("id")
-                val host = o.optString("host")
-                if (id.isBlank() || host.isBlank()) return@forEachObject
-                fun openField(field: String): String {
-                    val cipher = o.optString(field, "")
-                    val plain = secrets.open(cipher)
-                    if (cipher.isNotEmpty() && plain == null) {
-                        unopenedHostFields.getOrPut(id) { HashSet() }.add(field)
+        while (true) {
+            val version = synchronized(cacheLock) {
+                cachedHosts?.let { return it }
+                hostsVersion
+            }
+            val raw = prefs.getString(KEY_HOSTS, null)
+            val arr = if (raw == null) {
+                JSONArray()
+            } else {
+                parseJsonArray(KEY_HOSTS, raw) ?: run {
+                    synchronized(cacheLock) {
+                        if (hostsVersion == version) corruptHosts = true
                     }
-                    return plain.orEmpty()
+                    return emptyList()
                 }
-                add(
-                    SavedHost(
-                        id = id,
-                        label = o.optString("label"),
-                        host = host,
-                        port = o.optInt("port", 7297),
-                        plaintext = o.optBoolean("plaintext", true),
-                        viaTailscale = o.optBoolean("viaTailscale", false),
-                        sshUser = o.optString("sshUser", ""),
-                        sshPassword = openField("sshPassword"),
-                        sshKeyId = o.optString("sshKeyId", ""),
-                        sshPrivateKey = openField("sshPrivateKey"),
-                        sshPassphrase = openField("sshPassphrase"),
-                        sshHostKey = o.optString("sshHostKey", ""),
-                        icon = HostIcon.fromName(o.optString("icon", "")),
-                    ),
-                )
+            }
+            val nextUnopened = HashMap<String, MutableSet<String>>()
+            var hadTransient = false
+            val decoded = buildList {
+                arr.forEachObject { o ->
+                    val id = o.optString("id")
+                    val host = o.optString("host")
+                    if (id.isBlank() || host.isBlank()) return@forEachObject
+                    fun openField(field: String): String {
+                        val cipher = o.optString(field, "")
+                        return when (val result = openSecret(cipher)) {
+                            is SecretBox.OpenResult.Ok -> result.plain
+                            SecretBox.OpenResult.BadKey -> {
+                                nextUnopened.getOrPut(id) { HashSet() }.add(field)
+                                ""
+                            }
+                            SecretBox.OpenResult.Transient -> {
+                                hadTransient = true
+                                nextUnopened.getOrPut(id) { HashSet() }.add(field)
+                                ""
+                            }
+                        }
+                    }
+                    add(
+                        SavedHost(
+                            id = id,
+                            label = o.optString("label"),
+                            host = host,
+                            port = o.optInt("port", 7297),
+                            plaintext = o.optBoolean("plaintext", true),
+                            viaTailscale = o.optBoolean("viaTailscale", false),
+                            sshUser = o.optString("sshUser", ""),
+                            sshPassword = openField("sshPassword"),
+                            sshKeyId = o.optString("sshKeyId", ""),
+                            sshPrivateKey = openField("sshPrivateKey"),
+                            sshPassphrase = openField("sshPassphrase"),
+                            sshHostKey = o.optString("sshHostKey", ""),
+                            icon = HostIcon.fromName(o.optString("icon", "")),
+                        ),
+                    )
+                }
+            }
+            synchronized(cacheLock) {
+                cachedHosts?.let { return it }
+                if (hostsVersion != version) continue
+                corruptHosts = false
+                unopenedHostFields.clear()
+                unopenedHostFields.putAll(nextUnopened)
+                // Cache decoded hosts (including permanent BadKey entries tracked in unopenedHostFields)
+                // so we skip repeated JSON/Keystore IPC; retry on next read after transient keystore errors.
+                if (!hadTransient) cachedHosts = decoded
+                return decoded
             }
         }
-        if (unopenedHostFields.isEmpty()) cachedHosts = decoded
-        decoded
     }
 
-    fun upsert(host: SavedHost) = synchronized(cacheLock) {
+    fun upsert(host: SavedHost): Boolean = synchronized(writeLock) {
         val current = list()
         val next = if (current.any { it.id == host.id }) {
             current.map { if (it.id == host.id) host else it }
         } else {
             current + host
         }
-        writeLocked(next)
+        writeHostsLocked(next)
     }
 
-    fun delete(id: String) {
-        synchronized(cacheLock) {
-            writeLocked(list().filter { it.id != id })
-            unopenedHostFields.remove(id)
-            cachedSessionsByHost.remove(id)
+    fun delete(id: String): Boolean {
+        val removed = synchronized(writeLock) {
+            writeHostsLocked(list().filter { it.id != id })
         }
-        prefs.edit().remove(lastKey(id)).remove(panesKey(id)).remove(sessionsKey(id)).apply()
+        if (!removed) return false
+        synchronized(sessionsLock) {
+            synchronized(migrationLock) {
+                // Remove legacy keys before statePrefs under migrationLock so ensureStateMigrated() cannot resurrect them.
+                prefs.edit().remove(lastKey(id)).remove(panesKey(id)).remove(sessionsKey(id)).apply()
+                statePrefs.edit().remove(lastKey(id)).remove(panesKey(id)).remove(sessionsKey(id)).apply()
+                cachedSessionsByHost.remove(id)
+            }
+        }
         setMonitoringEnabled(id, true)
+        return true
     }
 
     /**
      * The session list this host had last time, so the picker can draw it while the connection is
      * still opening instead of showing an empty screen for a second.
      */
-    fun cachedSessions(hostId: String): List<ListedSession> = synchronized(cacheLock) {
+    fun cachedSessions(hostId: String): List<ListedSession> {
         cachedSessionsByHost[hostId]?.let { return it }
-        val arr = readJsonArray(sessionsKey(hostId))
-        val parsed = if (arr == null) emptyList() else buildList(arr.length()) {
-            arr.forEachObject { o ->
-                val id = o.optString("id").takeIf { it.isNotBlank() } ?: return@forEachObject
-                add(ListedSession(id, o.optString("label")))
+        return synchronized(sessionsLock) {
+            cachedSessionsByHost[hostId]?.let { return it }
+            val raw = readStateString(sessionsKey(hostId))
+            val arr = raw?.let { parseJsonArray(sessionsKey(hostId), it) }
+            val parsed = if (arr == null) emptyList() else buildList(arr.length()) {
+                arr.forEachObject { o ->
+                    val id = o.optString("id").takeIf { it.isNotBlank() } ?: return@forEachObject
+                    add(ListedSession(id, o.optString("label")))
+                }
             }
+            cachedSessionsByHost[hostId] = parsed
+            parsed
         }
-        cachedSessionsByHost[hostId] = parsed
-        parsed
     }
 
     fun setCachedSessions(hostId: String, sessions: List<ListedSession>) {
         val snapshot = sessions.toList()
-        synchronized(cacheLock) {
+        if (cachedSessionsByHost[hostId] == snapshot) return
+        synchronized(sessionsLock) {
+            if (cachedSessionsByHost[hostId] == snapshot) return
             cachedSessionsByHost[hostId] = snapshot
-            writeJsonList(sessionsKey(hostId), snapshot) { JSONObject().put("id", it.id).put("label", it.label) }
+            val arr = JSONArray()
+            snapshot.forEach { arr.put(JSONObject().put("id", it.id).put("label", it.label)) }
+            editState { putString(sessionsKey(hostId), arr.toString()) }
         }
     }
 
-    fun lastSession(hostId: String): String? = prefs.getString(lastKey(hostId), null)
+    fun lastSession(hostId: String): String? = readStateString(lastKey(hostId))
 
-    fun setLastSession(hostId: String, sessionId: String?) = edit {
+    fun setLastSession(hostId: String, sessionId: String?) = editState {
         if (sessionId.isNullOrBlank()) remove(lastKey(hostId)) else putString(lastKey(hostId), sessionId)
     }
 
     /** Host the app should reconnect to when it starts again after being killed. */
-    fun lastHost(): String? = prefs.getString(KEY_LAST_HOST, null)
+    fun lastHost(): String? = readStateString(KEY_LAST_HOST)
 
     // Older installs only stored the host and always tried to reopen its terminal.
-    fun terminalWasOpen(): Boolean = prefs.getBoolean(KEY_TERMINAL_OPEN, true)
+    fun terminalWasOpen(): Boolean = readStateBoolean(KEY_TERMINAL_OPEN, true)
 
-    fun setLastHost(id: String?, terminalOpen: Boolean) = edit {
+    fun setLastHost(id: String?, terminalOpen: Boolean) = editState {
         putBoolean(KEY_TERMINAL_OPEN, terminalOpen)
         if (id.isNullOrBlank()) remove(KEY_LAST_HOST) else putString(KEY_LAST_HOST, id)
     }
 
-    fun find(id: String): SavedHost? = list().firstOrNull { it.id == id }
-
     /** All saved hosts are monitored by default. A manual disconnect survives restarts. */
-    fun monitoringEnabled(id: String): Boolean = id !in prefs.getStringSet("monitoring_disabled", emptySet()).orEmpty()
+    fun monitoringEnabled(id: String): Boolean = synchronized(monitoringLock) {
+        id !in prefs.getStringSet("monitoring_disabled", emptySet()).orEmpty()
+    }
 
-    fun setMonitoringEnabled(id: String, enabled: Boolean) {
+    fun setMonitoringEnabled(id: String, enabled: Boolean) = synchronized(monitoringLock) {
         val disabled = prefs.getStringSet("monitoring_disabled", emptySet()).orEmpty().toMutableSet()
         if (enabled) disabled.remove(id) else disabled.add(id)
         edit { putStringSet("monitoring_disabled", disabled) }
@@ -271,11 +416,11 @@ class HostStore(context: Context) {
             }
         }
         next.put(sessionId, blockId)
-        edit { putString(panesKey(hostId), next.toString()) }
+        editState { putString(panesKey(hostId), next.toString()) }
     }
 
     private fun panes(hostId: String): JSONObject =
-        runCatching { JSONObject(prefs.getString(panesKey(hostId), null) ?: "{}") }.getOrElse { JSONObject() }
+        runCatching { JSONObject(readStateString(panesKey(hostId)) ?: "{}") }.getOrElse { JSONObject() }
 
     fun tailscale(): TailscaleSettings = TailscaleSettings(
         mode = getEnum(KEY_TAILSCALE_MODE, TailscaleMode.BuiltIn),
@@ -380,71 +525,186 @@ class HostStore(context: Context) {
         JSONObject().put("id", cmd.id).put("label", cmd.label).put("command", cmd.command).put("submit", cmd.submit)
     }
 
-    fun sshKeys(): List<SavedSshKey> = synchronized(cacheLock) {
+    private class PreparedWrite<T, U>(
+        val json: String,
+        val cached: List<T>?,
+        val unopened: U,
+    )
+
+    private class HostsSnapshot(
+        val priorById: Map<String, SavedHost>,
+        val unopened: Map<String, Set<String>>,
+        val cachedWasNull: Boolean,
+    )
+
+    private class SshKeysSnapshot(
+        val priorById: Map<String, SavedSshKey>,
+        val unopened: Set<String>,
+        val cachedWasNull: Boolean,
+    )
+
+    fun sshKeys(): List<SavedSshKey> {
         cachedSshKeys?.let { return it }
-        val existing = readJsonObjects(KEY_SSH_KEYS)
-        unopenedSshKeyIds.clear()
-        val decoded = buildList(existing.size) {
-            for ((id, o) in existing) {
-                val rawKey = o.optString("privateKey", "")
-                val privateKey = secrets.open(rawKey)
-                if (rawKey.isNotEmpty() && privateKey == null) {
-                    unopenedSshKeyIds += id
-                    continue
+        while (true) {
+            val version = synchronized(cacheLock) {
+                cachedSshKeys?.let { return it }
+                sshKeysVersion
+            }
+            val raw = prefs.getString(KEY_SSH_KEYS, null)
+            val existing = if (raw == null) {
+                LinkedHashMap()
+            } else {
+                val arr = parseJsonArray(KEY_SSH_KEYS, raw) ?: run {
+                    synchronized(cacheLock) {
+                        if (sshKeysVersion == version) corruptSshKeys = true
+                    }
+                    return emptyList()
                 }
-                if (privateKey.isNullOrBlank()) continue
-                val rawPass = o.optString("passphrase", "")
-                val openedPass = secrets.open(rawPass)
-                if (rawPass.isNotEmpty() && openedPass == null) {
-                    unopenedSshKeyIds += id
+                indexById(arr)
+            }
+            val nextUnopened = HashSet<String>()
+            var hadTransient = false
+            val decoded = buildList(existing.size) {
+                for ((id, o) in existing) {
+                    val rawKey = o.optString("privateKey", "")
+                    val privateKey = when (val result = openSecret(rawKey)) {
+                        is SecretBox.OpenResult.Ok -> result.plain
+                        SecretBox.OpenResult.BadKey -> {
+                            nextUnopened += id
+                            continue
+                        }
+                        SecretBox.OpenResult.Transient -> {
+                            hadTransient = true
+                            nextUnopened += id
+                            continue
+                        }
+                    }
+                    if (privateKey.isBlank()) continue
+                    val rawPass = o.optString("passphrase", "")
+                    val openedPass = when (val result = openSecret(rawPass)) {
+                        is SecretBox.OpenResult.Ok -> result.plain
+                        SecretBox.OpenResult.BadKey -> {
+                            nextUnopened += id
+                            ""
+                        }
+                        SecretBox.OpenResult.Transient -> {
+                            hadTransient = true
+                            nextUnopened += id
+                            ""
+                        }
+                    }
+                    add(
+                        SavedSshKey(
+                            id = id,
+                            label = o.optString("label", "").trim().ifBlank { "SSH" },
+                            privateKey = privateKey,
+                            passphrase = openedPass,
+                        ),
+                    )
                 }
-                add(
-                    SavedSshKey(
-                        id = id,
-                        label = o.optString("label", "").trim().ifBlank { "SSH" },
-                        privateKey = privateKey,
-                        passphrase = openedPass.orEmpty(),
-                    ),
-                )
+            }
+            synchronized(cacheLock) {
+                cachedSshKeys?.let { return it }
+                if (sshKeysVersion != version) continue
+                corruptSshKeys = false
+                unopenedSshKeyIds.clear()
+                unopenedSshKeyIds.addAll(nextUnopened)
+                if (!hadTransient) cachedSshKeys = decoded
+                return decoded
             }
         }
-        if (unopenedSshKeyIds.isEmpty()) cachedSshKeys = decoded
-        decoded
     }
 
-    fun setSshKeys(keys: List<SavedSshKey>) = synchronized(cacheLock) {
-        writeSshKeysLocked(keys, deletedId = null)
+    fun setSshKeys(keys: List<SavedSshKey>): Boolean = synchronized(writeLock) {
+        writeSshKeysLocked(keys)
     }
 
     /** Deletes [id] and clears references on hosts that used it so no host points at a missing key. */
-    fun deleteSshKey(id: String) = synchronized(cacheLock) {
-        writeSshKeysLocked(sshKeys().filterNot { it.id == id }, deletedId = id)
+    fun deleteSshKey(id: String): Boolean = synchronized(writeLock) {
+        val preparedKeys = prepareSshKeysWriteLocked(sshKeys().filterNot { it.id == id }, deletedId = id) ?: return false
         val hosts = list()
-        if (hosts.any { it.sshKeyId == id }) {
-            writeLocked(hosts.map { if (it.sshKeyId == id) it.copy(sshKeyId = "") else it })
+        if (synchronized(cacheLock) { corruptHosts }) return false
+        val preparedHosts = if (hosts.any { it.sshKeyId == id }) {
+            prepareHostsWriteLocked(hosts.map { if (it.sshKeyId == id) it.copy(sshKeyId = "") else it }) ?: return false
+        } else {
+            null
         }
+        synchronized(cacheLock) {
+            val editor = prefs.edit()
+            applySshKeysWrite(preparedKeys, editor)
+            preparedHosts?.let { applyHostsWrite(it, editor) }
+            editor.apply()
+        }
+        true
     }
 
-    private fun writeSshKeysLocked(keys: List<SavedSshKey>, deletedId: String?) {
-        val existingById = readJsonObjects(KEY_SSH_KEYS)
-        val priorById = cachedSshKeys?.associateBy { it.id }.orEmpty()
+    private fun writeSshKeysLocked(keys: List<SavedSshKey>): Boolean {
+        val prepared = prepareSshKeysWriteLocked(keys, deletedId = null) ?: return false
+        synchronized(cacheLock) {
+            val editor = prefs.edit()
+            applySshKeysWrite(prepared, editor)
+            editor.apply()
+        }
+        return true
+    }
+
+    private fun applySshKeysWrite(
+        prepared: PreparedWrite<SavedSshKey, Set<String>>,
+        editor: SharedPreferences.Editor,
+    ) {
+        sshKeysVersion++
+        unopenedSshKeyIds.clear()
+        unopenedSshKeyIds.addAll(prepared.unopened)
+        cachedSshKeys = prepared.cached
+        editor.putString(KEY_SSH_KEYS, prepared.json)
+    }
+
+    private fun prepareSshKeysWriteLocked(
+        keys: List<SavedSshKey>,
+        deletedId: String?,
+    ): PreparedWrite<SavedSshKey, Set<String>>? {
+        val snapshot = synchronized(cacheLock) {
+            if (corruptSshKeys) {
+                Log.e(TAG, "Refusing to overwrite corrupt $KEY_SSH_KEYS store")
+                return null
+            }
+            val prior = cachedSshKeys
+            SshKeysSnapshot(
+                priorById = prior?.associateBy { it.id }.orEmpty(),
+                unopened = HashSet(unopenedSshKeyIds),
+                cachedWasNull = prior == null,
+            )
+        }
+        val rawExisting = prefs.getString(KEY_SSH_KEYS, null)
+        val existingById = if (rawExisting == null) {
+            LinkedHashMap()
+        } else {
+            val parsed = parseJsonArray(KEY_SSH_KEYS, rawExisting)
+            if (parsed == null) {
+                synchronized(cacheLock) { corruptSshKeys = true }
+                Log.e(TAG, "Refusing to overwrite corrupt $KEY_SSH_KEYS store")
+                return null
+            }
+            indexById(parsed)
+        }
+        val nextUnopened = HashSet(snapshot.unopened)
         val writtenIds = HashSet<String>(keys.size)
         val arr = JSONArray()
         var allSealed = true
-        keys.forEach { k ->
+        for (k in keys) {
             writtenIds += k.id
             val old = existingById[k.id]
-            val prior = priorById[k.id]
+            val prior = snapshot.priorById[k.id]
             val oldKey = old?.optString("privateKey", "").orEmpty()
             val oldPass = old?.optString("passphrase", "").orEmpty()
-            val wasUnopened = k.id in unopenedSshKeyIds
+            val wasUnopened = k.id in nextUnopened
             var entrySealed = true
             val sealedKey = if (prior != null && prior.privateKey == k.privateKey && oldKey.isNotEmpty()) {
                 oldKey
             } else {
-                secrets.seal(k.privateKey) ?: run {
-                    entrySealed = false
-                    oldKey
+                sealSecret(k.privateKey) ?: run {
+                    Log.e(TAG, "Could not seal privateKey for SSH key ${k.id}; keeping previous stored keys")
+                    return null
                 }
             }
             val sealedPass = if (k.passphrase.isEmpty() && wasUnopened && oldPass.isNotEmpty()) {
@@ -453,12 +713,12 @@ class HostStore(context: Context) {
             } else if (prior != null && prior.passphrase == k.passphrase && (k.passphrase.isEmpty() || oldPass.isNotEmpty())) {
                 if (k.passphrase.isEmpty()) "" else oldPass
             } else {
-                secrets.seal(k.passphrase) ?: run {
-                    entrySealed = false
-                    oldPass
+                sealSecret(k.passphrase) ?: run {
+                    Log.e(TAG, "Could not seal passphrase for SSH key ${k.id}; keeping previous stored keys")
+                    return null
                 }
             }
-            if (entrySealed) unopenedSshKeyIds.remove(k.id) else allSealed = false
+            if (entrySealed) nextUnopened.remove(k.id) else allSealed = false
             arr.put(
                 JSONObject()
                     .put("id", k.id)
@@ -467,49 +727,132 @@ class HostStore(context: Context) {
                     .put("passphrase", sealedPass),
             )
         }
-        if (deletedId != null) unopenedSshKeyIds.remove(deletedId)
+        if (deletedId != null) nextUnopened.remove(deletedId)
         // Preserve any previously stored key that could not be decrypted at load time (even if the
         // keystore later recovered), unless it was explicitly deleted.
         for ((id, old) in existingById) {
             if (id in writtenIds || id == deletedId) continue
             val rawKey = old.optString("privateKey", "")
-            if (id in unopenedSshKeyIds || (rawKey.isNotEmpty() && secrets.open(rawKey) == null)) {
-                unopenedSshKeyIds += id
+            if (id in nextUnopened) {
+                if (snapshot.cachedWasNull) allSealed = false
                 arr.put(old)
+            } else if (rawKey.isNotEmpty()) {
+                when (openSecret(rawKey)) {
+                    SecretBox.OpenResult.BadKey -> {
+                        nextUnopened += id
+                        arr.put(old)
+                    }
+                    SecretBox.OpenResult.Transient -> {
+                        allSealed = false
+                        nextUnopened += id
+                        arr.put(old)
+                    }
+                    is SecretBox.OpenResult.Ok -> Unit
+                }
             }
         }
-        cachedSshKeys = if (allSealed && unopenedSshKeyIds.isEmpty()) keys.toList() else null
-        prefs.edit().putString(KEY_SSH_KEYS, arr.toString()).apply()
+        return PreparedWrite(
+            json = arr.toString(),
+            cached = if (allSealed) keys.toList() else null,
+            unopened = nextUnopened,
+        )
     }
 
-    private fun writeLocked(hosts: List<SavedHost>) {
-        val existingRaw = readJsonObjects(KEY_HOSTS)
-        val priorById = cachedHosts?.associateBy { it.id }.orEmpty()
+    private fun writeHostsLocked(hosts: List<SavedHost>): Boolean {
+        val prepared = prepareHostsWriteLocked(hosts) ?: return false
+        synchronized(cacheLock) {
+            val editor = prefs.edit()
+            applyHostsWrite(prepared, editor)
+            editor.apply()
+        }
+        return true
+    }
+
+    private fun applyHostsWrite(
+        prepared: PreparedWrite<SavedHost, Map<String, MutableSet<String>>>,
+        editor: SharedPreferences.Editor,
+    ) {
+        hostsVersion++
+        unopenedHostFields.clear()
+        unopenedHostFields.putAll(prepared.unopened)
+        cachedHosts = prepared.cached
+        editor.putString(KEY_HOSTS, prepared.json)
+    }
+
+    private fun prepareHostsWriteLocked(
+        hosts: List<SavedHost>,
+    ): PreparedWrite<SavedHost, Map<String, MutableSet<String>>>? {
+        val snapshot = synchronized(cacheLock) {
+            if (corruptHosts) {
+                Log.e(TAG, "Refusing to overwrite corrupt $KEY_HOSTS store")
+                return null
+            }
+            val prior = cachedHosts
+            val unopenedCopy = HashMap<String, Set<String>>(unopenedHostFields.size).apply {
+                unopenedHostFields.forEach { (k, v) -> put(k, HashSet(v)) }
+            }
+            HostsSnapshot(
+                priorById = prior?.associateBy { it.id }.orEmpty(),
+                unopened = unopenedCopy,
+                cachedWasNull = prior == null,
+            )
+        }
+        val rawExisting = prefs.getString(KEY_HOSTS, null)
+        val existingRaw = if (rawExisting == null) {
+            LinkedHashMap()
+        } else {
+            val parsed = parseJsonArray(KEY_HOSTS, rawExisting)
+            if (parsed == null) {
+                synchronized(cacheLock) { corruptHosts = true }
+                Log.e(TAG, "Refusing to overwrite corrupt $KEY_HOSTS store")
+                return null
+            }
+            indexById(parsed)
+        }
         val arr = JSONArray()
         val nextUnopened = HashMap<String, MutableSet<String>>()
-        hosts.forEach { h ->
+        var allSealed = true
+        for (h in hosts) {
             val old = existingRaw[h.id]
-            val prior = priorById[h.id]
-            val priorUnopened = unopenedHostFields[h.id]
-            fun sealField(plain: String, priorPlain: String?, key: String): String {
+            val prior = snapshot.priorById[h.id]
+            val priorUnopened = snapshot.unopened[h.id]
+            fun sealField(plain: String, priorPlain: String?, key: String): String? {
                 val oldSealed = old?.optString(key, "").orEmpty()
                 if (plain.isEmpty()) {
                     // Preserve ciphertext if it could not be opened when loaded (including across
                     // TOFU host-key saves, label edits, or keystore recovery).
-                    if (oldSealed.isNotEmpty() && (priorUnopened?.contains(key) == true || secrets.open(oldSealed) == null)) {
-                        nextUnopened.getOrPut(h.id) { HashSet() }.add(key)
-                        return oldSealed
+                    if (oldSealed.isNotEmpty()) {
+                        if (priorUnopened?.contains(key) == true) {
+                            nextUnopened.getOrPut(h.id) { HashSet() }.add(key)
+                            if (snapshot.cachedWasNull) allSealed = false
+                            return oldSealed
+                        }
+                        when (openSecret(oldSealed)) {
+                            SecretBox.OpenResult.BadKey -> {
+                                nextUnopened.getOrPut(h.id) { HashSet() }.add(key)
+                                return oldSealed
+                            }
+                            SecretBox.OpenResult.Transient -> {
+                                allSealed = false
+                                nextUnopened.getOrPut(h.id) { HashSet() }.add(key)
+                                return oldSealed
+                            }
+                            is SecretBox.OpenResult.Ok -> Unit
+                        }
                     }
                     return ""
                 }
                 if (prior != null && plain == priorPlain && oldSealed.isNotEmpty()) {
                     return oldSealed
                 }
-                return secrets.seal(plain) ?: run {
-                    nextUnopened.getOrPut(h.id) { HashSet() }.add(key)
-                    oldSealed
+                return sealSecret(plain) ?: run {
+                    Log.e(TAG, "Could not seal $key for host ${h.id}; keeping previous stored hosts")
+                    null
                 }
             }
+            val sealedPassword = sealField(h.sshPassword, prior?.sshPassword, "sshPassword") ?: return null
+            val sealedPrivateKey = sealField(h.sshPrivateKey, prior?.sshPrivateKey, "sshPrivateKey") ?: return null
+            val sealedPassphrase = sealField(h.sshPassphrase, prior?.sshPassphrase, "sshPassphrase") ?: return null
             arr.put(
                 JSONObject()
                     .put("id", h.id)
@@ -519,21 +862,23 @@ class HostStore(context: Context) {
                     .put("plaintext", h.plaintext)
                     .put("viaTailscale", h.viaTailscale)
                     .put("sshUser", h.sshUser)
-                    .put("sshPassword", sealField(h.sshPassword, prior?.sshPassword, "sshPassword"))
+                    .put("sshPassword", sealedPassword)
                     .put("sshKeyId", h.sshKeyId)
-                    .put("sshPrivateKey", sealField(h.sshPrivateKey, prior?.sshPrivateKey, "sshPrivateKey"))
-                    .put("sshPassphrase", sealField(h.sshPassphrase, prior?.sshPassphrase, "sshPassphrase"))
+                    .put("sshPrivateKey", sealedPrivateKey)
+                    .put("sshPassphrase", sealedPassphrase)
                     .put("sshHostKey", h.sshHostKey)
                     .put("icon", h.icon.name),
             )
         }
-        unopenedHostFields.clear()
-        unopenedHostFields.putAll(nextUnopened)
-        cachedHosts = if (unopenedHostFields.isEmpty()) hosts.toList() else null
-        prefs.edit().putString(KEY_HOSTS, arr.toString()).apply()
+        return PreparedWrite(
+            json = arr.toString(),
+            cached = if (allSealed) hosts.toList() else null,
+            unopened = nextUnopened,
+        )
     }
 
     companion object {
+        private const val TAG = "HostStore"
         private const val KEY_HOSTS = "hosts"
         private const val KEY_SSH_KEYS = "ssh_keys"
         private const val KEY_LAST_HOST = "last_host"
@@ -556,6 +901,7 @@ class HostStore(context: Context) {
         private const val KEY_TAILSCALE_MODE = "tailscale_mode"
         private const val KEY_TAILSCALE_ENABLED = "tailscale_enabled"
         private const val KEY_TAILSCALE_HOSTNAME = "tailscale_hostname"
+        private const val KEY_STATE_MIGRATED = "state_migrated_v1"
         fun newId(): String = UUID.randomUUID().toString()
         private fun lastKey(id: String) = "last:$id"
         private fun panesKey(id: String) = "panes:$id"

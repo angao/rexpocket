@@ -12,6 +12,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.net.Uri
+import android.net.wifi.WifiManager
 import android.os.Build
 import android.os.IBinder
 import androidx.core.app.NotificationCompat
@@ -19,6 +20,7 @@ import androidx.core.app.NotificationManagerCompat
 import androidx.core.app.ServiceCompat
 import androidx.core.content.ContextCompat
 import kotlinx.coroutines.flow.MutableStateFlow
+import java.util.concurrent.atomic.AtomicBoolean
 import me.leaver.rexpocket.MainActivity
 import me.leaver.rexpocket.R
 import me.leaver.rexpocket.core.AlertTokens
@@ -44,6 +46,8 @@ object Alerts {
 
     // All notification changes and intent consumption run on the main dispatcher.
     private val posted = mutableMapOf<String, AlertTarget>()
+    @Volatile private var channelsLocaleTag: String? = null
+    private val reconciledStale = AtomicBoolean(false)
 
     /** Notifications are on for the app, and on Android 13 and later the person has allowed them. */
     fun allowed(context: Context): Boolean {
@@ -104,8 +108,24 @@ object Alerts {
     fun settle(context: Context, hostId: String, blockId: String) {
         val tag = notificationTag(hostId, blockId)
         tokens.revokeWhere { it.hostId == hostId && it.blockId == blockId }
-        posted.remove(tag)
-        NotificationManagerCompat.from(context).cancel(tag, ATTENTION_ID)
+        if (posted.remove(tag) != null) {
+            NotificationManagerCompat.from(context).cancel(tag, ATTENTION_ID)
+        } else {
+            cancelStaleNotificationsOnce(context)
+        }
+    }
+
+    private fun cancelStaleNotificationsOnce(context: Context) {
+        if (reconciledStale.get()) return
+        val manager = context.getSystemService(NotificationManager::class.java) ?: return
+        val active = runCatching { manager.activeNotifications }.getOrNull() ?: return
+        reconciledStale.set(true)
+        for (item in active) {
+            val tag = item.tag
+            if (item.id == ATTENTION_ID && tag != null && tag !in posted) {
+                manager.cancel(tag, ATTENTION_ID)
+            }
+        }
     }
 
     fun clearHost(context: Context, hostId: String) {
@@ -129,6 +149,8 @@ object Alerts {
 
     internal fun channels(context: Context) {
         val localized = AppLocales.wrap(context.applicationContext)
+        val tag = localized.resources.configuration.locales.toLanguageTags()
+        if (channelsLocaleTag == tag) return
         val manager = localized.getSystemService(NotificationManager::class.java) ?: return
         manager.createNotificationChannel(
             NotificationChannel(
@@ -152,6 +174,7 @@ object Alerts {
                     lockscreenVisibility = Notification.VISIBILITY_PRIVATE
                 },
         )
+        channelsLocaleTag = tag
     }
 
     /** Updates localized names and descriptions for notification channels that already exist. */
@@ -179,6 +202,7 @@ object Alerts {
  */
 class WatchService : Service() {
     private var inForeground = false
+    private var wifiLock: WifiManager.WifiLock? = null
 
     override fun attachBaseContext(newBase: Context) {
         super.attachBaseContext(AppLocales.wrap(newBase))
@@ -197,6 +221,7 @@ class WatchService : Service() {
                 ServiceCompat.startForeground(this, WATCH_ID, buildWatchNotification(localized, ""), foregroundType())
                 inForeground = true
             }
+            releaseWifiLock()
             stopSelf()
             return START_NOT_STICKY
         }
@@ -204,8 +229,37 @@ class WatchService : Service() {
         val host = intent?.getStringExtra(Alerts.EXTRA_HOST).orEmpty()
         ServiceCompat.startForeground(this, WATCH_ID, buildWatchNotification(localized, host), foregroundType())
         inForeground = true
+        acquireWifiLock()
         // Killed for memory, the connection is gone with the process; the app restarts it, not this.
         return START_NOT_STICKY
+    }
+
+    override fun onDestroy() {
+        releaseWifiLock()
+        super.onDestroy()
+    }
+
+    // WIFI_MODE_FULL_HIGH_PERF was deprecated in API 34 (where it is remapped to
+    // WIFI_MODE_FULL_LOW_LATENCY, which only takes effect while foreground + screen-on).
+    // On API 34+, background keepalive relies on the foreground service, keepalives, and
+    // battery-optimization exemption rather than holding a WifiLock.
+    @Suppress("DEPRECATION")
+    private fun acquireWifiLock() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) return
+        if (wifiLock?.isHeld == true) return
+        val manager = applicationContext.getSystemService(WifiManager::class.java) ?: return
+        wifiLock = runCatching {
+            manager.createWifiLock(WifiManager.WIFI_MODE_FULL_HIGH_PERF, "RexPocket:Watch").apply {
+                setReferenceCounted(false)
+                acquire()
+            }
+        }.getOrNull()
+    }
+
+    private fun releaseWifiLock() {
+        val lock = wifiLock ?: return
+        wifiLock = null
+        runCatching { if (lock.isHeld) lock.release() }
     }
 
     private fun buildWatchNotification(localized: Context, host: String): Notification {

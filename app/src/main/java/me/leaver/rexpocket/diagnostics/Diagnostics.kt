@@ -23,6 +23,8 @@ import java.util.Locale
 import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.ThreadPoolExecutor
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
 
 /**
@@ -45,16 +47,36 @@ object Diagnostics {
     @Volatile private var journal: EventJournal? = null
 
     @Volatile private var ioThread: Thread? = null
+    private val sessionLock = Any()
+    private val startGen = AtomicLong(0L)
+    private val flushScheduled = AtomicBoolean(false)
+    private val mainHandler by lazy(LazyThreadSafetyMode.PUBLICATION) { Handler(Looper.getMainLooper()) }
+    private val flushJournalTick = Runnable {
+        flushScheduled.set(false)
+        ioExecutor.execute { journal?.flush() }
+    }
 
-    /** Serializes disk writes and session lifecycle off the main thread in strict FIFO order. */
+    /**
+     * Serializes disk writes and session lifecycle off the main thread in FIFO order.
+     * Unbounded so lifecycle and `submit().get()` tasks can never be evicted; incoming [event]
+     * lines are shed in [event] when pending work exceeds [MAX_PENDING_TASKS].
+     */
     private val ioExecutor = ThreadPoolExecutor(
         1,
         1,
         30L,
         TimeUnit.SECONDS,
         LinkedBlockingQueue(),
-    ) { Thread(it, "rexpocket-diag").apply { isDaemon = true; ioThread = this } }.apply {
+        { Thread(it, "rexpocket-diag").apply { isDaemon = true; ioThread = this } },
+    ).apply {
         allowCoreThreadTimeOut(true)
+    }
+
+    private fun scheduleJournalFlush() {
+        if (flushScheduled.compareAndSet(false, true)) {
+            runCatching { mainHandler.postDelayed(flushJournalTick, JOURNAL_FLUSH_DELAY_MS) }
+                .onFailure { flushScheduled.set(false) }
+        }
     }
 
     private fun runOnIoBlocking(block: () -> Unit) {
@@ -73,9 +95,12 @@ object Diagnostics {
         val line = moment.add(tag, message)
         val j = journal
         val current = session.get()
-        if (j != null || current != null) {
+        if ((j != null || current != null) && ioExecutor.queue.size < MAX_PENDING_TASKS) {
             ioExecutor.execute {
-                j?.line(line)
+                if (j != null) {
+                    j.line(line)
+                    scheduleJournalFlush()
+                }
                 if (current != null && !current.line(line)) {
                     session.compareAndSet(current, null)
                 }
@@ -100,34 +125,66 @@ object Diagnostics {
         val current = session.get() ?: return null
         if (!current.running) {
             // It ended by itself - full, or out of time - and says so in the file.
-            session.compareAndSet(current, null)
-            recording(context, false)
+            val app = context.applicationContext
+            synchronized(sessionLock) {
+                if (session.compareAndSet(current, null)) {
+                    recording(app, false)
+                }
+            }
             return null
         }
         return Capture(System.currentTimeMillis() - current.elapsedMillis(), current.lines)
     }
 
-    /** Starts a recording: what happens from here is written to the file line by line. */
-    fun start(context: Context) {
+    /** Starts a recording off the main thread; calls [onStarted] on Main once running. */
+    fun start(context: Context, onStarted: ((Capture?) -> Unit)? = null) {
         val app = context.applicationContext
-        runOnIoBlocking {
-            if (session.get() != null) return@runOnIoBlocking
-            val next = DiagnosticsSession(file(app))
-            if (!next.running) {
-                recording(app, false)
-                return@runOnIoBlocking
+        val gen = startGen.incrementAndGet()
+        val main = if (onStarted != null) Handler(Looper.getMainLooper()) else null
+        val runStart = {
+            val shouldOpen = synchronized(sessionLock) { startGen.get() == gen && session.get() == null }
+            if (shouldOpen) {
+                val next = DiagnosticsSession(file(app))
+                if (!next.running) {
+                    synchronized(sessionLock) {
+                        if (startGen.get() == gen && session.get() == null) recording(app, false)
+                    }
+                } else {
+                    val installed = synchronized(sessionLock) {
+                        if (startGen.get() == gen && session.get() == null) {
+                            session.set(next)
+                            recording(app, true)
+                            true
+                        } else {
+                            false
+                        }
+                    }
+                    if (installed) {
+                        event(TAG, "recording started")
+                    } else {
+                        next.end("cancelled before start completed")
+                    }
+                }
             }
-            session.set(next)
-            recording(app, true)
-            event(TAG, "recording started")
+            if (onStarted != null) {
+                val sameGen = synchronized(sessionLock) { startGen.get() == gen }
+                val current = if (sameGen) capture(app) else null
+                main?.post { onStarted(current) }
+            }
         }
+        if (Thread.currentThread() === ioThread) runStart() else ioExecutor.execute(runStart)
     }
 
-    /** Stops the recording, saying why as the last line of the file. */
+    /** Stops the recording, saying why as the last line of the file, and cancels any queued start. */
     fun stop(context: Context, reason: String) {
-        val current = session.getAndSet(null) ?: return
-        recording(context, false)
-        ioExecutor.execute { current.end(reason) }
+        val app = context.applicationContext
+        val current = synchronized(sessionLock) {
+            startGen.incrementAndGet()
+            val active = session.getAndSet(null)
+            recording(app, false)
+            active
+        }
+        if (current != null) ioExecutor.execute { current.end(reason) }
     }
 
     /**
@@ -137,22 +194,39 @@ object Diagnostics {
     fun resume(context: Context) {
         val app = context.applicationContext
         runOnIoBlocking {
-            if (session.get() != null) return@runOnIoBlocking
-            if (!recording(app)) return@runOnIoBlocking
+            val gen = synchronized(sessionLock) {
+                if (session.get() != null || !recording(app)) return@runOnIoBlocking
+                startGen.get()
+            }
             val file = file(app)
             // A session that ran out of room or time said so as its last line: there is nothing to
             // carry on, and the next one starts from an empty file.
             if (lastLine(file)?.startsWith(ENDED) == true) {
-                recording(app, false)
+                synchronized(sessionLock) {
+                    if (startGen.get() == gen && session.get() == null) recording(app, false)
+                }
                 return@runOnIoBlocking
             }
             val next = DiagnosticsSession(file, append = true)
             if (!next.running) {
-                recording(app, false)
+                synchronized(sessionLock) {
+                    if (startGen.get() == gen && session.get() == null) recording(app, false)
+                }
                 return@runOnIoBlocking
             }
-            session.set(next)
-            event(TAG, "recording resumed after a restart")
+            val installed = synchronized(sessionLock) {
+                if (startGen.get() == gen && session.get() == null) {
+                    session.set(next)
+                    true
+                } else {
+                    false
+                }
+            }
+            if (installed) {
+                event(TAG, "recording resumed after a restart")
+            } else {
+                next.end("cancelled before resume completed")
+            }
         }
     }
 
@@ -170,7 +244,9 @@ object Diagnostics {
      * recording, when someone made one.
      */
     fun report(context: Context, facts: List<ReportedFact>, secrets: List<String>, limit: Int = Int.MAX_VALUE): String {
-        runCatching { ioExecutor.submit {}.get(2, TimeUnit.SECONDS) }
+        runCatching {
+            ioExecutor.submit { journal?.flush() }.get(2, TimeUnit.SECONDS)
+        }
         val recent = journal?.tail(REPORT_LINES) ?: moment.snapshot()
         val sections = listOfNotNull(
             ReportSection("the last few hours", recent),
@@ -264,6 +340,8 @@ object Diagnostics {
     }
 
     private const val KEEP_REPORTS = 3
+    private const val MAX_PENDING_TASKS = 2_048
+    private const val JOURNAL_FLUSH_DELAY_MS = 1_000L
 
     /** How much of the last few hours a report carries: enough for a long evening, not a whole day. */
     private const val REPORT_LINES = 4_000
@@ -278,6 +356,7 @@ object Diagnostics {
     ) : Thread.UncaughtExceptionHandler {
         override fun uncaughtException(thread: Thread, error: Throwable) {
             try {
+                runCatching { journal?.flush() }
                 val current = session.getAndSet(null)
                 if (current != null) {
                     current.line("crash on ${thread.name}: ${error.javaClass.name}: ${error.message}")

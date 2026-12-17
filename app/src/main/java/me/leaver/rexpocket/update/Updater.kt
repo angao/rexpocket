@@ -7,9 +7,13 @@ import android.os.SystemClock
 import android.provider.Settings
 import androidx.core.content.FileProvider
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -31,6 +35,7 @@ import java.io.File
 import java.io.IOException
 import java.security.MessageDigest
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 
 /** What the app knows about a newer build, from the check through to the downloaded APK. */
@@ -72,15 +77,20 @@ enum class InstallResult {
  * Nothing is downloaded until it is asked for, and the APK is then checked against the size and the
  * SHA-256 the feed gives before Android's installer is offered it.
  */
-class Updater(context: Context) {
+class Updater(
+    context: Context,
+    private val baseHttp: () -> OkHttpClient = { OkHttpClient() },
+) {
     private val app = context.applicationContext
     private val prefs = app.getSharedPreferences("rexpocket", Context.MODE_PRIVATE)
     private val dir = File(app.cacheDir, "updates")
     private val current: AppVersion? = AppVersion.parse(BuildConfig.VERSION_NAME)
-    private val client = OkHttpClient.Builder()
-        .connectTimeout(15, TimeUnit.SECONDS)
-        .readTimeout(30, TimeUnit.SECONDS)
-        .build()
+    private val client: OkHttpClient by lazy {
+        baseHttp().newBuilder()
+            .connectTimeout(15, TimeUnit.SECONDS)
+            .readTimeout(30, TimeUnit.SECONDS)
+            .build()
+    }
 
     /** The release the last check offered, kept so that downloading it needs no second look. */
     @Volatile private var offered: AppRelease? = null
@@ -95,10 +105,9 @@ class Updater(context: Context) {
     private val _channel = MutableStateFlow(storedChannel())
     val channel: StateFlow<UpdateChannel> = _channel.asStateFlow()
 
-    private fun publishState(gen: Long, state: UpdateState, newOffered: AppRelease? = offered): Boolean =
+    private fun publishState(gen: Long, state: UpdateState): Boolean =
         synchronized(stateLock) {
             if (channelGeneration.get() != gen) return@synchronized false
-            offered = newOffered
             _state.value = state
             true
         }
@@ -127,12 +136,11 @@ class Updater(context: Context) {
     suspend fun check(force: Boolean = false) = withContext(Dispatchers.IO) {
         if (!BuildConfig.SELF_UPDATE) return@withContext
         opMutex.withLock {
-            val gen = channelGeneration.get()
-            val selectedChannel = _channel.value
+            val (gen, selectedChannel) = synchronized(stateLock) { channelGeneration.get() to _channel.value }
             val running = current
             if (running == null) {
                 Diagnostics.event(TAG, "running version is not a version: ${BuildConfig.VERSION_NAME}")
-                _state.value = UpdateState.Failed("unreadable version")
+                synchronized(stateLock) { _state.value = UpdateState.Failed("unreadable version") }
                 return@withLock
             }
             // Something is already offered or on its way: the tap on it is next, not another check.
@@ -148,6 +156,13 @@ class Updater(context: Context) {
                     if (!feed.isSuccessful) throw IOException("releases answered HTTP ${feed.code}")
                     AppRelease.parseFeed(feed.body?.string().orEmpty()).newestFor(running, selectedChannel)
                 }
+            } catch (e: CancellationException) {
+                synchronized(stateLock) {
+                    if (channelGeneration.get() == gen && _state.value is UpdateState.Checking) {
+                        _state.value = UpdateState.Idle
+                    }
+                }
+                throw e
             } catch (e: IOException) {
                 // Offline or GitHub is down: nothing to say while it is only the app starting up.
                 Diagnostics.event(TAG, "check failed: ${e.message}")
@@ -158,24 +173,32 @@ class Updater(context: Context) {
                 publishState(gen, UpdateState.Failed("unreadable release feed"))
                 return@withLock
             }
-            if (channelGeneration.get() != gen) return@withLock
-            remember()
             val apk = release?.apk
-            if (release == null || apk == null) {
-                Diagnostics.event(TAG, "no build newer than ${running} on ${selectedChannel.name}")
-                publishState(gen, UpdateState.UpToDate)
-                return@withLock
+            val sameChannel = synchronized(stateLock) {
+                if (channelGeneration.get() != gen) return@synchronized false
+                remember()
+                if (release == null || apk == null) {
+                    _state.value = UpdateState.UpToDate
+                } else {
+                    offered = release
+                    _state.value = UpdateState.Available(release.tag, apk.size)
+                }
+                true
             }
-            Diagnostics.event(TAG, "found ${release.tag} (${apk.size} bytes) on ${selectedChannel.name}")
-            publishState(gen, UpdateState.Available(release.tag, apk.size), newOffered = release)
+            if (!sameChannel) return@withLock
+            if (release == null || apk == null) {
+                Diagnostics.event(TAG, "no build newer than $running on ${selectedChannel.name}")
+            } else {
+                Diagnostics.event(TAG, "found ${release.tag} (${apk.size} bytes) on ${selectedChannel.name}")
+            }
         }
     }
 
     /** Downloads the release the last check offered; the settings row and the prompt both call it. */
     suspend fun download() = withContext(Dispatchers.IO) {
         opMutex.withLock {
-            val gen = channelGeneration.get()
-            val release = offered ?: return@withLock
+            val (gen, release) = synchronized(stateLock) { channelGeneration.get() to offered }
+            if (release == null) return@withLock
             if (_state.value is UpdateState.Downloading || _state.value is UpdateState.Ready) return@withLock
             val apk = release.apk ?: return@withLock
             download(release, apk, gen)
@@ -184,10 +207,12 @@ class Updater(context: Context) {
 
     /** Opens the system installer on the downloaded APK, asking for the permission it needs first. */
     fun install(): InstallResult {
-        val ready = _state.value as? UpdateState.Ready ?: return InstallResult.Nothing
+        val ready = synchronized(stateLock) { _state.value as? UpdateState.Ready } ?: return InstallResult.Nothing
         if (!ready.file.isFile) {
             Diagnostics.event(TAG, "downloaded APK no longer present in cache: ${ready.file.name}")
-            _state.value = UpdateState.Idle
+            synchronized(stateLock) {
+                if (_state.value == ready) _state.value = UpdateState.Idle
+            }
             return InstallResult.Nothing
         }
         if (!app.packageManager.canRequestPackageInstalls()) {
@@ -291,7 +316,7 @@ class Updater(context: Context) {
         }
     }
 
-    private inline fun <T> withGet(url: String, gen: Long, block: (okhttp3.Response) -> T): T {
+    private suspend fun <T> withGet(url: String, gen: Long, block: suspend (okhttp3.Response) -> T): T {
         val call = client.newCall(Request.Builder().url(url).header("User-Agent", USER_AGENT).build())
         activeCall.set(call)
         if (channelGeneration.get() != gen) {
@@ -299,8 +324,27 @@ class Updater(context: Context) {
             call.cancel()
             throw CancellationException("update channel changed")
         }
+        val completed = AtomicBoolean(false)
         return try {
-            call.execute().use(block)
+            coroutineScope {
+                val guard = launch(Dispatchers.IO, start = CoroutineStart.UNDISPATCHED) {
+                    try {
+                        awaitCancellation()
+                    } finally {
+                        if (!completed.get()) call.cancel()
+                    }
+                }
+                try {
+                    call.execute().use { block(it) }
+                } finally {
+                    completed.set(true)
+                    guard.cancel()
+                }
+            }
+        } catch (e: IOException) {
+            currentCoroutineContext().ensureActive()
+            if (channelGeneration.get() != gen) throw CancellationException("update channel changed")
+            throw e
         } finally {
             activeCall.compareAndSet(call, null)
         }
@@ -323,7 +367,7 @@ class Updater(context: Context) {
         const val TAG = "Update"
         const val APK_MIME = "application/vnd.android.package-archive"
         const val USER_AGENT = "RexPocket"
-        const val FEED = "https://api.github.com/repos/leizhiyuan/rexpocket/releases?per_page=10"
+        const val FEED = "https://api.github.com/repos/leizhiyuan/rexpocket/releases?per_page=30"
         const val KEY_CHECKED_AT = "update.checkedAt"
         const val KEY_CHANNEL = "update.channel"
         const val CHECK_INTERVAL_MS = 24 * 60 * 60 * 1000L

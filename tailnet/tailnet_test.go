@@ -141,3 +141,34 @@ func TestLocalProxyRequiresNodePassword(t *testing.T) {
 		})
 	}
 }
+
+type recordingPlatform struct {
+	fakePlatform
+	logs []string
+}
+
+func (r *recordingPlatform) Log(line string) { r.logs = append(r.logs, line) }
+
+func TestSocksServerRejectsClosedNodeAndHonorsVerbose(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	plat := &recordingPlatform{}
+	node := &Node{platform: plat, proxyPassword: rand.Text(), ctx: ctx, cancel: cancel, verbose: false}
+	server := node.socksServer()
+	server.Logf("should be discarded")
+	if len(plat.logs) != 0 {
+		t.Fatalf("got %d logs when verbose=false, want 0", len(plat.logs))
+	}
+
+	node.closed.Store(true)
+	if _, err := server.Dialer(context.Background(), "tcp", "example.invalid:443"); err == nil {
+		t.Fatal("expected error dialing through closed node")
+	}
+
+	verboseNode := &Node{platform: plat, proxyPassword: rand.Text(), ctx: ctx, cancel: cancel, verbose: true}
+	verboseNode.socksServer().Logf("hello %s", "world")
+	if len(plat.logs) != 1 {
+		t.Fatalf("got %d logs when verbose=true, want 1", len(plat.logs))
+	}
+}

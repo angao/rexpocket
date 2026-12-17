@@ -28,6 +28,7 @@ import (
 	"tailscale.com/net/socks5"
 	"tailscale.com/tailcfg"
 	"tailscale.com/tsnet"
+	"tailscale.com/types/logger"
 )
 
 // Platform is what the app provides: what Go cannot find out on Android by itself, and where the
@@ -71,12 +72,13 @@ type Node struct {
 	ctx           context.Context
 	cancel        context.CancelFunc
 	closed        atomic.Bool
+	verbose       bool
 }
 
 // Start brings the node up with its state in dir - the login lives there, so it survives a
 // restart - and opens the proxy. authKey may be empty: the node then asks for an interactive
 // login, whose URL [Node.State] reports.
-func Start(dir, hostname, authKey string, platform Platform) (*Node, error) {
+func Start(dir, hostname, authKey string, platform Platform, verbose bool) (*Node, error) {
 	if platform == nil {
 		return nil, errors.New("tailnet: no platform")
 	}
@@ -85,18 +87,21 @@ func Start(dir, hostname, authKey string, platform Platform) (*Node, error) {
 		return nil, err
 	}
 	ctx, cancel := context.WithCancel(context.Background())
-	n := &Node{platform: platform, proxyPassword: rand.Text(), ctx: ctx, cancel: cancel}
+	n := &Node{platform: platform, proxyPassword: rand.Text(), ctx: ctx, cancel: cancel, verbose: verbose}
+	logf := logger.Discard
+	if verbose {
+		logf = func(format string, args ...any) { platform.Log(fmt.Sprintf(format, args...)) }
+	}
 	n.server = &tsnet.Server{
 		Dir:      dir,
 		Hostname: hostname,
 		AuthKey:  authKey,
-		Logf:     func(format string, args ...any) { platform.Log(fmt.Sprintf(format, args...)) },
-		UserLogf: func(format string, args ...any) { platform.Log(fmt.Sprintf(format, args...)) },
+		Logf:     logf,
+		UserLogf: logf,
 	}
 	current.Store(n)
 	if err := n.server.Start(); err != nil {
-		current.CompareAndSwap(n, nil)
-		n.server.Close()
+		n.Close()
 		return nil, err
 	}
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
@@ -116,11 +121,32 @@ func Start(dir, hostname, authKey string, platform Platform) (*Node, error) {
 func (n *Node) ProxyPassword() string { return n.proxyPassword }
 
 func (n *Node) socksServer() *socks5.Server {
+	logf := logger.Discard
+	if n.verbose {
+		logf = func(format string, args ...any) { n.platform.Log("socks: " + fmt.Sprintf(format, args...)) }
+	}
 	return &socks5.Server{
 		Username: "rexpocket",
 		Password: n.proxyPassword,
-		Logf:     func(format string, args ...any) { n.platform.Log("socks: " + fmt.Sprintf(format, args...)) },
-		Dialer:   n.server.Dial,
+		Logf:     logf,
+		Dialer: func(ctx context.Context, network, addr string) (net.Conn, error) {
+			if n.closed.Load() {
+				return nil, errors.New("tailnet: node closed")
+			}
+			if n.ctx != nil {
+				if err := n.ctx.Err(); err != nil {
+					return nil, err
+				}
+				var cancel context.CancelFunc
+				ctx, cancel = context.WithCancel(ctx)
+				stop := context.AfterFunc(n.ctx, cancel)
+				defer func() {
+					stop()
+					cancel()
+				}()
+			}
+			return n.server.Dial(ctx, network, addr)
+		},
 	}
 }
 

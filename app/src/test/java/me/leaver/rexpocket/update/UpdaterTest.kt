@@ -1,0 +1,136 @@
+package me.leaver.rexpocket.update
+
+import android.content.Context
+import android.content.ContextWrapper
+import android.content.SharedPreferences
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
+import me.leaver.rexpocket.BuildConfig
+import me.leaver.rexpocket.core.UpdateChannel
+import me.leaver.rexpocket.data.FakeSharedPreferences
+import okhttp3.OkHttpClient
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Assume.assumeTrue
+import org.junit.Rule
+import org.junit.Test
+import org.junit.rules.TemporaryFolder
+import java.io.BufferedReader
+import java.io.File
+import java.io.InputStreamReader
+import java.net.InetAddress
+import java.net.ServerSocket
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
+
+class UpdaterTest {
+    @get:Rule val temp = TemporaryFolder()
+
+    private fun testContext(prefs: SharedPreferences): Context = object : ContextWrapper(null) {
+        override fun getApplicationContext(): Context = this
+        override fun getSharedPreferences(name: String?, mode: Int): SharedPreferences = prefs
+        override fun getCacheDir(): File = temp.root
+    }
+
+    private fun newUpdater(prefs: SharedPreferences, baseUrl: String): Updater = Updater(
+        context = testContext(prefs),
+        baseHttp = {
+            OkHttpClient.Builder()
+                .addInterceptor { chain ->
+                    chain.proceed(chain.request().newBuilder().url("$baseUrl/releases").build())
+                }
+                .build()
+        },
+    )
+
+    @Test
+    fun setChannelCancelsInFlightCheckAndDropsStaleResult() {
+        assumeTrue(BuildConfig.SELF_UPDATE)
+        val requestStarted = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        val server = ServerSocket(0, 1, InetAddress.getByName("127.0.0.1"))
+        val executor = Executors.newSingleThreadExecutor()
+        executor.execute {
+            runCatching {
+                server.accept().use { socket ->
+                    val reader = BufferedReader(InputStreamReader(socket.getInputStream()))
+                    while (!reader.readLine().isNullOrEmpty()) {}
+                    requestStarted.countDown()
+                    release.await(5, TimeUnit.SECONDS)
+                    val payload = """[{"tag_name":"v99.0.0","prerelease":false,"draft":false,"assets":[{"name":"app.apk","browser_download_url":"http://127.0.0.1/app.apk","size":10}]}]"""
+                        .toByteArray()
+                    val out = socket.getOutputStream()
+                    out.write("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: ${payload.size}\r\nConnection: close\r\n\r\n".toByteArray())
+                    out.write(payload)
+                    out.flush()
+                }
+            }
+        }
+        try {
+            val prefs = FakeSharedPreferences()
+            val updater = newUpdater(prefs, "http://127.0.0.1:${server.localPort}")
+            val next = if (updater.channel.value == UpdateChannel.Stable) {
+                UpdateChannel.Preview
+            } else {
+                UpdateChannel.Stable
+            }
+
+            runBlocking {
+                val job = launch(Dispatchers.Default) { updater.check(force = true) }
+                assertTrue("feed request should start", requestStarted.await(5, TimeUnit.SECONDS))
+                updater.setChannel(next)
+                withTimeout(5_000) { job.join() }
+                assertTrue(job.isCancelled)
+            }
+
+            assertEquals(next, updater.channel.value)
+            assertEquals(UpdateState.Idle, updater.state.value)
+            assertFalse(prefs.contains("update.checkedAt"))
+        } finally {
+            release.countDown()
+            server.close()
+            executor.shutdownNow()
+        }
+    }
+
+    @Test
+    fun checkCancellationAbortsInFlightRequest() {
+        assumeTrue(BuildConfig.SELF_UPDATE)
+        val requestStarted = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        val server = ServerSocket(0, 1, InetAddress.getByName("127.0.0.1"))
+        val executor = Executors.newSingleThreadExecutor()
+        executor.execute {
+            runCatching {
+                server.accept().use { socket ->
+                    val reader = BufferedReader(InputStreamReader(socket.getInputStream()))
+                    while (!reader.readLine().isNullOrEmpty()) {}
+                    requestStarted.countDown()
+                    release.await(5, TimeUnit.SECONDS)
+                }
+            }
+        }
+        try {
+            val prefs = FakeSharedPreferences()
+            val updater = newUpdater(prefs, "http://127.0.0.1:${server.localPort}")
+
+            runBlocking {
+                val job = launch(Dispatchers.Default) { updater.check(force = true) }
+                assertTrue("feed request should start", requestStarted.await(5, TimeUnit.SECONDS))
+                job.cancel()
+                withTimeout(5_000) { job.join() }
+                assertTrue(job.isCancelled)
+            }
+
+            assertEquals(UpdateState.Idle, updater.state.value)
+        } finally {
+            release.countDown()
+            server.close()
+            executor.shutdownNow()
+        }
+    }
+}

@@ -5,6 +5,8 @@ import android.security.keystore.KeyProperties
 import android.util.Log
 import java.security.KeyStore
 import java.util.Base64
+import javax.crypto.AEADBadTagException
+import javax.crypto.BadPaddingException
 import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
@@ -18,6 +20,12 @@ import javax.crypto.spec.GCMParameterSpec
  * ciphertext nothing on the new phone can open, which the app treats as "no credentials yet".
  */
 class SecretBox {
+    sealed interface OpenResult {
+        data class Ok(val plain: String) : OpenResult
+        data object BadKey : OpenResult
+        data object Transient : OpenResult
+    }
+
     @Volatile private var cachedKey: SecretKey? = null
 
     private fun currentKey(): SecretKey? {
@@ -53,21 +61,29 @@ class SecretBox {
      * Decrypts [sealed], returning `""` when [sealed] is empty and `null` when non-empty
      * ciphertext could not be opened (e.g. transient keystore failure or restored backup).
      */
-    fun open(sealed: String): String? {
-        if (sealed.isEmpty()) return ""
-        if (!sealed.startsWith(PREFIX)) return null
-        val secret = currentKey() ?: return null
+    fun open(sealed: String): String? = (openResult(sealed) as? OpenResult.Ok)?.plain
+
+    /** Decrypts [sealed], distinguishing permanent key mismatch/corruption from transient keystore failures. */
+    fun openResult(sealed: String): OpenResult {
+        if (sealed.isEmpty()) return OpenResult.Ok("")
+        if (!sealed.startsWith(PREFIX)) return OpenResult.BadKey
+        val secret = currentKey() ?: return OpenResult.Transient
         return runCatching {
             val raw = Base64.getDecoder().decode(sealed.removePrefix(PREFIX))
-            if (raw.size <= IV_BYTES) return null
+            if (raw.size <= IV_BYTES) return OpenResult.BadKey
             val cipher = Cipher.getInstance(TRANSFORMATION)
             cipher.init(Cipher.DECRYPT_MODE, secret, GCMParameterSpec(TAG_BITS, raw, 0, IV_BYTES))
-            String(cipher.doFinal(raw, IV_BYTES, raw.size - IV_BYTES), Charsets.UTF_8)
-        }.getOrElse {
-            cachedKey = null
-            // A file restored from another phone, or a key the system reset: ask for the credential again.
-            Log.w(TAG, "Could not decrypt a saved SSH credential", it)
-            null
+            OpenResult.Ok(String(cipher.doFinal(raw, IV_BYTES, raw.size - IV_BYTES), Charsets.UTF_8))
+        }.getOrElse { err ->
+            Log.w(TAG, "Could not decrypt a saved SSH credential", err)
+            // An AEAD tag mismatch means the ciphertext was sealed by another key (e.g. restored
+            // backup), not that our cached Keystore handle went stale.
+            if (err is AEADBadTagException || err is BadPaddingException || err is IllegalArgumentException) {
+                OpenResult.BadKey
+            } else {
+                cachedKey = null
+                OpenResult.Transient
+            }
         }
     }
 
