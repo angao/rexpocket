@@ -8,7 +8,7 @@ Rex 桌面版支持用 SSH 添加主机：机器上不需要额外开放 Rex 端
 
 成功标准：
 
-- 用户能在手机上添加 `ssh://host[:port]`，填写账号，选择密码或私钥；
+- 用户能在手机上添加 `ssh://host[:port]`，填写账号，留空使用 SSH 密钥库中的密钥（或无凭据，如 Tailscale SSH），也可填写密码；
 - 第一次连接会确认主机密钥，之后固定该密钥；
 - 连接建立后，现有的会话列表、终端、输入、文件发送全部照常工作；
 - 不需要在远端开放 Rex 的 TCP/WebSocket 端口；
@@ -41,12 +41,10 @@ ssh://my-mac.tail1234.ts.net # tailnet 地址
 
 ### 2.2 登录方式
 
-两种，二者选一：
+主机编辑页不再提供每台主机的密码/私钥切换或内联私钥输入框，而是只提供 **Username** 和可选的 **Password** 字段：
 
-- **Password**：账号 + 密码；
-- **Private key**：OpenSSH 或 PEM 私钥，可粘贴，也可从文件选择；有口令时填写 passphrase。
-
-界面会在保存前检查账号和凭据是否齐全。密码和私钥不会同时保存：切换登录方式后，另一种凭据在保存时清空。
+- **填写密码**：使用密码（同时兼容 `keyboard-interactive`），保存时会清空该主机原本绑定的密钥引用（`sshKeyId`）和旧版内联私钥；
+- **留空密码**：优先使用该主机已绑定的密钥引用（`sshKeyId`）或旧版内联私钥；否则回退到全局 SSH 密钥库中的默认密钥（在设置中统一生成、粘贴、导入及管理 passphrase）；若未配置任何密钥，则尝试 SSH `none` 认证（例如 Tailscale SSH）。
 
 ### 2.3 主机密钥
 
@@ -112,17 +110,15 @@ JSch Session（每台主机一条）
 
 `Endpoint` 在 SSH 模式下把 URL 固定为 `ws://127.0.0.1:7297/...`。这个地址不用于 TCP 连接，只用于让 OkHttp 构造请求；DNS 和实际路由由 `SshTunnel` 的 SSH socket 负责。
 
-### 3.3 输出必须显式 flush
+### 3.3 输出缓冲与 flush
 
-JSch 的 channel 输出流是带缓冲的：`write()` 只把数据放进缓冲区，`flush()` 才真正发出去。普通 socket 的 `OutputStream` 没有这个行为。
+`ChannelSocket` 直接返回 JSch channel 的 `OutputStream`，不在每次 `write()` 后额外包装 `flush()`。
 
-如果直接返回 JSch 的流，OkHttp 写完 HTTP 请求或 WebSocket 帧后，数据可能还停在 JSch 缓冲区，远端收不到，表现为握手后一直等。
-
-因此 `ChannelSocket` 的 `OutputStream` 在每次 `write(byte[], off, len)` 后调用 `flush()`。OkHttp 一次写一个请求或一个帧，这个粒度足够，也不会把一个大帧拆成很多次 flush。
+OkHttp 5 的 `WebSocketWriter` 和 `Http1ExchangeCodec` 会在每个帧或请求结束时自行调用 `flush()`；直接透传可让 Okio 的 8 KB 分段合并到 JSch channel 包大小再加密发送，避免每次小写入单独触发一次 SSH 加密包。
 
 ### 3.4 连接池
 
-SSH 的 OkHttpClient 关闭了 HTTP 连接池（`ConnectionPool(0, 1, NANOSECONDS)`）。
+SSH 的 OkHttpClient 将空闲连接上限设为 0（`ConnectionPool(0, 5, TimeUnit.MINUTES)`）：`maxIdleConnections = 0` 会让空闲 channel 立即关闭，同时保持正常的 5 分钟 keep-alive 间隔（不能设为 1 ns，否则在存在活跃连接时 OkHttp 的 `TaskRunner` 会忙等空转）。
 
 原因：池里的连接对应的远端 `rex __internal dial-stdio` 进程可能已经结束。把这种连接复用给下一条请求，会在一个已经死掉的 channel 上写数据。每条连接一条 channel 的成本可以接受：控制连接 1 条、终端 1 条、上传 1 条，远低于 sshd 默认的 `MaxSessions`。
 
@@ -158,12 +154,12 @@ PocketSession.start
 
 以下错误由用户修正，重试没有意义：
 
-| 异常 | 界面类型 | 含义 |
-| --- | --- | --- |
-| `SshHostKeyException(changed=false)` | `SshHostKeyUnknown` | 主机密钥尚未确认 |
-| `SshHostKeyException(changed=true)` | `SshHostKeyChanged` | 主机密钥变了 |
-| `SshAuthException` | `SshAuth` | 密码/私钥被拒绝，或私钥读不出来 |
-| `SshCommandException` | `SshCommand` | 远端找不到 `rex`，或 Rex 版本不支持该命令 |
+| 异常                                 | 界面类型            | 含义                                      |
+| ------------------------------------ | ------------------- | ----------------------------------------- |
+| `SshHostKeyException(changed=false)` | `SshHostKeyUnknown` | 主机密钥尚未确认                          |
+| `SshHostKeyException(changed=true)`  | `SshHostKeyChanged` | 主机密钥变了                              |
+| `SshAuthException`                   | `SshAuth`           | 密码/私钥被拒绝，或私钥读不出来           |
+| `SshCommandException`                | `SshCommand`        | 远端找不到 `rex`，或 Rex 版本不支持该命令 |
 
 `PocketSession` 通过 `isFatalConnectionProblem()` 判断并停止重试。用户修正凭据或确认主机密钥后，再手动重连。
 
@@ -187,10 +183,8 @@ PocketSession.start
 
 - `rex was not found`
 - `command not found`
-- `no such file`
 - `unknown command`
 - `unknown flag`
-- `dial-stdio`
 
 识别发生在 OkHttp 归并错误之前，所以“远端没装 Rex”不会变成一个含糊的“连接失败”。
 
@@ -220,38 +214,39 @@ SSH_MSG_DISCONNECT: 2 too many authentication failures
 
 因此 `SshTunnel` 根据保存的凭据设置：
 
-| 凭据 | PreferredAuthentications |
-| --- | --- |
-| 只有密码 | `password,keyboard-interactive` |
-| 只有私钥 | `publickey` |
+| 凭据     | PreferredAuthentications                  |
+| -------- | ----------------------------------------- |
+| 只有密码 | `password,keyboard-interactive`           |
+| 只有私钥 | `publickey`                               |
 | 两者都有 | `publickey,password,keyboard-interactive` |
 
 密码同时通过 `Session.setPassword(byte[])` 和 `UserInfo` 提供，兼容使用 keyboard-interactive 的服务器。
 
-### 5.2 Ed25519 在 Android 上的实现
+### 5.2 Ed25519 与 X25519 在 Android 上的实现
 
-JSch 2.28.x 的 Ed25519 默认实现依赖 Java 15 的 `java.security` API；Android 上没有这些类，X25519 的 JCE 实现也不可用。
+JSch 2.28.x 的 Ed25519 默认实现依赖 Java 15 的 `java.security` API，而 Android 会忽略 JSch 的 MRJAR `META-INF/versions/11` 条目（X25519 在 API 34+ 可通过 Conscrypt / JCA XDH 原生使用）。
 
 App 因此：
 
 - 引入纯 Java 的 `net.i2p.crypto:eddsa`；
-- 实现 `Ed25519Signature`（JSch `SignatureEdDSA`）和 `Ed25519KeyPairGen`（JSch `KeyPairGenEdDSA`）；
+- 实现 `Ed25519Signature`（JSch `SignatureEdDSA`）、`Ed25519KeyPairGen`（JSch `KeyPairGenEdDSA`）和 `X25519KeyAgreement`（桥接 JCA XDH）；
 - 在 JSch 初始化时替换：
 
 ```kotlin
 JSch.setConfig("ssh-ed25519", Ed25519Signature::class.java.name)
 JSch.setConfig("keypairgen.eddsa", Ed25519KeyPairGen::class.java.name)
 JSch.setConfig("keypairgen_fromprivate.eddsa", Ed25519KeyPairGen::class.java.name)
+JSch.setConfig("xdh", X25519KeyAgreement::class.java.name)
 ```
 
 注意 JSch 的配置键是算法名 `ssh-ed25519`，不是 `signature.ed25519`。使用错误的键时，`CheckSignatures` 会把 `ssh-ed25519` 从服务器主机密钥算法列表中移除，表现为和只提供 Ed25519 主机密钥的服务器“算法协商失败”。
 
-密钥交换不使用 X25519，而是限制为 Android 上可用的：
+密钥交换优先使用 X25519，再依次回退到 NIST ECDH 与 DH 组：
 
 ```text
+curve25519-sha256, curve25519-sha256@libssh.org,
 ecdh-sha2-nistp256, ecdh-sha2-nistp384, ecdh-sha2-nistp521,
-diffie-hellman-group14-sha256, diffie-hellman-group16-sha512,
-diffie-hellman-group18-sha512
+diffie-hellman-group14-sha256, diffie-hellman-group16-sha512, diffie-hellman-group18-sha512
 ```
 
 所有 Rex 支持运行的 Linux/macOS 服务器都提供这些算法。
@@ -273,7 +268,7 @@ SHA256:base64(sha256(SSH public key blob))   // 无 padding
 - 断开主机时，先让 `PocketSession.stop()` 完成 disown 的最后一轮 RPC，再关闭 SSH session；
 - `SshTunnel` 的 session 连接、重建和关闭由一把锁串行化；
 - 不同 HTTP 连接可以并发打开 channel，JSch session 支持多 channel；
-- channel 输出流每次写入后 flush；
+- channel 输出流直接透传，依赖 OkHttp 5 在每个帧/请求后 flush；
 - 读超时被忽略，依赖 Rex WebSocket 的 ping 检测空闲连接。
 
 ## 7. 终端流的性能修复
@@ -316,10 +311,10 @@ pending = pending + bytes
 
 - `HostAddressTest`：SSH 地址、端口、IPv6、tailnet、缺少账号、非法端口；
 - `SshTunnelTest`：
-  - RFC 8032 Ed25519 签名/验签向量；
-  - OpenSSH 格式的主机密钥指纹；
-  - 远端 stderr 的“没有 rex”识别；
-  - 主机密钥/认证/命令错误到界面类型的映射；
+    - RFC 8032 Ed25519 签名/验签向量；
+    - OpenSSH 格式的主机密钥指纹；
+    - 远端 stderr 的“没有 rex”识别；
+    - 主机密钥/认证/命令错误到界面类型的映射；
 - `StreamDecoderTest`：快照分片、Rex 消息、逐字节输入。
 
 集成测试（默认跳过，设置环境变量后运行）：

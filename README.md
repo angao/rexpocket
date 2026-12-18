@@ -1,5 +1,5 @@
 <p align="center">
-  <b>English</b> · <a href="README.zh-CN.md">简体中文</a> · <a href="README.zh-TW.md">繁體中文</a>
+  <b>English</b> · <a href="README.zh-CN.md">简体中文</a>
 </p>
 
 # RexPocket
@@ -39,21 +39,38 @@ sends with the window, so a pane that spans two rows is drawn that way.
 ## Features
 
 - **Every host, session and tab on one screen.** Each tab shows what runs in it - pi, Claude,
-  Codex, an editor, or a shell - with its own mark and the title its program set, and a blue dot
-  while a program in it is working or waiting for you.
+  Codex, other coding agents, an editor, or a shell - with its own mark and the title its program
+  set, and a blue dot while a program in it is working or waiting for you. All saved hosts are
+  monitored together by default, with per-host connect and disconnect (a manual disconnect survives
+  restarts), and each host can take an optional icon.
 - **A real terminal.** The pane is drawn by Ghostty's emulator from Rex's own stream: a snapshot of
   the whole terminal first, then its output as it comes. Colours, scrollback and full-screen
-  programs are exactly as on the desk.
-- **Made for the phone.** Typing goes straight into the pane. A floating dock holds the keyboard,
-  Return and a key row: `esc`, `C-c`, arrows that repeat while held, Tab, Return, `ctrl`, paste, a paperclip and `/`.
-  Settings → Terminal can show optional `Shift` and `Alt` keys; both are hidden by default. Hold
-  `ctrl` for `C-c` `C-d` `C-z` `C-r` `C-l` `C-a` `C-e` `C-w` `C-j`. A split shows one pane at a
-  time, with a bar to move between them, and for a moment after a switch a small map of where that
-  pane sits in the tab. **The keyboard never resizes the terminal** - the pane
-  slides up under it only as far as needed to keep its lowest row of content in view, so a prompt
-  near the top stays put and a program in it is never redrawn for the keyboard coming or going -
-  and **a keyboard on the desk takes the dock
-  away**, since it has every key on it. Paste and attach stay in the menu.
+  programs are exactly as on the desk, including inline Kitty graphics (such as images rendered by
+  `pi`), crisp geometric box-drawing and block elements, and SGR underline styles and colours. It
+  also supports OSC 52 / 5522 clipboard integration, OSC 133 prompt navigation and output block
+  selection, DEC 1004 focus reporting when enabled by the program, and adaptive local echo
+  prediction for ASCII input on high-latency links (`>= 80 ms`, such as DERP) on the primary screen.
+- **Made for the phone.** Typing goes straight into the pane by default; toggle the expandable
+  multiline **Compose input** bar from the key bar for CJK IME, voice input, or longer agent
+  prompts. A floating dock holds three capsules: **Command palette** and **Compose input** on the
+  left; a scrollable key row in the centre (`esc`, `Tab`, `ctrl`, `C-c`, Return, `/`, `-`, `|`,
+  `~`, paste and a paperclip by default); and an arrow stick (tap to pin a D-pad, drag to the rim
+  for repeating arrows) plus the keyboard toggle on the right. The key row can be customized and
+  reordered in Settings → Keyboard → Customize key bar, including optional built-in keys such as
+  `Shift` and `Alt` and custom text or shortcut keys. Hold `ctrl` for `C-c` `C-d` `C-z` `C-r` `C-l`
+  `C-a` `C-e` `C-w` `C-j`. A split shows one pane at a time, with a bar to move between them, and
+  for a moment after a switch a small map of where that pane sits in the tab. **Primary-screen panes
+  slide instead of resizing** - the pane shifts up under the keyboard only as far as needed to keep
+  its lowest row of content in view, so a prompt near the top stays put and the program is never
+  redrawn for the keyboard coming or going - while an owned alternate-screen program (such as `vim`,
+  `htop`, or a full-screen TUI) resizes above the soft keyboard when enough rows remain (at least
+  10). **A keyboard on the desk takes the dock away**, since it has every key on it; paste and
+  attach stay in the menu, and Settings → Keyboard can keep the bar shown if you prefer.
+- **Command palette and quick commands.** Open the command palette from the terminal dock to run
+  saved quick commands and snippets (managed in Settings → Keyboard → Quick commands), switch
+  sessions or tabs, run terminal actions (such as jumping between prompts or scrolling to the top or
+  bottom), and invoke server-provided actions (such as Lua or Leaf actions). Server-initiated
+  prompts (`rex.ui`) appear as native sheets.
 - **Links.** Long-press a link a program printed, or one it set as a hyperlink, to open, copy or
   share it.
 - **Files and images.** Pick any file on the phone and send it to the pane you are looking at.
@@ -62,6 +79,10 @@ sends with the window, so a pane that spans two rows is drawn that way.
 - **Themes.** Three terminal palettes - Auto, Slate Dark and Dracula - in Settings → Themes, each
   listed with the background and cursor it brings. Auto follows the design mode, so the pane turns
   with the rest of the app.
+- **Fonts and cursor.** In Settings → Terminal, use the bundled Roboto Mono Nerd Font, download
+  JetBrains Mono Nerd Font, or import a local `.ttf`/`.otf` monospace font;
+  LXGW WenKai Mono Lite is bundled for CJK fallback. Choose cursor style (block, bar or underline),
+  blink, and **Force style** to ignore style changes requested by remote programs.
 - **A tab grid.** The tabs of a session open as a grid of cards: the program in front, the working
   directory, a line per pane with its programme and status, and what the tab is waiting for. A card
   at the end adds a tab, a long press opens the tab's own actions, and a long press on a pane in the
@@ -70,19 +91,23 @@ sends with the window, so a pane that spans two rows is drawn that way.
   program waits for approval, an answer or a login, or fails. Tap the alert to open that pane.
 - **Works beside the desk.** The phone holds only the pane it shows and sizes it to the phone; the
   desktop keeps its own tab. **Release** hands a pane back to the desk until you **Take over**.
-- **Your tailnet, without the Tailscale app.** The app runs its own Tailscale node, so a host is
-  reachable by its MagicDNS name or `100.x` address without taking the phone's VPN slot.
-- **Hosts over SSH.** Add `ssh://host` and sign in with a username and a password or a private key;
-  the app reaches Rex through the SSH daemon the machine already runs - no Rex port has to be open.
-  The host key is shown and pinned on the first connection; a changed one stops the connection
-  until you confirm it. A tailnet address is still dialed through the built-in node.
+- **Your tailnet, with or without the Tailscale app.** By default the app runs its own built-in
+  `tsnet` Tailscale node, so a host is reachable by its MagicDNS name or `100.x` address without
+  taking the phone's VPN slot. If you already use the official Tailscale app, switch to **External
+  app** mode in Settings → Tailscale.
+- **Hosts over SSH.** Add `ssh://host` and sign in with a username and the app's single SSH key
+  (managed in Settings → Remote hosts → SSH Key: generate an Ed25519 key or import an existing one,
+  or leave it unset for Tailscale SSH); the app reaches Rex through the SSH daemon the machine
+  already runs - no Rex port has to be open. The host key is shown and pinned on the first
+  connection; a changed one stops the connection until you confirm it. When using the built-in
+  Tailscale node, a tailnet address is still dialed through it.
 - **Knows when it is old.** Once a day, and whenever Settings › About is tapped, the app asks its
   GitHub releases whether a newer build exists and says so; nothing is downloaded until you ask, and
   Android asks once for permission to install it. The update channel says what counts as newer:
   **Stable** takes finished releases only, **Preview** takes the newest published, alphas and betas
   included. A build that has never chosen follows what it came from.
-- **Light and dark.** Follow the phone by default, or choose Light or Dark in Settings → Design. The
-  interface is available in English, Simplified Chinese and Traditional Chinese.
+- **Light and dark.** Follow the phone by default, or choose Light or Dark in Settings → Interface. The
+  interface is available in English and Simplified Chinese.
 
 ## Set up the computer
 
@@ -108,33 +133,40 @@ reaches the server through the machine's own SSH daemon. How the transport works
 ## Use the app
 
 1. **Add a host.** The **Add host** row under the list, or Settings › Remote hosts. An address and
-   an optional alias is all it takes:
+   an optional alias and icon is all it takes:
    - `192.0.2.10` - plaintext on port 7297
    - `192.0.2.10:7300` - another port
    - `my-mac.tail1234.ts.net` or a `100.x` address - through Tailscale, on 443 with TLS
    - `ssh://192.0.2.10` or `ssh://my-mac.tail1234.ts.net` - through that machine's SSH daemon;
-     type the username and a password or a private key, and the first connection asks you to
-     confirm its host key
+     type the username (and configure the app's SSH key in Settings › Remote hosts › SSH Key, or
+     rely on Tailscale SSH), and the first connection asks you to confirm its host key
 
    The line under the field shows how the app will connect.
-2. **For a tailnet host, join the tailnet.** Settings › General › Tailscale, give the phone a node name and
-   save. The app opens the sign-in page once; after that the node starts with the app.
+2. **For a tailnet host, join the tailnet.** Settings › Tailscale, give the phone a node name and
+   save. The app opens the sign-in page once; after that the built-in node starts with the app. If
+   you already run the official Tailscale app, switch to **External app** instead.
 3. **Open a tab.** Tap a tab on the home screen. The plus beside a session makes a new tab; the
    host's menu starts a new session.
 4. **In the terminal:**
-   - Tap the pane to type. Drag to scroll back, pinch to change the font size, long-press to
-     select, or long-press a link to open it.
-   - Scroll the wide pill to reach more keys. Tap a modifier for the next key, twice quickly to
-     lock it, and once again to release it. Hold Return for Shift+Enter. Hold `ctrl` and slide to
-     a chord. Locked Shift applies to all repeated arrows; one-shot Shift applies only to the first.
+   - Tap the pane to type. Drag to scroll back, pinch to change the font size, long-press to select
+     (tap **Block** to select an OSC 133 command's output), or long-press a link to open it. On a
+     hardware keyboard, `Ctrl+Shift+Up/Down` jumps between OSC 133 prompts.
+   - Scroll the centre pill to reach more keys, or customize and reorder them in Settings → Keyboard
+     → Customize key bar. Tap the arrow stick to pin a D-pad, or drag it to the rim for repeating
+     arrows. Tap the bolt icon for the command palette, or the compose icon for the expandable
+     multiline input bar. Tap a modifier for the next key, twice quickly to lock it, and once again
+     to release it. Hold Return for Shift+Enter. Hold `ctrl` and slide to a chord. Locked Shift
+     applies to all repeated arrows; one-shot Shift applies only to the first.
    - The tabs button in the header opens the session's tab grid; the session name opens the list
      of sessions.
    - Swipe left or right, or use the bar under the pane, to move between the panes of a split.
    - The menu holds Send a file, Paste, Split below, Rename session and End session. The `+` beside
      the pane bar splits the pane you are on to its right; a long press on a pane pill renames or
      closes that pane.
-5. **On the home screen,** the eye keeps only the tabs with a program working or waiting, and
-   search filters hosts, sessions and tabs.
+5. **On the home screen,** the host filter switches between **All hosts**, **Online hosts**, or
+   manually **Selected hosts** (hiding a host does not disconnect it), the eye keeps only the tabs
+   with a program working or waiting, and search filters hosts, sessions and tabs. Use a host's menu
+   to disconnect or reconnect it; a manual disconnect is remembered across restarts.
 6. **Background alerts:** Settings › General › Background alerts, and allow notifications. A quiet
    notification shows while the app watches; its **Stop** turns alerts off. The app does not start
    on its own after a reboot, and Android's battery saving can delay an alert.
@@ -167,7 +199,9 @@ you can read it before you send it.
   its own queue, so keys reach the program in the order they were pressed.
 - **The pane.** A second WebSocket to `/api/data` (`rex.data.terminal.v1`) carries a `GHOSTSNP`
   snapshot of the terminal, then its output. A dropped stream resumes from the last byte; an idle
-  pane costs no traffic.
+  pane costs no traffic. On links with round-trip time `>= 80 ms`, a non-mutating overlay predicts
+  ASCII input on the primary screen while remote echo is enabled and reconciles on each incoming
+  frame.
 - **Ownership.** The phone owns only the pane on its screen, with `session.own_block`, so Rex
   applies the phone's size to it. Moving between tabs and panes is local to the phone: Rex's
   active tab stays the desktop's. When the desktop takes the shown pane, the phone yields it
@@ -176,12 +210,12 @@ you can read it before you send it.
   `rex __internal dial-stdio`, which joins its input and output to Rex's own Unix socket on that
   machine. The app pins the host key it saw, compares it on every connection, and a changed key
   stops retrying until you confirm the new one. The host is dialed directly, or through the
-  built-in Tailscale node when its address is on the tailnet.
-- **Tailscale.** The node is the official `tailscale.com/tsnet` library running in userspace,
+  built-in Tailscale node when its address is on the tailnet and built-in mode is active.
+- **Tailscale.** By default, the node is the official `tailscale.com/tsnet` library running in userspace,
   with a SOCKS5 proxy on loopback in front of it; only the app's own connections use it. The node's UDP is bound to the phone's Wi-Fi or mobile
   network, around a proxy VPN such as Clash when the VPN allows apps to bypass it, so a direct
-  path can form. The home screen shows the path to each tailnet host - direct, peer relay or
-  DERP - with its round trip; tap it to measure again.
+  path can form. Switching to **External app** mode lets the official Tailscale app carry that
+  traffic instead.
 
 ### A faster tailnet path
 
@@ -203,7 +237,9 @@ Every push to `master` and every pull request runs
 [.github/workflows/ci.yml](.github/workflows/ci.yml): the unit tests, lint, a debug build, the
 16 KB alignment check and the Go tests in `tailnet/`.
 
-The APK lands in `app/build/outputs/apk/debug/`; `:app:assembleRelease` builds one signed with the
+The APK lands in `app/build/outputs/apk/debug/`; `:app:assembleDev` builds a side-by-side
+development APK (`me.leaver.rexpocket.dev`, with self-update disabled) for testing alongside the
+signed release build; `:app:assembleRelease` builds one signed with the
 release key (see Releasing below). Builds are arm64-v8a only. The terminal is the official libghostty-vt, built from the
 Ghostty revision pinned in [native/ghostty/source.json](native/ghostty/source.json) by
 [tools/build-ghostty.py](tools/build-ghostty.py), which Gradle runs; the first build downloads Zig
@@ -213,7 +249,7 @@ the revision and checksum there. `app/libs/tailnet.aar` - the Go module in `tail
 [tools/build-tailnet.sh](tools/build-tailnet.sh). The integration
 tests in `core` run against a Rex on `127.0.0.1:7297` (set `REX_TEST_HOST` / `REX_TEST_PORT`) and
 are skipped without one. The SSH test runs only when `REX_SSH_HOST` and `REX_SSH_USER` name a
-machine and `REX_SSH_KEY` or `REX_SSH_PASSWORD` gives a credential; `REX_SSH_PORT`,
+machine and `REX_SSH_KEY` gives a private key file; `REX_SSH_PORT`,
 `REX_SSH_HOST_KEY`, `REX_SSH_KEY_PASSPHRASE` and `REX_SSH_SOCKS` are optional.
 
 ### Releasing
@@ -260,5 +296,6 @@ which erases the app's hosts and tailnet login.
   client. [eddsa](https://github.com/str4d/ed25519-java), by Str4d and contributors, CC0 - the
   Ed25519 implementation Android's own security providers do not give JSch.
 - [Material Symbols](https://github.com/google/material-design-icons) (Rounded), by Google, Apache
-  License 2.0 - the interface icons. The program marks are the app's own drawings, not the
-  products' logos.
+  License 2.0 - the interface icons. Bundled program marks identify supported coding agents,
+  alongside drawn icons for common tools and shells and an initial-letter fallback for other
+  programs.
