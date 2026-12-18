@@ -7,13 +7,12 @@ import java.util.Locale
 
 /**
  * In-app display language preference matching the app's shipped resource locales
- * (`values`, `values-zh`, `values-zh-rTW`).
+ * (`values`, `values-zh`).
  */
 enum class AppLanguage(val tag: String) {
     System(""),
     English("en"),
-    SimplifiedChinese("zh-CN"),
-    TraditionalChinese("zh-TW");
+    SimplifiedChinese("zh-CN");
 
     companion object {
         fun fromTag(tag: String?): AppLanguage {
@@ -22,14 +21,7 @@ enum class AppLanguage(val tag: String) {
             val locale = Locale.forLanguageTag(normalized)
             return when {
                 locale.language.equals("en", ignoreCase = true) -> English
-                locale.language.equals("zh", ignoreCase = true) -> {
-                    val traditional = locale.script.equals("Hant", ignoreCase = true) ||
-                            locale.country.equals("TW", ignoreCase = true) ||
-                            locale.country.equals("HK", ignoreCase = true) ||
-                            locale.country.equals("MO", ignoreCase = true)
-                    if (traditional) TraditionalChinese else SimplifiedChinese
-                }
-
+                locale.language.equals("zh", ignoreCase = true) -> SimplifiedChinese
                 else -> System
             }
         }

@@ -10,6 +10,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.indication
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
@@ -19,36 +20,39 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.displayCutoutPadding
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.compositeOver
@@ -72,6 +76,7 @@ import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
+import com.kyant.backdrop.backdrops.layerBackdrop
 import me.leaver.rexpocket.R
 import me.leaver.rexpocket.core.PocketState
 import me.leaver.rexpocket.core.SessionView
@@ -102,300 +107,283 @@ internal fun SessionGridSheet(
     val activePath = state.workingDirectory?.displayPath
     val themeColors = Colors.activeTerminalPreset.colors(Colors.appIsDark)
 
-    HostedModalWindow(
-        onDismissRequest = onDismiss,
-        blurRadius = 28.dp,
-        systemBarsDark = Colors.appIsDark,
-    ) { blurActive ->
-        val enterScale = remember { Animatable(0.95f) }
-        val enterAlpha = remember { Animatable(0f) }
-        LaunchedEffect(Unit) {
-            launch { enterScale.animateTo(1f, spring(dampingRatio = 0.88f, stiffness = 360f)) }
-            launch { enterAlpha.animateTo(1f, tween(220, easing = SheetEaseOut)) }
+    val blurActive = LocalModalWindowBlur.current == true
+    val enterScale = remember { Animatable(0.95f) }
+    val enterAlpha = remember { Animatable(0f) }
+    LaunchedEffect(Unit) {
+        launch { enterScale.animateTo(1f, spring(dampingRatio = 0.88f, stiffness = 360f)) }
+        launch { enterAlpha.animateTo(1f, tween(220, easing = SheetEaseOut)) }
+    }
+    val sheetBase = if (blurActive) Colors.glassSheet else Colors.glassSheetOpaque
+    val opaqueGridBase = sheetBase.compositeOver(Colors.bg)
+    val gridBackdrop = rememberGlassBackdrop(baseColor = opaqueGridBase)
+    BoxWithConstraints(
+        Modifier
+            .fillMaxSize()
+            .graphicsLayer {
+                scaleX = enterScale.value
+                scaleY = enterScale.value
+                alpha = enterAlpha.value
+            },
+    ) {
+        val gridColumns = when {
+            maxWidth >= 900.dp -> 4
+            maxWidth >= 600.dp -> 3
+            else -> 2
         }
-        val sheetBase = if (blurActive) Colors.glassSheet else Colors.glassSheetOpaque
-        val opaqueGridBase = sheetBase.compositeOver(Colors.bg)
-        val gridBackdrop = rememberGlassBackdrop(baseColor = opaqueGridBase)
-        BoxWithConstraints(
-            Modifier
-                .fillMaxSize()
-                .graphicsLayer {
-                    scaleX = enterScale.value
-                    scaleY = enterScale.value
-                    alpha = enterAlpha.value
-                },
-        ) {
-            val gridColumns = when {
-                maxWidth >= 900.dp -> 4
-                maxWidth >= 600.dp -> 3
-                else -> 2
-            }
-            val gridMaxWidth = 1040.dp
-            val gridSideInset = if (maxWidth > gridMaxWidth) (maxWidth - gridMaxWidth) / 2 + 16.dp else 16.dp
-            val hasSessionDots = state.sessions.size > 1
-            // Single backdrop capture over the sheet base for floating controls.
-            Box(Modifier.fillMaxSize().glassBackdropSource(gridBackdrop).background(sheetBase)) {
-                Box(
-                    Modifier
+        val gridMaxWidth = 1040.dp
+        val gridSideInset = if (maxWidth > gridMaxWidth) (maxWidth - gridMaxWidth) / 2 + 16.dp else 16.dp
+        val hasSessionDots = state.sessions.size > 1
+        // Single backdrop capture over the sheet base for floating controls.
+        Box(Modifier.fillMaxSize().layerBackdrop(gridBackdrop).background(sheetBase)) {
+            Box(
+                Modifier
+                    .fillMaxSize()
+                    .statusBarsPadding()
+                    .navigationBarsPadding()
+                    .displayCutoutPadding(),
+            ) {
+                val gridItems = remember(view.windows) { view.windows + listOf<WindowInfo?>(null) }
+                val haptics = LocalHapticFeedback.current
+                val isRtl = LocalLayoutDirection.current == LayoutDirection.Rtl
+                val swipeThresholdPx = with(LocalDensity.current) { 72.dp.toPx() }
+                val maxDragVisualPx = with(LocalDensity.current) { 96.dp.toPx() }
+                val currentSessions by rememberUpdatedState(state.sessions)
+                val currentSessionId by rememberUpdatedState(state.activeSessionId)
+                val currentOpenSession by rememberUpdatedState(onOpenSession)
+                val dragScope = rememberCoroutineScope()
+                val dragOffset = remember { Animatable(0f) }
+                val settleJob = remember { MutableRef<Job?>(null) }
+                LaunchedEffect(hasSessionDots, isRtl, maxDragVisualPx) {
+                    settleJob.value?.cancel()
+                    dragOffset.snapTo(0f)
+                }
+                LazyVerticalGrid(
+                    columns = GridCells.Fixed(gridColumns),
+                    modifier = Modifier
                         .fillMaxSize()
-                        .statusBarsPadding()
-                        .navigationBarsPadding(),
-                ) {
-                    val gridItems = remember(view.windows) { view.windows + listOf<WindowInfo?>(null) }
-                    val haptics = LocalHapticFeedback.current
-                    val isRtl = LocalLayoutDirection.current == LayoutDirection.Rtl
-                    val swipeThresholdPx = with(LocalDensity.current) { 72.dp.toPx() }
-                    val maxDragVisualPx = with(LocalDensity.current) { 96.dp.toPx() }
-                    val currentSessions by rememberUpdatedState(state.sessions)
-                    val currentSessionId by rememberUpdatedState(state.activeSessionId)
-                    val currentOpenSession by rememberUpdatedState(onOpenSession)
-                    val dragScope = rememberCoroutineScope()
-                    val dragOffset = remember { Animatable(0f) }
-                    var settleJob by remember { mutableStateOf<Job?>(null) }
-                    LaunchedEffect(hasSessionDots, isRtl, maxDragVisualPx) {
-                        settleJob?.cancel()
-                        dragOffset.snapTo(0f)
-                    }
-                    LazyVerticalGrid(
-                        columns = GridCells.Fixed(gridColumns),
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .then(
-                                if (hasSessionDots) {
-                                    Modifier.pointerInput(swipeThresholdPx, maxDragVisualPx, isRtl) {
-                                        var dragTotal = 0f
-                                        fun resetDrag() {
-                                            dragTotal = 0f
-                                            settleJob?.cancel()
-                                            settleJob = dragScope.launch {
-                                                dragOffset.animateTo(
-                                                    0f,
-                                                    spring(
-                                                        dampingRatio = Spring.DampingRatioNoBouncy,
-                                                        stiffness = Spring.StiffnessMedium,
-                                                    ),
-                                                )
-                                            }
+                        .then(
+                            if (hasSessionDots) {
+                                Modifier.pointerInput(swipeThresholdPx, maxDragVisualPx, isRtl) {
+                                    var dragTotal = 0f
+                                    fun resetDrag() {
+                                        dragTotal = 0f
+                                        settleJob.value?.cancel()
+                                        settleJob.value = dragScope.launch {
+                                            dragOffset.animateTo(
+                                                0f,
+                                                spring(
+                                                    dampingRatio = Spring.DampingRatioNoBouncy,
+                                                    stiffness = Spring.StiffnessMedium,
+                                                ),
+                                            )
                                         }
-                                        detectHorizontalDragGestures(
-                                            onDragStart = {
-                                                settleJob?.cancel()
-                                                dragTotal = dragOffset.value / 0.45f
-                                            },
-                                            onDragCancel = { resetDrag() },
-                                            onDragEnd = {
-                                                val list = currentSessions
-                                                if (list.size > 1 && kotlin.math.abs(dragTotal) >= swipeThresholdPx) {
-                                                    val idx = list.indexOfFirst { it.id == currentSessionId }
-                                                    if (idx >= 0) {
-                                                        val effectiveDrag = if (isRtl) -dragTotal else dragTotal
-                                                        val next = if (effectiveDrag < 0f) idx + 1 else idx - 1
-                                                        if (next in list.indices) {
-                                                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                                            currentOpenSession(list[next].id)
-                                                        }
+                                    }
+                                    detectHorizontalDragGestures(
+                                        onDragStart = {
+                                            settleJob.value?.cancel()
+                                            dragTotal = dragOffset.value / 0.45f
+                                        },
+                                        onDragCancel = { resetDrag() },
+                                        onDragEnd = {
+                                            val list = currentSessions
+                                            if (list.size > 1 && kotlin.math.abs(dragTotal) >= swipeThresholdPx) {
+                                                val idx = list.indexOfFirst { it.id == currentSessionId }
+                                                if (idx >= 0) {
+                                                    val effectiveDrag = if (isRtl) -dragTotal else dragTotal
+                                                    val next = if (effectiveDrag < 0f) idx + 1 else idx - 1
+                                                    if (next in list.indices) {
+                                                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                        currentOpenSession(list[next].id)
                                                     }
                                                 }
-                                                resetDrag()
-                                            },
-                                            onHorizontalDrag = { change, dragAmount ->
-                                                if (currentSessions.size <= 1) return@detectHorizontalDragGestures
-                                                change.consume()
-                                                dragTotal += dragAmount
-                                                val target = (dragTotal * 0.45f).coerceIn(-maxDragVisualPx, maxDragVisualPx)
-                                                dragScope.launch(start = CoroutineStart.UNDISPATCHED) { dragOffset.snapTo(target) }
-                                            },
-                                        )
-                                    }
-                                } else {
-                                    Modifier
-                                },
-                            )
-                            .graphicsLayer { translationX = dragOffset.value },
-                        contentPadding = PaddingValues(
-                            start = gridSideInset,
-                            end = gridSideInset,
-                            top = 76.dp,
-                            bottom = if (hasSessionDots) 152.dp else 126.dp,
-                        ),
-                        horizontalArrangement = Arrangement.spacedBy(12.dp),
-                        verticalArrangement = Arrangement.spacedBy(16.dp),
-                    ) {
-                        items(
-                            items = gridItems,
-                            key = { it?.id ?: "__new__" },
-                            contentType = { if (it != null) "tab" else "new" },
-                        ) { item ->
-                            if (item != null) {
-                                TabPreviewCard(
-                                    view = view,
-                                    window = item,
-                                    state = state,
-                                    active = item.id == activeTab?.id,
-                                    themeColors = themeColors,
-                                    iconOutline = opaqueGridBase,
-                                    onClick = { onSelectTab(item.id) },
-                                    onLongClick = { onTabActions(item.id) },
-                                )
+                                            }
+                                            resetDrag()
+                                        },
+                                        onHorizontalDrag = { change, dragAmount ->
+                                            if (currentSessions.size <= 1) return@detectHorizontalDragGestures
+                                            change.consume()
+                                            dragTotal += dragAmount
+                                            val target = (dragTotal * 0.45f).coerceIn(-maxDragVisualPx, maxDragVisualPx)
+                                            dragScope.launch(start = CoroutineStart.UNDISPATCHED) { dragOffset.snapTo(target) }
+                                        },
+                                    )
+                                }
                             } else {
-                                NewTabGridCard(onClick = onNewTab)
-                            }
+                                Modifier
+                            },
+                        )
+                        .graphicsLayer { translationX = dragOffset.value },
+                    contentPadding = PaddingValues(
+                        start = gridSideInset,
+                        end = gridSideInset,
+                        top = 76.dp,
+                        bottom = if (hasSessionDots) 152.dp else 126.dp,
+                    ),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(16.dp),
+                ) {
+                    items(
+                        items = gridItems,
+                        key = { it?.id ?: "__new__" },
+                        contentType = { if (it != null) "tab" else "new" },
+                    ) { item ->
+                        if (item != null) {
+                            TabPreviewCard(
+                                view = view,
+                                window = item,
+                                state = state,
+                                active = item.id == activeTab?.id,
+                                themeColors = themeColors,
+                                iconOutline = opaqueGridBase,
+                                onClick = { onSelectTab(item.id) },
+                                onLongClick = { onTabActions(item.id) },
+                            )
+                        } else {
+                            NewTabGridCard(onClick = onNewTab)
                         }
                     }
                 }
             }
+        }
 
-            // Floating Liquid Glass top bar and bottom host switcher over the grid.
-            CompositionLocalProvider(LocalGlassBackdrop provides gridBackdrop) {
+        // Floating Liquid Glass top bar and bottom host switcher over the grid.
+        CompositionLocalProvider(LocalGlassBackdrop provides gridBackdrop) {
+            Row(
+                Modifier
+                    .align(Alignment.TopCenter)
+                    .fillMaxWidth()
+                    .statusBarsPadding()
+                    .windowInsetsPadding(WindowInsets.navigationBars.only(WindowInsetsSides.Horizontal))
+                    .displayCutoutPadding()
+                    .height(64.dp)
+                    .padding(horizontal = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                RoundButton(
+                    R.drawable.ic_close,
+                    stringResource(R.string.action_close),
+                    onDismiss,
+                    floating = true,
+                    size = 50.dp,
+                    iconSize = 22.dp,
+                )
+                Spacer(Modifier.width(8.dp))
                 Row(
                     Modifier
-                        .align(Alignment.TopCenter)
-                        .fillMaxWidth()
-                        .statusBarsPadding()
-                        .height(64.dp)
-                        .padding(horizontal = 10.dp),
+                        .weight(1f)
+                        .height(50.dp)
+                        .liquidGlass(shape = CapsuleShape)
+                        .padding(start = 10.dp, end = 16.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    RoundButton(
-                        R.drawable.ic_close,
-                        stringResource(R.string.action_close),
-                        onDismiss,
-                        floating = true,
-                        size = 50.dp,
-                        iconSize = 22.dp,
+                    TabPaneIcons(
+                        activeTab,
+                        state,
+                        size = 28.dp,
+                        outline = Colors.glassFillSolid,
                     )
-                    Spacer(Modifier.width(8.dp))
-                    Row(
-                        Modifier
-                            .weight(1f)
-                            .height(50.dp)
-                            .liquidGlass(shape = CapsuleShape, elevation = 14.dp)
-                            .padding(start = 10.dp, end = 16.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        TabPaneIcons(
-                            activeTab,
-                            state,
-                            size = 28.dp,
-                            outline = Colors.glassFillSolid,
+                    Spacer(Modifier.width(10.dp))
+                    Column(Modifier.weight(1f)) {
+                        TabInlineTitle(
+                            title = activeTitle,
+                            directory = activePath,
+                            primaryWeight = FontWeight.SemiBold,
                         )
-                        Spacer(Modifier.width(10.dp))
-                        Column(Modifier.weight(1f)) {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                val primaryText = activeTitle?.prefix ?: activeTitle?.text.orEmpty()
-                                val inlinePath = activeTitle?.path ?: activePath?.takeIf {
-                                    activeTitle?.fromDirectory != true && activeTitle?.text?.contains(it) != true
-                                }
-                                SingleLineLabel(
-                                    primaryText,
-                                    color = Colors.ink,
-                                    fontWeight = FontWeight.SemiBold,
-                                    keepPathEnd = activeTitle?.fromDirectory == true && activeTitle.prefix == null,
-                                    modifier = Modifier.weight(1f, fill = false),
-                                )
-                                if (inlinePath != null) {
-                                    Spacer(Modifier.width(6.dp))
-                                    SingleLineLabel(
-                                        inlinePath,
-                                        color = Colors.muted,
-                                        fontSize = TextStyles.subhead,
-                                        keepPathEnd = true,
-                                        modifier = Modifier.weight(1f, fill = false),
-                                    )
-                                }
-                            }
-                            Text(
-                                view.label,
-                                color = Colors.muted,
-                                fontSize = TextStyles.label,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                        }
-                    }
-                    Spacer(Modifier.width(8.dp))
-                    RoundButton(
-                        R.drawable.ic_more,
-                        stringResource(R.string.action_more),
-                        onOpenActions,
-                        floating = true,
-                        size = 50.dp,
-                        iconSize = 22.dp,
-                    )
-                }
-
-                Column(
-                    Modifier
-                        .align(Alignment.BottomCenter)
-                        .fillMaxWidth()
-                        .navigationBarsPadding()
-                        .padding(
-                            start = 16.dp,
-                            end = 16.dp,
-                            top = 14.dp,
-                            bottom = if (hasSessionDots) 12.dp else 24.dp,
-                        ),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                ) {
-                    Row(
-                        Modifier
-                            .heightIn(min = 48.dp)
-                            .floating(CapsuleShape, touch = GlassTouch.Lift)
-                            .clickable(
-                                role = Role.Button,
-                                onClick = onOpenSessionsList,
-                            )
-                            .padding(horizontal = 16.dp, vertical = 10.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Glyph(hostIcon.drawableRes, Colors.ink, size = 18.dp)
-                        Spacer(Modifier.width(8.dp))
                         Text(
-                            hostLabel.ifBlank { stringResource(R.string.sessions) },
-                            color = Colors.ink,
-                            fontSize = TextStyles.subhead,
-                            fontWeight = FontWeight.SemiBold,
+                            view.label,
+                            color = Colors.muted,
+                            fontSize = TextStyles.label,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                         )
-                        Spacer(Modifier.width(6.dp))
-                        Glyph(R.drawable.ic_swap, Colors.muted, size = 16.dp)
                     }
-                    Spacer(Modifier.height(8.dp))
+                }
+                Spacer(Modifier.width(8.dp))
+                RoundButton(
+                    R.drawable.ic_more,
+                    stringResource(R.string.action_more),
+                    onOpenActions,
+                    floating = true,
+                    size = 50.dp,
+                    iconSize = 22.dp,
+                )
+            }
+
+            Column(
+                Modifier
+                    .align(Alignment.BottomCenter)
+                    .fillMaxWidth()
+                    .navigationBarsPadding()
+                    .displayCutoutPadding()
+                    .padding(
+                        start = 16.dp,
+                        end = 16.dp,
+                        top = 14.dp,
+                        bottom = if (hasSessionDots) 12.dp else 24.dp,
+                    ),
+                horizontalAlignment = Alignment.CenterHorizontally,
+            ) {
+                Row(
+                    Modifier
+                        .heightIn(min = 48.dp)
+                        .liquidGlass(CapsuleShape, touch = GlassTouch.Lift)
+                        .clickable(
+                            role = Role.Button,
+                            onClick = onOpenSessionsList,
+                        )
+                        .padding(horizontal = 16.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Glyph(hostIcon.drawableRes, Colors.ink, size = 18.dp)
+                    Spacer(Modifier.width(8.dp))
                     Text(
-                        view.label,
-                        color = Colors.muted,
-                        fontSize = TextStyles.label,
-                        fontWeight = FontWeight.Medium,
+                        hostLabel.ifBlank { stringResource(R.string.sessions) },
+                        color = Colors.ink,
+                        fontSize = TextStyles.subhead,
+                        fontWeight = FontWeight.SemiBold,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
-                    if (hasSessionDots) {
-                        Row(
-                            Modifier.selectableGroup(),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            state.sessions.forEach { session ->
-                                val current = session.id == state.activeSessionId
+                    Spacer(Modifier.width(6.dp))
+                    Glyph(R.drawable.ic_swap, Colors.muted, size = 16.dp)
+                }
+                Spacer(Modifier.height(8.dp))
+                Text(
+                    view.label,
+                    color = Colors.muted,
+                    fontSize = TextStyles.label,
+                    fontWeight = FontWeight.Medium,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                if (hasSessionDots) {
+                    Row(
+                        Modifier
+                            .horizontalScroll(rememberScrollState())
+                            .selectableGroup(),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        state.sessions.forEach { session ->
+                            val current = session.id == state.activeSessionId
+                            Box(
+                                Modifier
+                                    .size(48.dp)
+                                    .clip(CircleShape)
+                                    .selectable(
+                                        selected = current,
+                                        role = Role.Tab,
+                                        onClick = { if (!current) onOpenSession(session.id) },
+                                    )
+                                    .semantics { contentDescription = session.label },
+                                contentAlignment = Alignment.Center,
+                            ) {
                                 Box(
                                     Modifier
-                                        .size(width = 24.dp, height = 48.dp)
+                                        .size(if (current) 8.dp else 6.dp)
                                         .clip(CircleShape)
-                                        .selectable(
-                                            selected = current,
-                                            role = Role.Tab,
-                                            onClick = { if (!current) onOpenSession(session.id) },
-                                        )
-                                        .semantics { contentDescription = session.label },
-                                    contentAlignment = Alignment.Center,
-                                ) {
-                                    Box(
-                                        Modifier
-                                            .size(if (current) 8.dp else 6.dp)
-                                            .clip(CircleShape)
-                                            .background(if (current) Colors.ink else Colors.muted.copy(alpha = 0.45f)),
-                                    )
-                                }
+                                        .background(if (current) Colors.ink else Colors.muted.copy(alpha = 0.45f)),
+                                )
                             }
                         }
                     }
@@ -463,25 +451,20 @@ private fun TabPreviewCard(
                 .height(176.dp)
                 .then(
                     if (active) {
-                        Modifier.shadow(
-                            elevation = 10.dp,
-                            shape = cardShape,
-                            clip = false,
-                            ambientColor = Colors.accent.copy(alpha = 0.35f),
-                            spotColor = Colors.accent.copy(alpha = 0.35f),
-                        )
-                    } else {
                         Modifier
-                    },
-                )
-                .glassCard(shape = cardShape, surfaceColor = previewTint)
-                .then(
-                    if (active) {
-                        Modifier
+                            .outerGlassShadow(
+                                shape = cardShape,
+                                dark = dark,
+                                radius = 12.dp,
+                                offsetY = 3.dp,
+                                color = Colors.accent.copy(alpha = if (dark) 0.36f else 0.24f),
+                            )
+                            .clip(cardShape)
+                            .background(previewTint)
                             .background(Colors.accent.copy(alpha = if (dark) 0.07f else 0.05f))
                             .border(1.25.dp, activeRim, cardShape)
                     } else {
-                        Modifier
+                        Modifier.glassCard(shape = cardShape, surfaceColor = previewTint)
                     },
                 )
                 .indication(interaction, LocalIndication.current)

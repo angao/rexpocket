@@ -16,11 +16,10 @@ class AppLanguageTest {
         assertEquals(AppLanguage.SimplifiedChinese, AppLanguage.fromTag("zh"))
         assertEquals(AppLanguage.SimplifiedChinese, AppLanguage.fromTag("zh-CN"))
         assertEquals(AppLanguage.SimplifiedChinese, AppLanguage.fromTag("zh-Hans-CN"))
-
-        assertEquals(AppLanguage.TraditionalChinese, AppLanguage.fromTag("zh-TW"))
-        assertEquals(AppLanguage.TraditionalChinese, AppLanguage.fromTag("zh-Hant"))
-        assertEquals(AppLanguage.TraditionalChinese, AppLanguage.fromTag("zh-Hant-TW"))
-        assertEquals(AppLanguage.TraditionalChinese, AppLanguage.fromTag("zh-HK"))
+        assertEquals(AppLanguage.SimplifiedChinese, AppLanguage.fromTag("zh-TW"))
+        assertEquals(AppLanguage.SimplifiedChinese, AppLanguage.fromTag("zh-Hant"))
+        assertEquals(AppLanguage.SimplifiedChinese, AppLanguage.fromTag("zh-Hant-TW"))
+        assertEquals(AppLanguage.SimplifiedChinese, AppLanguage.fromTag("zh-HK"))
     }
 
     @Test fun roundTripsEveryShippedLanguageTag() {

@@ -71,20 +71,22 @@ internal fun downloadedTypeface(files: File, font: TerminalFont): Typeface {
     return Typeface.CustomFallbackBuilder(family.build()).setSystemFallback("monospace").build()
 }
 
-internal enum class TerminalFontAction { Change, Import }
+internal sealed interface TerminalFontActivity {
+    data object Idle : TerminalFontActivity
+    data object Initializing : TerminalFontActivity
+    data object Importing : TerminalFontActivity
+    data object Changing : TerminalFontActivity
+    data class Downloading(val fontId: String, val progress: Float = 0f) : TerminalFontActivity
+}
 
 internal enum class TerminalFontError { TooLarge, Proportional, Unreadable, DownloadFailed, RemoveFailed }
 
 internal data class TerminalFontState(
     val selected: String = SYSTEM_FONT,
     val available: Set<String> = emptySet(),
-    val initializing: Boolean = true,
-    val downloading: String? = null,
-    val progress: Float = 0f,
     val imported: List<ImportedFont> = emptyList(),
-    val action: TerminalFontAction? = null,
+    val activity: TerminalFontActivity = TerminalFontActivity.Initializing,
     val error: TerminalFontError? = null,
 ) {
-    val busy: Boolean get() = initializing || action != null
-    val importing: Boolean get() = action == TerminalFontAction.Import
+    val busy: Boolean get() = activity != TerminalFontActivity.Idle
 }

@@ -5,12 +5,11 @@ import android.content.Context
 import android.content.ContextWrapper
 import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.isSystemInDarkTheme
-import androidx.compose.material3.LocalContentColor
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.ReadOnlyComposable
-import androidx.compose.runtime.compositionLocalOf
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.toArgb
@@ -59,6 +58,7 @@ internal data class Palette(
     val accentFill: Color,
     val onAccent: Color,
     val ok: Color,
+    val okFill: Color,
     val amber: Color,
     val danger: Color,
     val dangerFill: Color,
@@ -95,6 +95,7 @@ private val Light = Palette(
     accentFill = Color(0xFF0858CE),
     onAccent = Color(0xFFFFFFFF),
     ok = Color(0xFF107338),
+    okFill = Color(0xFF107338),
     amber = Color(0xFF8C5800),
     danger = Color(0xFFC41429),
     dangerFill = Color(0xFFC41429),
@@ -131,6 +132,7 @@ private val Dark = Palette(
     accentFill = Color(0xFF0A62E2),
     onAccent = Color(0xFFFFFFFF),
     ok = Color(0xFF34D960),
+    okFill = Color(0xFF137939),
     amber = Color(0xFFFFD60A),
     danger = Color(0xFFFF756E),
     dangerFill = Color(0xFFD12438),
@@ -142,16 +144,16 @@ private val Dark = Palette(
 )
 
 /** App-wide appearance palette set by [RexTheme], unaffected by [RexSurfaceAppearance] overrides. */
-internal val LocalAppPalette = compositionLocalOf { Light }
+private val LocalAppPalette = staticCompositionLocalOf { Light }
 
 /** Scoped surface palette override (e.g. terminal chrome adapting to dark/light terminal paper). */
-internal val LocalPalette = compositionLocalOf { Light }
+internal val LocalPalette = staticCompositionLocalOf { Light }
 
 /** System-bar icon polarity for the current window (follows terminal paper when full-window). */
-internal val LocalWindowSystemBarsDark = compositionLocalOf { false }
+internal val LocalWindowSystemBarsDark = staticCompositionLocalOf { false }
 
 /** Scoped terminal color preset provided synchronously by [RexTheme]. */
-internal val LocalTerminalPreset = compositionLocalOf { TerminalThemePreset.Auto }
+private val LocalTerminalPreset = staticCompositionLocalOf { TerminalThemePreset.Auto }
 
 internal fun paletteFor(dark: Boolean): Palette = if (dark) Dark else Light
 
@@ -235,6 +237,9 @@ object Colors {
 
     /** Running, online, joined, a direct path. */
     val ok: Color @Composable @ReadOnlyComposable get() = current().ok
+
+    /** Solid filled positive-action surface carrying [onAccent] ink at WCAG AA+ contrast. */
+    val okFill: Color @Composable @ReadOnlyComposable get() = current().okFill
 
     /** Waiting on a person, a warning. */
     val amber: Color @Composable @ReadOnlyComposable get() = current().amber
@@ -358,7 +363,8 @@ object Space {
 object Radius {
     val chip = 12.dp
     val card = 16.dp
-    val sheet = 34.dp
+    val groupCard = 24.dp
+    val sheet = 38.dp
     val dialog = 38.dp
 }
 
@@ -385,8 +391,8 @@ internal data class TerminalThemeColors(
     val foreground: Color,
     val cursor: Color,
     val selection: Color,
-    val cursorText: Color? = null,
-    val selectionForeground: Color? = null,
+    val cursorText: Color,
+    val selectionForeground: Color,
     val palette: List<Color> = emptyList(),
 )
 
@@ -414,50 +420,6 @@ internal fun terminalPreviewTint(background: Color, appDark: Boolean): Color {
         else -> 0.90f
     }
     return background.copy(alpha = alpha)
-}
-
-internal fun TerminalThemePreset.colors(dark: Boolean): TerminalThemeColors = when (this) {
-    TerminalThemePreset.Auto -> if (dark) {
-        TerminalThemeColors(
-            background = Dark.terminal,
-            foreground = Color(0xFFD1DAE1),
-            cursor = Color(0xFF7EF4B6),
-            selection = Color(0xFF1F3549),
-            cursorText = Color(0xFF0C1016),
-            selectionForeground = Color(0xFFE9F1F7),
-            palette = DARK_SYSTEM_PALETTE,
-        )
-    } else {
-        TerminalThemeColors(
-            background = Light.terminal,
-            foreground = Color(0xFF202328),
-            cursor = Color(0xFF1D68E4),
-            selection = Color(0xFFBAD4F4),
-            cursorText = Color(0xFFFFFFFF),
-            selectionForeground = Color(0xFF202328),
-            palette = LIGHT_SYSTEM_PALETTE,
-        )
-    }
-
-    TerminalThemePreset.SlateDark -> TerminalThemeColors(
-        background = Color(0xFF0D1117),
-        foreground = Color(0xFFE6EDF3),
-        cursor = Color(0xFF58A6FF),
-        selection = Color(0xFF264F78),
-        cursorText = Color(0xFF0D1117),
-        selectionForeground = Color(0xFFE6EDF3),
-        palette = SLATE_DARK_PALETTE,
-    )
-
-    TerminalThemePreset.Dracula -> TerminalThemeColors(
-        background = Color(0xFF212121),
-        foreground = Color(0xFFF8F8F2),
-        cursor = Color(0xFF50FA7B),
-        selection = Color(0xFFF8F8F2),
-        cursorText = Color(0xFF282828),
-        selectionForeground = Color(0xFF545454),
-        palette = DRACULA_PLUS_PALETTE,
-    )
 }
 
 private val LIGHT_SYSTEM_PALETTE = listOf(
@@ -536,18 +498,72 @@ private val DRACULA_PLUS_PALETTE = listOf(
     Color(0xFFF8F8F2),
 )
 
+private val AUTO_DARK_COLORS = TerminalThemeColors(
+    background = Dark.terminal,
+    foreground = Color(0xFFD1DAE1),
+    cursor = Color(0xFF7EF4B6),
+    selection = Color(0xFF1F3549),
+    cursorText = Color(0xFF0C1016),
+    selectionForeground = Color(0xFFE9F1F7),
+    palette = DARK_SYSTEM_PALETTE,
+)
+
+private val AUTO_LIGHT_COLORS = TerminalThemeColors(
+    background = Light.terminal,
+    foreground = Color(0xFF202328),
+    cursor = Color(0xFF1D68E4),
+    selection = Color(0xFFBAD4F4),
+    cursorText = Color(0xFFFFFFFF),
+    selectionForeground = Color(0xFF202328),
+    palette = LIGHT_SYSTEM_PALETTE,
+)
+
+private val SLATE_DARK_COLORS = TerminalThemeColors(
+    background = Color(0xFF0D1117),
+    foreground = Color(0xFFE6EDF3),
+    cursor = Color(0xFF58A6FF),
+    selection = Color(0xFF264F78),
+    cursorText = Color(0xFF0D1117),
+    selectionForeground = Color(0xFFE6EDF3),
+    palette = SLATE_DARK_PALETTE,
+)
+
+private val DRACULA_COLORS = TerminalThemeColors(
+    background = Color(0xFF212121),
+    foreground = Color(0xFFF8F8F2),
+    cursor = Color(0xFF50FA7B),
+    selection = Color(0xFFF8F8F2),
+    cursorText = Color(0xFF282828),
+    selectionForeground = Color(0xFF545454),
+    palette = DRACULA_PLUS_PALETTE,
+)
+
+private fun TerminalThemeColors.toTerminalTheme() = TerminalTheme(
+    foreground = foreground.toArgb(),
+    background = background.toArgb(),
+    cursor = cursor.toArgb(),
+    selection = selection.toArgb(),
+    cursorText = cursorText.toArgb(),
+    selectionForeground = selectionForeground.toArgb(),
+    palette = palette.map { it.toArgb() },
+)
+
+private val AUTO_DARK_THEME = AUTO_DARK_COLORS.toTerminalTheme()
+private val AUTO_LIGHT_THEME = AUTO_LIGHT_COLORS.toTerminalTheme()
+private val SLATE_DARK_THEME = SLATE_DARK_COLORS.toTerminalTheme()
+private val DRACULA_THEME = DRACULA_COLORS.toTerminalTheme()
+
+internal fun TerminalThemePreset.colors(dark: Boolean): TerminalThemeColors = when (this) {
+    TerminalThemePreset.Auto -> if (dark) AUTO_DARK_COLORS else AUTO_LIGHT_COLORS
+    TerminalThemePreset.SlateDark -> SLATE_DARK_COLORS
+    TerminalThemePreset.Dracula -> DRACULA_COLORS
+}
+
 internal fun terminalTheme(
     dark: Boolean,
     preset: TerminalThemePreset,
-): TerminalTheme {
-    val c = preset.colors(dark)
-    return TerminalTheme(
-        foreground = c.foreground.toArgb(),
-        background = c.background.toArgb(),
-        cursor = c.cursor.toArgb(),
-        selection = c.selection.toArgb(),
-        cursorText = c.cursorText?.toArgb(),
-        selectionForeground = c.selectionForeground?.toArgb(),
-        palette = c.palette.map { it.toArgb() },
-    )
+): TerminalTheme = when (preset) {
+    TerminalThemePreset.Auto -> if (dark) AUTO_DARK_THEME else AUTO_LIGHT_THEME
+    TerminalThemePreset.SlateDark -> SLATE_DARK_THEME
+    TerminalThemePreset.Dracula -> DRACULA_THEME
 }

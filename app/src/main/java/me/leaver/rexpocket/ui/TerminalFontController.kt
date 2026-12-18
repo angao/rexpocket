@@ -22,7 +22,7 @@ import me.leaver.rexpocket.data.IMPORTED_FONT_PREFIX
 import me.leaver.rexpocket.data.ImportedFont
 import me.leaver.rexpocket.data.ImportedFonts
 import me.leaver.rexpocket.data.SYSTEM_FONT
-import me.leaver.rexpocket.data.TerminalFontAction
+import me.leaver.rexpocket.data.TerminalFontActivity
 import me.leaver.rexpocket.data.TerminalFontError
 import me.leaver.rexpocket.data.TerminalFontState
 import me.leaver.rexpocket.data.bundledTypeface
@@ -102,14 +102,14 @@ internal class TerminalFontController(
                     terminalFont.value = TerminalFontState(
                         selected = selected,
                         available = available,
-                        initializing = false,
                         imported = imported,
+                        activity = TerminalFontActivity.Idle,
                         error = error,
                     )
                 }
             } finally {
-                if (terminalFont.value.initializing) {
-                    terminalFont.update { it.copy(initializing = false) }
+                if (terminalFont.value.activity == TerminalFontActivity.Initializing) {
+                    terminalFont.update { it.copy(activity = TerminalFontActivity.Idle) }
                 }
             }
         }
@@ -131,8 +131,11 @@ internal class TerminalFontController(
         val imported = state.imported.firstOrNull { it.id == id }
         if (font == null && imported == null) return
         val failure = if (font != null && !font.bundled) TerminalFontError.DownloadFailed else TerminalFontError.Unreadable
-        val downloading = font?.id?.takeIf { !font.bundled && it !in state.available }
-        change(failure, downloading = downloading) {
+        val activity = font?.id
+            ?.takeIf { !font.bundled && it !in state.available }
+            ?.let { TerminalFontActivity.Downloading(it) }
+            ?: TerminalFontActivity.Changing
+        change(failure, activity = activity) {
             val face = fontFaces[id] ?: withContext(Dispatchers.IO) {
                 when {
                     font == null -> importedFonts.load(checkNotNull(imported))
@@ -141,7 +144,7 @@ internal class TerminalFontController(
                         val store = fontFiles.getValue(id)
                         val onProgress: (Float) -> Unit = { progress ->
                             // A previously available family may be downloaded again if its files are damaged.
-                            terminalFont.update { it.copy(downloading = font.id, progress = progress) }
+                            terminalFont.update { it.copy(activity = TerminalFontActivity.Downloading(font.id, progress)) }
                         }
                         val wasAvailable = store.available()
                         val files = store.install(progress = onProgress)
@@ -151,7 +154,7 @@ internal class TerminalFontController(
                             throw e
                         } catch (e: Exception) {
                             if (!wasAvailable) throw e
-                            terminalFont.update { it.copy(downloading = font.id, progress = 0f) }
+                            terminalFont.update { it.copy(activity = TerminalFontActivity.Downloading(font.id)) }
                             downloadedTypeface(store.install(progress = onProgress, force = true), font)
                         }
                     }
@@ -166,7 +169,7 @@ internal class TerminalFontController(
     }
 
     fun import(uri: Uri) {
-        change(TerminalFontError.Unreadable, action = TerminalFontAction.Import) {
+        change(TerminalFontError.Unreadable, activity = TerminalFontActivity.Importing) {
             val (font, face) = withContext(Dispatchers.IO) {
                 val ctx = currentCoroutineContext()
                 importedFonts.install(app.contentResolver, uri, checkActive = { ctx.ensureActive() })
@@ -205,13 +208,12 @@ internal class TerminalFontController(
 
     private fun change(
         failure: TerminalFontError,
-        action: TerminalFontAction = TerminalFontAction.Change,
-        downloading: String? = null,
+        activity: TerminalFontActivity = TerminalFontActivity.Changing,
         block: suspend () -> Unit,
     ) {
         scope.launch {
             suspend fun runChange() {
-                terminalFont.update { it.copy(action = action, downloading = downloading, progress = 0f, error = null) }
+                terminalFont.update { it.copy(activity = activity, error = null) }
                 try {
                     block()
                 } catch (e: CancellationException) {
@@ -219,10 +221,10 @@ internal class TerminalFontController(
                 } catch (e: Exception) {
                     terminalFont.update { it.copy(error = (e as? FontImportException)?.reason ?: failure) }
                 } finally {
-                    terminalFont.update { it.copy(action = null, downloading = null) }
+                    terminalFont.update { it.copy(activity = TerminalFontActivity.Idle) }
                 }
             }
-            if (action == TerminalFontAction.Import) {
+            if (activity == TerminalFontActivity.Importing) {
                 // Serialize queued imports so results arriving while restoring or importing are never dropped.
                 opMutex.withLock { runChange() }
             } else if (opMutex.tryLock()) {

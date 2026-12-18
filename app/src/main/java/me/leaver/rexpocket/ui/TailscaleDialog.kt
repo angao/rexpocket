@@ -10,7 +10,6 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -24,6 +23,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import me.leaver.rexpocket.R
 import me.leaver.rexpocket.core.TailscaleMode
 import me.leaver.rexpocket.data.TailscaleSettings
@@ -42,30 +42,32 @@ internal fun tailnetState(status: TailscaleStatus): String = when (status.backen
 }
 
 @Composable
-internal fun TailscaleDialog(
-    initial: TailscaleSettings,
-    status: TailscaleStatus,
-    error: String?,
-    onDismiss: () -> Unit,
-    onJoin: (String) -> Unit,
-    onUseExternal: () -> Unit,
-    onLeave: () -> Unit,
-) {
-    ActionSheet(onDismiss = onDismiss, imeAware = true) {
-        TailscaleEditor(
-            initial = initial,
-            status = status,
-            error = error,
-            onCancel = onDismiss,
-            onJoin = onJoin,
-            onUseExternal = onUseExternal,
-            onLeave = onLeave,
-        )
-    }
+internal fun TailscaleEditorHost(model: RexViewModel, onDismiss: () -> Unit) {
+    val tailscale by model.tailscale.collectAsStateWithLifecycle()
+    val tailscaleStatus by model.tailscaleStatus.collectAsStateWithLifecycle()
+    val tailnetError by model.tailnetError.collectAsStateWithLifecycle()
+    TailscaleEditor(
+        initial = tailscale,
+        status = tailscaleStatus,
+        error = tailnetError,
+        onCancel = onDismiss,
+        onJoin = { name ->
+            model.joinTailnet(name)
+            onDismiss()
+        },
+        onUseExternal = {
+            model.useExternalTailscale()
+            onDismiss()
+        },
+        onLeave = {
+            model.leaveTailnet()
+            onDismiss()
+        },
+    )
 }
 
 @Composable
-internal fun SheetScope.TailscaleEditor(
+private fun TailscaleEditor(
     initial: TailscaleSettings,
     status: TailscaleStatus,
     error: String?,
@@ -168,7 +170,7 @@ internal fun SheetScope.TailscaleEditor(
         }
         if (builtInJoined) {
             Spacer(Modifier.height(16.dp))
-            SheetDangerCapsule(
+            SheetCapsuleButton(
                 label = stringResource(R.string.tailscale_leave),
                 icon = R.drawable.ic_close,
                 onClick = onLeave,

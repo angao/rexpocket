@@ -213,10 +213,10 @@ internal fun animatedOverlayShift(
     if (alternateScreen) {
         if (composeOpen) return 0f
         if (imePx <= navBarPx && imeTargetPx <= navBarPx && imeSourcePx <= navBarPx) return 0f
-        val resizedForTarget = altScreenImeOcclusionPx(
+        fun occludesAltScreen(targetImePx: Int): Boolean = altScreenImeOcclusionPx(
             alternateScreen = true,
             owning = owning,
-            imeTargetPx = imeTargetPx,
+            imeTargetPx = targetImePx,
             targetDockPx = imeDockPx,
             restingNavPx = restingNavPx,
             restingDockPx = restingDockPx,
@@ -225,18 +225,20 @@ internal fun animatedOverlayShift(
         ) > 0
         // Keep owned alt-screen TUIs anchored throughout IME dismissal even after the remote
         // full-height redraw arrives mid-animation.
-        val closingFromResized = imeTargetPx <= restingNavPx && altScreenImeOcclusionPx(
-            alternateScreen = true,
-            owning = owning,
-            imeTargetPx = imeSourcePx,
-            targetDockPx = imeDockPx,
-            restingNavPx = restingNavPx,
-            restingDockPx = restingDockPx,
-            paneHeightPx = paneHeightPx,
-            cellHeightPx = occlusionCellHeightPx,
-        ) > 0
-        if (resizedForTarget || closingFromResized) return 0f
+        if (occludesAltScreen(imeTargetPx) || (imeTargetPx <= restingNavPx && occludesAltScreen(imeSourcePx))) {
+            return 0f
+        }
     }
+    fun shiftFor(ime: Int, nav: Int, dock: Int): Float = overlayShift(
+        imePx = ime,
+        navBarPx = nav,
+        dockPx = dock,
+        restingNavPx = restingNavPx,
+        restingDockPx = restingDockPx,
+        paneHeightPx = paneHeightPx,
+        contentBottomRow = contentBottomRow,
+        cellHeightPx = cellHeightPx,
+    )
     if (imeSourcePx != imeTargetPx) {
         val startIme = maxOf(imeSourcePx, restingNavPx)
         val endIme = maxOf(imeTargetPx, restingNavPx)
@@ -247,40 +249,12 @@ internal fun animatedOverlayShift(
             val live = if (composeOpen) liveDockPx() else 0
             val startDock = if (composeOpen) maxOf(live, startBaseDock) else startBaseDock
             val endDock = if (composeOpen) maxOf(live, endBaseDock) else endBaseDock
-            val startShift = overlayShift(
-                imePx = imeSourcePx,
-                navBarPx = restingNavPx,
-                dockPx = startDock,
-                restingNavPx = restingNavPx,
-                restingDockPx = restingDockPx,
-                paneHeightPx = paneHeightPx,
-                contentBottomRow = contentBottomRow,
-                cellHeightPx = cellHeightPx,
-            )
-            val endShift = overlayShift(
-                imePx = imeTargetPx,
-                navBarPx = restingNavPx,
-                dockPx = endDock,
-                restingNavPx = restingNavPx,
-                restingDockPx = restingDockPx,
-                paneHeightPx = paneHeightPx,
-                contentBottomRow = contentBottomRow,
-                cellHeightPx = cellHeightPx,
-            )
+            val startShift = shiftFor(imeSourcePx, restingNavPx, startDock)
+            val endShift = shiftFor(imeTargetPx, restingNavPx, endDock)
             return startShift + (endShift - startShift) * t
         }
     }
     val fallbackDock = if (imePx > navBarPx) imeDockPx else restingDockPx
     val live = liveDockPx()
-    val effectiveDock = if (live > 0) live else fallbackDock
-    return overlayShift(
-        imePx = imePx,
-        navBarPx = navBarPx,
-        dockPx = effectiveDock,
-        restingNavPx = restingNavPx,
-        restingDockPx = restingDockPx,
-        paneHeightPx = paneHeightPx,
-        contentBottomRow = contentBottomRow,
-        cellHeightPx = cellHeightPx,
-    )
+    return shiftFor(imePx, navBarPx, if (live > 0) live else fallbackDock)
 }

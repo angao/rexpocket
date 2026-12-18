@@ -8,7 +8,6 @@ import me.leaver.rexpocket.R
 import me.leaver.rexpocket.data.TerminalThemePreset
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotEquals
-import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -132,8 +131,8 @@ class ThemeTest {
         assertEquals(expected.foreground.toArgb(), theme.foreground)
         assertEquals(expected.cursor.toArgb(), theme.cursor)
         assertEquals(expected.selection.toArgb(), theme.selection)
-        assertEquals(expected.cursorText?.toArgb(), theme.cursorText)
-        assertEquals(expected.selectionForeground?.toArgb(), theme.selectionForeground)
+        assertEquals(expected.cursorText.toArgb(), theme.cursorText)
+        assertEquals(expected.selectionForeground.toArgb(), theme.selectionForeground)
         assertEquals(expected.palette.map { it.toArgb() }, theme.palette)
     }
 
@@ -168,8 +167,6 @@ class ThemeTest {
             for (dark in listOf(false, true)) {
                 val colors = preset.colors(dark)
                 assertEquals("$preset (dark=$dark) palette size", 16, colors.palette.size)
-                assertNotNull("$preset (dark=$dark) cursorText", colors.cursorText)
-                assertNotNull("$preset (dark=$dark) selectionForeground", colors.selectionForeground)
                 assertNotEquals(
                     "$preset (dark=$dark) cursorText contrasts with cursor",
                     colors.cursor,
@@ -269,11 +266,16 @@ class ThemeTest {
             }
             assertTrue("dark=$dark badgeInk contrast >= 4.5", contrastRatio(p.badgeInk, p.badge) >= 4.5f)
             assertTrue("dark=$dark onAccent on accentFill >= 4.5", contrastRatio(p.onAccent, p.accentFill) >= 4.5f)
+            assertTrue("dark=$dark onAccent on okFill >= 4.5", contrastRatio(p.onAccent, p.okFill) >= 4.5f)
             assertTrue("dark=$dark onAccent on dangerFill >= 4.5", contrastRatio(p.onAccent, p.dangerFill) >= 4.5f)
             val buttonCatchlight = Color(0x18FFFFFF)
             assertTrue(
                 "dark=$dark onAccent on accentFill catchlight >= 4.5",
                 contrastRatio(p.onAccent, buttonCatchlight.compositeOver(p.accentFill)) >= 4.5f,
+            )
+            assertTrue(
+                "dark=$dark onAccent on okFill catchlight >= 4.5",
+                contrastRatio(p.onAccent, buttonCatchlight.compositeOver(p.okFill)) >= 4.5f,
             )
             assertTrue(
                 "dark=$dark onAccent on dangerFill catchlight >= 4.5",

@@ -29,6 +29,7 @@ import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.indication
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -52,22 +53,19 @@ import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.key
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.drawBehind
@@ -77,26 +75,38 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.compositeOver
+import androidx.compose.ui.graphics.drawscope.ContentDrawScope
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.Layout
+import androidx.compose.ui.layout.Measurable
+import androidx.compose.ui.layout.MeasureResult
+import androidx.compose.ui.layout.MeasureScope
 import androidx.compose.ui.layout.layout
+import androidx.compose.ui.node.DrawModifierNode
+import androidx.compose.ui.node.LayoutModifierNode
+import androidx.compose.ui.node.ModifierNodeElement
+import androidx.compose.ui.node.invalidateDraw
+import androidx.compose.ui.platform.InspectorInfo
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.util.lerp
 import kotlin.math.roundToInt
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
+import com.kyant.backdrop.backdrops.layerBackdrop
 import me.leaver.rexpocket.R
 import me.leaver.rexpocket.core.PocketState
 import me.leaver.rexpocket.terminal.TerminalLink
@@ -202,6 +212,8 @@ internal class SheetScope(val close: (() -> Unit) -> Unit)
  * - Detached rounded glass card with dual-specular Fresnel rim, spring entrance, tap-outside and
  *   swipe-down-on-handle dismissal.
  */
+internal val LocalSheetDismiss = staticCompositionLocalOf<(() -> Unit)?> { null }
+
 @Composable
 internal fun RexModalSheet(
     onDismissRequest: () -> Unit,
@@ -213,21 +225,30 @@ internal fun RexModalSheet(
     val dismissThresholdPx = with(density) { 100.dp.toPx() }
     val enterOffsetPx = with(density) { 76.dp.toPx() }
     val dragOffset = remember { Animatable(enterOffsetPx) }
-    val enterAlpha = remember { Animatable(0f) }
-    val enterScale = remember { Animatable(0.965f) }
+    val visibility = remember { Animatable(0f) }
     val scope = rememberCoroutineScope()
     val scrimInteraction = remember { MutableInteractionSource() }
     val currentOnDismiss by rememberUpdatedState(onDismissRequest)
     var dismissing by remember { mutableStateOf(false) }
 
+    fun snapBack() {
+        if (dismissing) return
+        scope.launch {
+            dragOffset.animateTo(0f, spring(dampingRatio = 0.84f, stiffness = 360f))
+        }
+    }
+
     fun dismissAnimated() {
         if (dismissing) return
         dismissing = true
+        val startY = dragOffset.value.coerceAtLeast(0f)
+        // Always travel downward from the current drag position (never bounce back upward when
+        // released past dismissThresholdPx).
+        val targetY = if (startY > enterOffsetPx) startY + enterOffsetPx else enterOffsetPx
         scope.launch {
             kotlinx.coroutines.coroutineScope {
-                launch { dragOffset.animateTo(enterOffsetPx, tween(160, easing = SheetEaseOut)) }
-                launch { enterScale.animateTo(0.965f, tween(160, easing = SheetEaseOut)) }
-                launch { enterAlpha.animateTo(0f, tween(140, easing = SheetEaseOut)) }
+                launch { dragOffset.animateTo(targetY, tween(160, easing = SheetEaseOut)) }
+                launch { visibility.animateTo(0f, tween(150, easing = SheetEaseOut)) }
             }
             currentOnDismiss()
         }
@@ -241,20 +262,14 @@ internal fun RexModalSheet(
             )
         }
         launch {
-            enterScale.animateTo(
-                targetValue = 1f,
-                animationSpec = spring(dampingRatio = 0.88f, stiffness = 360f),
-            )
-        }
-        launch {
-            enterAlpha.animateTo(
+            visibility.animateTo(
                 targetValue = 1f,
                 animationSpec = tween(220, easing = SheetEaseOut),
             )
         }
     }
 
-    HostedModalWindow(onDismissRequest = ::dismissAnimated, blurRadius = 32.dp, imeAware = imeAware) { blurSupported ->
+    HostedModalWindow(onDismissRequest = ::dismissAnimated, imeAware = imeAware) { blurSupported ->
         val dark = Colors.isDark
         val containerFill = if (blurSupported) Colors.glassSheet else Colors.glassSheetOpaque
         val rim = glassSheetRimBrush(dark)
@@ -266,20 +281,19 @@ internal fun RexModalSheet(
             null
         }
         androidx.activity.compose.PredictiveBackHandler(enabled = !dismissing && !hasOverlay) { progress ->
+            if (dismissing) return@PredictiveBackHandler
             try {
                 progress.collect { event ->
                     val p = event.progress.coerceIn(0f, 1f)
                     dragOffset.snapTo(p * dismissThresholdPx * 0.9f)
-                    enterScale.snapTo(1f - 0.04f * p)
+                    visibility.snapTo(1f - 0.25f * p)
                 }
                 dismissAnimated()
             } catch (_: kotlinx.coroutines.CancellationException) {
                 if (!dismissing) {
+                    snapBack()
                     scope.launch {
-                        dragOffset.animateTo(0f, spring(dampingRatio = 0.84f, stiffness = 360f))
-                    }
-                    scope.launch {
-                        enterScale.animateTo(1f, spring(dampingRatio = 0.88f, stiffness = 360f))
+                        visibility.animateTo(1f, spring(dampingRatio = 0.88f, stiffness = 360f))
                     }
                 }
             }
@@ -288,15 +302,14 @@ internal fun RexModalSheet(
         val navInsets = WindowInsets.navigationBars
         val imeInsets = WindowInsets.ime
         val scrimColor = Colors.scrim
-        val currentDismissing by rememberUpdatedState(dismissing)
         Box(Modifier.fillMaxSize().blockPointersWhen(dismissing)) {
             Box(
                 Modifier
                     .fillMaxSize()
-                    .then(if (sheetBackdrop != null) Modifier.glassBackdropSource(sheetBackdrop) else Modifier)
+                    .then(if (sheetBackdrop != null) Modifier.layerBackdrop(sheetBackdrop) else Modifier)
                     .drawBehind {
                         val dragFade = 1f - (dragOffset.value / (dismissThresholdPx * 3f)).coerceIn(0f, 0.45f)
-                        drawRect(scrimColor.copy(alpha = scrimColor.alpha * enterAlpha.value * dragFade))
+                        drawRect(scrimColor.copy(alpha = scrimColor.alpha * visibility.value * dragFade))
                     }
                     .clickable(
                         interactionSource = scrimInteraction,
@@ -337,88 +350,84 @@ internal fun RexModalSheet(
                         .widthIn(max = COLUMN_MAX)
                         .fillMaxWidth()
                         .graphicsLayer {
+                            val v = visibility.value
+                            val s = lerp(0.965f, 1f, v)
                             translationY = dragOffset.value.coerceAtLeast(0f)
-                            scaleX = enterScale.value
-                            scaleY = enterScale.value
-                            alpha = enterAlpha.value
+                            scaleX = s
+                            scaleY = s
+                            alpha = v
                             transformOrigin = TransformOrigin(0.5f, 1f)
                         }
                         .outerGlassShadow(shape = sheetShape, dark = dark, cached = true)
                         .clip(sheetShape)
                         .background(containerFill)
                         .border(0.5.dp, rim, sheetShape)
-                        .clickable(
-                            interactionSource = remember { MutableInteractionSource() },
-                            indication = null,
-                            onClick = {},
-                        ),
+                        .consumeTaps(),
                 ) {
                     // Reset LocalModalWindowBlur so dialogs stacked inside a sheet still open their own window.
                     CompositionLocalProvider(
                         LocalSheetOverlay provides overlayState,
+                        LocalSheetDismiss provides ::dismissAnimated,
                         LocalModalWindowBlur provides null,
                     ) {
                         content()
                     }
-                    // Drag handle overlaid at top-center so content's scroll/clip bounds start at the
-                    // sheet's top edge, preserving unclipped headroom above header orbs for shadow and lift.
+                    // Drag handle overlaid at top-center within the top 22 dp headroom so content
+                    // below (e.g. CommandPaletteSheet search bar at top = 22 dp, untitled ActionSheet
+                    // first item at y = 26 dp) never has its taps intercepted.
                     Box(
                         Modifier
                             .align(Alignment.TopCenter)
-                            .width(140.dp)
+                            .size(width = 140.dp, height = 22.dp)
                             .pointerInput(dismissThresholdPx) {
                                 var dragY = 0f
+                                var dragging = false
                                 val velocityTracker = androidx.compose.ui.input.pointer.util.VelocityTracker()
                                 val flingThresholdPx = 900.dp.toPx()
-                                fun snapBack() {
-                                    if (currentDismissing) return
-                                    scope.launch {
-                                        dragOffset.animateTo(0f, spring(dampingRatio = 0.84f, stiffness = 360f))
-                                    }
+                                try {
+                                    detectVerticalDragGestures(
+                                        onDragStart = {
+                                            if (dismissing) return@detectVerticalDragGestures
+                                            dragging = true
+                                            dragY = dragOffset.value.coerceAtLeast(0f)
+                                            scope.launch(start = CoroutineStart.UNDISPATCHED) { dragOffset.snapTo(dragY) }
+                                            velocityTracker.resetTracking()
+                                        },
+                                        onDragEnd = {
+                                            dragging = false
+                                            if (dismissing) return@detectVerticalDragGestures
+                                            val velocityY = velocityTracker.calculateVelocity().y
+                                            if (dragY >= dismissThresholdPx || (dragY > 0f && velocityY >= flingThresholdPx)) dismissAnimated()
+                                            else snapBack()
+                                        },
+                                        onDragCancel = {
+                                            dragging = false
+                                            snapBack()
+                                        },
+                                        onVerticalDrag = { change, dragAmount ->
+                                            if (dismissing) return@detectVerticalDragGestures
+                                            change.consume()
+                                            dragY = (dragY + dragAmount).coerceAtLeast(0f)
+                                            velocityTracker.addPosition(change.uptimeMillis, androidx.compose.ui.geometry.Offset(0f, dragY))
+                                            scope.launch(start = CoroutineStart.UNDISPATCHED) { dragOffset.snapTo(dragY) }
+                                        },
+                                    )
+                                } finally {
+                                    if (dragging && !dismissing) snapBack()
                                 }
-                                detectVerticalDragGestures(
-                                    onDragStart = {
-                                        if (currentDismissing) return@detectVerticalDragGestures
-                                        dragY = dragOffset.value.coerceAtLeast(0f)
-                                        velocityTracker.resetTracking()
-                                    },
-                                    onDragEnd = {
-                                        if (currentDismissing) return@detectVerticalDragGestures
-                                        val velocityY = velocityTracker.calculateVelocity().y
-                                        if (dragY >= dismissThresholdPx || (dragY > 0f && velocityY >= flingThresholdPx)) dismissAnimated()
-                                        else snapBack()
-                                    },
-                                    onDragCancel = { snapBack() },
-                                    onVerticalDrag = { change, dragAmount ->
-                                        if (currentDismissing) return@detectVerticalDragGestures
-                                        dragY = (dragY + dragAmount).coerceAtLeast(0f)
-                                        velocityTracker.addPosition(change.uptimeMillis, androidx.compose.ui.geometry.Offset(0f, dragY))
-                                        val target = dragY
-                                        scope.launch { dragOffset.snapTo(target) }
-                                    },
-                                )
-                            }
-                            .padding(top = 8.dp, bottom = 10.dp),
-                        contentAlignment = Alignment.Center,
+                            },
+                        contentAlignment = Alignment.TopCenter,
                     ) {
                         Box(
                             Modifier
+                                .padding(top = 8.dp)
                                 .size(width = 38.dp, height = 4.dp)
-                                .clip(CircleShape)
-                                .background(if (dark) Color(0x38FFFFFF) else Color(0x2E0E1A16)),
+                                .background(if (dark) Color(0x38FFFFFF) else Color(0x2E0E1A16), CircleShape),
                         )
                     }
                 }
             }
-            if (hasOverlay) {
-                CompositionLocalProvider(LocalGlassBackdrop provides sheetBackdrop) {
-                    overlayState.entries.forEach { entry ->
-                        key(entry.id) {
-                            entry.content()
-                        }
-                    }
-                }
-            }
+            SheetOverlayHost(overlayState, sheetBackdrop)
         }
     }
 }
@@ -444,21 +453,25 @@ internal fun ActionSheet(
     }
     RexModalSheet(onDismissRequest = onDismiss, imeAware = imeAware) {
         val scrollState = rememberScrollState()
+        val swipeController = remember { SwipeDismissController() }
         LaunchedEffect(scrollKey) {
             if (scrollState.value != 0) scrollState.scrollTo(0)
         }
-        Column(
-            Modifier
-                .fillMaxWidth()
-                .smoothSheetHeight()
-                .graphicsLayer()
-                .verticalScroll(scrollState)
-                .padding(14.dp),
-        ) {
-            if (title != null) {
-                SheetHeader(title = title, onClose = onDismiss)
+        CompositionLocalProvider(LocalSwipeDismissController provides swipeController) {
+            Column(
+                Modifier
+                    .fillMaxWidth()
+                    .dismissSwipeOnTapOutside(swipeController)
+                    .smoothSheetHeight()
+                    .graphicsLayer()
+                    .verticalScroll(scrollState)
+                    .padding(14.dp),
+            ) {
+                if (title != null) {
+                    SheetHeader(title = title, onClose = LocalSheetDismiss.current ?: onDismiss)
+                }
+                rows.content()
             }
-            rows.content()
         }
     }
 }
@@ -476,74 +489,68 @@ private val SheetSlideOutSpring = spring(
     visibilityThreshold = IntOffset.VisibilityThreshold,
 )
 
-private class SheetHeightState {
-    var anim: Animatable<Float, AnimationVector1D>? = null
-    var lastMaxHeight: Int = -1
-    var lastTargetHeight: Int = -1
-    var snappedTarget: Int = -1
-    var job: Job? = null
-}
-
 /**
  * Smoothly animates [ActionSheet]'s viewport-clamped height across sub-page and editor transitions
  * in the layout phase (zero per-frame recomposition), while tracking window/IME height changes 1:1
  * without lag.
  */
-@Composable
-private fun Modifier.smoothSheetHeight(): Modifier {
-    val scope = rememberCoroutineScope()
-    val state = remember { SheetHeightState() }
-    return this
-        .clipToBounds()
-        .layout { measurable, constraints ->
-            val placeable = measurable.measure(constraints)
-            val target = placeable.height
-            val maxH = constraints.maxHeight
-            val anim = state.anim
-            if (anim == null) {
-                state.anim = Animatable(target.toFloat())
-                state.lastMaxHeight = maxH
-                state.lastTargetHeight = target
-                state.snappedTarget = -1
-                layout(placeable.width, target) {
-                    placeable.placeRelative(0, 0)
-                }
-            } else if (maxH != state.lastMaxHeight) {
-                state.job?.cancel()
-                state.lastMaxHeight = maxH
-                state.lastTargetHeight = target
-                state.snappedTarget = target
-                state.job = scope.launch {
-                    anim.snapTo(target.toFloat())
-                    state.snappedTarget = -1
-                }
-                layout(placeable.width, target) {
-                    placeable.placeRelative(0, 0)
-                }
-            } else {
-                var pendingSnap = state.snappedTarget
-                if (target != state.lastTargetHeight) {
-                    state.lastTargetHeight = target
-                    state.snappedTarget = -1
-                    state.job?.cancel()
-                    val startFrom = pendingSnap
-                    state.job = scope.launch {
-                        if (startFrom >= 0) anim.snapTo(startFrom.toFloat())
-                        anim.animateTo(
-                            targetValue = target.toFloat(),
-                            animationSpec = SheetHeightSpring,
-                        )
-                    }
-                }
-                // Always read anim.value so Compose keeps observing it across target transitions.
-                val animPx = anim.value.roundToInt()
-                val raw = if (pendingSnap >= 0) pendingSnap else animPx
-                val current = raw.coerceIn(constraints.minHeight, maxH)
-                layout(placeable.width, current) {
-                    placeable.placeRelative(0, 0)
-                }
-            }
+private fun Modifier.smoothSheetHeight(): Modifier = this.clipToBounds() then SmoothSheetHeightElement
+
+private data object SmoothSheetHeightElement : ModifierNodeElement<SmoothSheetHeightNode>() {
+    override fun create() = SmoothSheetHeightNode()
+    override fun update(node: SmoothSheetHeightNode) {}
+    override fun InspectorInfo.inspectableProperties() {
+        name = "smoothSheetHeight"
+    }
+}
+
+private class SmoothSheetHeightNode : Modifier.Node(), LayoutModifierNode {
+    override val shouldAutoInvalidate: Boolean = false
+    private var anim: Animatable<Float, AnimationVector1D>? = null
+    private var lastMaxHeight: Int = -1
+    private var lastTargetHeight: Int = -1
+    private var job: Job? = null
+
+    override fun onDetach() {
+        job?.cancel()
+        anim = null
+        lastMaxHeight = -1
+        lastTargetHeight = -1
+        job = null
+    }
+
+    override fun MeasureScope.measure(measurable: Measurable, constraints: Constraints): MeasureResult {
+        val placeable = measurable.measure(constraints)
+        if (isLookingAhead) {
+            return layout(placeable.width, placeable.height) { placeable.placeRelative(0, 0) }
         }
+        val target = placeable.height
+        val maxH = constraints.maxHeight
+        if (lastMaxHeight < 0 || maxH != lastMaxHeight) {
+            // Initial measure or viewport/IME constraint change: track directly without launching
+            // a snapTo coroutine or triggering a redundant re-measure pass per IME frame.
+            job?.cancel()
+            job = null
+            anim = null
+            lastMaxHeight = maxH
+            lastTargetHeight = target
+            return layout(placeable.width, target) { placeable.placeRelative(0, 0) }
+        }
+        val currentAnim = anim
+        if (target != lastTargetHeight) {
+            val startHeight = currentAnim?.value ?: lastTargetHeight.toFloat()
+            val targetAnim = currentAnim ?: Animatable(startHeight).also { anim = it }
+            lastTargetHeight = target
+            job?.cancel()
+            job = coroutineScope.launch {
+                targetAnim.animateTo(targetValue = target.toFloat(), animationSpec = SheetHeightSpring)
+            }
+            val current = targetAnim.value.roundToInt().coerceIn(constraints.minHeight, maxH)
+            return layout(placeable.width, current) { placeable.placeRelative(0, 0) }
+        }
+        val current = (currentAnim?.value?.roundToInt() ?: target).coerceIn(constraints.minHeight, maxH)
+        return layout(placeable.width, current) { placeable.placeRelative(0, 0) }
+    }
 }
 
 /**
@@ -577,16 +584,19 @@ internal fun sheetPageTransition(forward: Boolean): ContentTransform {
  * internal catchlight sheen, airy elevation shadow, and spring press physics without stacking
  * a second real-time backdrop blur layer over the already-blurred sheet window.
  */
+internal enum class SheetOrbState { Neutral, Prominent, Disabled }
+
 @Composable
 internal fun SheetGlassCircleButton(
     @DrawableRes icon: Int,
     spoken: String,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
-    enabled: Boolean = true,
-    prominent: Boolean = false,
+    state: SheetOrbState = SheetOrbState.Neutral,
 ) {
     val dark = Colors.isDark
+    val enabled = state != SheetOrbState.Disabled
+    val prominent = state == SheetOrbState.Prominent
     val interaction = remember { MutableInteractionSource() }
     val bg = animateColorAsState(
         targetValue = if (prominent) Colors.accentFill else Colors.glassOrb,
@@ -594,22 +604,22 @@ internal fun SheetGlassCircleButton(
         label = "sheetGlassOrbBg",
     )
     val iconTint by animateColorAsState(
-        targetValue = when {
-            prominent -> Colors.onAccent
-            enabled -> Colors.ink
-            else -> Colors.muted.copy(alpha = 0.65f)
+        targetValue = when (state) {
+            SheetOrbState.Prominent -> Colors.onAccent
+            SheetOrbState.Neutral -> Colors.ink
+            SheetOrbState.Disabled -> Colors.muted.copy(alpha = 0.65f)
         },
         animationSpec = tween(160),
         label = "sheetGlassOrbTint",
     )
+    val shadowColor = when {
+        prominent -> Colors.accent.copy(alpha = if (dark) 0.40f else 0.26f)
+        dark -> Color.Black.copy(alpha = 0.32f)
+        else -> Color.Black.copy(alpha = 0.10f)
+    }
     val orbModifier = Modifier.glassOrb(
         fill = { bg.value },
-        shadowColor = if (prominent) Colors.accent else Color.Black,
-        shadowAlpha = when {
-            prominent -> if (dark) 0.40f else 0.26f
-            dark -> 0.32f
-            else -> 0.10f
-        },
+        shadowColor = shadowColor,
         lift = enabled,
     )
     Box(
@@ -648,8 +658,7 @@ internal fun SheetHeader(
     Box(
         Modifier
             .fillMaxWidth()
-            .height(50.dp)
-            .padding(horizontal = 2.dp),
+            .height(48.dp),
     ) {
         AnimatedVisibility(
             visible = onBack != null,
@@ -700,6 +709,31 @@ internal fun SheetHeader(
     }
 }
 
+/** Shared 48.dp sheet navigation bar: optional leading/trailing glass orbs and centered title. */
+@Composable
+internal fun SheetTopBar(
+    title: String,
+    titleHorizontalPadding: Dp = 60.dp,
+    leading: (@Composable BoxScope.() -> Unit)? = null,
+    trailing: (@Composable BoxScope.() -> Unit)? = null,
+) {
+    Box(Modifier.fillMaxWidth().height(48.dp)) {
+        leading?.invoke(this)
+        Text(
+            title,
+            color = Colors.ink,
+            fontSize = TextStyles.title,
+            fontWeight = FontWeight.SemiBold,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier
+                .align(Alignment.Center)
+                .padding(horizontal = titleHorizontalPadding),
+        )
+        trailing?.invoke(this)
+    }
+}
+
 /**
  * iOS 26 form sheet navigation bar: circular Liquid Glass `×` cancel orb on the left, centered title,
  * and circular `✓` confirm orb on the right (solid luminous sapphire when ready, glass orb when disabled).
@@ -712,40 +746,26 @@ internal fun SheetActionHeader(
     onConfirm: () -> Unit,
     confirmLabel: String = stringResource(R.string.action_save),
 ) {
-    Box(
-        Modifier
-            .fillMaxWidth()
-            .height(50.dp)
-            .padding(horizontal = 2.dp),
-    ) {
-        SheetGlassCircleButton(
-            icon = R.drawable.ic_close,
-            spoken = stringResource(R.string.action_cancel),
-            onClick = onCancel,
-            modifier = Modifier.align(Alignment.CenterStart),
-        )
-
-        Text(
-            title,
-            color = Colors.ink,
-            fontSize = TextStyles.title,
-            fontWeight = FontWeight.SemiBold,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-            modifier = Modifier
-                .align(Alignment.Center)
-                .padding(horizontal = 60.dp),
-        )
-
-        SheetGlassCircleButton(
-            icon = R.drawable.ic_check,
-            spoken = confirmLabel,
-            onClick = onConfirm,
-            enabled = canConfirm,
-            prominent = canConfirm,
-            modifier = Modifier.align(Alignment.CenterEnd),
-        )
-    }
+    SheetTopBar(
+        title = title,
+        leading = {
+            SheetGlassCircleButton(
+                icon = R.drawable.ic_close,
+                spoken = stringResource(R.string.action_cancel),
+                onClick = onCancel,
+                modifier = Modifier.align(Alignment.CenterStart),
+            )
+        },
+        trailing = {
+            SheetGlassCircleButton(
+                icon = R.drawable.ic_check,
+                spoken = confirmLabel,
+                onClick = onConfirm,
+                state = if (canConfirm) SheetOrbState.Prominent else SheetOrbState.Disabled,
+                modifier = Modifier.align(Alignment.CenterEnd),
+            )
+        },
+    )
 }
 
 /** Muted group caption above grouped cards in sheets and palettes. */
@@ -776,11 +796,12 @@ internal fun SectionHeading(text: String) {
     )
 }
 
-/** Full-capsule standalone danger row (e.g. Delete host, Leave tailnet) at the foot of form sheets. */
+/** Full-capsule standalone action row (e.g. Delete host, Leave tailnet, prompt submit) inside sheets. */
 @Composable
-internal fun SheetDangerCapsule(
+internal fun SheetCapsuleButton(
     label: String,
-    icon: Int,
+    @DrawableRes icon: Int,
+    color: Color = Colors.danger,
     onClick: () -> Unit,
 ) {
     val interaction = remember { MutableInteractionSource() }
@@ -788,24 +809,27 @@ internal fun SheetDangerCapsule(
         Modifier
             .fillMaxWidth()
             .glassPressScale(interaction, pressedScale = 0.98f)
-            .height(50.dp)
-            .glassCard(CapsuleShape)
+            .heightIn(min = 50.dp)
+            .glassCard()
             .clickable(
                 interactionSource = interaction,
                 indication = LocalIndication.current,
                 role = Role.Button,
                 onClick = onClick,
             )
-            .padding(horizontal = 18.dp),
+            .padding(horizontal = 18.dp, vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Glyph(icon, Colors.danger, size = 20.dp)
+        Glyph(icon, color, size = 20.dp)
         Spacer(Modifier.width(12.dp))
         Text(
             label,
-            color = Colors.danger,
+            color = color,
             fontSize = TextStyles.body,
             fontWeight = FontWeight.Medium,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f),
         )
     }
 }
@@ -829,44 +853,77 @@ internal fun SheetScope.Group(
     } else {
         Spacer(Modifier.height(12.dp))
     }
-    Column(
-        Modifier
-            .fillMaxWidth()
-            .glassCard()
-            .then(if (selectable) Modifier.selectableGroup() else Modifier),
-    ) {
-        val inset = if (icons) 56.dp else 16.dp
-        CompositionLocalProvider(LocalSelectableGroup provides selectable) {
-            GroupRows(this@Group, inset, content)
-        }
+    val inset = if (icons) 56.dp else 16.dp
+    CompositionLocalProvider(LocalSelectableGroup provides selectable) {
+        GroupRows(
+            scope = this@Group,
+            inset = inset,
+            modifier = Modifier
+                .fillMaxWidth()
+                .glassCard()
+                .then(if (selectable) Modifier.selectableGroup() else Modifier),
+            content = content,
+        )
     }
 }
 
 private class DividerOffsets {
     var ys = IntArray(8)
     var count = 0
-    var version by mutableIntStateOf(0)
+    var linePx = 1f
+    var onInvalidate: (() -> Unit)? = null
 
     fun ensure(size: Int) {
         if (ys.size < size) ys = IntArray(size)
     }
 }
 
-/** Lays the rows of a group out with a hairline between each pair. */
-@Composable
-private fun GroupRows(scope: SheetScope, inset: Dp, content: @Composable SheetScope.() -> Unit) {
-    val lineColor = Colors.line
-    val offsets = remember { DividerOffsets() }
-    Layout(
-        content = { scope.content() },
-        modifier = Modifier.drawBehind {
-            @Suppress("UNUSED_VARIABLE")
-            val version = offsets.version
-            val count = offsets.count
-            if (count == 0) return@drawBehind
+private data class GroupDividersElement(
+    val offsets: DividerOffsets,
+    val inset: Dp,
+    val lineColor: Color,
+) : ModifierNodeElement<GroupDividersNode>() {
+    override fun create() = GroupDividersNode(offsets, inset, lineColor)
+    override fun update(node: GroupDividersNode) = node.update(offsets, inset, lineColor)
+    override fun InspectorInfo.inspectableProperties() {
+        name = "groupDividers"
+    }
+}
+
+private class GroupDividersNode(
+    private var offsets: DividerOffsets,
+    private var inset: Dp,
+    private var lineColor: Color,
+) : Modifier.Node(), DrawModifierNode {
+    override val shouldAutoInvalidate: Boolean = false
+    private val invalidator = { if (isAttached) invalidateDraw() }
+
+    override fun onAttach() {
+        offsets.onInvalidate = invalidator
+    }
+
+    override fun onDetach() {
+        if (offsets.onInvalidate === invalidator) offsets.onInvalidate = null
+    }
+
+    fun update(offsets: DividerOffsets, inset: Dp, lineColor: Color) {
+        if (this.offsets !== offsets) {
+            if (this.offsets.onInvalidate === invalidator) this.offsets.onInvalidate = null
+            this.offsets = offsets
+            if (isAttached) offsets.onInvalidate = invalidator
+        }
+        val visualChanged = this.inset != inset || this.lineColor != lineColor
+        this.inset = inset
+        this.lineColor = lineColor
+        if (visualChanged && isAttached) invalidateDraw()
+    }
+
+    override fun ContentDrawScope.draw() {
+        val count = offsets.count
+        if (count > 0) {
             val ys = offsets.ys
             val insetPx = inset.toPx()
-            val linePx = 0.5.dp.toPx().coerceAtLeast(1f)
+            val linePx = offsets.linePx
             val left = if (layoutDirection == LayoutDirection.Rtl) 0f else insetPx
             val width = (size.width - insetPx).coerceAtLeast(0f)
             for (i in 0 until count) {
@@ -876,14 +933,32 @@ private fun GroupRows(scope: SheetScope, inset: Dp, content: @Composable SheetSc
                     size = Size(width, linePx),
                 )
             }
-        },
+        }
+        drawContent()
+    }
+}
+
+/** Lays the rows of a group out with a hairline between each pair. */
+@Composable
+private fun GroupRows(
+    scope: SheetScope,
+    inset: Dp,
+    modifier: Modifier = Modifier,
+    content: @Composable SheetScope.() -> Unit,
+) {
+    val lineColor = Colors.line
+    val offsets = remember { DividerOffsets() }
+    Layout(
+        content = { scope.content() },
+        modifier = modifier then GroupDividersElement(offsets, inset, lineColor),
     ) { measurables, constraints ->
         val loose = constraints.copy(minHeight = 0)
         val rows = measurables.map { it.measure(loose) }
         val line = 0.5.dp.roundToPx().coerceAtLeast(1)
         val dividerCount = (rows.size - 1).coerceAtLeast(0)
         offsets.ensure(dividerCount)
-        var changed = offsets.count != dividerCount
+        var changed = offsets.count != dividerCount || offsets.linePx != line.toFloat()
+        offsets.linePx = line.toFloat()
         var height = 0
         for (i in rows.indices) {
             if (i > 0) {
@@ -896,7 +971,7 @@ private fun GroupRows(scope: SheetScope, inset: Dp, content: @Composable SheetSc
             height += rows[i].height
         }
         offsets.count = dividerCount
-        if (changed) offsets.version += 1
+        if (changed) offsets.onInvalidate?.invoke()
         layout(constraints.maxWidth, height) {
             var y = 0
             for (i in rows.indices) {
@@ -975,65 +1050,6 @@ internal fun SheetFooter(text: String, verticalPadding: Dp = Space.s) {
     )
 }
 
-/** Selectable radio row with optional subtitle and trailing action (e.g. Font picker, SSH key list). */
-@Composable
-internal fun SheetRadioRow(
-    title: String,
-    selected: Boolean,
-    onSelect: () -> Unit,
-    subtitle: String? = null,
-    monospaceSubtitle: Boolean = false,
-    enabled: Boolean = true,
-    trailing: (@Composable () -> Unit)? = null,
-) {
-    val hasSubtitle = !subtitle.isNullOrBlank()
-    Row(
-        Modifier.fillMaxWidth().alpha(if (enabled) 1f else 0.65f),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Row(
-            Modifier
-                .weight(1f)
-                .heightIn(min = if (hasSubtitle) 64.dp else 56.dp)
-                .selectable(selected = selected, enabled = enabled, role = Role.RadioButton, onClick = onSelect)
-                .padding(
-                    start = Space.l,
-                    end = if (trailing == null) Space.l else Space.xs,
-                    top = 10.dp,
-                    bottom = 10.dp,
-                ),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Column(Modifier.weight(1f)) {
-                Text(
-                    title,
-                    color = Colors.ink,
-                    fontSize = TextStyles.body,
-                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                if (hasSubtitle) {
-                    Spacer(Modifier.height(2.dp))
-                    Text(
-                        subtitle.orEmpty(),
-                        color = Colors.muted,
-                        fontSize = TextStyles.label,
-                        fontFamily = if (monospaceSubtitle) FontFamily.Monospace else null,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
-            }
-            if (selected) {
-                Spacer(Modifier.width(Space.m))
-                Glyph(R.drawable.ic_check, Colors.accent, size = 20.dp)
-            }
-        }
-        trailing?.invoke()
-    }
-}
-
 /** Switch row with optional multi-line subtitle and [GlassSwitch] toggle. */
 @Composable
 internal fun SheetSwitchRow(
@@ -1065,5 +1081,69 @@ internal fun SheetSwitchRow(
         }
         Spacer(Modifier.width(Space.m))
         GlassSwitch(checked = checked)
+    }
+}
+
+/** 0.5 dp inset hairline separating rows with a 24 dp leading icon inside a glass card. */
+@Composable
+internal fun SheetInsetDivider() {
+    Box(
+        Modifier
+            .padding(start = 56.dp)
+            .fillMaxWidth()
+            .height(0.5.dp)
+            .background(Colors.line),
+    )
+}
+
+/** Two-line selectable/clickable row inside a searchable modal sheet (command palette, server prompts). */
+@Composable
+internal fun SheetListRow(
+    title: String,
+    modifier: Modifier = Modifier,
+    subtitle: String? = null,
+    detail: String? = null,
+    titleColor: Color = Colors.ink,
+    subtitleMaxLines: Int = 1,
+    leading: @Composable () -> Unit,
+) {
+    Row(
+        modifier
+            .fillMaxWidth()
+            .heightIn(min = if (!subtitle.isNullOrBlank()) 64.dp else 56.dp)
+            .padding(horizontal = 16.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        leading()
+        Spacer(Modifier.width(16.dp))
+        Column(Modifier.weight(1f)) {
+            Text(
+                title,
+                color = titleColor,
+                fontSize = TextStyles.body,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            if (!subtitle.isNullOrBlank()) {
+                Spacer(Modifier.height(2.dp))
+                Text(
+                    subtitle,
+                    color = Colors.muted,
+                    fontSize = TextStyles.label,
+                    maxLines = subtitleMaxLines,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
+        if (!detail.isNullOrBlank()) {
+            Spacer(Modifier.width(12.dp))
+            Text(
+                detail,
+                color = Colors.muted,
+                fontSize = TextStyles.label,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
     }
 }

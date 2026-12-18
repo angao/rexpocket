@@ -8,11 +8,15 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
-import androidx.window.core.layout.WindowSizeClass
 
 // What the window has room for. The app is one column on a phone, one column held to a readable
 // width on a small tablet or an unfolded foldable, and a list beside its pane on a tablet or a desk
 // window - including a window resized to either side of the lines.
+
+/** Window size class lower bounds (matching Android WindowSizeClass breakpoints). */
+internal val WINDOW_MEDIUM_WIDTH = 600.dp
+internal val WINDOW_EXPANDED_WIDTH = 840.dp
+private val WINDOW_MEDIUM_HEIGHT = 480.dp
 
 /** The list beside the pane: wide enough for a title, never more than this share of the window. */
 private const val LIST_SHARE = 0.4f
@@ -42,13 +46,10 @@ internal enum class WindowLayout {
  * window when there is no room beside it, and a host list with nothing in it has nothing to put
  * beside a pane either.
  */
-internal fun layoutFor(size: WindowSizeClass, hasHosts: Boolean, terminalOpen: Boolean): WindowLayout = when {
-    size.isAtLeastBreakpoint(
-        WindowSizeClass.WIDTH_DP_EXPANDED_LOWER_BOUND,
-        WindowSizeClass.HEIGHT_DP_MEDIUM_LOWER_BOUND,
-    ) && hasHosts -> WindowLayout.ListDetail
+internal fun layoutFor(width: Dp, height: Dp, hasHosts: Boolean, terminalOpen: Boolean): WindowLayout = when {
+    width >= WINDOW_EXPANDED_WIDTH && height >= WINDOW_MEDIUM_HEIGHT && hasHosts -> WindowLayout.ListDetail
     terminalOpen -> WindowLayout.OneColumn
-    size.isWidthAtLeastBreakpoint(WindowSizeClass.WIDTH_DP_MEDIUM_LOWER_BOUND) -> WindowLayout.CappedColumn
+    width >= WINDOW_MEDIUM_WIDTH -> WindowLayout.CappedColumn
     else -> WindowLayout.OneColumn
 }
 

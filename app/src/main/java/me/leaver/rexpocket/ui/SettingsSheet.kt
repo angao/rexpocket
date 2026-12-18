@@ -1,5 +1,6 @@
 package me.leaver.rexpocket.ui
 
+import android.content.ActivityNotFoundException
 import android.content.Intent
 import android.content.res.Resources
 import android.graphics.Typeface
@@ -32,7 +33,6 @@ import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -45,6 +45,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalResources
@@ -69,6 +70,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.delay
 import me.leaver.rexpocket.BuildConfig
 import me.leaver.rexpocket.R
+import me.leaver.rexpocket.diagnostics.Diagnostics
 import me.leaver.rexpocket.core.KeyBarItem
 import me.leaver.rexpocket.core.Phase
 import me.leaver.rexpocket.core.PocketState
@@ -80,7 +82,6 @@ import me.leaver.rexpocket.data.AppLanguage
 import me.leaver.rexpocket.data.DEFAULT_FONT_SIZE_SP
 import me.leaver.rexpocket.data.DesignMode
 import me.leaver.rexpocket.data.FontCatalog
-import me.leaver.rexpocket.data.HostStore
 import me.leaver.rexpocket.data.MAX_FONT_SIZE_SP
 import me.leaver.rexpocket.data.MIN_FONT_SIZE_SP
 import me.leaver.rexpocket.data.QuickCommand
@@ -89,7 +90,7 @@ import me.leaver.rexpocket.data.SavedHost
 import me.leaver.rexpocket.data.TailscaleSettings
 import me.leaver.rexpocket.data.TerminalCursorSettings
 import me.leaver.rexpocket.data.TerminalCursorStyle
-import me.leaver.rexpocket.data.TerminalFontState
+import me.leaver.rexpocket.data.ImportedFont
 import me.leaver.rexpocket.data.TerminalThemePreset
 import me.leaver.rexpocket.data.formatFontSizeSp
 import me.leaver.rexpocket.net.TailscaleStatus
@@ -98,39 +99,36 @@ import me.leaver.rexpocket.update.UpdateState
 /** Where the credit for the interface goes; the README carries the long version. */
 private const val SOURCE_URL = "https://github.com/leizhiyuan/rexpocket"
 
-private enum class SettingsPage(val depth: Int) {
-    Root(0),
-    General(1),
-    Language(2),
-    RemoteHosts(1),
-    SshKeys(2),
-    Appearance(1),
-    Themes(1),
-    Terminal(1),
-    Font(2),
-    Keyboard(1),
-    KeyBar(2),
-    QuickCommands(2),
-    Diagnostics(1),
-    DiagnosticsPreview(2),
-    About(1),
-}
+private sealed interface SettingsDest {
+    sealed interface Page : SettingsDest
+    sealed interface FullEditor : SettingsDest
 
-private sealed interface SettingsEditor {
-    data class QuickCommandDraft(val command: QuickCommand) : SettingsEditor
-    data class CustomKeyDraft(val item: KeyBarItem.Custom) : SettingsEditor
-    data class HostDraft(
-        val host: SavedHost?,
-        val draft: HostEditorDraft? = null,
-        val nonce: String = HostStore.newId(),
-    ) : SettingsEditor
-    data object Tailscale : SettingsEditor
+    data object Root : Page
+    data object General : Page
+    data object Language : Page
+    data object RemoteHosts : Page
+    data object SshKeys : Page
+    data object SshKeyImport : Page
+    data object Appearance : Page
+    data object Themes : Page
+    data object Terminal : Page
+    data object Font : Page
+    data object Keyboard : Page
+    data object KeyBar : Page
+    data object QuickCommands : Page
+    data object Diagnostics : Page
+    data class DiagnosticsPreview(val text: String) : Page
+    data object About : Page
+
+    data class QuickCommandDraft(val command: QuickCommand) : FullEditor
+    data class CustomKeyDraft(val item: KeyBarItem.Custom) : FullEditor
+    data class HostDraft(val edit: PendingHostEdit) : FullEditor
+    data object Tailscale : FullEditor
 }
 
 @Composable
 internal fun SettingsSheet(
     model: RexViewModel,
-    initialRecording: Boolean,
     appLanguage: AppLanguage,
     onToggleAlerts: (Boolean) -> Unit,
     onAppLanguage: (AppLanguage) -> Unit,
@@ -138,263 +136,221 @@ internal fun SettingsSheet(
     onUpdate: (UpdateState) -> Unit,
     onDismiss: () -> Unit,
 ) {
+    val context = LocalContext.current
     val keyboard = LocalSoftwareKeyboardController.current
-    var page by remember { mutableStateOf(SettingsPage.Root) }
+    var stack by remember { mutableStateOf<List<SettingsDest>>(listOf(SettingsDest.Root)) }
     var search by remember { mutableStateOf("") }
-    var sshKeysRoute by remember { mutableStateOf<SshKeysRoute>(SshKeysRoute.List) }
-    var subpageParent by remember { mutableStateOf(SettingsPage.Root) }
-    var diagnosticsPreview by remember { mutableStateOf<String?>(null) }
-    var editor by remember { mutableStateOf<SettingsEditor?>(null) }
-    var pendingHostDraft by remember { mutableStateOf<SettingsEditor.HostDraft?>(null) }
-    var recording by remember { mutableStateOf(initialRecording) }
+    val recording by Diagnostics.captureState.collectSelectedAsState { it != null }
+    LaunchedEffect(context) { Diagnostics.capture(context) }
+    val current = stack.last()
 
-    fun closeEditor() {
+    fun push(dest: SettingsDest) {
         keyboard?.hide()
-        val returnTo = if (editor == SettingsEditor.Tailscale) pendingHostDraft else null
-        if (returnTo != null) {
-            pendingHostDraft = null
-            editor = returnTo
-        } else {
-            editor = null
-        }
+        stack = stack + dest
     }
 
-    fun openSubpage(target: SettingsPage, parent: SettingsPage) {
-        subpageParent = parent
-        pendingHostDraft = null
-        editor = null
-        page = target
+    fun pop() {
+        keyboard?.hide()
+        if (stack.size > 1) stack = stack.dropLast(1)
     }
 
-    val browseGoBack: (() -> Unit)? = when {
-        page == SettingsPage.SshKeys && sshKeysRoute != SshKeysRoute.List -> ({ sshKeysRoute = SshKeysRoute.List })
-        page == SettingsPage.DiagnosticsPreview -> ({ page = SettingsPage.Diagnostics })
-        page == SettingsPage.KeyBar || page == SettingsPage.QuickCommands ||
-            page == SettingsPage.Font || page == SettingsPage.Language ||
-            page == SettingsPage.SshKeys -> ({ page = subpageParent })
-        page != SettingsPage.Root -> ({ page = SettingsPage.Root })
-        else -> null
-    }
-    val goBack: (() -> Unit)? = if (editor != null) ({ closeEditor() }) else browseGoBack
+    val goBack: (() -> Unit)? = if (stack.size > 1) (::pop) else null
 
-    val pageTitle = when (page) {
-        SettingsPage.Root -> stringResource(R.string.settings)
-        SettingsPage.General -> stringResource(R.string.settings_group_general)
-        SettingsPage.Language -> stringResource(R.string.settings_language)
-        SettingsPage.RemoteHosts -> stringResource(R.string.settings_remote_hosts)
-        SettingsPage.SshKeys -> sshKeysTitle(sshKeysRoute)
-        SettingsPage.Appearance -> stringResource(R.string.settings_design)
-        SettingsPage.Themes -> stringResource(R.string.settings_themes)
-        SettingsPage.Terminal -> stringResource(R.string.settings_group_terminal)
-        SettingsPage.Font -> stringResource(R.string.terminal_font_title)
-        SettingsPage.Keyboard -> stringResource(R.string.settings_keyboard)
-        SettingsPage.KeyBar -> stringResource(R.string.keybar_customize_title)
-        SettingsPage.QuickCommands -> stringResource(R.string.quick_commands_title)
-        SettingsPage.Diagnostics -> stringResource(R.string.diagnostics)
-        SettingsPage.DiagnosticsPreview -> stringResource(R.string.diagnostics_review)
-        SettingsPage.About -> stringResource(R.string.settings_group_about)
-    }
-
-    val scrollKey = Triple(page, if (page == SettingsPage.SshKeys) sshKeysRoute else null, editor)
-    ActionSheet(onDismiss = onDismiss, imeAware = true, scrollKey = scrollKey) {
+    ActionSheet(onDismiss = onDismiss, imeAware = true, scrollKey = current) {
         BackHandler(enabled = goBack != null) { goBack?.invoke() }
         AnimatedContent(
-            targetState = editor,
-            contentKey = { it },
+            targetState = stack,
+            contentKey = { it.last() },
             transitionSpec = {
-                val forward = initialState == null ||
-                    (initialState is SettingsEditor.HostDraft && targetState == SettingsEditor.Tailscale)
+                val forward = targetState.size > initialState.size ||
+                    (targetState.size == initialState.size && targetState.last() == SettingsDest.Tailscale)
                 sheetPageTransition(forward = forward)
             },
-            label = "settingsEditor",
-        ) { activeEditor ->
+            label = "settingsDest",
+        ) { activeStack ->
+            val dest = activeStack.last()
+            val canGoBack = activeStack.size > 1
             Column(Modifier.fillMaxWidth()) {
-                when (activeEditor) {
-                    is SettingsEditor.QuickCommandDraft -> SettingsQuickCommandEditor(
-                        model = model,
-                        command = activeEditor.command,
-                        onClose = ::closeEditor,
-                    )
+                when (dest) {
+                    is SettingsDest.FullEditor -> when (dest) {
+                        is SettingsDest.QuickCommandDraft -> SettingsQuickCommandEditor(
+                            model = model,
+                            command = dest.command,
+                            onClose = ::pop,
+                        )
 
-                    is SettingsEditor.CustomKeyDraft -> SettingsCustomKeyEditor(
-                        model = model,
-                        item = activeEditor.item,
-                        onClose = ::closeEditor,
-                    )
+                        is SettingsDest.CustomKeyDraft -> SettingsCustomKeyEditor(
+                            model = model,
+                            item = dest.item,
+                            onClose = ::pop,
+                        )
 
-                    is SettingsEditor.HostDraft -> SettingsHostEditor(
-                        model = model,
-                        host = activeEditor.host,
-                        initialDraft = activeEditor.draft,
-                        onCancel = ::closeEditor,
-                        onDelete = activeEditor.host?.let { target ->
-                            {
-                                model.deleteHost(target.id)
-                                closeEditor()
-                            }
-                        },
-                        onSave = { saved ->
-                            model.saveHost(saved)
-                            closeEditor()
-                        },
-                        onJoinTailnet = { unsavedDraft ->
-                            keyboard?.hide()
-                            pendingHostDraft = if (unsavedDraft != null) {
-                                activeEditor.copy(draft = unsavedDraft)
-                            } else {
-                                null
-                            }
-                            editor = SettingsEditor.Tailscale
-                        },
-                    )
+                        is SettingsDest.HostDraft -> HostEditorHost(
+                            model = model,
+                            initial = dest.edit.host,
+                            initialDraft = dest.edit.draft,
+                            onDismiss = ::pop,
+                            onJoinTailnet = { unsavedDraft ->
+                                keyboard?.hide()
+                                stack = buildList {
+                                    addAll(stack.dropLast(1))
+                                    if (unsavedDraft != null) {
+                                        add(dest.copy(edit = dest.edit.copy(draft = unsavedDraft)))
+                                    }
+                                    add(SettingsDest.Tailscale)
+                                }
+                            },
+                        )
 
-                    SettingsEditor.Tailscale -> SettingsTailscaleEditor(
-                        model = model,
-                        onClose = ::closeEditor,
-                    )
+                        SettingsDest.Tailscale -> TailscaleEditorHost(
+                            model = model,
+                            onDismiss = ::pop,
+                        )
+                    }
 
-                    null -> {
+                    is SettingsDest.Page -> {
+                        val dismiss = LocalSheetDismiss.current
+                        val title = when (dest) {
+                            SettingsDest.Root -> stringResource(R.string.settings)
+                            SettingsDest.General -> stringResource(R.string.settings_group_general)
+                            SettingsDest.Language -> stringResource(R.string.settings_language)
+                            SettingsDest.RemoteHosts -> stringResource(R.string.settings_remote_hosts)
+                            SettingsDest.SshKeys -> stringResource(R.string.ssh_keys_title)
+                            SettingsDest.SshKeyImport -> stringResource(R.string.ssh_key_import)
+                            SettingsDest.Appearance -> stringResource(R.string.settings_design)
+                            SettingsDest.Themes -> stringResource(R.string.settings_themes)
+                            SettingsDest.Terminal -> stringResource(R.string.settings_group_terminal)
+                            SettingsDest.Font -> stringResource(R.string.terminal_font_title)
+                            SettingsDest.Keyboard -> stringResource(R.string.settings_keyboard)
+                            SettingsDest.KeyBar -> stringResource(R.string.keybar_customize_title)
+                            SettingsDest.QuickCommands -> stringResource(R.string.quick_commands_title)
+                            SettingsDest.Diagnostics -> stringResource(R.string.diagnostics)
+                            is SettingsDest.DiagnosticsPreview -> stringResource(R.string.diagnostics_review)
+                            SettingsDest.About -> stringResource(R.string.settings_group_about)
+                        }
                         SheetHeader(
-                            title = pageTitle,
-                            onBack = browseGoBack,
-                            onClose = { close {} },
+                            title = title,
+                            onBack = if (canGoBack) (::pop) else null,
+                            onClose = { if (dismiss != null) dismiss() else close {} },
                         )
 
                         val query = search.trim().lowercase()
-                        if (page == SettingsPage.Root && query.isNotEmpty()) {
+                        if (dest == SettingsDest.Root && query.isNotEmpty()) {
                             SettingsSearchResults(
                                 model = model,
                                 query = query,
                                 appLanguage = appLanguage,
                                 recording = recording,
                                 onToggleAlerts = onToggleAlerts,
-                                onNavigate = { target ->
-                                    keyboard?.hide()
+                                onPush = { next ->
                                     search = ""
-                                    target()
-                                },
-                                onOpenPage = { page = it },
-                                onOpenSubpage = { target, parent -> openSubpage(target, parent) },
-                                onOpenTailscale = { editor = SettingsEditor.Tailscale },
-                                onOpenSshKeys = {
-                                    sshKeysRoute = SshKeysRoute.List
-                                    openSubpage(SettingsPage.SshKeys, SettingsPage.Root)
+                                    push(next)
                                 },
                             )
                         } else {
-                            AnimatedContent(
-                                targetState = page,
-                                transitionSpec = { sheetPageTransition(forward = targetState.depth > initialState.depth) },
-                                label = "settingsPage",
-                            ) { currentPage ->
-                                Column(Modifier.fillMaxWidth()) {
-                                    when (currentPage) {
-                                        SettingsPage.Root -> SettingsRootPage(
-                                            model = model,
-                                            recording = recording,
-                                            onOpenPage = { page = it },
-                                            onOpenTailscale = { editor = SettingsEditor.Tailscale },
-                                        )
+                            when (dest) {
+                                SettingsDest.Root -> SettingsRootPage(
+                                    model = model,
+                                    recording = recording,
+                                    onPush = ::push,
+                                )
 
-                                        SettingsPage.General -> SettingsGeneralPage(
-                                            model = model,
-                                            appLanguage = appLanguage,
-                                            onToggleAlerts = onToggleAlerts,
-                                            onOpenLanguage = { openSubpage(SettingsPage.Language, SettingsPage.General) },
-                                        )
+                                SettingsDest.General -> SettingsGeneralPage(
+                                    model = model,
+                                    appLanguage = appLanguage,
+                                    onToggleAlerts = onToggleAlerts,
+                                    onOpenLanguage = { push(SettingsDest.Language) },
+                                )
 
-                                        SettingsPage.Language -> {
-                                            Group(icons = false, selectable = true) {
-                                                for (option in AppLanguage.entries) {
-                                                    SheetItem(
-                                                        label = appLanguageLabel(option),
-                                                        marked = option == appLanguage,
-                                                        keepOpen = true,
-                                                        onClick = { onAppLanguage(option) },
-                                                    )
-                                                }
-                                            }
-                                        }
-
-                                        SettingsPage.RemoteHosts -> SettingsRemoteHostsPage(
-                                            model = model,
-                                            onEditHost = { editor = SettingsEditor.HostDraft(it) },
-                                            onAddHost = { editor = SettingsEditor.HostDraft(null) },
-                                            onOpenSshKeys = {
-                                                sshKeysRoute = SshKeysRoute.List
-                                                openSubpage(SettingsPage.SshKeys, SettingsPage.RemoteHosts)
-                                            },
-                                        )
-
-                                        SettingsPage.Appearance -> SettingsAppearancePage(model = model)
-
-                                        SettingsPage.Themes -> SettingsThemesPage(model = model)
-
-                                        SettingsPage.Terminal -> SettingsTerminalPage(
-                                            model = model,
-                                            onOpenFont = { openSubpage(SettingsPage.Font, SettingsPage.Terminal) },
-                                        )
-
-                                        SettingsPage.Keyboard -> SettingsKeyboardPage(
-                                            model = model,
-                                            onOpenKeyBar = { openSubpage(SettingsPage.KeyBar, SettingsPage.Keyboard) },
-                                            onOpenQuickCommands = { openSubpage(SettingsPage.QuickCommands, SettingsPage.Keyboard) },
-                                        )
-
-                                        SettingsPage.KeyBar -> SettingsKeyBarPage(
-                                            model = model,
-                                            onEditCustom = { editor = SettingsEditor.CustomKeyDraft(it) },
-                                        )
-
-                                        SettingsPage.Font -> SettingsFontPage(
-                                            model = model,
-                                            onImportFont = onImportFont,
-                                        )
-
-                                        SettingsPage.SshKeys -> SettingsSshKeysPage(
-                                            model = model,
-                                            route = sshKeysRoute,
-                                            onRouteChange = { sshKeysRoute = it },
-                                        )
-
-                                        SettingsPage.QuickCommands -> SettingsQuickCommandsPage(
-                                            model = model,
-                                            onEdit = { editor = SettingsEditor.QuickCommandDraft(it) },
-                                        )
-
-                                        SettingsPage.Diagnostics -> {
-                                            DiagnosticsBody(
-                                                buildReport = model::buildDiagnosticReport,
-                                                onReview = { text ->
-                                                    if (page == SettingsPage.Diagnostics && editor == null) {
-                                                        diagnosticsPreview = text
-                                                        page = SettingsPage.DiagnosticsPreview
-                                                    }
-                                                },
-                                                onRecordingChanged = { recording = it },
+                                SettingsDest.Language -> {
+                                    Group(icons = false, selectable = true) {
+                                        for (option in AppLanguage.entries) {
+                                            SheetItem(
+                                                label = appLanguageLabel(option),
+                                                marked = option == appLanguage,
+                                                keepOpen = true,
+                                                onClick = { onAppLanguage(option) },
                                             )
                                         }
-
-                                        SettingsPage.DiagnosticsPreview -> {
-                                            diagnosticsPreview?.let { text ->
-                                                ReportPreviewBody(
-                                                    text = text,
-                                                    buildReport = model::buildDiagnosticReport,
-                                                )
-                                            }
-                                        }
-
-                                        SettingsPage.About -> SettingsAboutPage(
-                                            model = model,
-                                            onUpdate = onUpdate,
-                                        )
                                     }
                                 }
+
+                                SettingsDest.RemoteHosts -> SettingsRemoteHostsPage(
+                                    model = model,
+                                    onEditHost = { push(SettingsDest.HostDraft(PendingHostEdit(it))) },
+                                    onAddHost = { push(SettingsDest.HostDraft(PendingHostEdit(null))) },
+                                    onOpenSshKeys = { push(SettingsDest.SshKeys) },
+                                )
+
+                                SettingsDest.Appearance -> SettingsAppearancePage(model = model)
+
+                                SettingsDest.Themes -> SettingsThemesPage(model = model)
+
+                                SettingsDest.Terminal -> SettingsTerminalPage(
+                                    model = model,
+                                    onOpenFont = { push(SettingsDest.Font) },
+                                )
+
+                                SettingsDest.Keyboard -> SettingsKeyboardPage(
+                                    model = model,
+                                    onOpenKeyBar = { push(SettingsDest.KeyBar) },
+                                    onOpenQuickCommands = { push(SettingsDest.QuickCommands) },
+                                )
+
+                                SettingsDest.KeyBar -> SettingsKeyBarPage(
+                                    model = model,
+                                    onEditCustom = { push(SettingsDest.CustomKeyDraft(it)) },
+                                )
+
+                                SettingsDest.Font -> SettingsFontPage(
+                                    model = model,
+                                    onImportFont = onImportFont,
+                                )
+
+                                SettingsDest.SshKeys -> SettingsSshKeysPage(
+                                    model = model,
+                                    onImport = { push(SettingsDest.SshKeyImport) },
+                                )
+
+                                SettingsDest.SshKeyImport -> SshKeyImportContent(
+                                    onImported = { saved ->
+                                        model.saveSshKey(saved)
+                                        pop()
+                                    },
+                                )
+
+                                SettingsDest.QuickCommands -> SettingsQuickCommandsPage(
+                                    model = model,
+                                    onEdit = { push(SettingsDest.QuickCommandDraft(it)) },
+                                )
+
+                                SettingsDest.Diagnostics -> {
+                                    DiagnosticsBody(
+                                        buildReport = model::buildDiagnosticReport,
+                                        onReview = { text ->
+                                            if (stack.last() == SettingsDest.Diagnostics) {
+                                                push(SettingsDest.DiagnosticsPreview(text))
+                                            }
+                                        },
+                                    )
+                                }
+
+                                is SettingsDest.DiagnosticsPreview -> {
+                                    ReportPreviewBody(
+                                        text = dest.text,
+                                        buildReport = model::buildDiagnosticReport,
+                                    )
+                                }
+
+                                SettingsDest.About -> SettingsAboutPage(
+                                    model = model,
+                                    onUpdate = onUpdate,
+                                )
                             }
                         }
 
                         // Bottom search bar on the root settings page
-                        if (page == SettingsPage.Root) {
+                        if (dest == SettingsDest.Root) {
                             Spacer(Modifier.height(16.dp))
                             SheetSearchBar(
                                 value = search,
@@ -410,23 +366,9 @@ internal fun SettingsSheet(
 }
 
 private sealed interface SettingsSearchAction {
-    sealed interface Toggle : SettingsSearchAction
-    sealed interface Navigate : SettingsSearchAction
-
-    data object Tailscale : Navigate
-    data object ToggleAlerts : Toggle
-    data object Language : Navigate
-    data object Appearance : Navigate
-    data object Themes : Navigate
-    data object Font : Navigate
-    data object Terminal : Navigate
-    data object ToggleKeyBar : Toggle
-    data object KeyBar : Navigate
-    data object QuickCommands : Navigate
-    data object Diagnostics : Navigate
-    data object RemoteHosts : Navigate
-    data object SshKeys : Navigate
-    data object About : Navigate
+    data class Navigate(val dest: SettingsDest) : SettingsSearchAction
+    data object ToggleAlerts : SettingsSearchAction
+    data object ToggleKeyBar : SettingsSearchAction
 }
 
 private data class SettingsSearchEntry(
@@ -445,21 +387,19 @@ private fun resolveTailscaleDetail(
     tailnetError: String?,
 ): String {
     val builtIn = tailscale.mode == TailscaleMode.BuiltIn
-    val joined = builtIn && tailscale.enabled && tailscaleStatus.backendState == "Running"
     return when {
         !builtIn -> stringResource(R.string.tailscale_mode_external)
         tailnetError != null -> stringResource(R.string.tailscale_state_failed)
-        joined -> stringResource(R.string.tailscale_state_running)
         tailscale.enabled -> tailnetState(tailscaleStatus)
         else -> stringResource(R.string.tailscale_not_joined)
     }
 }
 
-private fun resolveFontName(resources: Resources, terminalFont: TerminalFontState): String =
-    when (terminalFont.selected) {
+private fun resolveFontName(resources: Resources, selected: String, imported: List<ImportedFont>): String =
+    when (selected) {
         SYSTEM_FONT -> resources.getString(R.string.terminal_font_system)
-        else -> FontCatalog.find(terminalFont.selected)?.name
-            ?: terminalFont.imported.firstOrNull { it.id == terminalFont.selected }?.name
+        else -> FontCatalog.find(selected)?.name
+            ?: imported.firstOrNull { it.id == selected }?.name
             ?: resources.getString(R.string.terminal_font_system)
     }
 
@@ -470,22 +410,18 @@ private fun SheetScope.SettingsSearchResults(
     appLanguage: AppLanguage,
     recording: Boolean,
     onToggleAlerts: (Boolean) -> Unit,
-    onNavigate: (() -> Unit) -> Unit,
-    onOpenPage: (SettingsPage) -> Unit,
-    onOpenSubpage: (SettingsPage, SettingsPage) -> Unit,
-    onOpenTailscale: () -> Unit,
-    onOpenSshKeys: () -> Unit,
+    onPush: (SettingsDest) -> Unit,
 ) {
     val resources = LocalResources.current
     val hosts by model.hosts.collectAsStateWithLifecycle()
-    val sshKeys by model.sshKeys.collectAsStateWithLifecycle()
+    val sshKey by model.sshKey.collectAsStateWithLifecycle()
     val tailscale by model.tailscale.collectAsStateWithLifecycle()
     val tailscaleStatus by model.tailscaleStatus.collectAsStateWithLifecycle()
     val tailnetError by model.tailnetError.collectAsStateWithLifecycle()
     val alerts by model.alerts.collectAsStateWithLifecycle()
     val designMode by model.designMode.collectAsStateWithLifecycle()
     val terminalThemePreset by model.terminalThemePreset.collectAsStateWithLifecycle()
-    val terminalFont by model.terminalFont.collectAsStateWithLifecycle()
+    val terminalFontSelection by model.terminalFont.collectSelectedAsState { it.selected to it.imported }
     val cursorSettings by model.terminalCursor.collectAsStateWithLifecycle()
     val keyBarItems by model.keyBarItems.collectAsStateWithLifecycle()
     val keyBar by model.keyBar.collectAsStateWithLifecycle()
@@ -493,7 +429,7 @@ private fun SheetScope.SettingsSearchResults(
     val tailscaleDetail = resolveTailscaleDetail(tailscale, tailscaleStatus, tailnetError)
     val languageLabel = appLanguageLabel(appLanguage)
     val sshKeySummary = stringResource(
-        if (sshKeys.isNotEmpty()) R.string.ssh_key_status_created else R.string.ssh_key_status_none,
+        if (sshKey != null) R.string.ssh_key_status_created else R.string.ssh_key_status_none,
     )
     val entries = remember(
         resources,
@@ -502,7 +438,7 @@ private fun SheetScope.SettingsSearchResults(
         languageLabel,
         designMode,
         terminalThemePreset,
-        terminalFont,
+        terminalFontSelection,
         cursorSettings.style,
         keyBar,
         keyBarItems.size,
@@ -514,7 +450,7 @@ private fun SheetScope.SettingsSearchResults(
         val keyBarLabel = resources.getString(R.string.keybar_title)
         listOf(
             SettingsSearchEntry(
-                SettingsSearchAction.Tailscale,
+                SettingsSearchAction.Navigate(SettingsDest.Tailscale),
                 resources.getString(R.string.tailscale_title),
                 R.drawable.ic_tailnet,
                 detail = tailscaleDetail,
@@ -526,32 +462,32 @@ private fun SheetScope.SettingsSearchResults(
                 detail = resources.getString(if (alerts) R.string.alerts_on else R.string.alerts_off),
             ),
             SettingsSearchEntry(
-                SettingsSearchAction.Language,
+                SettingsSearchAction.Navigate(SettingsDest.Language),
                 resources.getString(R.string.settings_language),
                 R.drawable.ic_host_globe,
                 detail = languageLabel,
                 searchTerms = listOf("language", "语言", "語言", "english", "中文"),
             ),
             SettingsSearchEntry(
-                SettingsSearchAction.Appearance,
+                SettingsSearchAction.Navigate(SettingsDest.Appearance),
                 resources.getString(R.string.settings_design),
                 R.drawable.ic_contrast,
                 detail = resources.getString(designMode.label),
             ),
             SettingsSearchEntry(
-                SettingsSearchAction.Themes,
+                SettingsSearchAction.Navigate(SettingsDest.Themes),
                 resources.getString(R.string.settings_themes),
                 R.drawable.ic_palette,
                 detail = resources.getString(terminalThemePreset.label),
             ),
             SettingsSearchEntry(
-                SettingsSearchAction.Font,
+                SettingsSearchAction.Navigate(SettingsDest.Font),
                 resources.getString(R.string.terminal_font_title),
                 R.drawable.ic_settings,
-                detail = resolveFontName(resources, terminalFont),
+                detail = resolveFontName(resources, terminalFontSelection.first, terminalFontSelection.second),
             ),
             SettingsSearchEntry(
-                SettingsSearchAction.Terminal,
+                SettingsSearchAction.Navigate(SettingsDest.Terminal),
                 resources.getString(R.string.settings_cursor),
                 R.drawable.ic_sessions,
                 detail = resources.getString(cursorSettings.style.label),
@@ -568,40 +504,40 @@ private fun SheetScope.SettingsSearchResults(
                 detail = resources.getString(if (keyBar) R.string.keybar_always else R.string.keybar_auto),
             ),
             SettingsSearchEntry(
-                SettingsSearchAction.KeyBar,
+                SettingsSearchAction.Navigate(SettingsDest.KeyBar),
                 resources.getString(R.string.keybar_customize_title),
                 R.drawable.ic_edit,
                 count = keyBarItems.size,
                 searchTerms = listOf(keyBarLabel, "shift", "alt", "ctrl", "custom", "key", "自定义", "自訂"),
             ),
             SettingsSearchEntry(
-                SettingsSearchAction.QuickCommands,
+                SettingsSearchAction.Navigate(SettingsDest.QuickCommands),
                 resources.getString(R.string.quick_commands_title),
                 R.drawable.ic_bolt,
                 count = quickCommands.size.takeIf { it > 0 },
             ),
             SettingsSearchEntry(
-                SettingsSearchAction.Diagnostics,
+                SettingsSearchAction.Navigate(SettingsDest.Diagnostics),
                 resources.getString(R.string.diagnostics),
                 R.drawable.ic_build,
                 detail = resources.getString(if (recording) R.string.diagnostics_state_on else R.string.diagnostics_state_off),
                 searchTerms = listOf(resources.getString(R.string.settings_developer), "developer", "log", "开发者", "開發者"),
             ),
             SettingsSearchEntry(
-                SettingsSearchAction.RemoteHosts,
+                SettingsSearchAction.Navigate(SettingsDest.RemoteHosts),
                 resources.getString(R.string.settings_remote_hosts),
                 R.drawable.ic_host,
                 count = hosts.size,
             ),
             SettingsSearchEntry(
-                SettingsSearchAction.SshKeys,
+                SettingsSearchAction.Navigate(SettingsDest.SshKeys),
                 resources.getString(R.string.ssh_keys_title),
                 R.drawable.ic_key,
                 detail = sshKeySummary,
                 searchTerms = listOf("ssh", "key", "trusted", "密钥", "金鑰", "信任"),
             ),
             SettingsSearchEntry(
-                SettingsSearchAction.About,
+                SettingsSearchAction.Navigate(SettingsDest.About),
                 resources.getString(R.string.settings_group_about),
                 R.drawable.ic_info,
                 detail = BuildConfig.VERSION_NAME,
@@ -612,7 +548,7 @@ private fun SheetScope.SettingsSearchResults(
     val matches = remember(entries, query) {
         entries.filter { entry ->
             entry.label.lowercase().contains(query) ||
-                (entry.action is SettingsSearchAction.Navigate && entry.searchTerms.any { it.lowercase().contains(query) })
+                entry.searchTerms.any { it.lowercase().contains(query) }
         }
     }
     if (matches.isEmpty()) {
@@ -624,43 +560,29 @@ private fun SheetScope.SettingsSearchResults(
         )
     } else {
         Group {
-            for (entry in matches) {
-                key(entry.action) {
-                    when (val action = entry.action) {
-                        is SettingsSearchAction.Toggle -> {
-                            SheetItem(
-                                entry.label,
-                                icon = entry.icon,
-                                detail = entry.detail,
-                                keepOpen = true,
-                            ) {
-                                when (action) {
-                                    SettingsSearchAction.ToggleAlerts -> onToggleAlerts(alerts)
-                                    SettingsSearchAction.ToggleKeyBar -> model.setKeyBar(!keyBar)
-                                }
-                            }
-                        }
+            for ((action, label, icon, detail, count) in matches) {
+                key(action) {
+                    when (action) {
+                        SettingsSearchAction.ToggleAlerts -> SheetItem(
+                            label,
+                            icon = icon,
+                            detail = detail,
+                            keepOpen = true,
+                        ) { onToggleAlerts(alerts) }
 
-                        is SettingsSearchAction.Navigate -> {
-                            CategoryNavRow(entry.label, entry.icon, detail = entry.detail, count = entry.count) {
-                                onNavigate {
-                                    when (action) {
-                                        SettingsSearchAction.Tailscale -> onOpenTailscale()
-                                        SettingsSearchAction.Language -> onOpenSubpage(SettingsPage.Language, SettingsPage.Root)
-                                        SettingsSearchAction.Appearance -> onOpenPage(SettingsPage.Appearance)
-                                        SettingsSearchAction.Themes -> onOpenPage(SettingsPage.Themes)
-                                        SettingsSearchAction.Font -> onOpenSubpage(SettingsPage.Font, SettingsPage.Root)
-                                        SettingsSearchAction.Terminal -> onOpenPage(SettingsPage.Terminal)
-                                        SettingsSearchAction.KeyBar -> onOpenSubpage(SettingsPage.KeyBar, SettingsPage.Root)
-                                        SettingsSearchAction.QuickCommands -> onOpenSubpage(SettingsPage.QuickCommands, SettingsPage.Root)
-                                        SettingsSearchAction.Diagnostics -> onOpenPage(SettingsPage.Diagnostics)
-                                        SettingsSearchAction.RemoteHosts -> onOpenPage(SettingsPage.RemoteHosts)
-                                        SettingsSearchAction.SshKeys -> onOpenSshKeys()
-                                        SettingsSearchAction.About -> onOpenPage(SettingsPage.About)
-                                    }
-                                }
-                            }
-                        }
+                        SettingsSearchAction.ToggleKeyBar -> SheetItem(
+                            label,
+                            icon = icon,
+                            detail = detail,
+                            keepOpen = true,
+                        ) { model.setKeyBar(!keyBar) }
+
+                        is SettingsSearchAction.Navigate -> CategoryNavRow(
+                            label,
+                            icon,
+                            detail = detail,
+                            count = count,
+                        ) { onPush(action.dest) }
                     }
                 }
             }
@@ -672,8 +594,7 @@ private fun SheetScope.SettingsSearchResults(
 private fun SheetScope.SettingsRootPage(
     model: RexViewModel,
     recording: Boolean,
-    onOpenPage: (SettingsPage) -> Unit,
-    onOpenTailscale: () -> Unit,
+    onPush: (SettingsDest) -> Unit,
 ) {
     val hosts by model.hosts.collectAsStateWithLifecycle()
     val tailscale by model.tailscale.collectAsStateWithLifecycle()
@@ -686,19 +607,19 @@ private fun SheetScope.SettingsRootPage(
         CategoryNavRow(
             label = stringResource(R.string.settings_group_general),
             icon = R.drawable.ic_settings,
-            onClick = { onOpenPage(SettingsPage.General) },
+            onClick = { onPush(SettingsDest.General) },
         )
         CategoryNavRow(
             label = stringResource(R.string.settings_remote_hosts),
             icon = R.drawable.ic_host,
             count = hosts.size,
-            onClick = { onOpenPage(SettingsPage.RemoteHosts) },
+            onClick = { onPush(SettingsDest.RemoteHosts) },
         )
         CategoryNavRow(
             label = stringResource(R.string.tailscale_title),
             icon = R.drawable.ic_tailnet,
             detail = tailscaleDetail,
-            onClick = onOpenTailscale,
+            onClick = { onPush(SettingsDest.Tailscale) },
         )
     }
     Group {
@@ -706,25 +627,25 @@ private fun SheetScope.SettingsRootPage(
             label = stringResource(R.string.settings_design),
             icon = R.drawable.ic_contrast,
             detail = stringResource(designMode.label),
-            onClick = { onOpenPage(SettingsPage.Appearance) },
+            onClick = { onPush(SettingsDest.Appearance) },
         )
         CategoryNavRow(
             label = stringResource(R.string.settings_themes),
             icon = R.drawable.ic_palette,
             detail = stringResource(terminalThemePreset.label),
-            onClick = { onOpenPage(SettingsPage.Themes) },
+            onClick = { onPush(SettingsDest.Themes) },
         )
     }
     Group {
         CategoryNavRow(
             label = stringResource(R.string.settings_group_terminal),
             icon = R.drawable.ic_sessions,
-            onClick = { onOpenPage(SettingsPage.Terminal) },
+            onClick = { onPush(SettingsDest.Terminal) },
         )
         CategoryNavRow(
             label = stringResource(R.string.settings_keyboard),
             icon = R.drawable.ic_keyboard,
-            onClick = { onOpenPage(SettingsPage.Keyboard) },
+            onClick = { onPush(SettingsDest.Keyboard) },
         )
     }
     Group {
@@ -732,7 +653,7 @@ private fun SheetScope.SettingsRootPage(
             label = stringResource(R.string.settings_developer),
             icon = R.drawable.ic_build,
             detail = stringResource(if (recording) R.string.diagnostics_state_on else R.string.diagnostics_state_off),
-            onClick = { onOpenPage(SettingsPage.Diagnostics) },
+            onClick = { onPush(SettingsDest.Diagnostics) },
         )
     }
     Group {
@@ -740,7 +661,7 @@ private fun SheetScope.SettingsRootPage(
             label = stringResource(R.string.settings_group_about),
             icon = R.drawable.ic_info,
             detail = BuildConfig.VERSION_NAME,
-            onClick = { onOpenPage(SettingsPage.About) },
+            onClick = { onPush(SettingsDest.About) },
         )
     }
 }
@@ -782,7 +703,11 @@ private fun SheetScope.SettingsGeneralPage(
                 onClick = {
                     val intent = Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)
                         .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                    runCatching { batteryContext.startActivity(intent) }
+                    try {
+                        batteryContext.startActivity(intent)
+                    } catch (_: ActivityNotFoundException) {
+                        openAppSettings(batteryContext)
+                    }
                 },
             )
         }
@@ -804,21 +729,20 @@ private fun SheetScope.SettingsRemoteHostsPage(
 ) {
     val hosts by model.hosts.collectAsStateWithLifecycle()
     val hostStates by model.hostStates.collectAsStateWithLifecycle()
-    val sshKeys by model.sshKeys.collectAsStateWithLifecycle()
+    val sshKey by model.sshKey.collectAsStateWithLifecycle()
     val sshKeySummary = stringResource(
-        if (sshKeys.isNotEmpty()) R.string.ssh_key_status_created else R.string.ssh_key_status_none,
+        if (sshKey != null) R.string.ssh_key_status_created else R.string.ssh_key_status_none,
     )
+    var confirmDeleteHost by remember { mutableStateOf<SavedHost?>(null) }
     if (hosts.isNotEmpty()) {
-        Group(stringResource(R.string.remote_hosts_section)) {
-            hosts.forEach { host ->
-                val st = hostStates[host.id]
-                RemoteHostRow(
-                    host = host,
-                    state = st,
-                    onClick = { onEditHost(host) },
-                )
-            }
-        }
+        GroupCaption(stringResource(R.string.remote_hosts_section))
+        RemoteHostsCard(
+            hosts = hosts,
+            hostStates = hostStates,
+            onEditHost = onEditHost,
+            onReconnectHost = { model.reconnectHost(it.id) },
+            onRequestDeleteHost = { confirmDeleteHost = it },
+        )
     }
     Group {
         SheetItem(
@@ -829,34 +753,75 @@ private fun SheetScope.SettingsRemoteHostsPage(
         )
     }
     Group(icons = false) {
-        Row(
-            Modifier
-                .fillMaxWidth()
-                .heightIn(min = 56.dp)
-                .clickable(role = Role.Button, onClick = onOpenSshKeys)
-                .padding(horizontal = 16.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Text(
-                stringResource(R.string.ssh_keys_title),
-                color = Colors.ink,
-                fontSize = TextStyles.body,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f),
-            )
-            Spacer(Modifier.width(12.dp))
-            Text(
-                sshKeySummary,
-                color = Colors.muted,
-                fontSize = TextStyles.label,
-                maxLines = 1,
-            )
-            Spacer(Modifier.width(6.dp))
-            Glyph(R.drawable.ic_chevron_right, Colors.muted, size = 20.dp)
-        }
+        CategoryNavRow(
+            label = stringResource(R.string.ssh_keys_title),
+            detail = sshKeySummary,
+            onClick = onOpenSshKeys,
+        )
     }
     SheetFooter(stringResource(R.string.ssh_key_remote_hosts_footer))
+
+    confirmDeleteHost?.let { host ->
+        ConfirmDialog(
+            title = stringResource(R.string.confirm_delete_host, host.label),
+            body = stringResource(R.string.confirm_delete_host_body),
+            confirmLabel = stringResource(R.string.action_delete),
+            destructive = true,
+            onDismiss = { confirmDeleteHost = null },
+            onConfirm = {
+                confirmDeleteHost = null
+                model.deleteHost(host.id)
+            },
+        )
+    }
+}
+
+@Composable
+private fun RemoteHostsCard(
+    hosts: List<SavedHost>,
+    hostStates: Map<String, PocketState>,
+    onEditHost: (SavedHost) -> Unit,
+    onReconnectHost: (SavedHost) -> Unit,
+    onRequestDeleteHost: (SavedHost) -> Unit,
+) {
+    val surfaceColor = Colors.sheetCard
+    val borderColor = sheetCardBorderColor(Colors.isDark)
+    val rimBrush = remember(borderColor) { SolidColor(borderColor) }
+    val reconnectLabel = stringResource(R.string.action_reconnect)
+    val deleteLabel = stringResource(R.string.action_delete)
+    SwipeableCardGroup(
+        groupKey = "remote_hosts",
+        items = hosts,
+        itemId = { it.id },
+        cardRadius = Radius.groupCard,
+        surfaceColor = surfaceColor,
+        rimBrush = rimBrush,
+        dividerStart = 56.dp,
+        alwaysDetached = true,
+        maskActionsUnderRow = true,
+        primaryAction = { host ->
+            SwipeAction(
+                icon = R.drawable.ic_refresh,
+                label = reconnectLabel,
+                fill = Colors.okFill,
+                onClick = { onReconnectHost(host) },
+            )
+        },
+        secondaryAction = { host ->
+            SwipeAction(
+                icon = R.drawable.ic_delete,
+                label = deleteLabel,
+                fill = Colors.dangerFill,
+                onClick = { onRequestDeleteHost(host) },
+            )
+        },
+    ) { host ->
+        RemoteHostRow(
+            host = host,
+            state = hostStates[host.id],
+            onClick = { onEditHost(host) },
+        )
+    }
 }
 
 @Composable
@@ -896,11 +861,11 @@ private fun SheetScope.SettingsTerminalPage(
     onOpenFont: () -> Unit,
 ) {
     val resources = LocalResources.current
-    val terminalFont by model.terminalFont.collectAsStateWithLifecycle()
+    val terminalFontSelection by model.terminalFont.collectSelectedAsState { it.selected to it.imported }
     val terminalTypeface by model.terminalTypeface.collectAsStateWithLifecycle()
     val fontSizeSp by model.fontSizeSp.collectAsStateWithLifecycle()
     val cursorSettings by model.terminalCursor.collectAsStateWithLifecycle()
-    val fontName = resolveFontName(resources, terminalFont)
+    val fontName = resolveFontName(resources, terminalFontSelection.first, terminalFontSelection.second)
     Spacer(Modifier.height(Space.m))
     TerminalPreviewCard(
         typeface = terminalTypeface,
@@ -908,34 +873,11 @@ private fun SheetScope.SettingsTerminalPage(
         cursorSettings = cursorSettings,
     )
     Group(stringResource(R.string.settings_typography), icons = false) {
-        Row(
-            Modifier
-                .fillMaxWidth()
-                .heightIn(min = 56.dp)
-                .clickable(role = Role.Button, onClick = onOpenFont)
-                .padding(horizontal = 16.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Text(
-                stringResource(R.string.terminal_font_title),
-                color = Colors.ink,
-                fontSize = TextStyles.body,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-            Spacer(Modifier.width(12.dp))
-            Text(
-                fontName,
-                color = Colors.muted,
-                fontSize = TextStyles.label,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                textAlign = TextAlign.End,
-                modifier = Modifier.weight(1f),
-            )
-            Spacer(Modifier.width(6.dp))
-            Glyph(R.drawable.ic_chevron_right, Colors.muted, size = 20.dp)
-        }
+        CategoryNavRow(
+            label = stringResource(R.string.terminal_font_title),
+            detail = fontName,
+            onClick = onOpenFont,
+        )
         FontSizeControl(fontSizeSp = fontSizeSp, onFontSizeSp = model::setFontSizeSp)
     }
     Group(stringResource(R.string.settings_cursor), icons = false) {
@@ -1028,15 +970,13 @@ private fun SheetScope.SettingsFontPage(
 @Composable
 private fun SheetScope.SettingsSshKeysPage(
     model: RexViewModel,
-    route: SshKeysRoute,
-    onRouteChange: (SshKeysRoute) -> Unit,
+    onImport: () -> Unit,
 ) {
-    val sshKeys by model.sshKeys.collectAsStateWithLifecycle()
+    val sshKey by model.sshKey.collectAsStateWithLifecycle()
     val hosts by model.hosts.collectAsStateWithLifecycle()
     SshKeysBody(
-        route = route,
-        onRouteChange = onRouteChange,
-        keys = sshKeys,
+        onImport = onImport,
+        sshKey = sshKey,
         hosts = hosts,
         onSave = model::saveSshKey,
         onDelete = model::deleteSshKey,
@@ -1136,7 +1076,7 @@ private fun SheetScope.SettingsQuickCommandEditor(
 }
 
 @Composable
-private fun SheetScope.SettingsCustomKeyEditor(
+private fun SettingsCustomKeyEditor(
     model: RexViewModel,
     item: KeyBarItem.Custom,
     onClose: () -> Unit,
@@ -1158,64 +1098,11 @@ private fun SheetScope.SettingsCustomKeyEditor(
 }
 
 @Composable
-private fun SheetScope.SettingsHostEditor(
-    model: RexViewModel,
-    host: SavedHost?,
-    initialDraft: HostEditorDraft? = null,
-    onCancel: () -> Unit,
-    onDelete: (() -> Unit)?,
-    onSave: (SavedHost) -> Unit,
-    onJoinTailnet: (HostEditorDraft?) -> Unit,
-) {
-    val tailscale by model.tailscale.collectAsStateWithLifecycle()
-    val hosts by model.hosts.collectAsStateWithLifecycle()
-    HostEditor(
-        initial = host,
-        tailscale = tailscale,
-        existingHosts = hosts,
-        initialDraft = initialDraft,
-        onCancel = onCancel,
-        onDelete = onDelete,
-        onSave = onSave,
-        onJoinTailnet = onJoinTailnet,
-    )
-}
-
-@Composable
-private fun SheetScope.SettingsTailscaleEditor(
-    model: RexViewModel,
-    onClose: () -> Unit,
-) {
-    val tailscale by model.tailscale.collectAsStateWithLifecycle()
-    val tailscaleStatus by model.tailscaleStatus.collectAsStateWithLifecycle()
-    val tailnetError by model.tailnetError.collectAsStateWithLifecycle()
-    TailscaleEditor(
-        initial = tailscale,
-        status = tailscaleStatus,
-        error = tailnetError,
-        onCancel = onClose,
-        onJoin = { name ->
-            model.joinTailnet(name)
-            onClose()
-        },
-        onUseExternal = {
-            model.useExternalTailscale()
-            onClose()
-        },
-        onLeave = {
-            model.leaveTailnet()
-            onClose()
-        },
-    )
-}
-
-@Composable
 private fun RemoteHostRow(
     host: SavedHost,
     state: PocketState?,
     onClick: () -> Unit,
 ) {
-    val iconTint = if (state == null || state.phase == Phase.Idle) Colors.muted else phaseTint(state.phase)
     Row(
         Modifier
             .fillMaxWidth()
@@ -1224,7 +1111,7 @@ private fun RemoteHostRow(
             .padding(horizontal = 16.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Glyph(host.icon.drawableRes, iconTint, size = 22.dp)
+        Glyph(host.icon.drawableRes, Colors.muted, size = 22.dp)
         Spacer(Modifier.width(16.dp))
         Column(Modifier.weight(1f)) {
             Text(
@@ -1237,7 +1124,7 @@ private fun RemoteHostRow(
             )
             Spacer(Modifier.height(2.dp))
             Text(
-                formatHostSummaryAddress(host),
+                formatHostAddress(host, includeUser = true, omitDefaultSshPort = true),
                 color = Colors.muted,
                 fontSize = TextStyles.label,
                 maxLines = 1,
@@ -1265,22 +1152,10 @@ private fun remoteHostStatusText(state: PocketState?): String = when (state?.pha
     else -> phaseText(state)
 }
 
-private fun formatHostSummaryAddress(host: SavedHost): String {
-    val hostText = if (host.host.contains(':') && !host.host.startsWith('[')) "[${host.host}]" else host.host
-    return if (host.viaSsh) {
-        val userPrefix = host.sshUser.takeIf { it.isNotBlank() }?.let { "$it@" }.orEmpty()
-        val portSuffix = if (host.port != 22) ":${host.port}" else ""
-        "ssh://$userPrefix$hostText$portSuffix"
-    } else {
-        val scheme = if (host.plaintext) "ws" else "wss"
-        "$scheme://$hostText:${host.port}"
-    }
-}
-
 @Composable
 private fun CategoryNavRow(
     label: String,
-    @DrawableRes icon: Int,
+    @DrawableRes icon: Int? = null,
     detail: String? = null,
     count: Int? = null,
     onClick: () -> Unit,
@@ -1293,34 +1168,61 @@ private fun CategoryNavRow(
             .padding(horizontal = 16.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Glyph(icon, Colors.muted, size = 24.dp)
-        Spacer(Modifier.width(16.dp))
-        Text(
-            label,
-            color = Colors.ink,
-            fontSize = TextStyles.body,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.weight(1f),
-        )
-        if (count != null) {
-            Box(
-                Modifier
-                    .clip(CircleShape)
-                    .background(Colors.key)
-                    .padding(horizontal = 8.dp, vertical = 2.dp),
-            ) {
-                Text(
-                    count.toString(),
-                    color = Colors.muted,
-                    fontSize = TextStyles.label,
-                    fontWeight = FontWeight.Medium
-                )
+        if (icon != null) {
+            Glyph(icon, Colors.muted, size = 24.dp)
+            Spacer(Modifier.width(16.dp))
+        }
+        if (detail != null && count == null) {
+            TwoLabelRow(
+                leading = {
+                    Text(
+                        label,
+                        color = Colors.ink,
+                        fontSize = TextStyles.body,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                },
+                trailing = {
+                    Text(
+                        detail,
+                        color = Colors.muted,
+                        fontSize = TextStyles.label,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        textAlign = TextAlign.End,
+                    )
+                },
+                gap = 12.dp,
+                fillWidth = true,
+                modifier = Modifier.weight(1f),
+            )
+            Spacer(Modifier.width(6.dp))
+        } else {
+            Text(
+                label,
+                color = Colors.ink,
+                fontSize = TextStyles.body,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
+            )
+            if (count != null) {
+                Box(
+                    Modifier
+                        .clip(CircleShape)
+                        .background(Colors.key)
+                        .padding(horizontal = 8.dp, vertical = 2.dp),
+                ) {
+                    Text(
+                        count.toString(),
+                        color = Colors.muted,
+                        fontSize = TextStyles.label,
+                        fontWeight = FontWeight.Medium,
+                    )
+                }
+                Spacer(Modifier.width(6.dp))
             }
-            Spacer(Modifier.width(6.dp))
-        } else if (detail != null) {
-            Text(detail, color = Colors.muted, fontSize = TextStyles.label, maxLines = 1)
-            Spacer(Modifier.width(6.dp))
         }
         Glyph(R.drawable.ic_chevron_right, Colors.muted, size = 20.dp)
     }
@@ -1333,45 +1235,35 @@ private fun TerminalPreviewCard(
     cursorSettings: TerminalCursorSettings,
 ) {
     val family = remember(typeface) { FontFamily(typeface) }
-    val appDark = Colors.appIsDark
-    val termColors = Colors.activeTerminalPreset.colors(appDark)
-    val okColor = Colors.ok
-    val amberColor = Colors.amber
+    val termColors = Colors.activeTerminalPreset.colors(Colors.appIsDark)
     val fontSize = fontSizeSp.sp
     val lineHeight = (fontSize.value * 1.45f).sp
     val density = LocalDensity.current
-    val previewShape = RoundedCornerShape(Radius.card)
-    val previewTint = terminalPreviewTint(termColors.background, appDark)
-    val line1 = remember(termColors, okColor) {
+    val line1 = remember(termColors) {
         buildAnnotatedString {
-            withStyle(SpanStyle(color = termColors.palette.getOrNull(6) ?: termColors.foreground.copy(alpha = 0.55f))) { append("~/rexpocket ") }
-            withStyle(SpanStyle(color = termColors.palette.getOrNull(5) ?: termColors.foreground)) { append("main ") }
-            withStyle(SpanStyle(color = termColors.palette.getOrNull(2) ?: okColor)) { append("✓") }
+            withStyle(SpanStyle(color = termColors.palette[6])) { append("~/rexpocket ") }
+            withStyle(SpanStyle(color = termColors.palette[5])) { append("main ") }
+            withStyle(SpanStyle(color = termColors.palette[2])) { append("✓") }
         }
     }
     val line2 = remember(termColors) {
         buildAnnotatedString {
-            withStyle(SpanStyle(color = termColors.palette.getOrNull(13) ?: termColors.cursor, fontWeight = FontWeight.SemiBold)) { append("$ ") }
+            withStyle(SpanStyle(color = termColors.palette[13], fontWeight = FontWeight.SemiBold)) { append("$ ") }
             withStyle(SpanStyle(color = termColors.foreground)) { append("git status") }
         }
     }
-    val line3 = remember(termColors, amberColor) {
+    val line3 = remember(termColors) {
         buildAnnotatedString {
-            withStyle(SpanStyle(color = termColors.palette.getOrNull(4) ?: termColors.foreground.copy(alpha = 0.55f))) { append("-> != === ") }
-            withStyle(SpanStyle(color = termColors.palette.getOrNull(3) ?: amberColor, fontWeight = FontWeight.Bold)) { append("bold ") }
-            withStyle(SpanStyle(color = termColors.palette.getOrNull(1) ?: termColors.cursor, fontStyle = FontStyle.Italic)) { append("italic") }
+            withStyle(SpanStyle(color = termColors.palette[4])) { append("-> != === ") }
+            withStyle(SpanStyle(color = termColors.palette[3], fontWeight = FontWeight.Bold)) { append("bold ") }
+            withStyle(SpanStyle(color = termColors.palette[1], fontStyle = FontStyle.Italic)) { append("italic") }
         }
     }
     @Composable
     fun PreviewLine(text: androidx.compose.ui.text.AnnotatedString) {
         Text(text, fontFamily = family, fontSize = fontSize, lineHeight = lineHeight, maxLines = 1, overflow = TextOverflow.Ellipsis)
     }
-    Column(
-        Modifier
-            .fillMaxWidth()
-            .glassCard(shape = previewShape, surfaceColor = previewTint)
-            .padding(horizontal = Space.l, vertical = 14.dp),
-    ) {
+    TerminalPreviewSurface(termColors) {
         PreviewLine(line1)
         Row(verticalAlignment = Alignment.CenterVertically) {
             PreviewLine(line2)
@@ -1454,9 +1346,21 @@ internal fun FontSizeControl(
             )
             Spacer(Modifier.width(10.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                FontStepChip("A−") { onFontSizeSp(fontSizeSp - 1f) }
-                FontStepChip(stringResource(R.string.font_size_default)) { onFontSizeSp(DEFAULT_FONT_SIZE_SP) }
-                FontStepChip("A+") { onFontSizeSp(fontSizeSp + 1f) }
+                FontStepChip(
+                    label = "A−",
+                    spoken = stringResource(R.string.font_size_smaller),
+                    enabled = fontSizeSp > MIN_FONT_SIZE_SP,
+                ) { onFontSizeSp(fontSizeSp - 1f) }
+                FontStepChip(
+                    label = stringResource(R.string.font_size_default),
+                    spoken = stringResource(R.string.font_size_default),
+                    enabled = fontSizeSp != DEFAULT_FONT_SIZE_SP,
+                ) { onFontSizeSp(DEFAULT_FONT_SIZE_SP) }
+                FontStepChip(
+                    label = "A+",
+                    spoken = stringResource(R.string.font_size_larger),
+                    enabled = fontSizeSp < MAX_FONT_SIZE_SP,
+                ) { onFontSizeSp(fontSizeSp + 1f) }
             }
         }
         GlassSlider(
@@ -1469,12 +1373,19 @@ internal fun FontSizeControl(
 }
 
 @Composable
-private fun FontStepChip(label: String, onClick: () -> Unit) {
+private fun FontStepChip(
+    label: String,
+    spoken: String,
+    enabled: Boolean = true,
+    onClick: () -> Unit,
+) {
     val interaction = remember { MutableInteractionSource() }
     Box(
         Modifier
             .heightIn(min = 48.dp)
+            .semantics { contentDescription = spoken }
             .clickable(
+                enabled = enabled,
                 interactionSource = interaction,
                 indication = null,
                 role = Role.Button,
@@ -1484,14 +1395,19 @@ private fun FontStepChip(label: String, onClick: () -> Unit) {
     ) {
         Box(
             Modifier
-                .glassPressScale(interaction, pressedScale = 0.94f)
+                .then(if (enabled) Modifier.glassPressScale(interaction, pressedScale = 0.94f) else Modifier)
                 .clip(CircleShape)
                 .background(Colors.key)
-                .indication(interaction, LocalIndication.current)
+                .then(if (enabled) Modifier.indication(interaction, LocalIndication.current) else Modifier)
                 .padding(horizontal = 12.dp, vertical = 7.dp),
             contentAlignment = Alignment.Center,
         ) {
-            Text(label, color = Colors.ink, fontSize = TextStyles.label, fontWeight = FontWeight.Medium)
+            Text(
+                label,
+                color = if (enabled) Colors.ink else Colors.muted,
+                fontSize = TextStyles.label,
+                fontWeight = FontWeight.Medium,
+            )
         }
     }
 }
@@ -1614,7 +1530,6 @@ private fun appLanguageLabel(language: AppLanguage): String = when (language) {
     AppLanguage.System -> stringResource(R.string.design_system)
     AppLanguage.English -> "English"
     AppLanguage.SimplifiedChinese -> "简体中文"
-    AppLanguage.TraditionalChinese -> "繁體中文"
 }
 
 private val DesignMode.label: Int

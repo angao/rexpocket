@@ -121,8 +121,7 @@
     <string name="status_idle">Disconnected</string>
     <string name="status_connecting">Connecting to %1$s</string>
     <string name="status_connecting_short">Connecting…</string>
-    <string name="status_live">Online</string>
-    <string name="status_resumed">Resumed</string>
+    <string name="status_live">Connected</string>
     <string name="status_reconnecting">Reconnecting…</string>
     <string name="status_failed">Failed</string>
 
@@ -145,12 +144,6 @@
 
     <string name="pane_reading">Reading the screen…</string>
     <string name="pane_no_picture">No picture yet</string>
-    <string name="key_escape">Esc</string>
-    <string name="key_ctrl">Ctrl</string>
-    <string name="key_shift">Shift</string>
-    <string name="key_alt">Alt</string>
-    <string name="key_tab">Tab</string>
-    <string name="key_ctrl_c">C-c</string>
     <string name="key_paste">Paste</string>
     <string name="upload_attach">Send a file</string>
     <string name="upload_preparing">Preparing %1$s</string>
@@ -162,10 +155,6 @@
     <string name="upload_uncertain">Upload unconfirmed. Rex may already have put the file in the pane; check it before sending again.</string>
     <string name="upload_need_update">Update the Rex server to enable uploads (API revision 11 or newer).</string>
     <string name="action_retry">Retry</string>
-    <string name="key_up">↑</string>
-    <string name="key_down">↓</string>
-    <string name="key_left">←</string>
-    <string name="key_right">→</string>
 
 
     <string name="state_running">running</string>
@@ -197,6 +186,7 @@
     <string name="action_hide_sidebar">Hide sidebar</string>
     <string name="action_show_sidebar">Show sidebar</string>
     <string name="action_disconnect">Disconnect</string>
+    <string name="action_reconnect">Reconnect</string>
     <string name="action_search">Search</string>
     <string name="settings">Settings</string>
     <string name="settings_source">Source on GitHub</string>
@@ -234,10 +224,6 @@
     <string name="session_cached">Cached</string>
     <string name="session_tap_open">Tap to open</string>
     <string name="host_not_connected">Not connected</string>
-    <plurals name="session_count">
-        <item quantity="one">%1$d session</item>
-        <item quantity="other">%1$d sessions</item>
-    </plurals>
     <string name="action_enter">Enter</string>
     <string name="session_open_to_load">Open to see tabs</string>
     <string name="no_tabs">No tabs</string>
@@ -418,6 +404,8 @@
     <string name="prompt_empty">No choices available</string>
     <string name="link_open_in_leaf">Open in Leaf</string>
     <string name="font_size_default">Default</string>
+    <string name="font_size_smaller">Decrease font size</string>
+    <string name="font_size_larger">Increase font size</string>
     <string name="selection_block">Block</string>
     <string name="quick_commands_title">Quick commands</string>
     <string name="quick_commands_manage">Manage quick commands…</string>

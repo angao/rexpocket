@@ -70,31 +70,32 @@ class HostDialogTest {
     }
 
     @Test
-    fun asSavedHostStoresSshKeyIdOnlyForSshAddresses() {
+    fun asSavedHostStoresSshFieldsOnlyForSshAddresses() {
         val sshParsed = HostAddressParser.parse("ssh://alice@box.local")!!
         val sshSaved = asSavedHost(
             initial = null,
             label = "Box",
             parsed = sshParsed,
-            viaTailscale = false,
             sshUser = "alice",
-            sshKeyId = "key-1",
+            sshPassword = "pw",
+            sshHostKey = "SHA256:abc",
         )
-        assertEquals("key-1", sshSaved.sshKeyId)
-        assertEquals("", sshSaved.sshPrivateKey)
-        assertEquals("", sshSaved.sshPassword)
+        assertEquals("alice", sshSaved.sshUser)
+        assertEquals("pw", sshSaved.sshPassword)
+        assertEquals("SHA256:abc", sshSaved.sshHostKey)
 
         val wsParsed = HostAddressParser.parse("ws://box.local:7297")!!
         val wsSaved = asSavedHost(
             initial = sshSaved,
             label = "Box",
             parsed = wsParsed,
-            viaTailscale = false,
             sshUser = "alice",
-            sshKeyId = "key-1",
+            sshPassword = "pw",
+            sshHostKey = "SHA256:abc",
         )
-        assertEquals("", wsSaved.sshKeyId)
         assertEquals("", wsSaved.sshUser)
+        assertEquals("", wsSaved.sshPassword)
+        assertEquals("", wsSaved.sshHostKey)
     }
 
     @Test
@@ -116,46 +117,35 @@ class HostDialogTest {
     }
 
     @Test
-    fun resolveSshCredentialsPrefersKeyLibraryAndHandlesMissingKey() {
-        val library = listOf(
-            SavedSshKey(id = "k1", label = "Work", privateKey = "LIB_KEY", passphrase = "secret"),
-        )
-        val libraryHost = SavedHost(
+    fun resolveSshCredentialsPrefersPasswordAndFallsBackToSshKey() {
+        val key = SavedSshKey(label = "Work", privateKey = "LIB_KEY", passphrase = "secret")
+        val keyHost = SavedHost(
             id = "h1",
             label = "Box",
             host = "box.local",
             port = 22,
             plaintext = true,
             sshUser = "alice",
-            sshKeyId = "k1",
-            sshPrivateKey = "STALE_INLINE",
-            sshPassphrase = "stale",
         )
-        val fromLibrary = resolveSshCredentials(libraryHost, library)
-        assertEquals("LIB_KEY", fromLibrary.privateKey)
-        assertEquals("secret", fromLibrary.passphrase)
-        assertNull(fromLibrary.password)
+        val fromKey = resolveSshCredentials(keyHost, key)
+        assertEquals("LIB_KEY", fromKey.privateKey)
+        assertEquals("secret", fromKey.passphrase)
+        assertNull(fromKey.password)
 
-        val missingKeyHost = libraryHost.copy(sshKeyId = "deleted")
-        val fromMissing = resolveSshCredentials(missingKeyHost, library)
+        val noPassphrase = resolveSshCredentials(keyHost, key.copy(passphrase = ""))
+        assertEquals("LIB_KEY", noPassphrase.privateKey)
+        assertNull(noPassphrase.passphrase)
+
+        val fromMissing = resolveSshCredentials(keyHost, null)
         assertNull(fromMissing.privateKey)
         assertNull(fromMissing.passphrase)
+        assertNull(fromMissing.password)
 
-        val inlineHost = libraryHost.copy(sshKeyId = "", sshPrivateKey = "INLINE_KEY", sshPassphrase = "")
-        val fromInline = resolveSshCredentials(inlineHost, library)
-        assertEquals("INLINE_KEY", fromInline.privateKey)
-        assertNull(fromInline.passphrase)
-
-        val passwordHost = libraryHost.copy(sshKeyId = "", sshPrivateKey = "", sshPassword = "pw")
-        val fromPassword = resolveSshCredentials(passwordHost, library)
+        val passwordHost = keyHost.copy(sshPassword = "pw")
+        val fromPassword = resolveSshCredentials(passwordHost, key)
         assertEquals("pw", fromPassword.password)
         assertNull(fromPassword.privateKey)
-
-        val defaultKeyHost = libraryHost.copy(sshKeyId = "", sshPrivateKey = "", sshPassword = "")
-        val fromDefault = resolveSshCredentials(defaultKeyHost, library)
-        assertEquals("LIB_KEY", fromDefault.privateKey)
-        assertEquals("secret", fromDefault.passphrase)
-        assertNull(fromDefault.password)
+        assertNull(fromPassword.passphrase)
     }
 
     @Test
@@ -173,7 +163,6 @@ class HostDialogTest {
             initial = null,
             label = "Studio",
             parsed = parsed,
-            viaTailscale = false,
             icon = HostIcon.MacStudio,
         )
         assertEquals(HostIcon.MacStudio, created.icon)
@@ -182,7 +171,6 @@ class HostDialogTest {
             initial = created,
             label = "Studio Pro",
             parsed = parsed,
-            viaTailscale = false,
             icon = HostIcon.MacMini,
         )
         assertEquals(created.id, edited.id)

@@ -112,7 +112,7 @@ internal fun TerminalPane(
     /** True while a keyboard other than the screen's is attached: the pane keeps the focus then. */
     hardwareKeyboard: Boolean,
     /** A horizontal swipe across the pane: forward means towards the next pane. */
-    onSwipe: ((forward: Boolean) -> Unit)?,
+    onSwipe: (forward: Boolean) -> Unit,
     /** Reported when the lowest visible row with content or the cell height changes. */
     onContentBounds: (contentBottomRow: Int, cellHeightPx: Float, unscaledCellHeightPx: Float) -> Unit,
     /** Reported when the viewport scrolls into scrollback history or returns to the bottom. */
@@ -126,11 +126,11 @@ internal fun TerminalPane(
     /** Current smoothed control-plane RTT in ms, used to gate adaptive local echo prediction. */
     rttMs: () -> Long,
     /** Queries Rex's `com.superlogical.terminal.input_mode` echo flag for this pane. */
-    onProbeEcho: (((Boolean) -> Unit) -> Unit)?,
+    onProbeEcho: ((Boolean) -> Unit) -> Unit,
     /** Incremented by external key senders (key bar, Compose Input) when Enter/Ctrl may change PTY echo. */
     echoProbeTrigger: Int,
-    /** Optional Kyant0 [TerminalBackdrop] bridged to this pane's GPU grid cache without freezing cursor blink. */
-    terminalBackdrop: TerminalBackdrop?,
+    /** Kyant0 [TerminalBackdrop] bridged to this pane's GPU grid cache without freezing cursor blink. */
+    terminalBackdrop: TerminalBackdrop,
     onError: (Exception) -> Unit,
 ) {
     val context = LocalContext.current
@@ -140,7 +140,6 @@ internal fun TerminalPane(
     val mainHandler = remember { Handler(Looper.getMainLooper()) }
     // Replaced when Rex sends a new snapshot: a reconnect, or a pane whose stream started over.
     val sessionState = remember(epoch, sessionId, blockId) { mutableStateOf<TerminalSession?>(null) }
-    var session by sessionState
     // Collected again from the top when the user asks for the picture again.
     var attempt by remember(epoch, sessionId, blockId) { mutableIntStateOf(0) }
     val currentFeeds = rememberUpdatedState(feeds)
@@ -190,7 +189,7 @@ internal fun TerminalPane(
             view.onLink = { currentLink.value(it) }
             // A horizontal swipe moves between the panes of a split. Vertical drags stay the
             // pane's own: history, or the program's wheel.
-            view.onSwipe = { forward -> currentSwipe.value?.invoke(forward) }
+            view.onSwipe = { forward -> currentSwipe.value(forward) }
             view.onContentBoundsChanged = { bottomRow, cellHeightPx, unscaledCellHeightPx ->
                 currentContentBounds.value(bottomRow, cellHeightPx, unscaledCellHeightPx)
             }
@@ -207,10 +206,9 @@ internal fun TerminalPane(
     LaunchedEffect(epoch, sessionId, blockId) {
         if (blockId.isBlank()) return@LaunchedEffect
         echoProbeRequests.receiveAsFlow().collectLatest { delayMs ->
-            val probe = currentProbeEcho.value ?: return@collectLatest
             if (delayMs > 0L) delay(delayMs.milliseconds)
             lastProbeAtMs.set(SystemClock.uptimeMillis())
-            probe { enabled ->
+            currentProbeEcho.value { enabled ->
                 if (currentPaneKey.value == paneKey) pane.setRemoteEcho(enabled)
             }
         }
@@ -335,8 +333,8 @@ internal fun TerminalPane(
         keyboard.onModifiedCommit = { text -> currentTyped.value(text.toByteArray(Charsets.UTF_8), input::flush) }
         pane.onTap = { keyboard.showIme() }
         pane.onEchoStalled = { scheduleEchoProbe(0L) }
-        pane.onGridRecorded = terminalBackdrop?.let { bd -> { bd.notifyGridUpdated() } }
-        terminalBackdrop?.terminalView = pane
+        pane.onGridRecorded = { terminalBackdrop.notifyGridUpdated() }
+        terminalBackdrop.terminalView = pane
         // Applied after DisposableEffect detaches any outgoing pane's session so an occlusion
         // transition on switch never emits a spurious resize for the pane we just left.
         pane.bottomOccludedPx = bottomOccludedPx
@@ -349,7 +347,7 @@ internal fun TerminalPane(
             factory = { pane },
             // The view fills its whole canvas; Compose hosts Android views without clipping.
             modifier = Modifier.fillMaxSize().clipToBounds().onGloballyPositioned { coords ->
-                terminalBackdrop?.terminalCoordinates = coords
+                terminalBackdrop.terminalCoordinates = coords
             },
             update = { view ->
                 // A restored snapshot carries the desktop's default colours; the app's own are applied
@@ -364,7 +362,7 @@ internal fun TerminalPane(
         )
         // Until the first live snapshot arrives, offer status and retry: invisible during normal
         // warm switches with a cached preview, surfacing a retry card if the stream stalls.
-        if (session == null) {
+        if (sessionState.value == null) {
             RexSurfaceAppearance(dark = isDarkSurface(Color(theme.background))) {
                 CompositionLocalProvider(LocalGlassBackdrop provides terminalBackdrop) {
                     WaitingForPane(
@@ -404,11 +402,9 @@ internal fun TerminalPane(
             keyboard.pane = null
             pane.onEchoStalled = null
             pane.onGridRecorded = null
-            terminalBackdrop?.let {
-                if (it.terminalView === pane) {
-                    it.terminalView = null
-                    it.terminalCoordinates = null
-                }
+            if (terminalBackdrop.terminalView === pane) {
+                terminalBackdrop.terminalView = null
+                terminalBackdrop.terminalCoordinates = null
             }
             currentKeyboard.value(null)
         }

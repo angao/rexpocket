@@ -32,17 +32,17 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.input.TextFieldLineLimits
-import androidx.compose.material3.Text
+import androidx.compose.foundation.text.input.TextFieldState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.ReadOnlyComposable
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -63,6 +63,7 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalDensity
@@ -128,17 +129,15 @@ internal fun KeyBar(
     /** True while the program in the pane works or waits: C-c is then the key that stops it. */
     busy: Boolean,
     imeUp: Boolean,
-    composeOpen: Boolean = false,
-    onCommandPalette: () -> Unit = {},
-    onComposeToggle: () -> Unit = {},
+    composeOpen: Boolean,
+    onCommandPalette: () -> Unit,
+    onComposeToggle: () -> Unit,
     onMod: (Mod) -> Unit,
-    onKey: (key: KeyPress, own: String) -> Unit,
-    onText: (String) -> Unit = {},
-    onNewLine: () -> Unit,
+    onKey: (key: KeyPress, own: Set<Mod>) -> Unit,
+    onText: (String) -> Unit,
     onPaste: () -> Unit,
-    onAttach: () -> Unit,
-    /** False while an upload is running: a second file would only be dropped. */
-    attachReady: Boolean,
+    /** Null while an upload is running: a second file would only be dropped. */
+    onAttach: (() -> Unit)?,
     onKeyboard: () -> Unit,
     items: List<KeyBarItem>,
 ) {
@@ -151,7 +150,7 @@ internal fun KeyBar(
     ) {
         // Left utility capsule: Command Palette + Compose Input toggle (Android-native Material icons).
         Row(
-            Modifier.height(BAR_HEIGHT).floating(CapsuleShape, touch = GlassTouch.Ripple).padding(horizontal = PILL_PAD),
+            Modifier.height(BAR_HEIGHT).liquidGlass(CapsuleShape, touch = GlassTouch.Ripple).padding(horizontal = PILL_PAD),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Key(
@@ -175,7 +174,7 @@ internal fun KeyBar(
                 Modifier
                     .weight(1f, fill = false)
                     .height(BAR_HEIGHT)
-                    .floating(CapsuleShape, touch = GlassTouch.Ripple)
+                    .liquidGlass(CapsuleShape, touch = GlassTouch.Ripple)
                     .animateContentSize(
                         animationSpec = spring(
                             dampingRatio = 0.88f,
@@ -183,18 +182,16 @@ internal fun KeyBar(
                         ),
                     ),
             ) {
-                val fadeBackward = scroll.canScrollBackward
-                val fadeForward = scroll.canScrollForward
                 Row(
                     Modifier
                         .fillMaxHeight()
-                        .graphicsLayer(
-                            compositingStrategy = if (fadeBackward || fadeForward) {
+                        .graphicsLayer {
+                            compositingStrategy = if (scroll.canScrollBackward || scroll.canScrollForward) {
                                 CompositingStrategy.Offscreen
                             } else {
                                 CompositingStrategy.Auto
-                            },
-                        )
+                            }
+                        }
                         .drawWithCache {
                             val fadePx = 24.dp.toPx()
                             val leftBrush = Brush.horizontalGradient(
@@ -209,6 +206,8 @@ internal fun KeyBar(
                             )
                             onDrawWithContent {
                                 drawContent()
+                                val fadeBackward = scroll.canScrollBackward
+                                val fadeForward = scroll.canScrollForward
                                 val rtl = layoutDirection == LayoutDirection.Rtl
                                 val fadeLeft = if (rtl) fadeForward else fadeBackward
                                 val fadeRight = if (rtl) fadeBackward else fadeForward
@@ -244,7 +243,7 @@ internal fun KeyBar(
                                         modifier = keyMod,
                                         onTap = { onMod(Mod.Ctrl) },
                                     ) { letter ->
-                                        onKey(KeyPress("key_$letter", letter.code, text = letter.toString()), "ctrl")
+                                        onKey(KeyPress("key_$letter", letter.code, text = letter.toString()), setOf(Mod.Ctrl))
                                     }
 
                                     else -> {
@@ -263,20 +262,20 @@ internal fun KeyBar(
                                             color = when {
                                                 latch != null -> modInk(latch)
                                                 b == BuiltinKey.CtrlC && busy -> Colors.danger
-                                                b == BuiltinKey.Attach && !attachReady -> Colors.muted
+                                                b == BuiltinKey.Attach && onAttach == null -> Colors.muted
                                                 else -> Colors.ink
                                             },
                                             plate = if (latch != null) modPlate(latch) else Colors.clear,
                                             icon = icon,
                                             onLongClick = if (b == BuiltinKey.Enter) ({
                                                 haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                                                onNewLine()
+                                                onKey(KeyPress("enter", 0), setOf(Mod.Shift))
                                             }) else null,
                                         ) {
                                             when {
                                                 mod != null -> onMod(mod)
                                                 b == BuiltinKey.Paste -> onPaste()
-                                                b == BuiltinKey.Attach -> if (attachReady) onAttach()
+                                                b == BuiltinKey.Attach -> onAttach?.invoke()
                                                 else -> onKey(b.press!!, b.ownMods)
                                             }
                                         }
@@ -301,10 +300,13 @@ internal fun KeyBar(
 
         // Right control capsule: directional stick + keyboard toggle.
         Row(
-            Modifier.height(BAR_HEIGHT).floating(CapsuleShape, touch = GlassTouch.Ripple).padding(horizontal = PILL_PAD),
+            Modifier.height(BAR_HEIGHT).liquidGlass(CapsuleShape, touch = GlassTouch.Ripple).padding(horizontal = PILL_PAD),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            ArrowStick(Modifier.width(SIDE_KEY_WIDTH).height(KEY_HEIGHT)) { code -> onKey(KeyPress(code, 0), "") }
+            ArrowStick(
+                modifier = Modifier.width(SIDE_KEY_WIDTH).height(KEY_HEIGHT),
+                dismissKey = imeUp to composeOpen,
+            ) { code -> onKey(KeyPress(code, 0), emptySet()) }
             Key(
                 stringResource(R.string.key_keyboard),
                 Modifier.width(SIDE_KEY_WIDTH),
@@ -329,17 +331,7 @@ internal fun builtinKeyIcon(key: BuiltinKey): Int? = when (key) {
 
 @Composable
 internal fun builtinKeyCapLabel(key: BuiltinKey): String = when (key) {
-    BuiltinKey.Escape -> stringResource(R.string.key_escape)
-    BuiltinKey.Tab -> stringResource(R.string.key_tab)
-    BuiltinKey.Ctrl -> stringResource(R.string.key_ctrl)
-    BuiltinKey.CtrlC -> stringResource(R.string.key_ctrl_c)
-    BuiltinKey.Alt -> stringResource(R.string.key_alt)
-    BuiltinKey.Shift -> stringResource(R.string.key_shift)
     BuiltinKey.Enter -> stringResource(R.string.action_enter)
-    BuiltinKey.ArrowLeft -> stringResource(R.string.key_left)
-    BuiltinKey.ArrowUp -> stringResource(R.string.key_up)
-    BuiltinKey.ArrowDown -> stringResource(R.string.key_down)
-    BuiltinKey.ArrowRight -> stringResource(R.string.key_right)
     BuiltinKey.Paste -> stringResource(R.string.key_paste)
     BuiltinKey.Attach -> stringResource(R.string.upload_attach)
     else -> key.shortLabel
@@ -353,16 +345,15 @@ internal fun builtinKeyCapLabel(key: BuiltinKey): String = when (key) {
 @Composable
 internal fun ComposeInputBar(
     targetName: String,
-    text: String,
-    onTextChange: (String) -> Unit,
-    attachReady: Boolean,
-    onAttach: () -> Unit,
+    draft: TextFieldState,
+    onAttach: (() -> Unit)?,
     onSend: () -> Unit,
-    focusRequester: FocusRequester = remember { FocusRequester() },
-    quickCommands: List<QuickCommand> = emptyList(),
-    onQuickCommand: (QuickCommand) -> Unit = {},
+    focusRequester: FocusRequester,
+    quickCommands: List<QuickCommand>,
+    onQuickCommand: (QuickCommand) -> Unit,
 ) {
-    val canSend = text.isNotBlank()
+    val isEmpty by remember(draft) { derivedStateOf { draft.text.isEmpty() } }
+    val canSend by remember(draft) { derivedStateOf { draft.text.isNotBlank() } }
     LaunchedEffect(Unit) {
         focusRequester.requestFocus()
     }
@@ -371,7 +362,7 @@ internal fun ComposeInputBar(
             .fillMaxWidth()
             .padding(horizontal = 10.dp)
             .padding(top = 6.dp)
-            .floating(RoundedCornerShape(Radius.card))
+            .liquidGlass(RoundedCornerShape(Radius.card))
             .padding(start = 14.dp, end = 10.dp, top = 12.dp, bottom = 8.dp),
     ) {
         if (quickCommands.isNotEmpty()) {
@@ -421,7 +412,7 @@ internal fun ComposeInputBar(
                 .heightIn(min = 32.dp, max = 112.dp),
             contentAlignment = Alignment.CenterStart,
         ) {
-            if (text.isEmpty()) {
+            if (isEmpty) {
                 Text(
                     stringResource(R.string.compose_hint, targetName),
                     color = Colors.muted,
@@ -430,9 +421,8 @@ internal fun ComposeInputBar(
                     overflow = TextOverflow.Ellipsis,
                 )
             }
-            val state = rememberSyncedTextFieldState(value = text, onChange = onTextChange)
             BasicTextField(
-                state = state,
+                state = draft,
                 textStyle = TextStyle(color = Colors.ink, fontSize = TextStyles.body),
                 cursorBrush = SolidColor(Colors.accent),
                 lineLimits = TextFieldLineLimits.MultiLine(maxHeightInLines = 4),
@@ -448,12 +438,12 @@ internal fun ComposeInputBar(
             RoundButton(
                 icon = R.drawable.ic_add,
                 spoken = stringResource(R.string.upload_attach),
-                onClick = onAttach,
+                onClick = onAttach ?: {},
                 plate = Colors.key,
-                tint = if (attachReady) Colors.ink else Colors.muted,
+                tint = if (onAttach != null) Colors.ink else Colors.muted,
                 size = 34.dp,
                 iconSize = 20.dp,
-                enabled = attachReady,
+                enabled = onAttach != null,
             )
             RoundButton(
                 icon = R.drawable.ic_arrow_up,
@@ -483,10 +473,13 @@ internal fun ComposeInputBar(
  * points. The gesture is the stick's own, so the bar and the pane never take it for a scroll.
  */
 @Composable
-private fun ArrowStick(modifier: Modifier, onArrow: (String) -> Unit) {
+private fun ArrowStick(modifier: Modifier, dismissKey: Any, onArrow: (String) -> Unit) {
     var held by remember { mutableStateOf(false) }
     var steering by remember { mutableStateOf(false) }
     var pinned by remember { mutableStateOf(false) }
+    LaunchedEffect(dismissKey) {
+        pinned = false
+    }
     var direction by remember { mutableStateOf<String?>(null) }
     var knob by remember { mutableStateOf(Offset.Zero) }
     val arrow by rememberUpdatedState(onArrow)
@@ -496,10 +489,10 @@ private fun ArrowStick(modifier: Modifier, onArrow: (String) -> Unit) {
     val label = stringResource(R.string.key_arrows)
     val pinnedState = stringResource(if (pinned) R.string.arrows_pinned else R.string.mod_off)
     val names = listOf(
-        stringResource(R.string.key_left) to "arrow_left",
-        stringResource(R.string.key_up) to "arrow_up",
-        stringResource(R.string.key_down) to "arrow_down",
-        stringResource(R.string.key_right) to "arrow_right",
+        BuiltinKey.ArrowLeft.shortLabel to "arrow_left",
+        BuiltinKey.ArrowUp.shortLabel to "arrow_up",
+        BuiltinKey.ArrowDown.shortLabel to "arrow_down",
+        BuiltinKey.ArrowRight.shortLabel to "arrow_right",
     )
     val edge = with(LocalDensity.current) { POPUP_EDGE.roundToPx() }
     val above = remember(edge) {
@@ -631,16 +624,15 @@ private fun ArrowPad(onArrow: (String) -> Unit) {
         Modifier.liquidGlass(
             shape = RoundedCornerShape(Radius.card),
             elevation = 8.dp,
-            touch = GlassTouch.Ripple,
         ).padding(PAD_INSET),
         verticalArrangement = Arrangement.spacedBy(PAD_GAP),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
-        PadKey("arrow_up", R.drawable.ic_arrow_up, R.string.key_up, onArrow)
+        PadKey("arrow_up", R.drawable.ic_arrow_up, BuiltinKey.ArrowUp.shortLabel, onArrow)
         Row(horizontalArrangement = Arrangement.spacedBy(PAD_GAP)) {
-            PadKey("arrow_left", R.drawable.ic_arrow_left, R.string.key_left, onArrow)
-            PadKey("arrow_down", R.drawable.ic_arrow_down, R.string.key_down, onArrow)
-            PadKey("arrow_right", R.drawable.ic_arrow_right, R.string.key_right, onArrow)
+            PadKey("arrow_left", R.drawable.ic_arrow_left, BuiltinKey.ArrowLeft.shortLabel, onArrow)
+            PadKey("arrow_down", R.drawable.ic_arrow_down, BuiltinKey.ArrowDown.shortLabel, onArrow)
+            PadKey("arrow_right", R.drawable.ic_arrow_right, BuiltinKey.ArrowRight.shortLabel, onArrow)
         }
     }
 }
@@ -650,14 +642,13 @@ private fun ArrowPad(onArrow: (String) -> Unit) {
  * the repeat delay, until it lifts. Holding is deliberate here, so repeating is what it asks for.
  */
 @Composable
-private fun PadKey(code: String, icon: Int, name: Int, onArrow: (String) -> Unit) {
+private fun PadKey(code: String, icon: Int, label: String, onArrow: (String) -> Unit) {
     var pressed by remember { mutableStateOf(false) }
     val arrow by rememberUpdatedState(onArrow)
     val haptics = LocalHapticFeedback.current
-    val label = stringResource(name)
     val pressScale = animateFloatAsState(
         targetValue = if (pressed) 0.92f else 1f,
-        animationSpec = spring(dampingRatio = 0.65f, stiffness = 480f),
+        animationSpec = GLASS_PRESS_SPRING,
         label = "padKeyScale",
     )
     Box(
@@ -732,6 +723,8 @@ private fun StickFace(direction: () -> String?, knob: () -> Offset, deadZone: Fl
     val edge = Colors.edge
     val lit = Colors.accent
     val ink = Colors.ink
+    val density = LocalDensity.current
+    val rimStroke = remember(density) { Stroke(width = with(density) { 1.dp.toPx() }) }
     Canvas(Modifier.size(STICK_FACE).liquidGlass(elevation = 8.dp)) {
         val currentDirection = direction()
         val currentKnob = knob()
@@ -753,7 +746,7 @@ private fun StickFace(direction: () -> String?, knob: () -> Offset, deadZone: Fl
         val rim = deadZone * STICK_RIM
         val travel = if (distance > 0f) currentKnob * (minOf(distance, rim) / rim * reach / distance) else Offset.Zero
         val repeating = currentDirection != null && distance >= rim
-        drawCircle(edge, reach, style = Stroke(width = 1.dp.toPx()))
+        drawCircle(edge, reach, style = rimStroke)
         drawCircle(
             if (repeating) lit else if (currentDirection != null) lit.copy(alpha = 0.7f) else ink,
             r * 0.18f,
@@ -767,7 +760,7 @@ private fun StickFace(direction: () -> String?, knob: () -> Offset, deadZone: Fl
  * search, clear, line start and end, delete a word, delete to the line start, and a newline.
  * Interrupt is not here: C-c has a key of its own in the row.
  */
-internal val CTRL_CHORDS = listOf('d', 'z', 'r', 'l', 'a', 'e', 'w', 'u', 'j')
+private val CTRL_CHORDS = listOf('d', 'z', 'r', 'l', 'a', 'e', 'w', 'u', 'j')
 
 /** The bar's capsule and key dimensions (46 dp tall capsules, 42x40 dp center keys, 40x40 dp side keys). */
 private val BAR_HEIGHT = 46.dp
@@ -831,7 +824,7 @@ private fun modPlate(latch: Latch): Color = when (latch) {
 }
 
 private class CtrlKeyBounds {
-    var anchor: Rect = Rect.Zero
+    var coords: LayoutCoordinates? = null
     var popup: IntRect = IntRect.Zero
 }
 
@@ -847,14 +840,13 @@ private fun CtrlKey(latch: Latch, modifier: Modifier, onTap: () -> Unit, onChord
     val bounds = remember { CtrlKeyBounds() }
     val tap by rememberUpdatedState(onTap)
     val chord by rememberUpdatedState(onChord)
-    val scope = rememberCoroutineScope()
     val config = LocalViewConfiguration.current
     val haptics = LocalHapticFeedback.current
     val density = LocalDensity.current
     val pad = with(density) { CHORD_PAD.toPx() }
     val gap = with(density) { CHORD_GAP.toPx() }
     val state = modState(latch)
-    val label = stringResource(R.string.key_ctrl)
+    val label = BuiltinKey.Ctrl.shortLabel
     val chordsLabel = stringResource(R.string.key_ctrl_chords)
 
     fun dismiss() {
@@ -902,14 +894,14 @@ private fun CtrlKey(latch: Latch, modifier: Modifier, onTap: () -> Unit, onChord
 
     val pressScale = animateFloatAsState(
         targetValue = if (pressed && !open) 0.93f else 1f,
-        animationSpec = spring(dampingRatio = 0.65f, stiffness = 480f),
+        animationSpec = GLASS_PRESS_SPRING,
         label = "ctrlKeyScale",
     )
 
     Box(
         modifier
             .height(KEY_HEIGHT)
-            .onGloballyPositioned { bounds.anchor = it.boundsInWindow() }
+            .onGloballyPositioned { bounds.coords = it }
             .semantics {
                 contentDescription = label
                 stateDescription = state
@@ -924,44 +916,52 @@ private fun CtrlKey(latch: Latch, modifier: Modifier, onTap: () -> Unit, onChord
                     var held = false
                     var moved = false
                     var released = false
-                    val timer = scope.launch {
-                        delay(config.longPressTimeoutMillis)
-                        held = true
-                        open = true
-                        haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                    }
+                    val deadline = android.os.SystemClock.uptimeMillis() + config.longPressTimeoutMillis
                     try {
-                        while (true) {
-                            val change = awaitPointerEvent().changes.firstOrNull { it.id == down.id } ?: break
-                            val dx = abs(change.position.x - down.position.x)
-                            val dy = abs(change.position.y - down.position.y)
-                            if (!held && (dx > config.touchSlop || dy > config.touchSlop)) {
-                                // A drag before the hold is the row scrolling; let it have the gesture.
-                                moved = true
-                                timer.cancel()
+                        while (!held) {
+                            val remaining = deadline - android.os.SystemClock.uptimeMillis()
+                            val event = if (remaining > 0L) {
+                                withTimeoutOrNull(remaining) { awaitPointerEvent() }
+                            } else {
+                                null
+                            }
+                            if (event == null) {
+                                held = true
+                                open = true
+                                haptics.performHapticFeedback(HapticFeedbackType.LongPress)
                                 break
                             }
-                            if (held) {
-                                change.consume()
-                                val anchor = bounds.anchor
-                                val at = hit(change.position.x + anchor.left, change.position.y + anchor.top)
-                                if (at != highlighted && at >= 0) haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                highlighted = at
+                            val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                            val dx = abs(change.position.x - down.position.x)
+                            val dy = abs(change.position.y - down.position.y)
+                            if (dx > config.touchSlop || dy > config.touchSlop) {
+                                // A drag before the hold is the row scrolling; let it have the gesture.
+                                moved = true
+                                break
                             }
                             if (!change.pressed) {
                                 released = true
-                                timer.cancel()
-                                if (held) {
-                                    choose(highlighted)
-                                } else {
-                                    change.consume()
-                                    tap()
-                                }
+                                change.consume()
+                                tap()
+                                break
+                            }
+                        }
+                        while (held) {
+                            val change = awaitPointerEvent().changes.firstOrNull { it.id == down.id } ?: break
+                            change.consume()
+                            // Read live window bounds so ancestor graphicsLayer translations (IME
+                            // dock lift or off-screen pre-mounting) are reflected without relayout.
+                            val anchor = bounds.coords?.takeIf { it.isAttached }?.boundsInWindow() ?: Rect.Zero
+                            val at = hit(change.position.x + anchor.left, change.position.y + anchor.top)
+                            if (at != highlighted && at >= 0) haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            highlighted = at
+                            if (!change.pressed) {
+                                released = true
+                                choose(highlighted)
                                 break
                             }
                         }
                     } finally {
-                        timer.cancel()
                         pressed = false
                         // Cancelled mid-hold, such as by the sheet coming up: nothing is sent.
                         if (held && !released) dismiss()
@@ -1029,7 +1029,7 @@ private fun CtrlKey(latch: Latch, modifier: Modifier, onTap: () -> Unit, onChord
 }
 
 /** C-r, as a terminal user writes the chord. */
-internal fun chordLabel(letter: Char): String = "C-$letter"
+private fun chordLabel(letter: Char): String = "C-$letter"
 
 private val CHORD_PAD = 8.dp
 private val CHORD_GAP = 4.dp

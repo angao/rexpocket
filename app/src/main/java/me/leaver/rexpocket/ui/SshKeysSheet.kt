@@ -4,11 +4,8 @@ import android.content.Context
 import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.core.Animatable
-import androidx.compose.animation.core.spring
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -20,9 +17,10 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
@@ -38,7 +36,7 @@ import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
@@ -52,129 +50,100 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
-import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.ByteArrayOutputStream
 import java.io.InputStream
 import me.leaver.rexpocket.R
-import me.leaver.rexpocket.core.GeneratedSshKey
 import me.leaver.rexpocket.core.SshKeyPair
 import me.leaver.rexpocket.core.SshKeySummary
-import me.leaver.rexpocket.data.HostStore
 import me.leaver.rexpocket.data.SavedHost
 import me.leaver.rexpocket.data.SavedSshKey
 
-internal sealed interface SshKeysRoute {
-    data object List : SshKeysRoute
-    data object Import : SshKeysRoute
-}
-
-@Composable
-internal fun sshKeysTitle(route: SshKeysRoute): String = when (route) {
-    SshKeysRoute.List -> stringResource(R.string.ssh_keys_title)
-    SshKeysRoute.Import -> stringResource(R.string.ssh_key_import)
+private sealed interface SshKeysConfirm {
+    data class DeleteKey(val key: SavedSshKey) : SshKeysConfirm
+    data class ForgetHost(val host: SavedHost) : SshKeysConfirm
 }
 
 @Composable
 internal fun SheetScope.SshKeysBody(
-    route: SshKeysRoute,
-    onRouteChange: (SshKeysRoute) -> Unit,
-    keys: List<SavedSshKey>,
+    onImport: () -> Unit,
+    sshKey: SavedSshKey?,
     hosts: List<SavedHost>,
     onSave: (SavedSshKey) -> Unit,
-    onDelete: (String) -> Unit,
+    onDelete: () -> Unit,
     onForgetHostKey: (SavedHost) -> Unit,
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val defaultName = stringResource(R.string.ssh_key_name_placeholder)
     var generating by remember { mutableStateOf(false) }
-    var confirmDelete by remember { mutableStateOf<SavedSshKey?>(null) }
-    var confirmForgetHost by remember { mutableStateOf<SavedHost?>(null) }
+    var pendingConfirm by remember { mutableStateOf<SshKeysConfirm?>(null) }
 
-    AnimatedContent(
-        targetState = route,
-        transitionSpec = { sheetPageTransition(forward = targetState != SshKeysRoute.List) },
-        label = "sshKeysRoute",
-    ) { currentRoute ->
-        Column(Modifier.fillMaxWidth()) {
-            when (currentRoute) {
-                SshKeysRoute.List -> SshKeyOverviewContent(
-                    primaryKey = keys.firstOrNull(),
-                    hosts = hosts,
-                    generating = generating,
-                    onGenerate = {
-                        if (generating) return@SshKeyOverviewContent
-                        generating = true
-                        scope.launch {
-                            val generated = generateEd25519OrToast(context, defaultName, "")
-                            generating = false
-                            if (generated == null) return@launch
-                            onSave(SavedSshKey(HostStore.newId(), defaultName, generated.privateKey, ""))
-                            toast(context, R.string.ssh_key_generated)
-                        }
-                    },
-                    onImport = { onRouteChange(SshKeysRoute.Import) },
-                    onRequestDelete = { confirmDelete = it },
-                    onRequestForgetHost = { confirmForgetHost = it },
-                )
-
-                SshKeysRoute.Import -> SshKeyImportContent(
-                    onImported = { saved ->
-                        onSave(saved)
-                        onRouteChange(SshKeysRoute.List)
-                    },
-                )
+    SshKeyOverviewContent(
+        primaryKey = sshKey,
+        hosts = hosts,
+        generating = generating,
+        onGenerate = {
+            if (generating) return@SshKeyOverviewContent
+            generating = true
+            scope.launch {
+                val generated = generateEd25519OrToast(context)
+                generating = false
+                if (generated == null) return@launch
+                onSave(SavedSshKey(defaultName, generated, ""))
+                toast(context, R.string.ssh_key_generated)
             }
-        }
-    }
+        },
+        onImport = onImport,
+        onRequestDelete = { pendingConfirm = SshKeysConfirm.DeleteKey(it) },
+        onRequestForgetHost = { pendingConfirm = SshKeysConfirm.ForgetHost(it) },
+    )
 
-    val deleting = confirmDelete
-    if (deleting != null) {
-        val isPrimary = keys.firstOrNull()?.id == deleting.id
-        val affectedHosts = hosts.filter { it.sshKeyId == deleting.id || (isPrimary && it.usesDefaultSshKey()) }
-        ConfirmDialog(
-            title = stringResource(R.string.ssh_key_delete_title, deleting.label),
-            confirmLabel = stringResource(R.string.ssh_key_remove),
-            destructive = true,
-            onDismiss = { confirmDelete = null },
-            onConfirm = {
-                confirmDelete = null
-                onDelete(deleting.id)
-            },
-        ) {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text(stringResource(R.string.ssh_key_delete_body), color = Colors.muted)
-                if (affectedHosts.isNotEmpty()) {
-                    Text(
-                        stringResource(R.string.ssh_key_delete_affected, affectedHosts.joinToString(", ") { it.label }),
-                        color = Colors.amber,
-                        fontSize = TextStyles.label,
-                        lineHeight = labelLeading,
-                    )
+    when (val confirm = pendingConfirm) {
+        null -> Unit
+        is SshKeysConfirm.DeleteKey -> {
+            val affectedHosts = hosts.filter { it.usesDefaultSshKey() }
+            ConfirmDialog(
+                title = stringResource(R.string.ssh_key_delete_title, confirm.key.label),
+                confirmLabel = stringResource(R.string.ssh_key_remove),
+                destructive = true,
+                onDismiss = { pendingConfirm = null },
+                onConfirm = {
+                    pendingConfirm = null
+                    onDelete()
+                },
+            ) {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(stringResource(R.string.ssh_key_delete_body), color = Colors.muted)
+                    if (affectedHosts.isNotEmpty()) {
+                        Text(
+                            stringResource(R.string.ssh_key_delete_affected, affectedHosts.joinToString(", ") { it.label }),
+                            color = Colors.amber,
+                            fontSize = TextStyles.label,
+                            lineHeight = labelLeading,
+                        )
+                    }
                 }
             }
         }
-    }
 
-    val forgetting = confirmForgetHost
-    if (forgetting != null) {
-        ConfirmDialog(
-            title = stringResource(R.string.ssh_trusted_host_forget_title, forgetting.label),
-            body = stringResource(R.string.ssh_trusted_host_forget_body),
-            confirmLabel = stringResource(R.string.ssh_trusted_host_forget_action),
-            destructive = true,
-            onDismiss = { confirmForgetHost = null },
-            onConfirm = {
-                confirmForgetHost = null
-                onForgetHostKey(forgetting)
-                toast(context, R.string.ssh_trusted_host_forgotten)
-            },
-        )
+        is SshKeysConfirm.ForgetHost -> {
+            ConfirmDialog(
+                title = stringResource(R.string.ssh_trusted_host_forget_title, confirm.host.label),
+                body = stringResource(R.string.ssh_trusted_host_forget_body),
+                confirmLabel = stringResource(R.string.ssh_trusted_host_forget_action),
+                destructive = true,
+                onDismiss = { pendingConfirm = null },
+                onConfirm = {
+                    pendingConfirm = null
+                    onForgetHostKey(confirm.host)
+                    toast(context, R.string.ssh_trusted_host_forgotten)
+                },
+            )
+        }
     }
 }
 
@@ -215,39 +184,9 @@ private fun SheetScope.SshKeyOverviewContent(
             }
             val algorithm = summary?.algorithm
             if (!algorithm.isNullOrBlank()) {
-                Row(
-                    Modifier.fillMaxWidth().heightIn(min = 52.dp).padding(horizontal = 16.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Text(
-                        stringResource(R.string.ssh_key_type),
-                        color = Colors.ink,
-                        fontSize = TextStyles.body,
-                        modifier = Modifier.weight(1f),
-                    )
-                    Spacer(Modifier.width(12.dp))
-                    Text(algorithm, color = Colors.muted, fontSize = TextStyles.body, maxLines = 1)
-                }
+                SshKeyDetailRow(stringResource(R.string.ssh_key_type), algorithm)
             }
-            Row(
-                Modifier.fillMaxWidth().heightIn(min = 52.dp).padding(horizontal = 16.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Text(
-                    stringResource(R.string.ssh_key_stored_in),
-                    color = Colors.ink,
-                    fontSize = TextStyles.body,
-                    modifier = Modifier.weight(1f),
-                )
-                Spacer(Modifier.width(12.dp))
-                Text(
-                    storedInLabel,
-                    color = Colors.muted,
-                    fontSize = TextStyles.body,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            }
+            SshKeyDetailRow(stringResource(R.string.ssh_key_stored_in), storedInLabel)
             val fingerprint = summary?.fingerprint
             if (!fingerprint.isNullOrBlank()) {
                 Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 14.dp)) {
@@ -345,26 +284,28 @@ private fun TrustedHostSwipeRow(
     val fullSwipePx = with(density) { 148.dp.toPx() }
     val maxSwipePx = with(density) { 176.dp.toPx() }
     val offsetX = remember { Animatable(0f) }
-    var revealed by remember { mutableStateOf(false) }
-    var settleJob by remember { mutableStateOf<Job?>(null) }
+    LaunchedEffect(dir, actionWidthPx) {
+        offsetX.snapTo(0f)
+    }
     val currentOnForget by rememberUpdatedState(onForget)
     val dangerFill = Colors.dangerFill
     val forgetLabel = stringResource(R.string.ssh_trusted_host_forget_action)
 
     fun settle(open: Boolean) {
-        revealed = open
-        settleJob?.cancel()
-        settleJob = scope.launch {
+        scope.launch {
             offsetX.animateTo(
                 targetValue = if (open) dir * actionWidthPx else 0f,
-                animationSpec = spring(dampingRatio = 0.85f, stiffness = 420f),
+                animationSpec = SwipeRevealSpring,
             )
         }
     }
 
+    val swipeHandle = rememberSwipeDismissHandle(offsetX, dir) { settle(open = false) }
+
     Box(
         Modifier
             .fillMaxWidth()
+            .onGloballyPositioned(swipeHandle::updateRowBounds)
             .clipToBounds()
             .drawBehind {
                 val exposed = (offsetX.value * dir).coerceAtLeast(0f)
@@ -390,44 +331,23 @@ private fun TrustedHostSwipeRow(
                 .fillMaxWidth()
                 .heightIn(min = 64.dp)
                 .graphicsLayer { translationX = offsetX.value }
-                .pointerInput(isRtl, actionWidthPx, fullSwipePx, maxSwipePx) {
-                    var dragX = 0f
-                    detectHorizontalDragGestures(
-                        onDragStart = {
-                            settleJob?.cancel()
-                            dragX = offsetX.value
-                        },
-                        onHorizontalDrag = { change, dragAmount ->
-                            val next = if (isRtl) {
-                                (dragX + dragAmount).coerceIn(0f, maxSwipePx)
-                            } else {
-                                (dragX + dragAmount).coerceIn(-maxSwipePx, 0f)
+                .horizontalSwipeReveal(
+                    enabled = true,
+                    dir = dir,
+                    maxSwipePx = maxSwipePx,
+                    offsetX = offsetX,
+                    scope = scope,
+                    onDragStart = swipeHandle::closeOthers,
+                    onDragCancel = { settle(open = false) },
+                    onDragEnd = { exposed ->
+                        when {
+                            exposed >= fullSwipePx -> {
+                                settle(open = false)
+                                currentOnForget()
                             }
-                            if (next != dragX) {
-                                dragX = next
-                                change.consume()
-                                scope.launch(start = CoroutineStart.UNDISPATCHED) { offsetX.snapTo(next) }
-                            }
-                        },
-                        onDragCancel = { settle(open = false) },
-                        onDragEnd = {
-                            val exposed = dragX * dir
-                            when {
-                                exposed >= fullSwipePx -> {
-                                    settle(open = false)
-                                    currentOnForget()
-                                }
-                                exposed >= actionWidthPx * 0.45f -> settle(open = true)
-                                else -> settle(open = false)
-                            }
-                        },
-                    )
-                }
-                .then(
-                    if (revealed) {
-                        Modifier.clickable { settle(open = false) }
-                    } else {
-                        Modifier
+                            exposed >= actionWidthPx * 0.45f -> settle(open = true)
+                            else -> settle(open = false)
+                        }
                     },
                 )
                 .padding(horizontal = Space.l, vertical = 10.dp),
@@ -452,47 +372,51 @@ private fun TrustedHostSwipeRow(
             )
         }
 
-        Box(
-            Modifier
-                .align(Alignment.CenterEnd)
-                .matchParentSize(),
-            contentAlignment = Alignment.CenterEnd,
-        ) {
+        val showAction by remember(dir) { derivedStateOf { offsetX.value * dir > 0.5f } }
+        if (showAction) {
+            DisposableEffect(swipeHandle) {
+                onDispose(swipeHandle::clearActionsBounds)
+            }
             Box(
                 Modifier
-                    .width(actionWidth)
-                    .fillMaxHeight()
-                    .graphicsLayer {
-                        val exposed = (offsetX.value * dir).coerceAtLeast(0f)
-                        val shift = (actionWidthPx - exposed).coerceAtLeast(0f)
-                        translationX = if (isRtl) -shift else shift
-                    }
-                    .then(
-                        if (revealed) {
-                            Modifier.clickable(role = Role.Button) {
-                                settle(open = false)
-                                currentOnForget()
-                            }
-                        } else {
-                            Modifier
-                        },
-                    ),
-                contentAlignment = Alignment.Center,
+                    .align(Alignment.CenterEnd)
+                    .matchParentSize(),
+                contentAlignment = Alignment.CenterEnd,
             ) {
-                Text(
-                    forgetLabel,
-                    color = Colors.onAccent,
-                    fontSize = TextStyles.subhead,
-                    fontWeight = FontWeight.SemiBold,
-                    maxLines = 1,
-                )
+                Box(
+                    Modifier
+                        .width(actionWidth)
+                        .fillMaxHeight()
+                        .onGloballyPositioned(swipeHandle::updateActionsBounds)
+                        .graphicsLayer {
+                            val exposed = (offsetX.value * dir).coerceAtLeast(0f)
+                            val shift = (actionWidthPx - exposed).coerceAtLeast(0f)
+                            translationX = if (isRtl) -shift else shift
+                        }
+                        .clickable(
+                            enabled = offsetX.targetValue * dir > 2f,
+                            role = Role.Button,
+                        ) {
+                            settle(open = false)
+                            currentOnForget()
+                        },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        forgetLabel,
+                        color = Colors.onAccent,
+                        fontSize = TextStyles.subhead,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                    )
+                }
             }
         }
     }
 }
 
 @Composable
-private fun SshKeyImportContent(
+internal fun SshKeyImportContent(
     onImported: (SavedSshKey) -> Unit,
 ) {
     val context = LocalContext.current
@@ -585,7 +509,6 @@ private fun SshKeyImportContent(
     ) {
         onImported(
             SavedSshKey(
-                id = HostStore.newId(),
                 label = label.trim().ifBlank { defaultName },
                 privateKey = privateKey,
                 passphrase = passphrase,
@@ -595,9 +518,9 @@ private fun SshKeyImportContent(
     Spacer(Modifier.height(Space.m))
 }
 
-private suspend fun generateEd25519OrToast(context: Context, comment: String, passphrase: String): GeneratedSshKey? {
+private suspend fun generateEd25519OrToast(context: Context): String? {
     val generated = withContext(Dispatchers.Default) {
-        runCatching { SshKeyPair.generateEd25519(comment = comment, passphrase = passphrase) }.getOrNull()
+        runCatching { SshKeyPair.generateEd25519() }.getOrNull()
     }
     if (generated == null) toast(context, R.string.ssh_key_generate_failed)
     return generated
@@ -607,7 +530,7 @@ internal const val MAX_SSH_KEY_FILE_BYTES = 64 * 1024
 private const val SSH_KEY_INSPECT_DEBOUNCE_MS = 250L
 
 @Composable
-internal fun rememberSshKeySummary(
+private fun rememberSshKeySummary(
     privateKey: String,
     passphrase: String = "",
     comment: String = "",
@@ -644,7 +567,7 @@ internal fun readBoundedSshKey(input: InputStream, maxBytes: Int = MAX_SSH_KEY_F
     return out.toString(Charsets.UTF_8.name()).takeIf { it.isNotBlank() }
 }
 
-internal suspend fun readSshKeyFile(context: Context, uri: Uri): String? = withContext(Dispatchers.IO) {
+private suspend fun readSshKeyFile(context: Context, uri: Uri): String? = withContext(Dispatchers.IO) {
     runCatching {
         context.contentResolver.openInputStream(uri)?.use { readBoundedSshKey(it) }
     }.getOrNull()
@@ -652,3 +575,15 @@ internal suspend fun readSshKeyFile(context: Context, uri: Uri): String? = withC
 
 internal fun shortFingerprint(fingerprint: String): String =
     if (fingerprint.length <= 20) fingerprint else fingerprint.take(19) + "…"
+
+@Composable
+private fun SshKeyDetailRow(label: String, value: String) {
+    Row(
+        Modifier.fillMaxWidth().heightIn(min = 52.dp).padding(horizontal = 16.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(label, color = Colors.ink, fontSize = TextStyles.body, modifier = Modifier.weight(1f))
+        Spacer(Modifier.width(12.dp))
+        Text(value, color = Colors.muted, fontSize = TextStyles.body, maxLines = 1, overflow = TextOverflow.Ellipsis)
+    }
+}

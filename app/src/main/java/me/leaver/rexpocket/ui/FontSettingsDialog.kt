@@ -11,13 +11,14 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
@@ -32,6 +33,7 @@ import androidx.compose.ui.unit.sp
 import me.leaver.rexpocket.R
 import me.leaver.rexpocket.data.FontCatalog
 import me.leaver.rexpocket.data.SYSTEM_FONT
+import me.leaver.rexpocket.data.TerminalFontActivity
 import me.leaver.rexpocket.data.TerminalFontError
 import me.leaver.rexpocket.data.TerminalFontState
 import me.leaver.rexpocket.data.containsCjkFallback
@@ -75,12 +77,12 @@ internal fun SheetScope.FontSettingsBody(
             lineHeight = labelLeading,
             modifier = Modifier
                 .fillMaxWidth()
-                .clip(RoundedCornerShape(Radius.chip))
+                .clip(RoundedCornerShape(Radius.groupCard))
                 .background(Colors.danger.copy(alpha = 0.10f))
                 .padding(horizontal = Space.l, vertical = Space.m),
         )
     }
-    if (state.initializing) {
+    if (state.activity == TerminalFontActivity.Initializing) {
         Spacer(Modifier.height(Space.s))
         Text(
             stringResource(R.string.terminal_font_loading),
@@ -101,7 +103,13 @@ internal fun SheetScope.FontSettingsBody(
             Glyph(R.drawable.ic_add, tint = color, size = 24.dp)
             Spacer(Modifier.width(Space.l))
             Text(
-                stringResource(if (state.importing) R.string.terminal_font_importing else R.string.terminal_font_import),
+                stringResource(
+                    if (state.activity == TerminalFontActivity.Importing) {
+                        R.string.terminal_font_importing
+                    } else {
+                        R.string.terminal_font_import
+                    },
+                ),
                 color = color,
                 fontSize = TextStyles.body,
                 fontWeight = FontWeight.Medium,
@@ -110,14 +118,14 @@ internal fun SheetScope.FontSettingsBody(
     }
     if (state.imported.isNotEmpty()) {
         Group(icons = false, selectable = true) {
-            for (font in state.imported) {
+            for ((id, name) in state.imported) {
                 FontRow(
-                    title = font.name,
+                    title = name,
                     detail = stringResource(R.string.terminal_font_imported),
-                    selected = state.selected == font.id,
+                    selected = state.selected == id,
                     enabled = enabled,
-                    onRemove = { onRemove(font.id) },
-                    onSelect = { onSelect(font.id) },
+                    onRemove = { onRemove(id) },
+                    onSelect = { onSelect(id) },
                 )
             }
         }
@@ -131,13 +139,14 @@ internal fun SheetScope.FontSettingsBody(
             enabled = enabled,
             onSelect = { onSelect(SYSTEM_FONT) },
         )
+        val downloading = state.activity as? TerminalFontActivity.Downloading
         for (font in FontCatalog.fonts) {
             val downloaded = font.id in state.available
             val detail = when {
                 font.bundled -> stringResource(R.string.terminal_font_bundled)
-                state.downloading == font.id -> stringResource(
+                downloading?.fontId == font.id -> stringResource(
                     R.string.terminal_font_downloading,
-                    (state.progress * 100).toInt()
+                    (downloading.progress * 100).toInt(),
                 )
 
                 downloaded -> stringResource(R.string.terminal_font_saved)
@@ -165,10 +174,7 @@ private fun FontPreviewCard(typeface: Typeface, cjkFallbackTypeface: Typeface?, 
     val preview = stringResource(R.string.terminal_font_preview_text)
     val previewSize = fontSizeSp.sp
     val previewLineHeight = (previewSize.value * 1.45f).sp
-    val appDark = Colors.appIsDark
-    val termColors = Colors.activeTerminalPreset.colors(appDark)
-    val previewShape = RoundedCornerShape(Radius.card)
-    val previewTint = terminalPreviewTint(termColors.background, appDark)
+    val termColors = Colors.activeTerminalPreset.colors(Colors.appIsDark)
     val line1 = remember(termColors) {
         buildAnnotatedString {
             withStyle(SpanStyle(color = termColors.palette[2], fontWeight = FontWeight.SemiBold)) { append("❯ ") }
@@ -185,12 +191,7 @@ private fun FontPreviewCard(typeface: Typeface, cjkFallbackTypeface: Typeface?, 
             append("  \uE0B0 \uF07B \uE718 \uDB80\uDE4B")
         }
     }
-    Column(
-        Modifier
-            .fillMaxWidth()
-            .glassCard(shape = previewShape, surfaceColor = previewTint)
-            .padding(horizontal = Space.l, vertical = 14.dp),
-    ) {
+    TerminalPreviewSurface(termColors) {
         Text(
             line1,
             fontFamily = family,
@@ -222,24 +223,59 @@ private fun FontRow(
     removeLabel: Int = R.string.terminal_font_remove,
     onSelect: () -> Unit,
 ) {
-    SheetRadioRow(
-        title = title,
-        subtitle = detail,
-        selected = selected,
-        enabled = enabled,
-        onSelect = onSelect,
-        trailing = onRemove?.let { remove ->
-            {
-                RoundButton(
-                    icon = R.drawable.ic_delete,
-                    spoken = stringResource(removeLabel, title),
-                    onClick = remove,
-                    tint = Colors.muted,
-                    iconSize = 18.dp,
-                    enabled = enabled,
-                    modifier = Modifier.padding(end = Space.xs),
+    val hasSubtitle = detail.isNotBlank()
+    Row(
+        Modifier.fillMaxWidth().alpha(if (enabled) 1f else 0.65f),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Row(
+            Modifier
+                .weight(1f)
+                .heightIn(min = if (hasSubtitle) 64.dp else 56.dp)
+                .selectable(selected = selected, enabled = enabled, role = Role.RadioButton, onClick = onSelect)
+                .padding(
+                    start = Space.l,
+                    end = if (onRemove == null) Space.l else Space.xs,
+                    top = 10.dp,
+                    bottom = 10.dp,
+                ),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Column(Modifier.weight(1f)) {
+                Text(
+                    title,
+                    color = Colors.ink,
+                    fontSize = TextStyles.body,
+                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
                 )
+                if (hasSubtitle) {
+                    Spacer(Modifier.height(2.dp))
+                    Text(
+                        detail,
+                        color = Colors.muted,
+                        fontSize = TextStyles.label,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
             }
-        },
-    )
+            if (selected) {
+                Spacer(Modifier.width(Space.m))
+                Glyph(R.drawable.ic_check, Colors.accent, size = 20.dp)
+            }
+        }
+        onRemove?.let { remove ->
+            RoundButton(
+                icon = R.drawable.ic_delete,
+                spoken = stringResource(removeLabel, title),
+                onClick = remove,
+                tint = Colors.muted,
+                iconSize = 18.dp,
+                enabled = enabled,
+                modifier = Modifier.padding(end = Space.xs),
+            )
+        }
+    }
 }

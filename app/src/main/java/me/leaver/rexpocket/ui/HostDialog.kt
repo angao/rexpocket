@@ -22,7 +22,6 @@ import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -33,6 +32,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
@@ -44,6 +44,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.delay
 import me.leaver.rexpocket.R
 import me.leaver.rexpocket.core.HostAddress
@@ -63,27 +64,33 @@ import me.leaver.rexpocket.data.TailscaleSettings
  * inside the alias capsule opening a live Liquid Glass popover menu.
  */
 @Composable
-internal fun HostDialog(
+internal fun HostEditorHost(
+    model: RexViewModel,
     initial: SavedHost?,
-    tailscale: TailscaleSettings,
-    existingHosts: List<SavedHost> = emptyList(),
+    initialDraft: HostEditorDraft?,
     onDismiss: () -> Unit,
-    onDelete: (() -> Unit)?,
-    onSave: (SavedHost) -> Unit,
-    onJoinTailnet: () -> Unit,
+    onJoinTailnet: (unsavedDraft: HostEditorDraft?) -> Unit,
 ) {
-    ActionSheet(onDismiss = onDismiss, imeAware = true) {
-        HostEditor(
-            initial = initial,
-            tailscale = tailscale,
-            existingHosts = existingHosts,
-            onCancel = onDismiss,
-            onDelete = onDelete,
-            onSave = onSave,
-            onJoinTailnet = { _ -> onJoinTailnet() },
-        )
-    }
+    val hosts by model.hosts.collectAsStateWithLifecycle()
+    val tailscale by model.tailscale.collectAsStateWithLifecycle()
+    HostEditor(
+        initial = initial,
+        tailscale = tailscale,
+        existingHosts = hosts,
+        initialDraft = initialDraft,
+        onCancel = onDismiss,
+        onSave = {
+            model.saveHost(it)
+            onDismiss()
+        },
+        onJoinTailnet = onJoinTailnet,
+    )
 }
+
+internal data class PendingHostEdit(
+    val host: SavedHost?,
+    val draft: HostEditorDraft? = null,
+)
 
 internal data class HostEditorDraft(
     val label: String,
@@ -100,13 +107,12 @@ internal data class HostEditorDraft(
 }
 
 @Composable
-internal fun SheetScope.HostEditor(
+private fun HostEditor(
     initial: SavedHost?,
     tailscale: TailscaleSettings,
-    existingHosts: List<SavedHost> = emptyList(),
-    initialDraft: HostEditorDraft? = null,
+    existingHosts: List<SavedHost>,
+    initialDraft: HostEditorDraft?,
     onCancel: () -> Unit,
-    onDelete: (() -> Unit)?,
     onSave: (SavedHost) -> Unit,
     onJoinTailnet: (unsavedDraft: HostEditorDraft?) -> Unit,
 ) {
@@ -120,7 +126,6 @@ internal fun SheetScope.HostEditor(
         mutableStateOf(initialDraft?.icon ?: initial?.icon ?: HostIcon.Desktop)
     }
     var iconPickerOpen by remember(draftKey) { mutableStateOf(false) }
-    var confirmDelete by remember(draftKey) { mutableStateOf(false) }
     var address by remember(draftKey, initialDraft) {
         mutableStateOf(initialDraft?.address ?: initial?.let(::formatHostAddress) ?: "")
     }
@@ -131,10 +136,7 @@ internal fun SheetScope.HostEditor(
         mutableStateOf(initialDraft?.password ?: initial?.sshPassword.orEmpty())
     }
     var lastAppliedAddressUser by remember(draftKey, initialDraft) {
-        mutableStateOf(
-            if (initialDraft != null) initialDraft.lastAppliedAddressUser
-            else initial?.let { HostAddressParser.parse(formatHostAddress(it))?.sshUser },
-        )
+        mutableStateOf(initialDraft?.lastAppliedAddressUser)
     }
     val parsed = remember(address) { HostAddressParser.parse(address) }
     val ssh = parsed?.viaSsh == true
@@ -163,20 +165,15 @@ internal fun SheetScope.HostEditor(
     val identityReady = !ssh || user.isNotBlank()
     val canSave = parsed != null && identityReady
 
-    fun savedHost(viaTailscale: Boolean): SavedHost? {
+    fun savedHost(): SavedHost? {
         val hostAddress = parsed ?: return null
         if (!identityReady) return null
-        val keepKeyBinding = password.isEmpty()
         return asSavedHost(
             initial = initial,
             label = label,
             parsed = hostAddress,
-            viaTailscale = viaTailscale,
             sshUser = user,
             sshPassword = password,
-            sshKeyId = if (keepKeyBinding) initial?.sshKeyId.orEmpty() else "",
-            sshPrivateKey = if (keepKeyBinding) initial?.sshPrivateKey.orEmpty() else "",
-            sshPassphrase = if (keepKeyBinding) initial?.sshPassphrase.orEmpty() else "",
             sshHostKey = pinned,
             icon = icon,
         )
@@ -199,10 +196,7 @@ internal fun SheetScope.HostEditor(
         },
         canConfirm = canSave,
         onCancel = onCancel,
-        onConfirm = {
-            val hostAddress = parsed ?: return@SheetActionHeader
-            savedHost(viaTailscale = hostAddress.viaTailscale)?.let(onSave)
-        },
+        onConfirm = { savedHost()?.let(onSave) },
     )
 
     Text(
@@ -272,7 +266,7 @@ internal fun SheetScope.HostEditor(
                         .heightIn(min = 48.dp)
                         .clip(RoundedCornerShape(Radius.chip))
                         .clickable(role = Role.Button) {
-                            val saved = savedHost(viaTailscale = true)
+                            val saved = savedHost()
                             if (saved != null) {
                                 onSave(saved)
                                 onJoinTailnet(null)
@@ -348,26 +342,6 @@ internal fun SheetScope.HostEditor(
             )
         }
     }
-
-    if (onDelete != null) {
-        Spacer(Modifier.height(16.dp))
-        SheetDangerCapsule(
-            label = stringResource(R.string.action_delete),
-            icon = R.drawable.ic_delete,
-            onClick = { confirmDelete = true },
-        )
-    }
-
-    if (confirmDelete && onDelete != null && initial != null) {
-        ConfirmDialog(
-            title = stringResource(R.string.confirm_delete_host, initial.label),
-            body = stringResource(R.string.confirm_delete_host_body),
-            confirmLabel = stringResource(R.string.action_delete),
-            destructive = true,
-            onDismiss = { confirmDelete = false },
-            onConfirm = { confirmDelete = false; onDelete() },
-        )
-    }
 }
 
 @Composable
@@ -412,7 +386,7 @@ private fun HostIconInlineSelector(
 ) {
     val interaction = remember { MutableInteractionSource() }
     val shape = CapsuleShape
-    val bg by animateColorAsState(
+    val bg = animateColorAsState(
         targetValue = if (expanded) Colors.keyOn else Color.Transparent,
         animationSpec = tween(140),
         label = "hostIconInlineBg",
@@ -441,7 +415,7 @@ private fun HostIconInlineSelector(
                     .glassPressScale(interaction, pressedScale = 0.92f)
                     .height(36.dp)
                     .clip(shape)
-                    .background(bg)
+                    .drawBehind { drawRect(bg.value) }
                     .indication(interaction, LocalIndication.current)
                     .padding(horizontal = 8.dp),
                 verticalAlignment = Alignment.CenterVertically,
@@ -454,8 +428,6 @@ private fun HostIconInlineSelector(
         GlassDropdownMenu(
             expanded = expanded,
             onDismissRequest = onDismiss,
-            alignment = Alignment.TopStart,
-            minWidth = 148.dp,
             maxWidth = 176.dp,
         ) {
             Column(
@@ -469,7 +441,7 @@ private fun HostIconInlineSelector(
                 for (option in HostIcon.entries) {
                     val active = option == icon
                     val itemInteraction = remember(option) { MutableInteractionSource() }
-                    val itemShape = RoundedCornerShape(14.dp)
+                    val itemShape = RoundedCornerShape(18.dp)
                     Row(
                         Modifier
                             .fillMaxWidth()
@@ -513,10 +485,16 @@ private fun HostIconInlineSelector(
     }
 }
 
-internal fun formatHostAddress(host: SavedHost): String {
+internal fun formatHostAddress(
+    host: SavedHost,
+    includeUser: Boolean = false,
+    omitDefaultSshPort: Boolean = false,
+): String {
     val hostText = if (host.host.contains(':') && !host.host.startsWith('[')) "[${host.host}]" else host.host
     return if (host.viaSsh) {
-        "ssh://$hostText:${host.port}"
+        val userPrefix = if (includeUser && host.sshUser.isNotBlank()) "${host.sshUser}@" else ""
+        val portSuffix = if (omitDefaultSshPort && host.port == 22) "" else ":${host.port}"
+        "ssh://$userPrefix$hostText$portSuffix"
     } else {
         val scheme = if (host.plaintext) "ws" else "wss"
         "$scheme://$hostText:${host.port}"
@@ -530,12 +508,8 @@ internal fun asSavedHost(
     initial: SavedHost?,
     label: String,
     parsed: HostAddress,
-    viaTailscale: Boolean,
     sshUser: String = "",
     sshPassword: String = "",
-    sshKeyId: String = "",
-    sshPrivateKey: String = "",
-    sshPassphrase: String = "",
     sshHostKey: String = "",
     icon: HostIcon = HostIcon.Desktop,
 ) = SavedHost(
@@ -544,12 +518,9 @@ internal fun asSavedHost(
     host = parsed.host,
     port = parsed.port,
     plaintext = parsed.plaintext,
-    viaTailscale = viaTailscale,
+    viaTailscale = parsed.viaTailscale,
     sshUser = if (parsed.viaSsh) sshUser.trim() else "",
     sshPassword = if (parsed.viaSsh) sshPassword else "",
-    sshKeyId = if (parsed.viaSsh) sshKeyId else "",
-    sshPrivateKey = if (parsed.viaSsh) sshPrivateKey else "",
-    sshPassphrase = if (parsed.viaSsh) sshPassphrase else "",
     sshHostKey = if (parsed.viaSsh) sshHostKey else "",
     icon = icon,
 )

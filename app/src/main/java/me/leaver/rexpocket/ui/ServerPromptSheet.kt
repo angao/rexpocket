@@ -1,10 +1,7 @@
 package me.leaver.rexpocket.ui
 
 import androidx.annotation.DrawableRes
-import androidx.compose.foundation.LocalIndication
-import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -13,11 +10,9 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.selection.toggleable
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -35,7 +30,6 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import me.leaver.rexpocket.R
-import me.leaver.rexpocket.core.PromptItem
 import me.leaver.rexpocket.core.PromptKind
 import me.leaver.rexpocket.core.PromptReply
 import me.leaver.rexpocket.core.ServerPrompt
@@ -77,14 +71,23 @@ internal fun ServerPromptSheet(
         if (prompt.kind == PromptKind.Input) keyboard?.show()
     }
 
+    val indexedItems = remember(prompt.callId, prompt.items) {
+        val seen = HashMap<String, Int>(prompt.items.size)
+        prompt.items.map { item ->
+            val count = seen.getOrDefault(item.id, 0)
+            seen[item.id] = count + 1
+            val key: Any = "${item.id}\u0000$count"
+            key to item
+        }
+    }
     val needle = text.trim().lowercase()
-    val filtered = remember(prompt.callId, prompt.items, needle) {
+    val filtered = remember(indexedItems, prompt.kind, needle) {
         if (prompt.kind != PromptKind.Pick) {
             emptyList()
         } else if (needle.isEmpty()) {
-            prompt.items
+            indexedItems
         } else {
-            prompt.items.filter { item ->
+            indexedItems.filter { (_, item) ->
                 item.title.lowercase().contains(needle) ||
                         item.subtitle?.lowercase()?.contains(needle) == true ||
                         item.detail?.lowercase()?.contains(needle) == true ||
@@ -135,10 +138,11 @@ internal fun ServerPromptSheet(
                         )
                     }
                 }
+                val dismiss = LocalSheetDismiss.current
                 SheetGlassCircleButton(
                     icon = R.drawable.ic_close,
                     spoken = stringResource(R.string.action_cancel),
-                    onClick = { finish(PromptReply.Cancelled) },
+                    onClick = { if (dismiss != null) dismiss() else finish(PromptReply.Cancelled) },
                 )
             }
 
@@ -151,7 +155,7 @@ internal fun ServerPromptSheet(
                 when {
                     prompt.kind == PromptKind.Input -> finish(PromptReply.Text(text))
                     prompt.allowOther && text.trim().isNotEmpty() -> finish(PromptReply.Text(text.trim()))
-                    !prompt.multiple && filtered.size == 1 -> finish(PromptReply.Items(listOf(filtered[0].id)))
+                    !prompt.multiple && filtered.size == 1 -> finish(PromptReply.Items(listOf(filtered[0].second.id)))
                     prompt.multiple -> submitSelection()
                 }
             }
@@ -172,7 +176,11 @@ internal fun ServerPromptSheet(
                     val confirmLabel = prompt.confirm
                         ?: if (text.isNotEmpty()) stringResource(R.string.prompt_use_text, text)
                         else stringResource(R.string.prompt_submit)
-                    PromptSubmitCard(label = confirmLabel) {
+                    SheetCapsuleButton(
+                        label = confirmLabel,
+                        icon = R.drawable.ic_return,
+                        color = Colors.accent,
+                    ) {
                         finish(PromptReply.Text(text))
                     }
                 }
@@ -181,7 +189,11 @@ internal fun ServerPromptSheet(
                     if (prompt.allowOther && text.trim().isNotEmpty()) {
                         val trimmed = text.trim()
                         val otherLabel = prompt.confirm ?: stringResource(R.string.prompt_use_text, trimmed)
-                        PromptSubmitCard(label = otherLabel) {
+                        SheetCapsuleButton(
+                            label = otherLabel,
+                            icon = R.drawable.ic_return,
+                            color = Colors.accent,
+                        ) {
                             finish(PromptReply.Text(trimmed))
                         }
                         Spacer(Modifier.height(8.dp))
@@ -210,30 +222,38 @@ internal fun ServerPromptSheet(
                         ) {
                             itemsIndexed(
                                 items = filtered,
-                                key = { index, item -> "${item.id}\u0000$index" },
+                                key = { _, entry -> entry.first },
                                 contentType = { _, _ -> "prompt_item" },
-                            ) { index, item ->
-                                if (index > 0) {
-                                    Box(
-                                        Modifier
-                                            .padding(start = 56.dp)
-                                            .fillMaxWidth()
-                                            .height(0.5.dp)
-                                            .background(Colors.line),
-                                    )
-                                }
+                            ) { index, (_, item) ->
+                                if (index > 0) SheetInsetDivider()
                                 val isChecked = item.id in selected
-                                PromptItemRow(
-                                    item = item,
-                                    multiple = prompt.multiple,
-                                    checked = isChecked,
-                                ) {
+                                val onSelect = {
                                     if (prompt.multiple) {
                                         selected = LinkedHashSet(selected).apply {
                                             if (!add(item.id)) remove(item.id)
                                         }
                                     } else {
                                         finish(PromptReply.Items(listOf(item.id)))
+                                    }
+                                }
+                                SheetListRow(
+                                    title = item.title,
+                                    subtitle = item.subtitle,
+                                    detail = item.detail,
+                                    modifier = if (prompt.multiple) {
+                                        Modifier.toggleable(
+                                            value = isChecked,
+                                            role = Role.Checkbox,
+                                            onValueChange = { onSelect() },
+                                        )
+                                    } else {
+                                        Modifier.clickable(role = Role.Button, onClick = onSelect)
+                                    },
+                                ) {
+                                    if (prompt.multiple) {
+                                        GlassSelectionCircle(selected = isChecked)
+                                    } else {
+                                        Glyph(promptIconRes(item.icon), Colors.muted, size = 24.dp)
                                     }
                                 }
                             }
@@ -243,101 +263,15 @@ internal fun ServerPromptSheet(
                         Spacer(Modifier.height(10.dp))
                         val confirmLabel = prompt.confirm
                             ?: stringResource(R.string.prompt_confirm_count, selected.size)
-                        PromptSubmitCard(label = confirmLabel, onClick = ::submitSelection)
+                        SheetCapsuleButton(
+                            label = confirmLabel,
+                            icon = R.drawable.ic_return,
+                            color = Colors.accent,
+                            onClick = ::submitSelection,
+                        )
                     }
                 }
             }
-        }
-    }
-}
-
-@Composable
-private fun PromptSubmitCard(label: String, onClick: () -> Unit) {
-    val interaction = remember { MutableInteractionSource() }
-    Row(
-        Modifier
-            .fillMaxWidth()
-            .glassPressScale(interaction, pressedScale = 0.98f)
-            .heightIn(min = 50.dp)
-            .glassCard(CapsuleShape)
-            .clickable(
-                interactionSource = interaction,
-                indication = LocalIndication.current,
-                role = Role.Button,
-                onClick = onClick,
-            )
-            .padding(horizontal = 18.dp, vertical = 12.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Glyph(R.drawable.ic_return, Colors.accent, size = 20.dp)
-        Spacer(Modifier.width(12.dp))
-        Text(
-            label,
-            color = Colors.accent,
-            fontSize = TextStyles.body,
-            fontWeight = FontWeight.Medium,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.weight(1f),
-        )
-    }
-}
-
-@Composable
-private fun PromptItemRow(
-    item: PromptItem,
-    multiple: Boolean,
-    checked: Boolean,
-    onClick: () -> Unit,
-) {
-    Row(
-        Modifier
-            .fillMaxWidth()
-            .heightIn(min = if (!item.subtitle.isNullOrBlank()) 64.dp else 56.dp)
-            .then(
-                if (multiple) {
-                    Modifier.toggleable(value = checked, role = Role.Checkbox, onValueChange = { onClick() })
-                } else {
-                    Modifier.clickable(role = Role.Button, onClick = onClick)
-                },
-            )
-            .padding(horizontal = 16.dp, vertical = 10.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        if (multiple) {
-            GlassSelectionCircle(selected = checked)
-        } else {
-            Glyph(promptIconRes(item.icon), Colors.muted, size = 24.dp)
-        }
-        Spacer(Modifier.width(16.dp))
-        Column(Modifier.weight(1f)) {
-            Text(
-                item.title,
-                color = Colors.ink,
-                fontSize = TextStyles.body,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-            if (!item.subtitle.isNullOrBlank()) {
-                Spacer(Modifier.height(2.dp))
-                Text(
-                    item.subtitle.orEmpty(),
-                    color = Colors.muted,
-                    fontSize = TextStyles.label,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            }
-        }
-        if (!item.detail.isNullOrBlank()) {
-            Spacer(Modifier.width(12.dp))
-            Text(
-                item.detail.orEmpty(),
-                color = Colors.muted,
-                fontSize = TextStyles.label,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
         }
     }
 }

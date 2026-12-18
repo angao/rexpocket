@@ -1,7 +1,7 @@
 package me.leaver.rexpocket.ui
 
+import androidx.compose.ui.unit.DpSize
 import androidx.compose.ui.unit.dp
-import androidx.window.core.layout.WindowSizeClass
 import org.junit.Assert.assertEquals
 import org.junit.Test
 
@@ -11,49 +11,46 @@ import org.junit.Test
  * for two panes. This is the one part of the layout a computer can check: the rest is the screen.
  */
 class AdaptiveTest {
-    private val phone = WindowSizeClass(0, WindowSizeClass.HEIGHT_DP_EXPANDED_LOWER_BOUND)
-    private val phoneSideways = WindowSizeClass(WindowSizeClass.WIDTH_DP_EXPANDED_LOWER_BOUND, 0)
-    private val foldable = WindowSizeClass(
-        WindowSizeClass.WIDTH_DP_MEDIUM_LOWER_BOUND,
-        WindowSizeClass.HEIGHT_DP_EXPANDED_LOWER_BOUND,
-    )
-    private val tablet = WindowSizeClass(
-        WindowSizeClass.WIDTH_DP_EXPANDED_LOWER_BOUND,
-        WindowSizeClass.HEIGHT_DP_EXPANDED_LOWER_BOUND,
-    )
+    private val phone = DpSize(390.dp, 844.dp)
+    private val phoneSideways = DpSize(844.dp, 390.dp)
+    private val foldable = DpSize(WINDOW_MEDIUM_WIDTH, 900.dp)
+    private val tablet = DpSize(WINDOW_EXPANDED_WIDTH, 900.dp)
+
+    private fun layoutOf(size: DpSize, hasHosts: Boolean, terminalOpen: Boolean): WindowLayout =
+        layoutFor(size.width, size.height, hasHosts = hasHosts, terminalOpen = terminalOpen)
 
     @Test
     fun `a phone keeps one column, with or without a pane open`() {
-        assertEquals(WindowLayout.OneColumn, layoutFor(phone, hasHosts = true, terminalOpen = false))
-        assertEquals(WindowLayout.OneColumn, layoutFor(phone, hasHosts = true, terminalOpen = true))
+        assertEquals(WindowLayout.OneColumn, layoutOf(phone, hasHosts = true, terminalOpen = false))
+        assertEquals(WindowLayout.OneColumn, layoutOf(phone, hasHosts = true, terminalOpen = true))
     }
 
     @Test
     fun `a window too narrow for two panes holds the list to the width it reads at`() {
-        assertEquals(WindowLayout.CappedColumn, layoutFor(foldable, hasHosts = true, terminalOpen = false))
+        assertEquals(WindowLayout.CappedColumn, layoutOf(foldable, hasHosts = true, terminalOpen = false))
     }
 
     @Test
     fun `a pane takes the whole window when there is no room beside it`() {
-        assertEquals(WindowLayout.OneColumn, layoutFor(foldable, hasHosts = true, terminalOpen = true))
+        assertEquals(WindowLayout.OneColumn, layoutOf(foldable, hasHosts = true, terminalOpen = true))
     }
 
     @Test
     fun `a tablet or a desk window keeps the list beside the pane`() {
-        assertEquals(WindowLayout.ListDetail, layoutFor(tablet, hasHosts = true, terminalOpen = false))
-        assertEquals(WindowLayout.ListDetail, layoutFor(tablet, hasHosts = true, terminalOpen = true))
+        assertEquals(WindowLayout.ListDetail, layoutOf(tablet, hasHosts = true, terminalOpen = false))
+        assertEquals(WindowLayout.ListDetail, layoutOf(tablet, hasHosts = true, terminalOpen = true))
     }
 
     @Test
     fun `a phone held sideways keeps one column, wide as it is`() {
         // The width class alone would give it two panes; the height class is what says no.
-        assertEquals(WindowLayout.CappedColumn, layoutFor(phoneSideways, hasHosts = true, terminalOpen = false))
-        assertEquals(WindowLayout.OneColumn, layoutFor(phoneSideways, hasHosts = true, terminalOpen = true))
+        assertEquals(WindowLayout.CappedColumn, layoutOf(phoneSideways, hasHosts = true, terminalOpen = false))
+        assertEquals(WindowLayout.OneColumn, layoutOf(phoneSideways, hasHosts = true, terminalOpen = true))
     }
 
     @Test
     fun `nothing to list leaves nothing to put beside a pane`() {
-        assertEquals(WindowLayout.CappedColumn, layoutFor(tablet, hasHosts = false, terminalOpen = false))
+        assertEquals(WindowLayout.CappedColumn, layoutOf(tablet, hasHosts = false, terminalOpen = false))
     }
 
     @Test

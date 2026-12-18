@@ -21,7 +21,6 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.requiredWidth
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
@@ -82,9 +81,10 @@ internal fun QuickCommandsSheet(
                         },
                     )
                 } else {
+                    val dismiss = LocalSheetDismiss.current
                     SheetHeader(
                         title = stringResource(R.string.quick_commands_title),
-                        onClose = { close {} },
+                        onClose = { if (dismiss != null) dismiss() else close {} },
                     )
                     QuickCommandsList(
                         commands = commands,

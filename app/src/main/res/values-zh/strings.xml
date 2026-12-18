@@ -120,8 +120,7 @@
     <string name="status_idle">未连接</string>
     <string name="status_connecting">正在连接 %1$s</string>
     <string name="status_connecting_short">连接中…</string>
-    <string name="status_live">在线</string>
-    <string name="status_resumed">已恢复</string>
+    <string name="status_live">已连接</string>
     <string name="status_reconnecting">重新连接…</string>
     <string name="status_failed">连接失败</string>
 
@@ -144,12 +143,6 @@
 
     <string name="pane_reading">正在读取画面…</string>
     <string name="pane_no_picture">画面还没有来</string>
-    <string name="key_escape">Esc</string>
-    <string name="key_ctrl">Ctrl</string>
-    <string name="key_shift">Shift</string>
-    <string name="key_alt">Alt</string>
-    <string name="key_tab">Tab</string>
-    <string name="key_ctrl_c">C-c</string>
     <string name="key_paste">粘贴</string>
     <string name="upload_attach">发送文件</string>
     <string name="upload_preparing">正在准备 %1$s</string>
@@ -161,10 +154,6 @@
     <string name="upload_uncertain">发送结果未确认。Rex 可能已经把文件放进窗格，请先查看再重新发送。</string>
     <string name="upload_need_update">请更新 Rex 服务端以启用文件发送（API revision 11 或更新）。</string>
     <string name="action_retry">重试</string>
-    <string name="key_up">↑</string>
-    <string name="key_down">↓</string>
-    <string name="key_left">←</string>
-    <string name="key_right">→</string>
 
 
     <string name="state_running">进行中</string>
@@ -196,6 +185,7 @@
     <string name="action_hide_sidebar">收起侧边栏</string>
     <string name="action_show_sidebar">展开侧边栏</string>
     <string name="action_disconnect">断开连接</string>
+    <string name="action_reconnect">重连</string>
     <string name="action_search">搜索</string>
     <string name="settings">设置</string>
     <string name="settings_source">GitHub 源码</string>
@@ -233,9 +223,6 @@
     <string name="session_cached">已缓存</string>
     <string name="session_tap_open">点按打开</string>
     <string name="host_not_connected">未连接</string>
-    <plurals name="session_count">
-        <item quantity="other">%1$d 个会话</item>
-    </plurals>
     <string name="action_enter">回车</string>
     <string name="session_open_to_load">打开以查看标签页</string>
     <string name="no_tabs">没有标签页</string>
@@ -414,6 +401,8 @@
     <string name="prompt_empty">没有可选项</string>
     <string name="link_open_in_leaf">在 Leaf 中打开</string>
     <string name="font_size_default">默认</string>
+    <string name="font_size_smaller">减小字号</string>
+    <string name="font_size_larger">增大字号</string>
     <string name="selection_block">整段</string>
     <string name="quick_commands_title">快捷指令</string>
     <string name="quick_commands_manage">管理快捷指令…</string>

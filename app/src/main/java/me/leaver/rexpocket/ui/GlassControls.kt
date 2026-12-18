@@ -1,0 +1,656 @@
+package me.leaver.rexpocket.ui
+
+import androidx.activity.compose.BackHandler
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.LocalIndication
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.indication
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.displayCutout
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.ime
+import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.systemBars
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.TransformOrigin
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.Layout
+import androidx.compose.ui.layout.LayoutCoordinates
+import androidx.compose.ui.layout.boundsInRoot
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.layout.positionInRoot
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.semantics.ProgressBarRangeInfo
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.progressBarRangeInfo
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.setProgress
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.LayoutDirection
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.util.lerp
+import kotlin.math.roundToInt
+import me.leaver.rexpocket.R
+
+// ---- Non-Material Apple Liquid Glass Controls ------------------------------------------------
+
+/** Apple-style translucent capsule toggle replacing Material Switch. */
+@Composable
+internal fun GlassSwitch(
+    checked: Boolean,
+    modifier: Modifier = Modifier,
+) {
+    val offTrack = if (Colors.isDark) Color(0x24FFFFFF) else Color(0x1F0E1A16)
+    val trackColor = animateColorAsState(
+        targetValue = if (checked) Colors.ok else offTrack,
+        animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
+        label = "glassSwitchTrack",
+    )
+    val thumbOffset = animateDpAsState(
+        targetValue = if (checked) 20.dp else 0.dp,
+        animationSpec = spring(dampingRatio = 0.70f, stiffness = Spring.StiffnessMedium),
+        label = "glassSwitchThumb",
+    )
+    Box(
+        modifier
+            .size(width = 50.dp, height = 30.dp)
+            .clip(CircleShape)
+            .drawBehind { drawRect(trackColor.value) }
+            .padding(2.dp),
+        contentAlignment = Alignment.CenterStart,
+    ) {
+        Box(
+            Modifier
+                .offset { IntOffset(thumbOffset.value.roundToPx(), 0) }
+                .size(26.dp)
+                .shadow(
+                    elevation = 4.dp,
+                    shape = CircleShape,
+                    clip = false,
+                    ambientColor = Colors.shadow,
+                    spotColor = Colors.shadow,
+                )
+                .background(Color.White, CircleShape),
+        )
+    }
+}
+
+/** Apple-style glass slider replacing Material Slider, with full TalkBack semantics and RTL support. */
+@Composable
+internal fun GlassSlider(
+    value: Float,
+    onValueChange: (Float) -> Unit,
+    valueRange: ClosedFloatingPointRange<Float>,
+    modifier: Modifier = Modifier,
+    steps: Int = 0,
+) {
+    val currentOnChange by rememberUpdatedState(onValueChange)
+    val span = (valueRange.endInclusive - valueRange.start).coerceAtLeast(0.001f)
+    val coercedValue = value.coerceIn(valueRange.start, valueRange.endInclusive)
+    val fraction = ((coercedValue - valueRange.start) / span).coerceIn(0f, 1f)
+    var trackWidthPx by remember { mutableIntStateOf(0) }
+    var dragging by remember { mutableStateOf(false) }
+    val thumbSize = 26.dp
+    val density = LocalDensity.current
+    val thumbPx = with(density) { thumbSize.toPx() }
+    val isRtl = LocalLayoutDirection.current == LayoutDirection.Rtl
+    val dragProgress = animateFloatAsState(
+        targetValue = if (dragging) 1f else 0f,
+        animationSpec = GLASS_PRESS_SPRING,
+        label = "glassSliderThumb",
+    )
+
+    fun snapValue(raw: Float): Float {
+        val clamped = raw.coerceIn(valueRange.start, valueRange.endInclusive)
+        if (steps <= 0) return clamped
+        val intervals = steps + 1
+        val stepIndex = (((clamped - valueRange.start) / span) * intervals).roundToInt().coerceIn(0, intervals)
+        return (valueRange.start + (stepIndex.toFloat() / intervals) * span)
+            .coerceIn(valueRange.start, valueRange.endInclusive)
+    }
+
+    fun valueForX(x: Float): Float {
+        val usable = (trackWidthPx - thumbPx).coerceAtLeast(1f)
+        val rawFraction = ((x - thumbPx * 0.5f) / usable).coerceIn(0f, 1f)
+        val directional = if (isRtl) 1f - rawFraction else rawFraction
+        return snapValue(valueRange.start + directional * span)
+    }
+
+    Box(
+        modifier
+            .fillMaxWidth()
+            .heightIn(min = 48.dp)
+            .semantics(mergeDescendants = true) {
+                progressBarRangeInfo = ProgressBarRangeInfo(coercedValue, valueRange, steps)
+                setProgress { target ->
+                    val next = snapValue(target)
+                    if (next == coercedValue) {
+                        false
+                    } else {
+                        currentOnChange(next)
+                        true
+                    }
+                }
+            }
+            .onSizeChanged { trackWidthPx = it.width }
+            .pointerInput(valueRange, steps, isRtl, thumbPx) {
+                detectTapGestures { offset -> currentOnChange(valueForX(offset.x)) }
+            }
+            .pointerInput(valueRange, steps, isRtl, thumbPx) {
+                try {
+                    detectHorizontalDragGestures(
+                        onDragStart = { dragging = true },
+                        onDragEnd = { dragging = false },
+                        onDragCancel = { dragging = false },
+                    ) { change, _ ->
+                        change.consume()
+                        currentOnChange(valueForX(change.position.x))
+                    }
+                } finally {
+                    dragging = false
+                }
+            },
+        contentAlignment = Alignment.CenterStart,
+    ) {
+        // Track background
+        Box(
+            Modifier
+                .fillMaxWidth()
+                .height(6.dp)
+                .clip(CircleShape)
+                .background(if (Colors.isDark) Color(0x22FFFFFF) else Color(0x1C0E1A16)),
+            contentAlignment = Alignment.CenterStart,
+        ) {
+            Box(
+                Modifier
+                    .fillMaxWidth(fraction)
+                    .height(6.dp)
+                    .background(Colors.accent, CircleShape),
+            )
+        }
+        // Luminous tactile liquid thumb
+        Box(
+            Modifier
+                .offset { IntOffset(((trackWidthPx - thumbPx).coerceAtLeast(0f) * fraction).roundToInt(), 0) }
+                .graphicsLayer {
+                    val p = dragProgress.value
+                    scaleX = lerp(1f, 1.18f, p)
+                    scaleY = lerp(1f, 1.08f, p)
+                }
+                .size(thumbSize)
+                .shadow(
+                    elevation = if (dragging) 10.dp else 6.dp,
+                    shape = CircleShape,
+                    clip = false,
+                    ambientColor = Colors.shadow,
+                    spotColor = Colors.shadow,
+                )
+                .background(Color.White, CircleShape)
+                .border(0.5.dp, if (Colors.isDark) Color(0x20FFFFFF) else Color(0x140E1A16), CircleShape),
+        )
+    }
+}
+
+/** Apple-style circular selection badge replacing Material Checkbox & RadioButton. */
+@Composable
+internal fun GlassSelectionCircle(
+    selected: Boolean,
+    modifier: Modifier = Modifier,
+) {
+    val bg = animateColorAsState(
+        targetValue = if (selected) Colors.accentFill else Colors.clear,
+        animationSpec = spring(stiffness = Spring.StiffnessMedium),
+        label = "glassCheckBg",
+    )
+    Box(
+        modifier
+            .size(24.dp)
+            .clip(CircleShape)
+            .drawBehind { drawRect(bg.value) }
+            .border(
+                width = if (selected) 0.dp else 1.5.dp,
+                color = if (selected) Colors.clear else Colors.muted.copy(alpha = 0.65f),
+                shape = CircleShape,
+            ),
+        contentAlignment = Alignment.Center,
+    ) {
+        if (selected) {
+            Glyph(R.drawable.ic_check, Colors.onAccent, size = 15.dp)
+        }
+    }
+}
+
+/**
+ * Apple iOS 26 floating Liquid Glass popover menu replacing Material DropdownMenu.
+ * Renders in-window inside [RexModalSheet] over the sheet's live [LayerBackdrop] with real-time
+ * Kyant0 blur, curved-edge lens refraction, chromatic dispersion, and a bouncy liquid droplet
+ * bloom/contract animation anchored directly to the trigger control.
+ */
+@Composable
+internal fun GlassDropdownMenu(
+    expanded: Boolean,
+    onDismissRequest: () -> Unit,
+    maxWidth: Dp = 248.dp,
+    overlay: SheetOverlayState? = null,
+    content: @Composable ColumnScope.() -> Unit,
+) {
+    val resolvedOverlay = overlay ?: checkNotNull(LocalSheetOverlay.current) {
+        "GlassDropdownMenu requires an enclosing RexModalSheet or explicit overlay"
+    }
+    val anchorCoords = remember { MutableRef<LayoutCoordinates?>(null) }
+    var keepMounted by remember { mutableStateOf(expanded) }
+    val active = expanded || keepMounted
+    LaunchedEffect(expanded) { if (expanded) keepMounted = true }
+    var liveAnchor by remember { mutableStateOf<Rect?>(null) }
+
+    // Store only the LayoutCoordinates ref while closed so scrolling rows never call boundsInRoot();
+    // publish the resolved Rect only while active so rotation, resize, or IME reposition immediately.
+    Box(
+        Modifier.onGloballyPositioned { coords ->
+            anchorCoords.value = coords
+            if (active) {
+                val rect = coords.parentLayoutCoordinates?.boundsInRoot()
+                if (liveAnchor != rect) liveAnchor = rect
+            }
+        },
+    )
+    if (!active) return
+
+    GlassDropdownMenuHost(
+        expanded = expanded,
+        overlay = resolvedOverlay,
+        readAnchor = { liveAnchor ?: anchorCoords.value?.takeIf { it.isAttached }?.parentLayoutCoordinates?.boundsInRoot() },
+        onDismissRequest = onDismissRequest,
+        onFinishedExit = {
+            keepMounted = false
+            liveAnchor = null
+        },
+        maxWidth = maxWidth,
+        content = content,
+    )
+}
+
+@Composable
+private fun GlassDropdownMenuHost(
+    expanded: Boolean,
+    overlay: SheetOverlayState,
+    readAnchor: () -> Rect?,
+    onDismissRequest: () -> Unit,
+    onFinishedExit: () -> Unit,
+    maxWidth: Dp,
+    content: @Composable ColumnScope.() -> Unit,
+) {
+    val currentOnDismiss by rememberUpdatedState(onDismissRequest)
+    val currentOnFinishedExit by rememberUpdatedState(onFinishedExit)
+    val currentReadAnchor by rememberUpdatedState(readAnchor)
+    val currentContent by rememberUpdatedState(content)
+    val currentMaxWidth by rememberUpdatedState(maxWidth)
+    val currentExpanded by rememberUpdatedState(expanded)
+
+    val entryId = remember { Any() }
+    val progress = remember { Animatable(0f) }
+
+    LaunchedEffect(expanded) {
+        if (expanded) {
+            progress.animateTo(
+                targetValue = 1f,
+                animationSpec = spring(dampingRatio = 0.74f, stiffness = 360f),
+            )
+        } else {
+            progress.animateTo(0f, tween(durationMillis = 130))
+            currentOnFinishedExit()
+        }
+    }
+
+    BackHandler(enabled = true) { if (currentExpanded) currentOnDismiss() }
+
+    DisposableEffect(overlay, entryId) {
+        overlay.put(entryId) {
+            LiveGlassPopoverOverlay(
+                anchor = { currentReadAnchor() },
+                maxWidth = currentMaxWidth,
+                interactive = currentExpanded,
+                scale = { lerp(0.45f, 1f, progress.value) },
+                alpha = { (progress.value * 1.35f).coerceIn(0f, 1f) },
+                shiftYDp = { lerp(-12f, 0f, progress.value) },
+                onDismiss = { currentOnDismiss() },
+                content = { currentContent() },
+            )
+        }
+        onDispose {
+            overlay.remove(entryId)
+            if (currentExpanded) currentOnDismiss()
+        }
+    }
+}
+
+internal data class PopoverPlacement(
+    val x: Int,
+    val y: Int,
+    val opensUp: Boolean,
+    val alignLeft: Boolean,
+) {
+    companion object {
+        fun compute(
+            anchorLeft: Float?,
+            anchorTop: Float?,
+            anchorRight: Float?,
+            anchorBottom: Float?,
+            menuWidth: Int,
+            menuHeight: Int,
+            rootWidth: Int,
+            rootHeight: Int,
+            safeLeft: Int,
+            safeTop: Int,
+            safeRightInset: Int,
+            safeBottomInset: Int,
+            alignStart: Boolean,
+            isRtl: Boolean,
+        ): PopoverPlacement {
+            val alignLeft = if (alignStart) !isRtl else isRtl
+            val maxRightX = maxOf(safeLeft, rootWidth - safeRightInset - menuWidth)
+            val maxBottom = (rootHeight - safeBottomInset).coerceAtLeast(safeTop)
+            val maxY = maxOf(safeTop, maxBottom - menuHeight)
+            if (anchorLeft == null || anchorTop == null || anchorRight == null || anchorBottom == null) {
+                return PopoverPlacement(x = safeLeft, y = safeTop, opensUp = false, alignLeft = alignLeft)
+            }
+            val rawX = if (alignLeft) anchorLeft.roundToInt() else (anchorRight - menuWidth).roundToInt()
+            val x = rawX.coerceIn(safeLeft, maxRightX)
+            val anchorTopPx = anchorTop.roundToInt()
+            val anchorBottomPx = anchorBottom.roundToInt()
+            val fitsBelow = anchorBottomPx + menuHeight <= maxBottom
+            val opensUp = if (fitsBelow) {
+                false
+            } else {
+                val spaceBelow = maxBottom - anchorBottomPx
+                val spaceAbove = anchorTopPx - safeTop
+                spaceAbove >= spaceBelow
+            }
+            val rawY = if (opensUp) anchorTopPx - menuHeight else anchorBottomPx
+            val y = rawY.coerceIn(safeTop, maxY)
+            return PopoverPlacement(x = x, y = y, opensUp = opensUp, alignLeft = alignLeft)
+        }
+    }
+}
+
+private val POPOVER_MIN_WIDTH = 148.dp
+
+@Composable
+private fun LiveGlassPopoverOverlay(
+    anchor: () -> Rect?,
+    maxWidth: Dp,
+    interactive: Boolean,
+    scale: () -> Float,
+    alpha: () -> Float,
+    shiftYDp: () -> Float,
+    onDismiss: () -> Unit,
+    content: @Composable ColumnScope.() -> Unit,
+) {
+    val dark = Colors.isDark
+    val dismissInteraction = remember { MutableInteractionSource() }
+    val systemBars = WindowInsets.systemBars
+    val displayCutout = WindowInsets.displayCutout
+    val ime = WindowInsets.ime
+    val popoverTint = Colors.glassPopover
+    val menuShape = RoundedCornerShape(Radius.groupCard)
+    val isRtl = LocalLayoutDirection.current == LayoutDirection.Rtl
+    val overlayCoords = remember { MutableRef<LayoutCoordinates?>(null) }
+
+    Box(
+        Modifier
+            .fillMaxSize()
+            .onGloballyPositioned { overlayCoords.value = it }
+            .blockPointersWhen(!interactive)
+            .then(
+                if (interactive) {
+                    Modifier.clickable(
+                        interactionSource = dismissInteraction,
+                        indication = null,
+                        onClick = onDismiss,
+                    )
+                } else {
+                    Modifier
+                },
+            ),
+    ) {
+        Layout(
+            content = {
+                Column(
+                    Modifier
+                        .widthIn(min = POPOVER_MIN_WIDTH, max = maxWidth)
+                        .liquidGlass(
+                            shape = menuShape,
+                            elevation = if (dark) 22.dp else 20.dp,
+                            blurRadius = 10.dp,
+                            refractionHeight = 16.dp,
+                            refractionAmount = 32.dp,
+                            surfaceColor = popoverTint,
+                        )
+                        .consumeTaps()
+                        .padding(vertical = 6.dp),
+                    content = content,
+                )
+            },
+            modifier = Modifier.fillMaxSize(),
+        ) { measurables, boxConstraints ->
+            val marginPx = 12.dp.roundToPx()
+            val safeLeftPx = maxOf(
+                systemBars.getLeft(this, layoutDirection),
+                displayCutout.getLeft(this, layoutDirection),
+            ) + marginPx
+            val safeRightInsetPx = maxOf(
+                systemBars.getRight(this, layoutDirection),
+                displayCutout.getRight(this, layoutDirection),
+            ) + marginPx
+            val safeTopPx = maxOf(
+                systemBars.getTop(this),
+                displayCutout.getTop(this),
+            ) + marginPx
+            val safeBottomInsetPx = maxOf(
+                systemBars.getBottom(this),
+                ime.getBottom(this),
+            ) + marginPx
+            val rootW = boxConstraints.maxWidth
+            val rootH = boxConstraints.maxHeight
+            val maxBottomPx = (rootH - safeBottomInsetPx).coerceAtLeast(safeTopPx)
+            val loose = boxConstraints.copy(
+                minWidth = 0,
+                minHeight = 0,
+                maxWidth = (rootW - safeLeftPx - safeRightInsetPx).coerceAtLeast(0),
+                maxHeight = (maxBottomPx - safeTopPx).coerceAtLeast(0),
+            )
+            val placeable = measurables.first().measure(loose)
+            val overlayOrigin = overlayCoords.value?.takeIf { it.isAttached }?.positionInRoot() ?: Offset.Zero
+            val anchorRect = anchor()?.translate(-overlayOrigin.x, -overlayOrigin.y)
+            val placement = PopoverPlacement.compute(
+                anchorLeft = anchorRect?.left,
+                anchorTop = anchorRect?.top,
+                anchorRight = anchorRect?.right,
+                anchorBottom = anchorRect?.bottom,
+                menuWidth = placeable.width,
+                menuHeight = placeable.height,
+                rootWidth = rootW,
+                rootHeight = rootH,
+                safeLeft = safeLeftPx,
+                safeTop = safeTopPx,
+                safeRightInset = safeRightInsetPx,
+                safeBottomInset = safeBottomInsetPx,
+                alignStart = true,
+                isRtl = isRtl,
+            )
+            val origin = TransformOrigin(
+                pivotFractionX = if (placement.alignLeft) 0.12f else 0.88f,
+                pivotFractionY = if (placement.opensUp) 0.92f else 0.08f,
+            )
+            layout(rootW, rootH) {
+                placeable.placeWithLayer(placement.x, placement.y) {
+                    val s = scale()
+                    scaleX = s
+                    scaleY = s
+                    val dy = shiftYDp().dp.toPx()
+                    translationY = if (placement.opensUp) -dy else dy
+                    this.alpha = alpha()
+                    transformOrigin = origin
+                }
+            }
+        }
+    }
+}
+
+/** Native iOS 26 segmented capsule control shared across form sheets (TailscaleDialog). */
+@Composable
+internal fun <T> GlassSegmentedControl(
+    options: List<Pair<T, String>>,
+    selected: T,
+    onSelect: (T) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val dark = Colors.isDark
+    Row(
+        modifier
+            .clip(CircleShape)
+            .background(Colors.key)
+            .padding(horizontal = 2.dp)
+            .selectableGroup(),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        for ((value, title) in options) {
+            val active = selected == value
+            val interaction = remember(value) { MutableInteractionSource() }
+            val pillColor = animateColorAsState(
+                targetValue = if (active) {
+                    if (dark) Color(0x28FFFFFF) else Colors.surface
+                } else {
+                    Color.Transparent
+                },
+                animationSpec = tween(150),
+                label = "glassSegmentBg",
+            )
+            val textColor = animateColorAsState(
+                targetValue = if (active) Colors.ink else Colors.muted,
+                animationSpec = tween(150),
+                label = "glassSegmentText",
+            )
+            Box(
+                Modifier
+                    .weight(1f)
+                    .heightIn(min = 48.dp)
+                    .selectable(
+                        selected = active,
+                        interactionSource = interaction,
+                        indication = null,
+                        role = Role.RadioButton,
+                        onClick = { onSelect(value) },
+                    )
+                    .padding(horizontal = 2.dp, vertical = 4.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                Box(
+                    Modifier
+                        .fillMaxWidth()
+                        .glassPressScale(interaction, pressedScale = 0.96f)
+                        .heightIn(min = 40.dp)
+                        .then(
+                            if (active && !dark) {
+                                Modifier.shadow(
+                                    elevation = 4.dp,
+                                    shape = CircleShape,
+                                    clip = false,
+                                    ambientColor = Colors.shadow,
+                                    spotColor = Colors.shadow,
+                                )
+                            } else {
+                                Modifier
+                            },
+                        )
+                        .clip(CircleShape)
+                        .drawBehind { drawRect(pillColor.value) }
+                        .indication(interaction, LocalIndication.current)
+                        .padding(horizontal = 10.dp, vertical = 6.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        title,
+                        color = { textColor.value },
+                        fontSize = TextStyles.subhead,
+                        fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+        }
+    }
+}
+
+/** Standalone tactile capsule text action with damped spring press scale. */
+@Composable
+internal fun GlassTextButton(
+    onClick: () -> Unit,
+    content: @Composable () -> Unit,
+) {
+    val interaction = remember { MutableInteractionSource() }
+    Box(
+        Modifier
+            .glassPressScale(interaction, pressedScale = 0.95f)
+            .heightIn(min = 48.dp)
+            .clip(CapsuleShape)
+            .clickable(
+                interactionSource = interaction,
+                indication = GlassPressIndication,
+                role = Role.Button,
+                onClick = onClick,
+            )
+            .padding(horizontal = 14.dp, vertical = 8.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        content()
+    }
+}

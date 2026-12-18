@@ -5,19 +5,22 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.SizeTransform
 import androidx.compose.animation.core.Animatable
-import androidx.compose.animation.core.AnimationVector1D
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
-import androidx.compose.foundation.indication
-import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.interaction.DragInteraction
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
@@ -29,7 +32,9 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.asPaddingValues
+import androidx.compose.foundation.layout.displayCutoutPadding
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -38,19 +43,18 @@ import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.BasicTextField
-import androidx.compose.foundation.text.input.TextFieldLineLimits
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
@@ -61,7 +65,6 @@ import androidx.compose.runtime.State
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
-import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -73,32 +76,20 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.drawWithCache
-import androidx.compose.ui.focus.FocusRequester
-import androidx.compose.ui.focus.focusRequester
-import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.RoundRect
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.Path
-import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.compositeOver
-import androidx.compose.ui.graphics.drawscope.Stroke
-import androidx.compose.ui.graphics.drawscope.clipPath
-import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedback
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
-import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
-import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
-import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.Role
@@ -106,14 +97,11 @@ import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
-import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
-import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.CoroutineScope
@@ -122,7 +110,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.filterIsInstance
 import kotlinx.coroutines.launch
-import kotlin.math.abs
+import com.kyant.backdrop.backdrops.layerBackdrop
 import me.leaver.rexpocket.R
 import me.leaver.rexpocket.core.BlockInfo
 import me.leaver.rexpocket.core.ListedSession
@@ -153,7 +141,7 @@ private val KEY_TEXT = 64.dp
 private val TILE = 32.dp
 
 /** Outer corner radius for home tab cards (matches iOS 26 grouped inset rows). */
-private val TAB_CARD_RADIUS = 24.dp
+private val TAB_CARD_RADIUS = Radius.groupCard
 private val TabCardShape = RoundedCornerShape(TAB_CARD_RADIUS)
 
 /** One session of a host, with the tabs the phone knows of; [view] is null until it is loaded. */
@@ -205,19 +193,22 @@ internal data class HomeActions(
     val onAddHost: () -> Unit,
     val onEditHost: (SavedHost) -> Unit,
     val onOpenSettings: () -> Unit,
-    val onRefresh: () -> Unit = {},
-    val onRenameSession: (hostId: String, sessionId: String, label: String) -> Unit = { _, _, _ -> },
-    val onCloseSession: (hostId: String, sessionId: String) -> Unit = { _, _ -> },
-    val onRenameTab: (hostId: String, sessionId: String, windowId: String, label: String) -> Unit = { _, _, _, _ -> },
-    val onCloseTab: (hostId: String, sessionId: String, windowId: String) -> Unit = { _, _, _ -> },
+    val onRefresh: () -> Unit,
+    val onRenameSession: (hostId: String, sessionId: String, label: String) -> Unit,
+    val onCloseSession: (hostId: String, sessionId: String) -> Unit,
+    val onRenameTab: (hostId: String, sessionId: String, windowId: String, label: String) -> Unit,
+    val onCloseTab: (hostId: String, sessionId: String, windowId: String) -> Unit,
 )
 
-private sealed interface HomeDialog {
-    data class SessionMenu(val hostId: String, val sessionId: String) : HomeDialog
-    data class RenameSession(val hostId: String, val sessionId: String, val currentLabel: String) : HomeDialog
-    data class CloseSession(val hostId: String, val sessionId: String, val label: String) : HomeDialog
-    data class RenameTab(val hostId: String, val sessionId: String, val windowId: String, val currentLabel: String) : HomeDialog
-    data class CloseTab(val hostId: String, val sessionId: String, val windowId: String, val title: String) : HomeDialog
+private sealed interface HomeOverlay {
+    data object HostFilter : HomeOverlay
+    data class HostMenu(val host: SavedHost) : HomeOverlay
+    data class HostError(val host: SavedHost) : HomeOverlay
+    data class SessionMenu(val hostId: String, val sessionId: String) : HomeOverlay
+    data class RenameSession(val hostId: String, val sessionId: String, val currentLabel: String) : HomeOverlay
+    data class CloseSession(val hostId: String, val sessionId: String, val label: String) : HomeOverlay
+    data class RenameTab(val hostId: String, val sessionId: String, val windowId: String, val currentLabel: String) : HomeOverlay
+    data class CloseTab(val hostId: String, val sessionId: String, val windowId: String, val title: String) : HomeOverlay
 }
 
 @Composable
@@ -225,19 +216,15 @@ internal fun HomeScreen(
     hosts: List<SavedHost>,
     selectedHostId: String?,
     hostStates: Map<String, PocketState>,
-    /** True while the open pane stands beside this list, so the tab on the right carries a mark. */
-    detail: Boolean = false,
-    /** Collapses the sidebar when shown beside an open terminal pane; null otherwise. */
-    onCollapseSidebar: (() -> Unit)? = null,
+    /** Non-null while shown beside an open terminal pane; collapses the sidebar and marks the open tab. */
+    onCollapseSidebar: (() -> Unit)?,
     /** Caps list and floating-control width while keeping the atmospheric canvas edge-to-edge. */
-    contentMaxWidth: Dp = Dp.Unspecified,
+    contentMaxWidth: Dp,
     tailnetPaths: Map<String, TailnetPath>,
     opening: Opening?,
     actions: HomeActions,
 ) {
-    var menuHost by remember { mutableStateOf<SavedHost?>(null) }
-    var hostFilterOpen by rememberSaveable { mutableStateOf(false) }
-    var dialog by remember { mutableStateOf<HomeDialog?>(null) }
+    var overlay by remember { mutableStateOf<HomeOverlay?>(null) }
     // What the person was looking at survives the window being rebuilt under it, which a resize in
     // a free-form window does: the search stays open on its query, and the folds stay folded.
     var searchOpen by rememberSaveable { mutableStateOf(false) }
@@ -284,6 +271,7 @@ internal fun HomeScreen(
         val navBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
         val listBackdrop = rememberGlassBackdrop(baseColor = Colors.bg)
         val popoverOverlay = remember { SheetOverlayState() }
+        val swipeController = remember { SwipeDismissController() }
         BoxWithConstraints(Modifier.fillMaxSize()) {
             val sideInset = if (contentMaxWidth != Dp.Unspecified && maxWidth > contentMaxWidth) {
                 (maxWidth - contentMaxWidth) / 2 + PAGE
@@ -296,68 +284,76 @@ internal fun HomeScreen(
                 Modifier
             }
             // Single backdrop capture over the flat background for floating controls.
-            Box(Modifier.fillMaxSize().glassBackdropSource(listBackdrop).background(Colors.bg)) {
-                Column(
+            CompositionLocalProvider(LocalSwipeDismissController provides swipeController) {
+                Box(
                     Modifier
                         .fillMaxSize()
-                        .statusBarsPadding()
-                        .imePadding(),
-                    horizontalAlignment = Alignment.CenterHorizontally,
+                        .dismissSwipeOnTapOutside(swipeController)
+                        .layerBackdrop(listBackdrop)
+                        .background(Colors.bg),
                 ) {
-                    HomeTopHeader(
-                        searchOpen = searchOpen,
-                        query = query,
-                        onQuery = { query = it },
-                        onCloseSearch = closeSearch,
-                        onCollapseSidebar = onCollapseSidebar,
-                        sideInset = sideInset,
-                    )
-                    Box(
+                    Column(
                         Modifier
-                            .weight(1f)
-                            .fillMaxWidth()
-                            .nestedScroll(pull),
+                            .fillMaxSize()
+                            .statusBarsPadding()
+                            .windowInsetsPadding(WindowInsets.navigationBars.only(WindowInsetsSides.Horizontal))
+                            .displayCutoutPadding()
+                            .imePadding(),
+                        horizontalAlignment = Alignment.CenterHorizontally,
                     ) {
-                        HomeHostList(
-                            rows = rows,
-                            visibleHostsEmpty = visibleHosts.isEmpty(),
-                            hostFilterMode = hostFilter.mode,
-                            activeOnly = activeOnly,
+                        HomeTopHeader(
                             searchOpen = searchOpen,
-                            hasSidebarToggle = onCollapseSidebar != null,
+                            query = query,
+                            onQuery = { query = it },
+                            onCloseSearch = closeSearch,
+                            onCollapseSidebar = onCollapseSidebar,
                             sideInset = sideInset,
-                            navBottom = navBottom,
-                            listState = listState,
-                            pullOffsetPx = { pull.offsetPx },
-                            selectedHostId = selectedHostId,
-                            detail = detail,
-                            hostStates = hostStates,
-                            tailnetPaths = tailnetPaths,
-                            opening = opening,
-                            collapsedHosts = collapsedHosts,
-                            collapsedSessions = collapsedSessions,
-                            onToggleHostCollapse = { id, expanded ->
-                                collapsedHosts = if (expanded) collapsedHosts + id else collapsedHosts - id
-                            },
-                            onToggleSessionCollapse = { key, expanded ->
-                                collapsedSessions = if (expanded) collapsedSessions + key else collapsedSessions - key
-                            },
-                            onMenuHost = { menuHost = it },
-                            dialog = dialog,
-                            popoverOverlay = popoverOverlay,
-                            onDialog = { dialog = it },
-                            onDismissDialog = { target -> if (dialog == target) dialog = null },
-                            onResetFilters = {
-                                actions.onBrowse()
-                                hostFilter = hostFilter.copy(mode = HostFilterMode.All)
-                                activeOnly = false
-                                closeSearch()
-                            },
-                            actions = actions,
                         )
-                        val pullVisible by remember(pull) { derivedStateOf { pull.offsetPx > 0.5f || pull.refreshing } }
-                        if (!searchOpen && pullVisible) {
-                            PullToRefreshPill(pull, Modifier.align(Alignment.TopCenter))
+                        Box(
+                            Modifier
+                                .weight(1f)
+                                .fillMaxWidth()
+                                .nestedScroll(pull),
+                        ) {
+                            HomeHostList(
+                                rows = rows,
+                                visibleHostsEmpty = visibleHosts.isEmpty(),
+                                hostFilterMode = hostFilter.mode,
+                                activeOnly = activeOnly,
+                                searchOpen = searchOpen,
+                                detail = onCollapseSidebar != null,
+                                sideInset = sideInset,
+                                navBottom = navBottom,
+                                listState = listState,
+                                pullOffsetPx = { pull.offsetPx },
+                                selectedHostId = selectedHostId,
+                                hostStates = hostStates,
+                                tailnetPaths = tailnetPaths,
+                                opening = opening,
+                                collapsedHosts = collapsedHosts,
+                                collapsedSessions = collapsedSessions,
+                                onToggleHostCollapse = { id ->
+                                    collapsedHosts = if (id in collapsedHosts) collapsedHosts - id else collapsedHosts + id
+                                },
+                                onToggleSessionCollapse = { key ->
+                                    collapsedSessions = if (key in collapsedSessions) collapsedSessions - key else collapsedSessions + key
+                                },
+                                overlay = overlay,
+                                popoverOverlay = popoverOverlay,
+                                onOverlay = { overlay = it },
+                                onDismissOverlay = { target -> if (overlay == target) overlay = null },
+                                onResetFilters = {
+                                    actions.onBrowse()
+                                    hostFilter = hostFilter.copy(mode = HostFilterMode.All)
+                                    activeOnly = false
+                                    closeSearch()
+                                },
+                                actions = actions,
+                            )
+                            val pullVisible by remember(pull) { derivedStateOf { pull.offsetPx > 0.5f || pull.refreshing } }
+                            if (!searchOpen && pullVisible) {
+                                PullToRefreshPill(pull, Modifier.align(Alignment.TopCenter))
+                            }
                         }
                     }
                 }
@@ -368,23 +364,15 @@ internal fun HomeScreen(
                         activeOnly = activeOnly,
                         hasAnyActivity = hasAnyActivity,
                         hostFilterMode = hostFilter.mode,
-                        onHostFilter = { actions.onBrowse(); hostFilterOpen = true },
-                        onSettings = { actions.onBrowse(); actions.onOpenSettings() },
-                        onEye = { actions.onBrowse(); activeOnly = !activeOnly },
-                        onSearch = { actions.onBrowse(); searchOpen = true },
+                        onHostFilter = { swipeController.closeAll(); actions.onBrowse(); overlay = HomeOverlay.HostFilter },
+                        onSettings = { swipeController.closeAll(); actions.onBrowse(); actions.onOpenSettings() },
+                        onEye = { swipeController.closeAll(); actions.onBrowse(); activeOnly = !activeOnly },
+                        onSearch = { swipeController.closeAll(); actions.onBrowse(); searchOpen = true },
                         modifier = barWidthModifier.align(Alignment.BottomCenter),
                     )
                 }
             }
-            if (popoverOverlay.entries.isNotEmpty()) {
-                CompositionLocalProvider(LocalGlassBackdrop provides listBackdrop) {
-                    popoverOverlay.entries.forEach { entry ->
-                        key(entry.id) {
-                            entry.content()
-                        }
-                    }
-                }
-            }
+            SheetOverlayHost(popoverOverlay, listBackdrop)
         }
     }
 
@@ -392,13 +380,9 @@ internal fun HomeScreen(
         hosts = hosts,
         hostStates = hostStates,
         hostFilter = hostFilter,
-        hostFilterOpen = hostFilterOpen,
         onHostFilterChange = { hostFilter = it },
-        onDismissHostFilter = { hostFilterOpen = false },
-        dialog = dialog,
-        onDismissDialog = { target -> if (dialog == target) dialog = null },
-        menuHost = menuHost,
-        onDismissMenu = { menuHost = null },
+        overlay = overlay,
+        onDismissOverlay = { target -> if (overlay == target) overlay = null },
         actions = actions,
     )
 }
@@ -654,25 +638,23 @@ private fun HomeHostList(
     hostFilterMode: HostFilterMode,
     activeOnly: Boolean,
     searchOpen: Boolean,
-    hasSidebarToggle: Boolean,
+    detail: Boolean,
     sideInset: Dp,
     navBottom: Dp,
     listState: LazyListState,
     pullOffsetPx: () -> Float,
     selectedHostId: String?,
-    detail: Boolean,
     hostStates: Map<String, PocketState>,
     tailnetPaths: Map<String, TailnetPath>,
     opening: Opening?,
     collapsedHosts: Set<String>,
     collapsedSessions: Set<String>,
-    onToggleHostCollapse: (String, Boolean) -> Unit,
-    onToggleSessionCollapse: (String, Boolean) -> Unit,
-    onMenuHost: (SavedHost) -> Unit,
-    dialog: HomeDialog?,
+    onToggleHostCollapse: (String) -> Unit,
+    onToggleSessionCollapse: (String) -> Unit,
+    overlay: HomeOverlay?,
     popoverOverlay: SheetOverlayState,
-    onDialog: (HomeDialog) -> Unit,
-    onDismissDialog: (HomeDialog) -> Unit,
+    onOverlay: (HomeOverlay) -> Unit,
+    onDismissOverlay: (HomeOverlay) -> Unit,
     onResetFilters: () -> Unit,
     actions: HomeActions,
 ) {
@@ -684,40 +666,43 @@ private fun HomeHostList(
         contentPadding = PaddingValues(
             start = sideInset,
             end = sideInset,
-            top = if (searchOpen || hasSidebarToggle) 0.dp else 8.dp,
+            top = if (searchOpen || detail) 0.dp else 8.dp,
             // Clear of the floating controls, so the last tab can be scrolled above them.
             bottom = if (searchOpen) 16.dp else navBottom + 110.dp,
         ),
     ) {
         rows.forEachIndexed { index, (host, sessions) ->
-            val state = hostStates[host.id] ?: PocketState()
-            val connected = host.id in hostStates
-            val live = state.phase == Phase.Live
+            val state = hostStates[host.id]
+            val live = state?.phase == Phase.Live
             val hostExpanded = host.id !in collapsedHosts || searchOpen
             item(key = "host-${host.id}", contentType = "host") {
+                val settledProblem = state?.let {
+                    rememberSettledProblem(it.phase, it.problem.takeIf { _ -> it.phase != Phase.Live })
+                }
                 Column(Modifier.animateItem()) {
                     if (index > 0) Spacer(Modifier.height(12.dp))
                     HostHeader(
                         host = host,
-                        live = connected,
-                        status = if (connected) phaseText(state) else null,
-                        phase = if (connected) state.phase else null,
-                        sessionCount = sessions.size,
+                        phase = state?.phase,
                         expanded = hostExpanded,
                         onToggle = {
-                            if (connected) {
+                            if (state != null) {
                                 actions.onBrowse()
-                                onToggleHostCollapse(host.id, hostExpanded)
+                                if (!searchOpen) onToggleHostCollapse(host.id)
                             } else {
                                 actions.onConnect(host)
                             }
                         },
-                        onMenu = { actions.onBrowse(); onMenuHost(host) },
+                        onError = if (settledProblem != null) {
+                            { actions.onBrowse(); onOverlay(HomeOverlay.HostError(host)) }
+                        } else {
+                            null
+                        },
+                        onMenu = { actions.onBrowse(); onOverlay(HomeOverlay.HostMenu(host)) },
                     )
-                    if (connected) HostStatus(
+                    if (state != null) HostNotice(
                         state,
                         tailnetPaths[host.id],
-                        { actions.onRetry(host.id) },
                         { actions.onProbePath(host.id) },
                         { actions.onDismissHostNotice(host.id, it) },
                     )
@@ -731,7 +716,7 @@ private fun HomeHostList(
                         opening?.takeIf { it.hostId == host.id && it.sessionId == row.session.id }
                     val openingThis = sessionOpening != null
                     item(key = sessionKey, contentType = "session") {
-                        val activeMenu = dialog as? HomeDialog.SessionMenu
+                        val activeMenu = overlay as? HomeOverlay.SessionMenu
                         val menuExpanded = activeMenu?.hostId == host.id && activeMenu.sessionId == row.session.id
                         Box(Modifier.animateItem()) {
                             SessionHeader(
@@ -744,27 +729,25 @@ private fun HomeHostList(
                                         actions.onOpenSession(host, row.session.id)
                                     } else {
                                         actions.onBrowse()
-                                        onToggleSessionCollapse(sessionKey, sessionExpanded)
+                                        if (!searchOpen) onToggleSessionCollapse(sessionKey)
                                     }
                                 },
                                 onLongClick = {
                                     actions.onBrowse()
-                                    onDialog(HomeDialog.SessionMenu(host.id, row.session.id))
+                                    onOverlay(HomeOverlay.SessionMenu(host.id, row.session.id))
                                 },
                                 onRename = {
-                                    onDialog(HomeDialog.RenameSession(host.id, row.session.id, row.session.label))
+                                    onOverlay(HomeOverlay.RenameSession(host.id, row.session.id, row.session.label))
                                 },
                                 onClose = {
-                                    onDialog(HomeDialog.CloseSession(host.id, row.session.id, row.session.label))
+                                    onOverlay(HomeOverlay.CloseSession(host.id, row.session.id, row.session.label))
                                 },
                                 onNewTab = { actions.onNewTab(host, row.session.id) },
                             )
                             GlassDropdownMenu(
                                 expanded = menuExpanded,
-                                onDismissRequest = { if (activeMenu != null) onDismissDialog(activeMenu) },
+                                onDismissRequest = { if (activeMenu != null) onDismissOverlay(activeMenu) },
                                 overlay = popoverOverlay,
-                                alignment = Alignment.TopStart,
-                                minWidth = 148.dp,
                                 maxWidth = 224.dp,
                             ) {
                                 Column(
@@ -776,7 +759,7 @@ private fun HomeHostList(
                                         icon = R.drawable.ic_edit,
                                         color = Colors.ink,
                                         onClick = {
-                                            onDialog(HomeDialog.RenameSession(host.id, row.session.id, row.session.label))
+                                            onOverlay(HomeOverlay.RenameSession(host.id, row.session.id, row.session.label))
                                         },
                                     )
                                     SessionPopoverItem(
@@ -784,7 +767,7 @@ private fun HomeHostList(
                                         icon = R.drawable.ic_close,
                                         color = Colors.danger,
                                         onClick = {
-                                            onDialog(HomeDialog.CloseSession(host.id, row.session.id, row.session.label))
+                                            onOverlay(HomeOverlay.CloseSession(host.id, row.session.id, row.session.label))
                                         },
                                     )
                                 }
@@ -794,21 +777,23 @@ private fun HomeHostList(
                     if (sessionExpanded) {
                         item(key = tabsRowKey(host.id, row.session.id), contentType = "tabs") {
                             Column(Modifier.animateItem()) {
-                                if (row.tabs.isEmpty()) {
+                                val view = row.view
+                                if (row.tabs.isEmpty() || view == null || state == null) {
                                     EmptyTabs(
                                         text = when {
                                             openingThis -> stringResource(R.string.session_opening)
                                             !live -> stringResource(R.string.session_cached)
-                                            row.view == null -> stringResource(R.string.session_open_to_load)
+                                            view == null -> stringResource(R.string.session_open_to_load)
                                             else -> stringResource(R.string.no_tabs)
                                         },
-                                        canOpen = row.view == null && !openingThis,
+                                        canOpen = view == null && !openingThis,
                                         onOpen = { actions.onOpenSession(host, row.session.id) },
                                     )
                                 } else {
                                     TabCard(
                                         hostId = host.id,
                                         row = row,
+                                        view = view,
                                         state = state,
                                         opening = sessionOpening,
                                         open = detail && live && selectedHostId == host.id && state.activeSessionId == row.session.id,
@@ -817,10 +802,10 @@ private fun HomeHostList(
                                             actions.onOpenTab(host, row.session.id, windowId)
                                         },
                                         onRenameTab = { windowId, label ->
-                                            onDialog(HomeDialog.RenameTab(host.id, row.session.id, windowId, label))
+                                            onOverlay(HomeOverlay.RenameTab(host.id, row.session.id, windowId, label))
                                         },
                                         onCloseTab = { windowId, title ->
-                                            onDialog(HomeDialog.CloseTab(host.id, row.session.id, windowId, title))
+                                            onOverlay(HomeOverlay.CloseTab(host.id, row.session.id, windowId, title))
                                         },
                                     )
                                 }
@@ -895,138 +880,111 @@ private fun HomeOverlays(
     hosts: List<SavedHost>,
     hostStates: Map<String, PocketState>,
     hostFilter: HostFilter,
-    hostFilterOpen: Boolean,
     onHostFilterChange: (HostFilter) -> Unit,
-    onDismissHostFilter: () -> Unit,
-    dialog: HomeDialog?,
-    onDismissDialog: (HomeDialog) -> Unit,
-    menuHost: SavedHost?,
-    onDismissMenu: () -> Unit,
+    overlay: HomeOverlay?,
+    onDismissOverlay: (HomeOverlay) -> Unit,
     actions: HomeActions,
 ) {
-    if (hostFilterOpen) {
-        HostFilterSheet(
+    when (val active = overlay) {
+        null, is HomeOverlay.SessionMenu -> Unit
+        HomeOverlay.HostFilter -> HostFilterSheet(
             hosts = hosts,
             hostStates = hostStates,
             filter = hostFilter,
             onMode = { onHostFilterChange(hostFilter.selectMode(it, hosts.map { host -> host.id })) },
             onToggle = { onHostFilterChange(hostFilter.toggle(it, hosts.map { host -> host.id })) },
-            onDismiss = onDismissHostFilter,
+            onDismiss = { onDismissOverlay(active) },
         )
-    }
-
-    when (val active = dialog) {
-        is HomeDialog.SessionMenu, null -> Unit
-        is HomeDialog.RenameSession -> {
-            var text by remember(active.hostId, active.sessionId) { mutableStateOf(active.currentLabel) }
-            val trimmed = text.trim()
-            val canSave = trimmed.isNotEmpty() && trimmed != active.currentLabel
-            val submit = {
-                if (canSave) actions.onRenameSession(active.hostId, active.sessionId, trimmed)
-                onDismissDialog(active)
-            }
-            ConfirmDialog(
-                title = stringResource(R.string.menu_rename_session),
-                confirmLabel = stringResource(R.string.action_save),
-                imeAware = true,
-                confirmEnabled = trimmed.isNotEmpty(),
-                onDismiss = { onDismissDialog(active) },
-                onConfirm = submit,
-            ) {
-                Field(
-                    value = text,
-                    autoFocus = true,
-                    placeholder = stringResource(R.string.field_name),
-                    clearable = true,
-                    imeAction = ImeAction.Done,
-                    onDone = submit,
-                    onChange = { text = it },
-                )
-            }
-        }
-        is HomeDialog.CloseSession -> {
+        is HomeOverlay.RenameSession -> RenameDialog(
+            title = stringResource(R.string.menu_rename_session),
+            currentLabel = active.currentLabel,
+            key = Triple("session", active.hostId, active.sessionId),
+            onDismiss = { onDismissOverlay(active) },
+            onSave = { actions.onRenameSession(active.hostId, active.sessionId, it) },
+        )
+        is HomeOverlay.CloseSession -> {
             ConfirmDialog(
                 title = stringResource(R.string.confirm_kill_session, active.label),
                 body = stringResource(R.string.confirm_kill_session_body),
                 confirmLabel = stringResource(R.string.action_close),
                 destructive = true,
-                onDismiss = { onDismissDialog(active) },
+                onDismiss = { onDismissOverlay(active) },
                 onConfirm = {
-                    onDismissDialog(active)
+                    onDismissOverlay(active)
                     actions.onCloseSession(active.hostId, active.sessionId)
                 },
             )
         }
-        is HomeDialog.RenameTab -> {
-            var text by remember(active.hostId, active.sessionId, active.windowId) { mutableStateOf(active.currentLabel) }
-            val trimmed = text.trim()
-            val canSave = trimmed != active.currentLabel
-            val submit = {
-                if (canSave) actions.onRenameTab(active.hostId, active.sessionId, active.windowId, trimmed)
-                onDismissDialog(active)
-            }
-            ConfirmDialog(
-                title = stringResource(R.string.menu_rename_tab),
-                confirmLabel = stringResource(R.string.action_save),
-                imeAware = true,
-                confirmEnabled = canSave,
-                onDismiss = { onDismissDialog(active) },
-                onConfirm = submit,
-            ) {
-                Column(
-                    Modifier.fillMaxWidth(),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(12.dp),
-                ) {
-                    Text(
-                        stringResource(R.string.rename_restore_default_hint),
-                        color = Colors.muted,
-                        fontSize = TextStyles.label,
-                        textAlign = TextAlign.Center,
-                    )
-                    Field(
-                        value = text,
-                        autoFocus = true,
-                        placeholder = stringResource(R.string.field_name),
-                        clearable = true,
-                        imeAction = ImeAction.Done,
-                        onDone = submit,
-                        onChange = { text = it },
-                    )
-                }
-            }
-        }
-        is HomeDialog.CloseTab -> {
+        is HomeOverlay.RenameTab -> RenameDialog(
+            title = stringResource(R.string.menu_rename_tab),
+            currentLabel = active.currentLabel,
+            key = Triple(active.hostId, active.sessionId, active.windowId),
+            allowBlank = true,
+            onDismiss = { onDismissOverlay(active) },
+            onSave = { actions.onRenameTab(active.hostId, active.sessionId, active.windowId, it) },
+        )
+        is HomeOverlay.CloseTab -> {
             ConfirmDialog(
                 title = stringResource(R.string.confirm_close_tab, active.title),
                 body = stringResource(R.string.confirm_close_tab_body),
                 confirmLabel = stringResource(R.string.action_close),
                 destructive = true,
-                onDismiss = { onDismissDialog(active) },
+                onDismiss = { onDismissOverlay(active) },
                 onConfirm = {
-                    onDismissDialog(active)
+                    onDismissOverlay(active)
                     actions.onCloseTab(active.hostId, active.sessionId, active.windowId)
                 },
             )
         }
-    }
-
-    menuHost?.let { host ->
-        ActionSheet(onDismiss = onDismissMenu, title = host.label) {
-            Group {
-                SheetItem(stringResource(R.string.session_new), icon = R.drawable.ic_add) {
-                    actions.onNewSession(host)
-                }
-                SheetItem(stringResource(R.string.action_edit_host), icon = R.drawable.ic_edit) {
-                    actions.onEditHost(host)
-                }
-                if (host.id in hostStates) {
-                    SheetItem(
-                        stringResource(R.string.action_disconnect),
-                        Colors.danger,
-                        icon = R.drawable.ic_disconnect,
+        is HomeOverlay.HostError -> {
+            val state = hostStates[active.host.id]
+            val problem = state?.problem?.takeIf { state.phase != Phase.Live }
+            if (problem == null) {
+                LaunchedEffect(active) { onDismissOverlay(active) }
+            } else {
+                ActionSheet(onDismiss = { onDismissOverlay(active) }, title = active.host.label) {
+                    Spacer(Modifier.height(Space.m))
+                    Row(
+                        Modifier
+                            .fillMaxWidth()
+                            .glassCard()
+                            .padding(Space.l),
+                        verticalAlignment = Alignment.Top,
+                        horizontalArrangement = Arrangement.spacedBy(Space.m),
                     ) {
-                        actions.onDisconnect(host.id)
+                        Glyph(R.drawable.ic_error, Colors.amber, size = 22.dp)
+                        Text(
+                            problemText(problem, state.endpointLabel),
+                            color = Colors.ink,
+                            fontSize = TextStyles.body,
+                            modifier = Modifier.weight(1f),
+                        )
+                    }
+                    Spacer(Modifier.height(Space.l))
+                    PrimaryButton(stringResource(R.string.action_retry)) {
+                        close { actions.onRetry(active.host.id) }
+                    }
+                }
+            }
+        }
+        is HomeOverlay.HostMenu -> {
+            val host = active.host
+            ActionSheet(onDismiss = { onDismissOverlay(active) }, title = host.label) {
+                Group {
+                    SheetItem(stringResource(R.string.session_new), icon = R.drawable.ic_add) {
+                        actions.onNewSession(host)
+                    }
+                    SheetItem(stringResource(R.string.action_edit_host), icon = R.drawable.ic_edit) {
+                        actions.onEditHost(host)
+                    }
+                    if (host.id in hostStates) {
+                        SheetItem(
+                            stringResource(R.string.action_disconnect),
+                            Colors.danger,
+                            icon = R.drawable.ic_disconnect,
+                        ) {
+                            actions.onDisconnect(host.id)
+                        }
                     }
                 }
             }
@@ -1048,29 +1006,38 @@ private fun FoldChevron(expanded: Boolean) {
 }
 
 /**
- * One host: its mark, its name with the connection's dot, and what it is doing. Tapping it folds
- * its sessions, or connects it when not connected; the menu opens host actions.
+ * One host: its mark (or an activity spinner while connecting) and its name with the live dot, a
+ * connecting subtitle while dialing, or a trailing warning icon that opens the failure sheet when
+ * the connection failed. Tapping it folds its sessions, or connects it when not connected; the menu
+ * opens host actions.
  */
 @Composable
 private fun HostHeader(
     host: SavedHost,
-    live: Boolean,
-    status: String?,
     phase: Phase?,
-    sessionCount: Int,
     expanded: Boolean,
     onToggle: () -> Unit,
+    onError: (() -> Unit)?,
     onMenu: () -> Unit,
 ) {
+    val connecting = onError == null && (phase == Phase.Connecting || phase == Phase.Reconnecting)
     val folded = stringResource(R.string.state_folded)
+    val connectingLabel = when (phase) {
+        Phase.Reconnecting -> stringResource(R.string.status_reconnecting)
+        else -> stringResource(R.string.status_connecting_short)
+    }
     Row(
-        Modifier.fillMaxWidth().heightIn(min = 64.dp).clip(RoundedCornerShape(Radius.card))
+        Modifier.fillMaxWidth().heightIn(min = 56.dp).clip(RoundedCornerShape(Radius.card))
             .clickable(onClick = onToggle)
-            .semantics { if (live && !expanded) stateDescription = folded }
+            .semantics { if (phase != null && !expanded) stateDescription = folded }
             .padding(start = KEY_MARK),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Glyph(host.icon.drawableRes, if (live) Colors.ink else Colors.muted, size = 24.dp)
+        if (connecting) {
+            HostConnectingSpinner(Modifier.size(24.dp))
+        } else {
+            Glyph(host.icon.drawableRes, if (phase == Phase.Live) Colors.ink else Colors.muted, size = 24.dp)
+        }
         Spacer(Modifier.width(KEY_TEXT - KEY_MARK - 24.dp))
         Column(Modifier.weight(1f).padding(vertical = 10.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -1083,67 +1050,104 @@ private fun HostHeader(
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f, fill = false),
                 )
-                if (live) {
+                if (phase != null && onError == null && !connecting) {
                     Spacer(Modifier.width(8.dp))
-                    Dot(phaseTint(phase ?: Phase.Idle), 8.dp)
+                    Dot(phaseTint(phase), 8.dp)
+                }
+                if (phase != null && !expanded) {
+                    Spacer(Modifier.width(4.dp))
+                    Glyph(R.drawable.ic_chevron_right, Colors.muted, size = 18.dp)
                 }
             }
-            Spacer(Modifier.height(2.dp))
-            Text(
-                (if (live) status.orEmpty() else stringResource(R.string.host_not_connected)) +
-                        if (sessionCount > 0) " · " + pluralStringResource(
-                            R.plurals.session_count,
-                            sessionCount,
-                            sessionCount
-                        ) else "",
-                color = Colors.muted,
-                fontSize = TextStyles.label,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
+            if (connecting) {
+                Spacer(Modifier.height(2.dp))
+                Text(
+                    connectingLabel,
+                    color = Colors.muted,
+                    fontSize = TextStyles.label,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
+        if (onError != null) {
+            RoundButton(
+                R.drawable.ic_error,
+                stringResource(R.string.status_failed),
+                onError,
+                tint = Colors.amber,
+                size = 48.dp,
             )
         }
         RoundButton(R.drawable.ic_more, stringResource(R.string.action_more), onMenu, tint = Colors.muted, size = 48.dp)
-        // Without this a folded host looks like a host with nothing in it: same header, no rows.
-        if (live) FoldChevron(expanded) else Spacer(Modifier.width(KEY_MARK))
     }
 }
 
-/** The line under a connected host: why it is not live, and how the tailnet carries it. */
+/** 8-spoke iOS-style radial activity spinner drawn in the draw phase without per-frame recomposition. */
 @Composable
-private fun HostStatus(
+private fun HostConnectingSpinner(modifier: Modifier = Modifier) {
+    val transition = rememberInfiniteTransition(label = "hostConnecting")
+    val progress = transition.animateFloat(
+        initialValue = 0f,
+        targetValue = 8f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 800, easing = LinearEasing),
+            repeatMode = RepeatMode.Restart,
+        ),
+        label = "hostConnectingStep",
+    )
+    val color = Colors.muted
+    Canvas(modifier = modifier) {
+        val step = progress.value.toInt() % 8
+        val cx = size.width * 0.5f
+        val cy = size.height * 0.5f
+        val rInner = size.minDimension * 0.22f
+        val rOuter = size.minDimension * 0.42f
+        val stroke = (size.minDimension * 0.095f).coerceAtLeast(1.8.dp.toPx())
+        for (i in 0 until 8) {
+            val age = (step - i + 8) % 8
+            val alpha = 1f - age * 0.11f
+            val rad = i * (Math.PI / 4.0)
+            val cos = kotlin.math.cos(rad).toFloat()
+            val sin = kotlin.math.sin(rad).toFloat()
+            drawLine(
+                color = color.copy(alpha = alpha),
+                start = Offset(cx + cos * rInner, cy + sin * rInner),
+                end = Offset(cx + cos * rOuter, cy + sin * rOuter),
+                strokeWidth = stroke,
+                cap = StrokeCap.Round,
+            )
+        }
+    }
+}
+
+/** A recent action failure on a connected host, or how the tailnet carries it. */
+@Composable
+private fun HostNotice(
     state: PocketState,
     path: TailnetPath?,
-    onRetry: () -> Unit,
     onProbe: () -> Unit,
-    onDismiss: (Long) -> Unit
+    onDismiss: (Long) -> Unit,
 ) {
-    val problem = rememberSettledProblem(state.phase, state.problem.takeIf { state.phase != Phase.Live })
     val notice = state.notice
-    val banner = when {
-        problem != null -> Triple(problem, R.string.action_retry_now, onRetry)
-        notice != null -> Triple(notice.problem, R.string.action_dismiss) { onDismiss(notice.id) }
-        else -> null
-    }
-    if (banner != null) {
-        val (alertProblem, actionRes, onAction) = banner
+    if (notice != null) {
         Row(
             Modifier.fillMaxWidth().heightIn(min = 48.dp).clip(RoundedCornerShape(Radius.chip))
-                .clickable(onClick = onAction)
+                .clickable { onDismiss(notice.id) }
                 .padding(start = KEY_TEXT, end = 12.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Text(
-                problemText(alertProblem, state.endpointLabel),
+                problemText(notice.problem, state.endpointLabel),
                 color = Colors.danger,
                 fontSize = TextStyles.label,
                 modifier = Modifier.weight(1f),
             )
             Spacer(Modifier.width(12.dp))
             Text(
-                stringResource(actionRes),
+                stringResource(R.string.action_dismiss),
                 color = Colors.accent,
                 fontSize = TextStyles.label,
-                fontWeight = if (problem != null) FontWeight.Medium else null,
             )
         }
     }
@@ -1184,7 +1188,7 @@ private fun SessionPopoverItem(
     onClick: () -> Unit,
 ) {
     val interaction = remember { MutableInteractionSource() }
-    val itemShape = RoundedCornerShape(14.dp)
+    val itemShape = RoundedCornerShape(18.dp)
     Row(
         Modifier
             .fillMaxWidth()
@@ -1212,233 +1216,9 @@ private fun SessionPopoverItem(
     }
 }
 
-/** Reveals circular rename and close buttons on the exposed canvas when swiping a tab row. */
-@Composable
-private fun SwipeableTabRow(
-    enabled: Boolean,
-    detached: Boolean,
-    surfaceColor: Color,
-    offsetX: Animatable<Float, AnimationVector1D>,
-    actionsWidthPx: Float,
-    dir: Float,
-    buttonSize: Dp,
-    topSplit: () -> Float,
-    botSplit: () -> Float,
-    onRename: () -> Unit,
-    onClose: () -> Unit,
-    content: @Composable () -> Unit,
-) {
-    val renameLabel = stringResource(R.string.menu_rename_tab)
-    val closeLabel = stringResource(R.string.menu_close_tab)
-    val scope = rememberCoroutineScope()
-    val currentRename by rememberUpdatedState(onRename)
-    val currentClose by rememberUpdatedState(onClose)
-    val currentTopSplit by rememberUpdatedState(topSplit)
-    val currentBotSplit by rememberUpdatedState(botSplit)
-    val rimBrush = glassSheetRimBrush(Colors.isDark)
-
-    LaunchedEffect(enabled, dir, actionsWidthPx, offsetX) {
-        if (!enabled || offsetX.value * dir < 0f || abs(offsetX.value) > actionsWidthPx) {
-            offsetX.snapTo(0f)
-        }
-    }
-
-    fun settle(open: Boolean) {
-        scope.launch {
-            offsetX.animateTo(
-                targetValue = if (open) dir * actionsWidthPx else 0f,
-                animationSpec = spring(dampingRatio = 0.85f, stiffness = 420f),
-            )
-        }
-    }
-
-    val swiping by remember(enabled, dir, offsetX) { derivedStateOf { enabled && offsetX.value * dir > 0.5f } }
-    val revealed by remember(enabled, dir, offsetX) { derivedStateOf { enabled && offsetX.value * dir > 2f } }
-    Box(
-        Modifier
-            .fillMaxWidth()
-            .then(if (swiping) Modifier.clip(TabCardShape) else Modifier)
-            .semantics {
-                if (enabled) {
-                    customActions = listOf(
-                        CustomAccessibilityAction(renameLabel) { currentRename(); true },
-                        CustomAccessibilityAction(closeLabel) { currentClose(); true },
-                    )
-                }
-            },
-    ) {
-        if (revealed) {
-            Row(
-                Modifier
-                    .align(Alignment.CenterEnd)
-                    .padding(end = 2.dp)
-                    .graphicsLayer {
-                        val p = if (actionsWidthPx > 0f) (offsetX.value * dir / actionsWidthPx).coerceIn(0f, 1f) else 0f
-                        val s = 0.72f + 0.28f * p
-                        scaleX = s
-                        scaleY = s
-                        alpha = (p * 1.4f).coerceIn(0f, 1f)
-                    },
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                SwipeActionCircle(
-                    icon = R.drawable.ic_edit,
-                    label = renameLabel,
-                    fill = Colors.accentFill,
-                    size = buttonSize,
-                ) {
-                    settle(false)
-                    currentRename()
-                }
-                SwipeActionCircle(
-                    icon = R.drawable.ic_close,
-                    label = closeLabel,
-                    fill = Colors.dangerFill,
-                    size = buttonSize,
-                ) {
-                    settle(false)
-                    currentClose()
-                }
-            }
-        }
-        val surfaceModifier = if (detached) {
-            Modifier
-                .graphicsLayer { translationX = if (enabled) offsetX.value else 0f }
-                .drawWithCache {
-                    val strokePx = 0.5.dp.toPx()
-                    val half = strokePx * 0.5f
-                    val cardR = TAB_CARD_RADIUS.toPx()
-                    val pillR = 36.dp.toPx()
-                    val borderStroke = Stroke(width = strokePx)
-                    val clipOutline = Path()
-                    val strokeOutline = Path()
-                    onDrawWithContent {
-                        val cur = if (enabled && actionsWidthPx > 0f) {
-                            (offsetX.value * dir / actionsWidthPx).coerceIn(0f, 1f)
-                        } else {
-                            0f
-                        }
-                        val top = currentTopSplit()
-                        val bot = currentBotSplit()
-                        val topBase = cardR * top
-                        val botBase = cardR * bot
-                        val topR = topBase + (pillR - topBase) * cur
-                        val botR = botBase + (pillR - botBase) * cur
-                        val w = size.width
-                        val h = size.height
-                        if (topR > 0.1f || botR > 0.1f) {
-                            clipOutline.rewind()
-                            clipOutline.addRoundRect(
-                                RoundRect(
-                                    left = 0f,
-                                    top = 0f,
-                                    right = w,
-                                    bottom = h,
-                                    topLeftCornerRadius = CornerRadius(topR),
-                                    topRightCornerRadius = CornerRadius(topR),
-                                    bottomRightCornerRadius = CornerRadius(botR),
-                                    bottomLeftCornerRadius = CornerRadius(botR),
-                                ),
-                            )
-                            clipPath(clipOutline) {
-                                drawRect(surfaceColor)
-                                this@onDrawWithContent.drawContent()
-                            }
-                        } else {
-                            drawRect(surfaceColor)
-                            drawContent()
-                        }
-                        strokeOutline.rewind()
-                        strokeOutline.addRoundRect(
-                            RoundRect(
-                                left = half,
-                                top = half,
-                                right = (w - half).coerceAtLeast(half),
-                                bottom = (h - half).coerceAtLeast(half),
-                                topLeftCornerRadius = CornerRadius((topR - half).coerceAtLeast(0f)),
-                                topRightCornerRadius = CornerRadius((topR - half).coerceAtLeast(0f)),
-                                bottomRightCornerRadius = CornerRadius((botR - half).coerceAtLeast(0f)),
-                                bottomLeftCornerRadius = CornerRadius((botR - half).coerceAtLeast(0f)),
-                            ),
-                        )
-                        // Skip shared horizontal edges between adjacent un-split rows so they stay one card.
-                        clipRect(
-                            top = if (top > 0.001f) 0f else strokePx,
-                            bottom = if (bot > 0.001f) h else h - strokePx,
-                        ) {
-                            drawPath(strokeOutline, rimBrush, style = borderStroke)
-                        }
-                    }
-                }
-        } else {
-            Modifier
-        }
-        Box(
-            Modifier
-                .fillMaxWidth()
-                .then(surfaceModifier)
-                .then(
-                    if (enabled) {
-                        Modifier.pointerInput(dir, actionsWidthPx, offsetX) {
-                            var dragX = 0f
-                            detectHorizontalDragGestures(
-                                onDragStart = { dragX = offsetX.value },
-                                onDragCancel = { settle(false) },
-                                onDragEnd = { settle(dragX * dir >= actionsWidthPx * 0.45f) },
-                                onHorizontalDrag = { change, dragAmount ->
-                                    val next = dragX + dragAmount
-                                    val clamped = if (dir > 0f) next.coerceIn(0f, actionsWidthPx) else next.coerceIn(-actionsWidthPx, 0f)
-                                    if (clamped != dragX) {
-                                        change.consume()
-                                        dragX = clamped
-                                        scope.launch(start = CoroutineStart.UNDISPATCHED) { offsetX.snapTo(clamped) }
-                                    }
-                                },
-                            )
-                        }
-                    } else {
-                        Modifier
-                    },
-                ),
-        ) {
-            content()
-        }
-    }
-}
-
-@Composable
-private fun SwipeActionCircle(
-    icon: Int,
-    label: String,
-    fill: Color,
-    size: Dp,
-    onClick: () -> Unit,
-) {
-    val interaction = remember { MutableInteractionSource() }
-    Box(
-        Modifier
-            .size(size)
-            .glassPressScale(interaction, pressedScale = 0.92f)
-            .clip(CircleShape)
-            .background(fill)
-            .indication(interaction, GlassPressIndication)
-            .clickable(
-                interactionSource = interaction,
-                indication = null,
-                role = Role.Button,
-                onClickLabel = label,
-                onClick = onClick,
-            ),
-        contentAlignment = Alignment.Center,
-    ) {
-        Glyph(icon, Colors.onAccent, size = 20.dp)
-    }
-}
-
 /**
- * A session under its host, as the reference writes it: a quiet group label with its tab count, the
- * plus that makes a tab in it, and the fold. Long-pressing opens its action sheet when live.
+ * A session under its host: a quiet group label, the plus that makes a tab in it, and the fold.
+ * Long-pressing opens its action sheet when live.
  */
 @Composable
 private fun SessionHeader(
@@ -1454,10 +1234,8 @@ private fun SessionHeader(
 ) {
     val renameLabel = stringResource(R.string.menu_rename_session)
     val closeLabel = stringResource(R.string.menu_kill_session)
-    val tabs = row.view?.windows?.size ?: 0
     val detail = when {
         opening -> stringResource(R.string.session_opening)
-        row.view != null -> pluralStringResource(R.plurals.session_window_count, tabs, tabs)
         !live -> stringResource(R.string.session_cached)
         else -> null
     }
@@ -1519,6 +1297,7 @@ private fun SessionHeader(
 private fun TabCard(
     hostId: String,
     row: HomeSession,
+    view: SessionView,
     state: PocketState,
     opening: Opening?,
     /** True for the session whose tab the pane beside the list is showing. */
@@ -1529,83 +1308,54 @@ private fun TabCard(
     onCloseTab: (windowId: String, title: String) -> Unit,
 ) {
     val cardBg = Colors.cardGlass.compositeOver(Colors.bg)
-    val buttonSize = 48.dp
-    val actionsWidthPx = with(LocalDensity.current) { (buttonSize * 2 + 10.dp + 12.dp + 2.dp).toPx() }
-    val dir = if (LocalLayoutDirection.current == LayoutDirection.Rtl) 1f else -1f
-    val offsets = remember(row.session.id) { mutableStateMapOf<String, Animatable<Float, AnimationVector1D>>() }
-    val currentSwipeEnabled by rememberUpdatedState(swipeEnabled)
-    val currentDir by rememberUpdatedState(dir)
-    val currentActionsWidthPx by rememberUpdatedState(actionsWidthPx)
-
-    fun progressOf(windowId: String): Float {
-        val w = currentActionsWidthPx
-        if (!currentSwipeEnabled || w <= 0f) return 0f
-        val anim = offsets[windowId] ?: return 0f
-        return (anim.value * currentDir / w).coerceIn(0f, 1f)
-    }
-
-    val anySwiped by remember(row.session.id) {
-        derivedStateOf { offsets.keys.any { progressOf(it) > 0.001f } }
-    }
-    val lastIndex = row.tabs.lastIndex
-    Column(if (anySwiped) Modifier.fillMaxWidth() else Modifier.fillMaxWidth().glassCard(TabCardShape)) {
-        row.tabs.forEachIndexed { index, window ->
-            key(window.id) {
-                val offsetX = remember(row.session.id, window.id) { Animatable(0f) }
-                val prevId = if (index > 0) row.tabs[index - 1].id else null
-                val nextId = if (index < lastIndex) row.tabs[index + 1].id else null
-                val topSplit: () -> Float = {
-                    if (prevId == null) 1f else maxOf(progressOf(window.id), progressOf(prevId))
-                }
-                val botSplit: () -> Float = {
-                    if (nextId == null) 1f else maxOf(progressOf(window.id), progressOf(nextId))
-                }
-                if (index > 0) {
-                    Box(
-                        Modifier
-                            .fillMaxWidth()
-                            .height(0.5.dp)
-                            .graphicsLayer { alpha = (1f - topSplit()).coerceIn(0f, 1f) }
-                            .background(if (anySwiped) cardBg else Color.Transparent)
-                            .padding(start = KEY_TEXT, end = KEY_MARK)
-                            .background(Colors.line),
-                    )
-                }
-                val title = row.view?.let { tabTitle(it, window, state) } ?: TabTitle(window.label)
-                val activity = window.blocks.firstNotNullOfOrNull { state.activityOf(it) }
-                val focusedBlockId = window.focusedBlock()?.id
-                val directory = focusedBlockId?.let { state.directories[it]?.displayPath }
-                val tabOpening = opening?.blocks(Opening.Existing(hostId, row.session.id, window.id)) == true
-                DisposableEffect(row.session.id, window.id, offsetX) {
-                    offsets[window.id] = offsetX
-                    onDispose { offsets.remove(window.id) }
-                }
-                SwipeableTabRow(
-                    enabled = swipeEnabled && !tabOpening,
-                    detached = anySwiped,
-                    surfaceColor = cardBg,
-                    offsetX = offsetX,
-                    actionsWidthPx = actionsWidthPx,
-                    dir = dir,
-                    buttonSize = buttonSize,
-                    topSplit = topSplit,
-                    botSplit = botSplit,
-                    onRename = { onRenameTab(window.id, window.label) },
-                    onClose = { onCloseTab(window.id, title.text) },
-                ) {
-                    TabRow(
-                        title = title,
-                        directory = directory,
-                        window = window,
-                        state = state,
-                        activity = activity,
-                        opening = tabOpening,
-                        open = open && window.id == state.view?.activeWindowId,
-                        onOpen = { onOpen(window.id) },
-                    )
-                }
-            }
-        }
+    val rimBrush = glassSheetRimBrush(Colors.isDark)
+    val renameLabel = stringResource(R.string.menu_rename_tab)
+    val closeLabel = stringResource(R.string.menu_close_tab)
+    SwipeableCardGroup(
+        groupKey = row.session.id,
+        items = row.tabs,
+        itemId = { it.id },
+        cardRadius = TAB_CARD_RADIUS,
+        surfaceColor = cardBg,
+        rimBrush = rimBrush,
+        dividerStart = KEY_TEXT,
+        dividerEnd = KEY_MARK,
+        swipeEnabled = swipeEnabled,
+        restingContainerModifier = Modifier.glassCard(TabCardShape),
+        rowEnabled = { window -> opening?.blocks(Opening.Existing(hostId, row.session.id, window.id)) != true },
+        primaryAction = { window ->
+            SwipeAction(
+                icon = R.drawable.ic_edit,
+                label = renameLabel,
+                fill = Colors.accentFill,
+                onClick = { onRenameTab(window.id, window.label) },
+            )
+        },
+        secondaryAction = { window ->
+            val title = tabTitle(view, window, state)
+            SwipeAction(
+                icon = R.drawable.ic_close,
+                label = closeLabel,
+                fill = Colors.dangerFill,
+                onClick = { onCloseTab(window.id, title.text) },
+            )
+        },
+    ) { window ->
+        val title = tabTitle(view, window, state)
+        val activity = window.blocks.firstNotNullOfOrNull { state.activityOf(it) }
+        val focusedBlockId = window.focusedBlock()?.id
+        val directory = focusedBlockId?.let { state.directories[it]?.displayPath }
+        val tabOpening = opening?.blocks(Opening.Existing(hostId, row.session.id, window.id)) == true
+        TabRow(
+            title = title,
+            directory = directory,
+            window = window,
+            state = state,
+            activity = activity,
+            opening = tabOpening,
+            open = open && window.id == state.view?.activeWindowId,
+            onOpen = { onOpen(window.id) },
+        )
     }
 }
 
@@ -1629,9 +1379,6 @@ private fun TabRow(
     val selected = stringResource(R.string.state_selected)
     val busy = activity != null
     val waiting = activity?.state == "blocked"
-    // The working directory rides beside the title when it says something the title does not.
-    val primaryText = title.prefix ?: title.text
-    val inlinePath = title.path ?: directory?.takeIf { !title.fromDirectory && !title.text.contains(it) }
     val secondaryText = activity?.let { statusWord(it) }.orEmpty()
 
     Box(
@@ -1668,34 +1415,16 @@ private fun TabRow(
             }
             Spacer(Modifier.width(KEY_TEXT - KEY_MARK - TILE))
             Column(Modifier.weight(1f).padding(vertical = 10.dp)) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    SingleLineLabel(
-                        primaryText,
-                        color = Colors.ink,
-                        fontWeight = FontWeight.Medium,
-                        keepPathEnd = title.fromDirectory && title.prefix == null,
-                        modifier = Modifier.weight(1f, fill = false),
-                    )
-                    if (inlinePath != null) {
-                        Spacer(Modifier.width(6.dp))
-                        SingleLineLabel(
-                            inlinePath,
-                            color = Colors.muted,
-                            fontSize = TextStyles.subhead,
-                            keepPathEnd = true,
-                            modifier = Modifier.weight(1f, fill = false),
-                        )
-                    }
-                }
+                TabInlineTitle(
+                    title = title,
+                    directory = directory,
+                    primaryWeight = FontWeight.Medium,
+                )
                 if (secondaryText.isNotEmpty()) {
                     Spacer(Modifier.height(2.dp))
                     Text(
                         secondaryText,
-                        color = when {
-                            waiting -> Colors.amber
-                            busy -> Colors.accent
-                            else -> Colors.muted
-                        },
+                        color = if (waiting) Colors.amber else Colors.accent,
                         fontSize = TextStyles.label,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
@@ -1767,6 +1496,7 @@ private fun FloatingControls(
         modifier
             .fillMaxWidth()
             .navigationBarsPadding()
+            .displayCutoutPadding()
             .padding(start = PAGE, end = PAGE, top = 16.dp, bottom = 28.dp),
     ) {
         RoundButton(
@@ -1784,7 +1514,7 @@ private fun FloatingControls(
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             Row(
-                Modifier.height(50.dp).floating(CapsuleShape, touch = GlassTouch.Ripple)
+                Modifier.height(50.dp).liquidGlass(CapsuleShape, touch = GlassTouch.Ripple)
                     .padding(horizontal = 4.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
@@ -1838,51 +1568,21 @@ private fun SearchBar(
     onClose: () -> Unit,
     horizontalPadding: Dp,
 ) {
-    val state = rememberSyncedTextFieldState(value = query, onChange = onQuery)
-    val focus = remember { FocusRequester() }
-    val keyboard = LocalSoftwareKeyboardController.current
-    LaunchedEffect(Unit) {
-        focus.requestFocus()
-        keyboard?.show()
-    }
-    Row(
-        Modifier.fillMaxWidth().padding(horizontal = horizontalPadding, vertical = 8.dp).height(50.dp)
-            .glassCard(CapsuleShape).padding(horizontal = 4.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        RoundButton(R.drawable.ic_back, stringResource(R.string.action_back), onClose, size = 42.dp)
-        Box(Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
-            if (query.isEmpty()) {
-                Text(
-                    stringResource(R.string.search_hint),
-                    color = Colors.muted,
-                    fontSize = TextStyles.body,
-                    maxLines = 1
-                )
-            }
-            BasicTextField(
-                state = state,
-                lineLimits = TextFieldLineLimits.SingleLine,
-                textStyle = TextStyle(color = Colors.ink, fontSize = TextStyles.body),
-                cursorBrush = SolidColor(Colors.accent),
-                modifier = Modifier.fillMaxWidth().focusRequester(focus),
-            )
-        }
-        if (query.isNotEmpty()) {
-            RoundButton(
-                R.drawable.ic_close,
-                stringResource(R.string.action_clear),
-                { onQuery("") },
-                tint = Colors.muted,
-                size = 38.dp,
-                iconSize = 18.dp,
-            )
-        }
-    }
+    Field(
+        value = query,
+        modifier = Modifier.padding(horizontal = horizontalPadding, vertical = 8.dp),
+        autoFocus = true,
+        placeholder = stringResource(R.string.search_hint),
+        leading = {
+            RoundButton(R.drawable.ic_back, stringResource(R.string.action_back), onClose, size = 42.dp)
+        },
+        clearable = true,
+        onChange = onQuery,
+    )
 }
 
 @Composable
-private fun EmptyHome(onAdd: () -> Unit, contentMaxWidth: Dp = Dp.Unspecified) {
+private fun EmptyHome(onAdd: () -> Unit, contentMaxWidth: Dp) {
     Box(Modifier.fillMaxSize().background(Colors.bg), contentAlignment = Alignment.Center) {
         Column(
             Modifier

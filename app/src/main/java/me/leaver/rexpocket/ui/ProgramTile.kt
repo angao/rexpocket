@@ -8,7 +8,6 @@ import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -54,17 +53,16 @@ private val PlateTopSheenBrush = Brush.verticalGradient(
 @Composable
 internal fun ProgramTile(
     program: String?,
-    modifier: Modifier = Modifier,
     size: Dp = 36.dp,
     reportedApp: String? = null,
 ) {
     when (val art = markArt(programMark(program, reportedApp))) {
-        MarkArt.Shell -> TerminalTile(modifier, size)
+        MarkArt.Shell -> TerminalTile(size = size)
         is PlateArt -> {
             val shape = RoundedCornerShape(size * 0.27f)
             val fullBleed = art is PlateArt.Icon && art.fullBleed
             Box(
-                modifier.size(size).clip(shape)
+                Modifier.size(size).clip(shape)
                     .then(
                         if (fullBleed) Modifier
                         else Modifier
@@ -99,8 +97,8 @@ internal fun ProgramTile(
 internal fun TabPaneIcons(
     window: WindowInfo?,
     state: PocketState,
-    size: Dp = 36.dp,
-    outline: Color = Colors.surface,
+    size: Dp,
+    outline: Color,
 ) {
     @Composable
     fun paneTile(blockId: String?, tileSize: Dp) {

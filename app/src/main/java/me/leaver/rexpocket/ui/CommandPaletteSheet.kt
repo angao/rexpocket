@@ -1,20 +1,16 @@
 package me.leaver.rexpocket.ui
 
 import androidx.annotation.DrawableRes
-import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -27,7 +23,6 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import me.leaver.rexpocket.R
 
@@ -132,67 +127,22 @@ internal fun CommandPaletteSheet(
                                 .glassCard(),
                         ) {
                             items.forEachIndexed { index, cmd ->
-                                if (index > 0) {
-                                    Box(
-                                        Modifier
-                                            .padding(start = 56.dp)
-                                            .fillMaxWidth()
-                                            .height(0.5.dp)
-                                            .background(Colors.line),
-                                    )
+                                if (index > 0) SheetInsetDivider()
+                                SheetListRow(
+                                    title = cmd.label,
+                                    subtitle = cmd.subtitle,
+                                    detail = cmd.detail,
+                                    titleColor = if (cmd.danger) Colors.danger else Colors.ink,
+                                    subtitleMaxLines = 2,
+                                    modifier = Modifier.clickable(role = Role.Button) { dismissAndRun(cmd.onRun) },
+                                ) {
+                                    Glyph(cmd.icon, if (cmd.danger) Colors.danger else Colors.muted, size = 24.dp)
                                 }
-                                PaletteRow(cmd) { dismissAndRun(cmd.onRun) }
                             }
                         }
                     }
                 }
             }
-        }
-    }
-}
-
-@Composable
-private fun PaletteRow(cmd: PaletteCommand, onClick: () -> Unit) {
-    val ink = if (cmd.danger) Colors.danger else Colors.ink
-    val iconTint = if (cmd.danger) Colors.danger else Colors.muted
-    Row(
-        Modifier
-            .fillMaxWidth()
-            .heightIn(min = if (!cmd.subtitle.isNullOrBlank()) 64.dp else 56.dp)
-            .clickable(role = Role.Button, onClick = onClick)
-            .padding(horizontal = 16.dp, vertical = 10.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Glyph(cmd.icon, iconTint, size = 24.dp)
-        Spacer(Modifier.width(16.dp))
-        Column(Modifier.weight(1f)) {
-            Text(
-                cmd.label,
-                color = ink,
-                fontSize = TextStyles.body,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-            if (!cmd.subtitle.isNullOrBlank()) {
-                Spacer(Modifier.height(2.dp))
-                Text(
-                    cmd.subtitle,
-                    color = Colors.muted,
-                    fontSize = TextStyles.label,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            }
-        }
-        if (!cmd.detail.isNullOrBlank()) {
-            Spacer(Modifier.width(12.dp))
-            Text(
-                cmd.detail,
-                color = Colors.muted,
-                fontSize = TextStyles.label,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
         }
     }
 }

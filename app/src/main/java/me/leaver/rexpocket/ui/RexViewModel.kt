@@ -1265,26 +1265,35 @@ class RexViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    private fun reconnectTarget(target: SavedHost) {
+        val existing = connections[target.id]
+        if (existing == null) {
+            ensureConnected(target)
+        } else {
+            val s = existing.session
+            if (s == null || connections.stateOf(target.id)?.phase == Phase.Failed || existing.sessionJob?.isActive != true) {
+                restartConnection(target)
+            } else {
+                s.setOnline(true)
+                s.reconnectNow()
+            }
+        }
+    }
+
+    /** Manually reconnects a single host, re-enabling monitoring if it was disconnected. */
+    fun reconnectHost(hostId: String) {
+        val saved = hostById(hostId) ?: return
+        store.setMonitoringEnabled(saved.id, true)
+        reconnectTarget(saved)
+        updateWatchNotification()
+    }
+
     /** Manually reconnects or refreshes all monitored hosts (e.g. pull-to-refresh on Home). */
     fun refreshAllHosts() {
         refreshJob?.cancel()
         refreshJob = viewModelScope.launch {
             val targets = hosts.value.filter { store.monitoringEnabled(it.id) }
             val (tailnetTargets, directTargets) = targets.partition(::usesBuiltInTailscale)
-            fun reconnectTarget(target: SavedHost) {
-                val existing = connections[target.id]
-                if (existing == null) {
-                    ensureConnected(target)
-                } else {
-                    val s = existing.session
-                    if (s == null || connections.stateOf(target.id)?.phase == Phase.Failed) {
-                        restartConnection(target)
-                    } else {
-                        s.setOnline(true)
-                        s.reconnectNow()
-                    }
-                }
-            }
             directTargets.forEach(::reconnectTarget)
             if (tailnetTargets.isNotEmpty()) {
                 val tailnetIds = tailnetTargets.map { it.id }

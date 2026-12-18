@@ -46,8 +46,8 @@ android {
     }
 
     androidResources {
-        // Keep only the app's own locales (en, zh-CN, zh-TW) instead of 70+ AndroidX/Material3 tables.
-        localeFilters += listOf("en", "zh", "zh-rTW")
+        // Keep only the app's own locales (en, zh-CN) instead of 70+ AndroidX/Material3 tables.
+        localeFilters += listOf("en", "zh")
     }
 
     signingConfigs {
@@ -174,10 +174,8 @@ dependencies {
     }
     implementation(platform(libs.androidx.compose.bom))
     implementation(libs.androidx.compose.ui)
-    implementation(libs.androidx.compose.material3)
+    implementation(libs.androidx.compose.foundation)
     implementation(libs.kyant.backdrop)
-    // What the window is wide enough for: one column, or a list beside its pane.
-    implementation(libs.androidx.compose.material3.adaptive)
     implementation(libs.androidx.activity.compose)
     implementation(libs.androidx.lifecycle.viewmodel)
     implementation(libs.androidx.lifecycle.runtime.compose)

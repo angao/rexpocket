@@ -8,14 +8,14 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.text.selection.SelectionContainer
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
@@ -31,7 +31,7 @@ import me.leaver.rexpocket.diagnostics.Diagnostics
  * Builds the report and hands the text to its callback, or null when it could not be made. The
  * work runs off the main thread and outlives the sheet, which closes as soon as a row is tapped.
  */
-internal typealias BuildReport = (limit: Int, use: (String?) -> Unit) -> Unit
+private typealias BuildReport = (limit: Int, use: (String?) -> Unit) -> Unit
 
 /**
  * The report for a bug. The log of the last few hours is already on the phone, so a problem that
@@ -43,30 +43,28 @@ internal typealias BuildReport = (limit: Int, use: (String?) -> Unit) -> Unit
 internal fun SheetScope.DiagnosticsBody(
     buildReport: BuildReport,
     onReview: (String) -> Unit,
-    onRecordingChanged: (Boolean) -> Unit,
 ) {
     val context = LocalContext.current
-    var capture by remember { mutableStateOf(Diagnostics.capture(context)) }
+    val capture by Diagnostics.captureState.collectAsState()
+    var elapsedSec by remember {
+        mutableLongStateOf(capture?.let { ((System.currentTimeMillis() - it.startedAt) / 1_000L).coerceAtLeast(0L) } ?: 0L)
+    }
     var buildingReview by remember { mutableStateOf(false) }
     var starting by remember { mutableStateOf(false) }
     var active by remember { mutableStateOf(true) }
-    val currentOnRecordingChanged by rememberUpdatedState(onRecordingChanged)
     DisposableEffect(Unit) {
         onDispose { active = false }
     }
-    // While a recording runs, the sheet keeps up with it: how long, and how much it has caught.
     LaunchedEffect(capture != null) {
         while (capture != null) {
+            val current = Diagnostics.capture(context) ?: break
+            elapsedSec = ((System.currentTimeMillis() - current.startedAt) / 1_000L).coerceAtLeast(0L)
             delay(1_000)
-            val next = Diagnostics.capture(context)
-            capture = next
-            if (next == null) currentOnRecordingChanged(false)
         }
     }
     fun stop() {
         Diagnostics.stop(context, "stopped by the person")
-        capture = null
-        currentOnRecordingChanged(false)
+        elapsedSec = 0L
     }
 
     val running = capture
@@ -74,7 +72,7 @@ internal fun SheetScope.DiagnosticsBody(
         if (running == null) {
             stringResource(R.string.diagnostics_what)
         } else {
-            stringResource(R.string.diagnostics_recording_what, elapsed(running), running.lines)
+            stringResource(R.string.diagnostics_recording_what, formatElapsed(elapsedSec), running.lines)
         },
         verticalPadding = Space.m,
     )
@@ -121,12 +119,8 @@ internal fun SheetScope.DiagnosticsBody(
                 starting = true
                 Diagnostics.start(context) { started ->
                     starting = false
-                    val next = started ?: Diagnostics.capture(context)
-                    val isRunning = next != null
-                    currentOnRecordingChanged(isRunning)
-                    if (!active) return@start
-                    capture = next
-                    if (isRunning) toast(context, R.string.diagnostics_started)
+                    val isRunning = (started ?: Diagnostics.capture(context)) != null
+                    if (active && isRunning) toast(context, R.string.diagnostics_started)
                 }
             }
         }
@@ -193,9 +187,9 @@ private fun copyReport(context: Context, buildReport: BuildReport, then: () -> U
 }
 
 /** How long the recording has run, as minutes and seconds. */
-private fun elapsed(capture: Diagnostics.Capture): String {
-    val seconds = ((System.currentTimeMillis() - capture.startedAt) / 1_000).coerceAtLeast(0)
-    return "${seconds / 60}:${(seconds % 60).toString().padStart(2, '0')}"
+private fun formatElapsed(seconds: Long): String {
+    val clamped = seconds.coerceAtLeast(0L)
+    return "${clamped / 60}:${(clamped % 60).toString().padStart(2, '0')}"
 }
 
 /**
