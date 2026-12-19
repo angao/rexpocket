@@ -178,7 +178,9 @@ internal fun TerminalPane(
         }
     }
 
-    val currentHandleLocal = rememberUpdatedState<(ByteArray, TerminalView) -> Unit>(::handleLocalInput)
+    val currentHandleLocal = rememberUpdatedState<(ByteArray, TerminalView) -> Unit> { bytes, paneView ->
+        handleLocalInput(bytes, paneView)
+    }
     val previewFrame = remember(epoch, sessionId, blockId) { TerminalFrameCache.get(blockId) }
     val pane = remember(context) {
         TerminalView(context).also { view ->

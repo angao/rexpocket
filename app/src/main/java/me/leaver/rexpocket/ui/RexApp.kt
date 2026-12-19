@@ -597,7 +597,7 @@ private fun ListDetailLayout(
                 enabled = showSidebar,
                 alpha = { sidebarFraction.value.coerceIn(0f, 1f) },
                 windowWidth = windowWidth,
-                currentWidth = ::currentListWidth,
+                currentWidth = { currentListWidth() },
                 onDragStart = {
                     dragging = true
                     liveWidth = currentListWidth()

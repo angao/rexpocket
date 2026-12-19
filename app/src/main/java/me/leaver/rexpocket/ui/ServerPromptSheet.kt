@@ -267,7 +267,7 @@ internal fun ServerPromptSheet(
                             label = confirmLabel,
                             icon = R.drawable.ic_return,
                             color = Colors.accent,
-                            onClick = ::submitSelection,
+                            onClick = { submitSelection() },
                         )
                     }
                 }
