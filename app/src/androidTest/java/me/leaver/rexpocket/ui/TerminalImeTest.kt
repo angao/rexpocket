@@ -247,6 +247,30 @@ class TerminalImeTest {
     }
 
     @Test
+    fun modifierInterceptsComposingKeyImmediatelyAndFallsBackForNonKeys() = onMain {
+        val handled = mutableListOf<String>()
+        keyboard.onModifiedCommit = { text ->
+            val singleAscii = text.length == 1 && text[0] in 'a'..'z'
+            if (singleAscii) handled += text
+            singleAscii
+        }
+        keyboard.setKeyModifiers(true)
+        val ic = connect()
+
+        ic.setComposingText("m", 1)
+        assertEquals(listOf("m"), handled)
+        assertEquals("", sent.toString())
+        assertEquals("", ic.getTextBeforeCursor(10, 0).toString())
+
+        // Non-key composing text (e.g. Zhuyin) still flows through normal IME composition.
+        ic.setComposingText("ㄨ", 1)
+        assertEquals(listOf("m"), handled)
+        assertEquals("", sent.toString())
+        ic.commitText("我", 1)
+        assertEquals("我", sent.toString())
+    }
+
+    @Test
     fun longDictationCanCommitParagraphsAndUnicodeIntact() = onMain {
         val ic = connect()
         val phrase = "Fünf Häuser 🌍.\n".repeat(400)

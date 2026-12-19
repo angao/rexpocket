@@ -114,6 +114,12 @@ internal class TerminalImeView(context: Context, private val flushInput: ((Strin
         val connection = requireNotNull(super.onCreateInputConnection(outAttrs))
         editor = connection
         return object : InputConnectionWrapper(connection, false) {
+            override fun setComposingText(text: CharSequence?, newCursorPosition: Int): Boolean =
+                modifiedKey(text, fromComposing = true) || super.setComposingText(text, newCursorPosition)
+
+            override fun setComposingText(text: CharSequence, newCursorPosition: Int, textAttribute: TextAttribute?): Boolean =
+                modifiedKey(text, fromComposing = true) || super.setComposingText(text, newCursorPosition, textAttribute)
+
             override fun commitText(text: CharSequence?, newCursorPosition: Int): Boolean =
                 modifiedKey(text) || super.commitText(text, newCursorPosition)
 
@@ -150,10 +156,19 @@ internal class TerminalImeView(context: Context, private val flushInput: ((Strin
         }
     }
 
-    private fun modifiedKey(text: CharSequence?): Boolean {
+    private fun modifiedKey(text: CharSequence?, fromComposing: Boolean = false): Boolean {
         if (inputType != KEY_INPUT || text.isNullOrEmpty() || pane?.session == null) return false
         if (!onModifiedCommit(text.toString())) return false
         resetEditor()
+        if (fromComposing) {
+            // Reset the IME's internal preedit when a locked modifier keeps KEY_INPUT active;
+            // one-shot modifiers already trigger restartInput via setKeyModifiers(false).
+            post {
+                if (isFocused && inputType == KEY_INPUT) {
+                    context.getSystemService(InputMethodManager::class.java)?.restartInput(this)
+                }
+            }
+        }
         return true
     }
 
