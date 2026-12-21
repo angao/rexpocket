@@ -19,21 +19,22 @@ internal class FontImportException(val reason: TerminalFontError) : IOException(
 internal class ImportedFonts(private val root: File) {
     fun list(): List<ImportedFont> {
         val directories = root.listFiles().orEmpty()
-        directories.filter { it.name.startsWith(IMPORT_TEMP_PREFIX) || it.name.startsWith(REMOVE_TEMP_PREFIX) }
+        directories.filter { it.name.startsWith(IMPORT_TEMP_PREFIX) }
             .forEach { it.deleteRecursively() }
         return directories.filter { it.name.startsWith(IMPORTED_FONT_PREFIX) }
             .mapNotNull(::entry)
             .sortedBy { it.name.lowercase() }
     }
 
-    fun install(resolver: ContentResolver, uri: Uri): Pair<ImportedFont, Typeface> = install(
+    fun install(
+        resolver: ContentResolver,
+        uri: Uri,
+        checkActive: () -> Unit = {},
+    ): Pair<ImportedFont, Typeface> = install(
         openSource = { resolver.openInputStream(uri) },
-        queryName = {
-            resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->
-                if (cursor.moveToFirst() && cursor.columnCount > 0) cursor.getString(0) else null
-            }
-        },
+        queryName = { resolver.queryDisplayName(uri) },
         pathSegment = uri.lastPathSegment,
+        checkActive = checkActive,
     ) { file -> readTypeface(file).also(::checkMonospace) }
 
     /** Validates the staged file before publishing or replacing an imported font. */
@@ -41,13 +42,14 @@ internal class ImportedFonts(private val root: File) {
         openSource: () -> InputStream?,
         queryName: () -> String?,
         pathSegment: String?,
+        checkActive: () -> Unit = {},
         validate: (File) -> T,
     ): Pair<ImportedFont, T> {
         check(root.isDirectory || root.mkdirs())
         val staging = Files.createTempDirectory(root.toPath(), IMPORT_TEMP_PREFIX).toFile()
         try {
             val file = File(staging, FONT_FILE)
-            val id = IMPORTED_FONT_PREFIX + copyFont(openSource, file)
+            val id = IMPORTED_FONT_PREFIX + copyFont(openSource, file, checkActive)
             val validated = validate(file)
             val directory = File(root, id)
             entry(directory)?.let {
@@ -70,12 +72,8 @@ internal class ImportedFonts(private val root: File) {
 
     fun remove(font: ImportedFont) {
         val directory = File(root, font.id)
-        if (!directory.exists()) return
-        val removed = Files.createTempDirectory(root.toPath(), REMOVE_TEMP_PREFIX).toFile()
-        try {
-            check(directory.renameTo(File(removed, font.id)))
-        } finally {
-            removed.deleteRecursively()
+        if (directory.exists() && !directory.deleteRecursively()) {
+            throw IOException("Could not remove imported font")
         }
     }
 
@@ -97,7 +95,7 @@ internal class ImportedFonts(private val root: File) {
             .filterNot { it.isISOControl() }.trim().take(MAX_NAME_CHARS).ifEmpty { "Font" }
     }
 
-    private fun copyFont(openSource: () -> InputStream?, target: File): String {
+    private fun copyFont(openSource: () -> InputStream?, target: File, checkActive: () -> Unit): String {
         val source = openSource() ?: throw FontImportException(TerminalFontError.Unreadable)
         val digest = MessageDigest.getInstance("SHA-256")
         source.use { input ->
@@ -105,6 +103,7 @@ internal class ImportedFonts(private val root: File) {
                 val buffer = ByteArray(8192)
                 var bytes = 0L
                 while (true) {
+                    checkActive()
                     val count = input.read(buffer)
                     if (count < 0) break
                     bytes += count
@@ -134,7 +133,6 @@ internal class ImportedFonts(private val root: File) {
 
     private companion object {
         const val IMPORT_TEMP_PREFIX = ".import-"
-        const val REMOVE_TEMP_PREFIX = ".remove-"
         const val FONT_FILE = "font"
         const val NAME_FILE = "name"
         const val MAX_NAME_CHARS = 150
@@ -142,3 +140,8 @@ internal class ImportedFonts(private val root: File) {
         const val MAX_BYTES = 64L * 1024 * 1024
     }
 }
+
+internal fun ContentResolver.queryDisplayName(uri: Uri): String? =
+    query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->
+        if (cursor.moveToFirst() && cursor.columnCount > 0) cursor.getString(0) else null
+    }

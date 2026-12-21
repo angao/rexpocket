@@ -13,10 +13,9 @@ internal const val BUNDLED_CJK_FONT_ASSET = "fonts/LXGWWenKaiMonoLite-Regular.tt
 internal const val DEFAULT_FONT_SIZE_SP = 13f
 internal const val MIN_FONT_SIZE_SP = 8f
 internal const val MAX_FONT_SIZE_SP = 24f
-internal const val LEGACY_BASE_FONT_SP = 12f
 
 internal fun clampFontSizeSp(sp: Float): Float =
-    sp.coerceIn(MIN_FONT_SIZE_SP, MAX_FONT_SIZE_SP).roundToInt().toFloat()
+    if (sp.isFinite()) sp.coerceIn(MIN_FONT_SIZE_SP, MAX_FONT_SIZE_SP).roundToInt().toFloat() else DEFAULT_FONT_SIZE_SP
 
 internal fun formatFontSizeSp(sp: Float): String = "${clampFontSizeSp(sp).toInt()} sp"
 
@@ -69,7 +68,7 @@ internal fun downloadedTypeface(files: File, font: TerminalFont): Typeface {
         .build()
     val family = FontFamily.Builder(face(font.assets.first()))
     font.assets.drop(1).forEach { family.addFont(face(it)) }
-    return Typeface.CustomFallbackBuilder(family.build()).setSystemFallback("sans-serif").build()
+    return Typeface.CustomFallbackBuilder(family.build()).setSystemFallback("monospace").build()
 }
 
 internal enum class TerminalFontAction { Change, Import }

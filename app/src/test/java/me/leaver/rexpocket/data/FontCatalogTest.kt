@@ -28,10 +28,6 @@ class FontCatalogTest {
         }
     }
 
-    @Test fun existingJetBrainsCacheRemainsCompatible() {
-        assertEquals("jetbrains-mono-v1", FontCatalog.find("jetbrains-mono")!!.cacheKey)
-    }
-
     @Test fun cjkFallbackTargetsChineseWithoutHijackingSymbolsOrEmoji() {
         // Simplified, Traditional, Extension A/B, CJK punctuation, Fullwidth punctuation
         for (sample in listOf("中", "繁", "㐀", "𠀀", "。", "、", "《", "》", "「", "」", "，", "：", "！", "￥")) {

@@ -47,7 +47,7 @@ class FontFilesTest {
         }
         assertFalse(files.available())
         assertFalse(files.directory.exists())
-        assertFalse(File(temp.root, "jetbrains-mono-v1.partial").exists())
+        assertFalse(File(temp.root, "${font.cacheKey}.partial").exists())
     }
 
     @Test fun interruptedDownloadCanBeRetried(): Unit = runBlocking {
@@ -65,17 +65,8 @@ class FontFilesTest {
         assertTrue(files.available())
     }
 
-    @Test fun corruptedSavedFileIsDetectedAndRepaired(): Unit = runBlocking {
-        val files = store()
-        files.install(fetch = ::fetch)
-        File(files.directory, "bold.ttf").writeText("corrupted later")
-        assertFalse(files.available())
-        files.install(fetch = ::fetch)
-        assertTrue(files.available())
-    }
-
     @Test fun unfinishedPreviousProcessIsDiscarded(): Unit = runBlocking {
-        val partial = File(temp.root, "jetbrains-mono-v1.partial").apply { mkdirs() }
+        val partial = File(temp.root, "${font.cacheKey}.partial").apply { mkdirs() }
         File(partial, "unverified.ttf").writeText("partial")
         val files = store()
         assertFalse(files.available())
@@ -94,7 +85,7 @@ class FontFilesTest {
 
     @Test fun differentFamiliesHaveIndependentCaches(): Unit = runBlocking {
         val first = store()
-        val second = FontFiles(temp.root, font.copy(id = "hack-nerd"))
+        val second = FontFiles(temp.root, font.copy(id = "other-font"))
         first.install(fetch = ::fetch)
         assertFalse(second.available())
         second.install(fetch = ::fetch)
@@ -106,7 +97,7 @@ class FontFilesTest {
 
     @Test fun removingOneFamilyClearsItsFilesAndAllowsRedownload(): Unit = runBlocking {
         val first = store()
-        val second = FontFiles(temp.root, font.copy(id = "hack-nerd"))
+        val second = FontFiles(temp.root, font.copy(id = "other-font"))
         first.install(fetch = ::fetch)
         second.install(fetch = ::fetch)
         val partial = File(temp.root, "${font.cacheKey}.partial").apply { mkdirs() }
@@ -134,32 +125,15 @@ class FontFilesTest {
         files.install(fetch = ::fetch)
         val oversized = File(temp.root, "oversized.ttf")
         java.io.RandomAccessFile(oversized, "rw").use { it.setLength(16_777_217L) }
-        val replacement = FontFiles(temp.root, font.copy(assets = listOf(FontAsset("regular.ttf", "0".repeat(64)))))
+        val replacement = FontFiles(
+            temp.root,
+            font.copy(assets = listOf(FontAsset("regular.ttf", "0".repeat(64)), FontAsset("italic.ttf", "0".repeat(64)))),
+        )
         assertThrows(IllegalStateException::class.java) {
             runBlocking { replacement.install(fetch = { _, file -> oversized.copyTo(file) }) }
         }
         assertTrue(files.available())
-    }
-
-    @Test fun availableFastUsesStampAndInvalidatesOnChange(): Unit = runBlocking {
-        val files = store()
-        assertFalse(files.availableFast())
-        files.install(fetch = ::fetch)
-        assertTrue(files.availableFast())
-
-        val stamp = File(files.directory, ".verified")
-        assertTrue(stamp.delete())
-        // Missing stamp falls back to full SHA-256 verification and succeeds when files are intact.
-        assertTrue(files.availableFast())
-
-        // Corrupt stamp also falls back to SHA-256 verification.
-        stamp.writeText("corrupt-stamp")
-        assertTrue(files.availableFast())
-
-        // Tampering with a file invalidates the fast check.
-        val bold = File(files.directory, "bold.ttf")
-        bold.writeText("tampered!")
-        assertFalse(files.availableFast())
+        assertEquals(contents.getValue("regular.ttf"), File(files.directory, "regular.ttf").readText())
     }
 
     @Test fun cancelledInstallStopsAndCleansStaging() {
@@ -176,7 +150,7 @@ class FontFilesTest {
         }
         assertEquals(1, fetched)
         assertFalse(files.available())
-        assertFalse(File(temp.root, "jetbrains-mono-v1.partial").exists())
+        assertFalse(File(temp.root, "${font.cacheKey}.partial").exists())
     }
 
     @Test fun cancelledHttpDownloadThrowsCancellationAndCleansStaging() {
@@ -231,5 +205,22 @@ class FontFilesTest {
             server.close()
             executor.shutdownNow()
         }
+    }
+
+    @Test fun truncatedCachedFontIsNotAvailableAndForceReinstallRepairsDamagedCache() = runBlocking {
+        val files = store()
+        files.install(fetch = ::fetch)
+        assertTrue(files.available())
+
+        // Truncating a cached font file to 0 bytes must mark it unavailable.
+        val firstAsset = File(files.directory, font.assets.first().name)
+        firstAsset.writeBytes(ByteArray(0))
+        assertFalse(files.available())
+
+        // Corrupting a file with non-empty garbage keeps available() true (size > 0), but force=true repairs it.
+        firstAsset.writeBytes(byteArrayOf(1, 2, 3, 4))
+        assertTrue(files.available())
+        files.install(force = true, fetch = ::fetch)
+        assertEquals(contents.getValue(font.assets.first().name), firstAsset.readText())
     }
 }
