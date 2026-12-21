@@ -5,7 +5,6 @@ import android.security.keystore.KeyProperties
 import android.util.Log
 import java.security.KeyStore
 import java.util.Base64
-import javax.crypto.AEADBadTagException
 import javax.crypto.BadPaddingException
 import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
@@ -61,21 +60,28 @@ class SecretBox {
     fun openResult(sealed: String): OpenResult {
         if (sealed.isEmpty()) return OpenResult.Ok("")
         if (!sealed.startsWith(PREFIX)) return OpenResult.BadKey
+        val raw = runCatching { Base64.getDecoder().decode(sealed.removePrefix(PREFIX)) }
+            .getOrElse { return OpenResult.BadKey }
+        if (raw.size <= IV_BYTES) return OpenResult.BadKey
+        return openWith(raw, retry = true)
+    }
+
+    private fun openWith(raw: ByteArray, retry: Boolean): OpenResult {
         val secret = currentKey() ?: return OpenResult.Transient
         return runCatching {
-            val raw = Base64.getDecoder().decode(sealed.removePrefix(PREFIX))
-            if (raw.size <= IV_BYTES) return OpenResult.BadKey
             val cipher = Cipher.getInstance(TRANSFORMATION)
             cipher.init(Cipher.DECRYPT_MODE, secret, GCMParameterSpec(TAG_BITS, raw, 0, IV_BYTES))
             OpenResult.Ok(String(cipher.doFinal(raw, IV_BYTES, raw.size - IV_BYTES), Charsets.UTF_8))
         }.getOrElse { err ->
-            Log.w(TAG, "Could not decrypt a saved SSH credential", err)
-            // An AEAD tag mismatch means the ciphertext was sealed by another key (e.g. restored
-            // backup), not that our cached Keystore handle went stale.
-            if (err is AEADBadTagException || err is BadPaddingException || err is IllegalArgumentException) {
+            // An AEAD tag mismatch (AEADBadTagException extends BadPaddingException) means the
+            // ciphertext was sealed by another key (e.g. restored backup), not a stale handle.
+            if (err is BadPaddingException || err is IllegalArgumentException) {
+                Log.w(TAG, "Could not decrypt a saved SSH credential", err)
                 OpenResult.BadKey
             } else {
                 cachedKey = null
+                if (retry) return openWith(raw, retry = false)
+                Log.w(TAG, "Could not decrypt a saved SSH credential", err)
                 OpenResult.Transient
             }
         }

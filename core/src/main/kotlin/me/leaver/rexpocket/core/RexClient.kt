@@ -2,10 +2,12 @@ package me.leaver.rexpocket.core
 
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.withTimeoutOrNull
+import kotlin.coroutines.EmptyCoroutineContext
 import okhttp3.Dispatcher
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -18,7 +20,6 @@ import java.net.InetSocketAddress
 import java.net.Proxy
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
-import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 
 internal const val TERMINAL_WRITE = "com.superlogical.terminal.write"
@@ -77,7 +78,7 @@ private fun terminalChunkEnd(text: String, start: Int, budget: Int): Int {
  * came from. The version is the app's own `BuildConfig.VERSION_NAME`, passed in because this
  * module is a plain JVM library that cannot see the Android build.
  */
-data class ClientInfo(val name: String = "RexPocket", val version: String = "")
+data class ClientInfo(val version: String = "")
 
 /**
  * One Rex control connection: WebSocket `GET /api/control`, subprotocol `rex.control.v1`.
@@ -102,7 +103,9 @@ class RexClient(
     private val ids = AtomicLong(0)
     private val pending = ConcurrentHashMap<String, CompletableDeferred<JSONObject>>()
     private val opened = CompletableDeferred<Welcome>()
-    private val closed = AtomicBoolean(false)
+    private val socketLock = Any()
+    @Volatile private var closed = false
+    private var started = false
     @Volatile private var socket: WebSocket? = null
 
     private val finished = CompletableDeferred<Throwable?>()
@@ -141,19 +144,33 @@ class RexClient(
             .url(endpoint.ws("/api/control"))
             .header("Sec-WebSocket-Protocol", "rex.control.v1")
             .build()
-        if (closed.get()) throw ConnectionDroppedException("Connection already closed", null)
-        socket = http.newWebSocket(request, listener(reconnectToken))
-        if (closed.get()) socket?.cancel()
+        synchronized(socketLock) {
+            if (closed) throw ConnectionDroppedException("Connection already closed", null)
+            if (started) throw IllegalStateException("Connection already started")
+            started = true
+        }
+        val ws = http.newWebSocket(request, listener(reconnectToken))
+        val registered = synchronized(socketLock) {
+            if (closed) {
+                false
+            } else {
+                socket = ws
+                true
+            }
+        }
+        if (!registered) {
+            ws.cancel()
+        }
         // withTimeout throws a CancellationException, which callers rightly pass through; a host
         // that never says hello is a failure to retry, not a cancellation.
         return try {
             withTimeoutOrNull(connectTimeoutMs) { opened.await() }
                 ?: run {
-                    socket?.cancel()
+                    abort()
                     throw RexTimeoutException("No answer from Rex within ${connectTimeoutMs / 1000}s")
                 }
         } catch (e: CancellationException) {
-            socket?.cancel()
+            abort()
             throw e
         } catch (e: Exception) {
             throw e.explainedBy(transportFailure())
@@ -165,7 +182,7 @@ class RexClient(
 
     internal suspend fun callWithSequence(method: String, payload: JSONObject? = null, timeoutMs: Long = CALL_TIMEOUT_MS): ControlReply {
         val id = ids.incrementAndGet().toString()
-        return awaitReply(id, method, request(id, method, payload), timeoutMs)
+        return awaitReply(id, method, request(id, method, payload).toString(), timeoutMs)
     }
 
     private fun request(id: String, method: String, payload: JSONObject?): JSONObject =
@@ -177,20 +194,33 @@ class RexClient(
     internal suspend fun writeTerminal(payload: JSONObject, text: String, stillCurrent: () -> Boolean = { true }) {
         val limit = checkNotNull(welcome).maxMessageBytes
         val args = payload.getJSONObject("args")
-        args.put("data", "")
-        val baseOverhead = request("", TERMINAL_WRITE, payload).toString().utf8Size().toInt()
-        var start = 0
-        while (start < text.length) {
+        // Fast path: most writes (typing, short commands) fit in a single frame without a throwaway sizing pass.
+        if (text.length <= limit / 6) {
             if (!stillCurrent()) throw NotReadyException("Terminal input was cancelled by navigation")
             val id = ids.incrementAndGet().toString()
-            val budget = limit - baseOverhead - id.length
-            val end = terminalChunkEnd(text, start, budget)
-            val chunk = if (start == 0 && end == text.length) text else text.substring(start, end)
+            args.put("data", text)
+            val wire = request(id, TERMINAL_WRITE, payload).toString()
+            if (wire.utf8Size() <= limit) {
+                if (!stillCurrent()) throw NotReadyException("Terminal input was cancelled by navigation")
+                awaitReply(id, TERMINAL_WRITE, wire, CALL_TIMEOUT_MS)
+                return
+            }
+        }
+        args.put("data", "")
+        val baseOverhead = request("", TERMINAL_WRITE, payload).toString().utf8Size().toInt()
+        var id = ""
+        forEachChunk(
+            text,
+            budgetForNext = {
+                if (!stillCurrent()) throw NotReadyException("Terminal input was cancelled by navigation")
+                id = ids.incrementAndGet().toString()
+                limit - baseOverhead - id.length
+            },
+        ) { chunk ->
             args.put("data", chunk)
-            val message = request(id, TERMINAL_WRITE, payload)
+            val wire = request(id, TERMINAL_WRITE, payload).toString()
             if (!stillCurrent()) throw NotReadyException("Terminal input was cancelled by navigation")
-            awaitReply(id, TERMINAL_WRITE, message, CALL_TIMEOUT_MS)
-            start = end
+            awaitReply(id, TERMINAL_WRITE, wire, CALL_TIMEOUT_MS)
         }
     }
 
@@ -202,17 +232,21 @@ class RexClient(
         require(budget > 0) { "Paste frame overhead ($baseOverhead) exceeds maxMessageBytes ($limit)" }
         if (text.length <= budget / 6) return listOf(text)
         val out = ArrayList<String>()
-        var start = 0
-        while (start < text.length) {
-            val end = terminalChunkEnd(text, start, budget)
-            out.add(text.substring(start, end))
-            start = end
-        }
+        forEachChunk(text, { budget }) { out.add(it) }
         return out
     }
 
-    private suspend fun awaitReply(id: String, method: String, msg: JSONObject, timeoutMs: Long): ControlReply {
-        if (closed.get()) throw ConnectionDroppedException("Connection closed", null)
+    private inline fun forEachChunk(text: String, budgetForNext: () -> Int, onChunk: (String) -> Unit) {
+        var start = 0
+        while (start < text.length) {
+            val end = terminalChunkEnd(text, start, budgetForNext())
+            onChunk(if (start == 0 && end == text.length) text else text.substring(start, end))
+            start = end
+        }
+    }
+
+    private suspend fun awaitReply(id: String, method: String, wire: String, timeoutMs: Long): ControlReply {
+        if (closed) throw ConnectionDroppedException("Connection closed", null)
         val ws = socket ?: throw IllegalStateException("Not connected to Rex")
         // Rex closes a connection whose first message is not the hello, so nothing else goes out
         // before its welcome. A connection that never opens fails this call the way it failed.
@@ -223,7 +257,7 @@ class RexClient(
         val waiter = CompletableDeferred<JSONObject>()
         pending[id] = waiter
         val sentAtNs = if (isRttSampleMethod(method)) System.nanoTime() else 0L
-        if (closed.get() || !ws.send(msg.toString())) {
+        if (isClosed() || !ws.send(wire)) {
             pending.remove(id)
             // A connection that went away under a call is a drop, which the app says in its own
             // words; a socket that never opened is the failure that kept it from opening.
@@ -234,10 +268,10 @@ class RexClient(
                 ?: throw RexTimeoutException("$method got no answer within ${timeoutMs / 1000}s")
             recordRttSample(sentAtNs)
             if (response.has("error") && !response.isNull("error")) {
-                val err = response.getJSONObject("error")
+                val err = response.optJSONObject("error")
                 throw RexCallException(
-                    code = err.optString("code", "internal"),
-                    message = err.optString("message", "request failed"),
+                    code = err?.optString("code", "internal") ?: "internal",
+                    message = err?.optString("message", "request failed") ?: response.optString("error", "request failed"),
                 )
             }
             return ControlReply(response.optJSONObject("payload") ?: JSONObject(), response.controlSequence())
@@ -246,33 +280,46 @@ class RexClient(
         }
     }
 
-    fun close() {
-        if (!fenceClose()) return
-        finishClose()
-    }
+    fun close() = shutdown(cancel = false, asyncSocket = false)
 
-    fun isClosed(): Boolean = closed.get()
-
-    internal fun fenceClose(): Boolean = closed.compareAndSet(false, true)
-
-    internal fun finishClose() {
-        socket?.close(1000, "bye")
-        terminate(
-            err = ConnectionDroppedException("Connection closed", null),
-            openedErr = IllegalStateException("Connection closed"),
-            finishErr = null,
-        )
-    }
+    fun isClosed(): Boolean = closed
 
     /** Stop an uncertain client without leaving its outgoing WebSocket queue active. */
-    internal fun abort() {
-        close()
-        socket?.cancel()
+    internal fun abort() = shutdown(cancel = true, asyncSocket = false)
+
+    /**
+     * Fences the client and fails pending calls synchronously while cancelling the underlying
+     * WebSocket on [Dispatchers.IO] so callers on Main never block on network teardown.
+     */
+    internal fun abortAsync() = shutdown(cancel = true, asyncSocket = true)
+
+    private fun shutdown(cancel: Boolean, asyncSocket: Boolean) {
+        val (first, ws) = synchronized(socketLock) {
+            val wasOpen = !closed
+            closed = true
+            wasOpen to socket.also { socket = null }
+        }
+        if (ws != null) {
+            if (asyncSocket) {
+                Dispatchers.IO.dispatch(EmptyCoroutineContext) {
+                    if (cancel) ws.cancel() else ws.close(1000, "bye")
+                }
+            } else {
+                if (cancel) ws.cancel() else ws.close(1000, "bye")
+            }
+        }
+        if (first) {
+            terminate(
+                err = ConnectionDroppedException("Connection closed", null),
+                openedErr = IllegalStateException("Connection closed"),
+                finishErr = null,
+            )
+        }
     }
 
     private fun listener(reconnectToken: String?): WebSocketListener = object : WebSocketListener() {
         override fun onOpen(webSocket: WebSocket, response: Response) {
-            if (closed.get()) {
+            if (isClosed()) {
                 webSocket.cancel()
                 return
             }
@@ -285,7 +332,7 @@ class RexClient(
                     JSONObject()
                         .put("kind", "app")
                         .put("platform", "android")
-                        .put("name", client.name)
+                        .put("name", "RexPocket")
                         .put("version", client.version),
                 )
             if (!reconnectToken.isNullOrBlank()) hello.put("reconnect_token", reconnectToken)
@@ -301,6 +348,7 @@ class RexClient(
             }
             when (obj.optString("type")) {
                 "welcome" -> {
+                    if (isClosed()) return
                     recordRttSample(helloSentAtNs)
                     val client = obj.optJSONObject("client")
                     val w = Welcome(
@@ -329,12 +377,18 @@ class RexClient(
         }
 
         override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
-            closed.set(true)
+            synchronized(socketLock) {
+                closed = true
+                if (socket === webSocket) socket = null
+            }
             terminate(closedError(reason.ifBlank { "Connection closed ($code)" }, null))
         }
 
         override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
-            closed.set(true)
+            synchronized(socketLock) {
+                closed = true
+                if (socket === webSocket) socket = null
+            }
             terminate(closedError(response?.message?.takeIf { it.isNotBlank() } ?: t.message ?: "Connection failed", t))
         }
     }

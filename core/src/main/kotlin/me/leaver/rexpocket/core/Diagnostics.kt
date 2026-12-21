@@ -3,37 +3,6 @@ package me.leaver.rexpocket.core
 import okio.utf8Size
 import java.io.BufferedWriter
 import java.io.File
-import java.time.Instant
-import java.time.ZoneId
-import java.time.format.DateTimeFormatter
-
-/**
- * What the app did, kept for the report a bug report needs.
- *
- * Bounded and in memory: a long session leaves the last few hundred lines behind, and nothing
- * touches the disk until a person turns recording on (see [DiagnosticsSession]).
- */
-class EventLog(private val limit: Int = 400) {
-    private val lines = ArrayDeque<String>()
-
-    /** Adds a line, stamped with the wall clock and tagged with the part of the app that wrote it. */
-    fun add(tag: String, message: String): String {
-        val line = "${STAMP.format(Instant.now())} $tag: $message"
-        synchronized(lines) {
-            lines.addLast(line)
-            while (lines.size > limit) lines.removeFirst()
-        }
-        return line
-    }
-
-    /** The lines kept so far, oldest first. */
-    fun snapshot(): List<String> = synchronized(lines) { lines.toList() }
-
-    private companion object {
-        /** Month and day are enough to line events up inside one report; the year only adds noise. */
-        val STAMP: DateTimeFormatter = DateTimeFormatter.ofPattern("MM-dd HH:mm:ss.SSS").withZone(ZoneId.systemDefault())
-    }
-}
 
 /**
  * A diagnostics session: what the app does after a person turns recording on, written line by line
@@ -53,18 +22,17 @@ class DiagnosticsSession(
 ) {
     private val startedAt = clock()
     private var written = if (append && file.isFile) file.length() else 0L
-    @Volatile private var ended = false
 
     /** Lines written so far, for the sheet that shows a recording running. */
     @Volatile var lines = 0
         private set
 
-    private val out: BufferedWriter? = runCatching {
+    @Volatile private var out: BufferedWriter? = runCatching {
         file.parentFile?.mkdirs()
         java.io.FileOutputStream(file, append).bufferedWriter()
     }.getOrNull()
 
-    val running: Boolean get() = !ended && out != null
+    val running: Boolean get() = out != null
 
     fun elapsedMillis(): Long = clock() - startedAt
 
@@ -72,7 +40,6 @@ class DiagnosticsSession(
     @Synchronized
     fun line(text: String): Boolean {
         val sink = out ?: return false
-        if (ended) return false
         if (clock() - startedAt > limitMillis) return refuse("the session ran its ${limitMillis / 60_000} minutes")
         val size = text.utf8Size() + 1L
         if (written + size > limitBytes) return refuse("the session filled ${limitBytes / (1024 * 1024)} MB")
@@ -90,9 +57,8 @@ class DiagnosticsSession(
     /** Ends the session, saying why in the file, and closes it. Safe to call twice. */
     @Synchronized
     fun end(reason: String) {
-        if (ended) return
-        ended = true
         val sink = out ?: return
+        out = null
         runCatching { sink.write("— session ended: $reason\n") }
         runCatching { sink.close() }
     }
@@ -129,7 +95,11 @@ class DiagnosticReport(
     /** Addresses, host names and labels that must not leave the phone. */
     private val secrets: List<String>,
 ) {
-    private val sortedSecrets = secrets.filter { it.length >= MIN_SECRET }.sortedByDescending { it.length }
+    private val sortedSecrets = secrets.asSequence()
+        .filter { it.length >= MIN_SECRET }
+        .distinctBy { it.lowercase() }
+        .sortedByDescending { it.length }
+        .toList()
 
     /**
      * The report, kept to [limit] characters of log when a session has run for a while: a file
@@ -141,29 +111,28 @@ class DiagnosticReport(
         head.appendLine()
         for (fact in facts) head.appendLine("${fact.label}: ${masked(fact.value)}")
         head.appendLine()
+        val bound = limit.coerceAtLeast(0)
         if (sections.all { it.lines.isEmpty() }) {
             val empty = "events:\n  (none)\n"
-            return if (head.length + empty.length <= limit) head.append(empty).toString() else head.toString()
+            if (head.length + empty.length <= bound) head.append(empty)
+            return if (head.length <= bound) head.toString() else head.substring(0, bound)
         }
         if (limit == Int.MAX_VALUE) {
             return head.append(log(sections)).toString()
         }
         // Select and mask only from the tail so megabytes of discarded history are never regex-scanned.
-        val room = (limit - head.length).coerceAtLeast(0)
-        val trimmedRoom = (limit - head.length - NOTE_ROOM).coerceAtLeast(0)
-        val rawLines = ArrayList<Pair<String, Boolean>>()
+        val room = (bound - head.length).coerceAtLeast(0)
+        val trimmedRoom = (bound - head.length - NOTE_ROOM).coerceAtLeast(0)
+        var remaining = 0
         for (section in sections) {
-            if (section.lines.isEmpty()) continue
-            rawLines.add("${section.name}:" to true)
-            for (line in section.lines) rawLines.add(line to false)
+            if (section.lines.isNotEmpty()) remaining += 1 + section.lines.size
         }
         val kept = ArrayDeque<String>()
         var keptLen = 0
         var dropped = 0
         var exceeded = false
-        for (i in rawLines.lastIndex downTo 0) {
-            val (raw, isHeader) = rawLines[i]
-            val formatted = if (isHeader) "$raw\n" else "  ${masked(raw)}\n"
+        fun pushLine(formatted: String): Boolean {
+            remaining--
             if (keptLen + formatted.length > room) {
                 exceeded = true
                 // Re-trim if we just crossed the full budget and now need NOTE_ROOM for the banner.
@@ -171,17 +140,27 @@ class DiagnosticReport(
                     keptLen -= kept.removeFirst().length
                     dropped++
                 }
-                dropped++
-                // Remaining earlier lines would also be dropped; count them directly without masking.
-                dropped += i
-                break
+                dropped += 1 + remaining
+                return false
             }
             kept.addFirst(formatted)
             keptLen += formatted.length
+            return true
         }
-        if (exceeded && dropped > 0) head.appendLine("  ($dropped earlier lines left out)")
+        outer@ for (sIdx in sections.lastIndex downTo 0) {
+            val section = sections[sIdx]
+            if (section.lines.isEmpty()) continue
+            for (lIdx in section.lines.lastIndex downTo 0) {
+                if (!pushLine("  ${masked(section.lines[lIdx])}\n")) break@outer
+            }
+            if (!pushLine("${section.name}:\n")) break@outer
+        }
+        if (exceeded && dropped > 0) {
+            val note = "  ($dropped earlier lines left out)\n"
+            if (head.length + note.length + keptLen <= bound) head.append(note)
+        }
         for (line in kept) head.append(line)
-        return head.toString()
+        return if (head.length <= bound) head.toString() else head.substring(0, bound)
     }
 
     private fun log(list: List<ReportSection>): String = buildString {
@@ -193,14 +172,38 @@ class DiagnosticReport(
     }
 
     private fun masked(text: String): String {
-        var out = IPV4.replace(text) { "${it.groupValues[1]}.${it.groupValues[2]}.x.x" }
-        out = IPV6.replace(out) { maskedIpv6(it.value) }
-        out = TAILNET_NAME.replace(out) { "$HIDDEN.${it.groupValues[1]}.net" }
-        // Longest first: one host's address can be the start of another's.
-        for (secret in sortedSecrets) {
-            out = out.replace(secret, HIDDEN, ignoreCase = true)
+        var out = text
+        if ('.' in out) {
+            out = IPV4.replace(out) { "${it.groups[1]!!.value}.${it.groups[2]!!.value}.x.x" }
         }
-        return out
+        if (mayContainIpv6(out)) {
+            out = IPV6.replace(out) { maskedIpv6(it.value) }
+        }
+        if ('.' in out) {
+            out = TAILNET_NAME.replace(out) { "$PLACEHOLDER.${it.groups[1]!!.value.lowercase()}.net" }
+        }
+        // Longest first: one host's address can be the start of another's. Replace via a private-use
+        // sentinel so a secret that is a substring of "<hidden>" cannot rewrite earlier placeholders.
+        for (secret in sortedSecrets) {
+            out = out.replace(secret, PLACEHOLDER, ignoreCase = true)
+        }
+        return if (PLACEHOLDER in out) out.replace(PLACEHOLDER, HIDDEN) else out
+    }
+
+    private fun mayContainIpv6(text: String): Boolean {
+        var colons = 0
+        var prevColon = false
+        for (i in text.indices) {
+            if (text[i] == ':') {
+                if (prevColon) return true
+                colons++
+                if (colons >= 7) return true
+                prevColon = true
+            } else {
+                prevColon = false
+            }
+        }
+        return false
     }
 
     /** `2409:8a00::1` becomes `2409:x:x`; an address with no first group, such as `::1`, becomes `::x`. */
@@ -209,6 +212,7 @@ class DiagnosticReport(
 
     private companion object {
         const val HIDDEN = "<hidden>"
+        const val PLACEHOLDER = "\uE000"
         const val MIN_SECRET = 3
 
         /** Room for the note that says lines were left out. */
@@ -229,6 +233,6 @@ class DiagnosticReport(
         )
 
         /** A MagicDNS name is the person's node name; the tailnet's suffix says nothing about them. */
-        val TAILNET_NAME = Regex("""\b(?:[A-Za-z0-9][A-Za-z0-9-]*\.)+(ts|tailscale)\.net\b""")
+        val TAILNET_NAME = Regex("""\b(?:[A-Za-z0-9][A-Za-z0-9-]*\.)+(ts|tailscale)\.net\b""", RegexOption.IGNORE_CASE)
     }
 }

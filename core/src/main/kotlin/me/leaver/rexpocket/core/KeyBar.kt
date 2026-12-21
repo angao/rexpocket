@@ -24,19 +24,19 @@ enum class BuiltinKey(
     val category: KeyBarCategory,
     val shortLabel: String,
     val press: KeyPress? = null,
-    val ownMods: String = "",
+    val ownMods: Set<Mod> = emptySet(),
     val modifier: Mod? = null,
 ) {
     // Control & modifiers
     Escape("escape", KeyBarCategory.Control, "Esc", KeyPress("escape", 0)),
     Tab("tab", KeyBarCategory.Control, "Tab", KeyPress("tab", 0)),
     Ctrl("ctrl", KeyBarCategory.Control, "Ctrl", modifier = Mod.Ctrl),
-    CtrlC("ctrl_c", KeyBarCategory.Control, "C-c", KeyPress("key_c", 'c'.code, text = "c"), ownMods = "ctrl"),
+    CtrlC("ctrl_c", KeyBarCategory.Control, "C-c", KeyPress("key_c", 'c'.code, text = "c"), ownMods = setOf(Mod.Ctrl)),
     Alt("alt", KeyBarCategory.Control, "Alt", modifier = Mod.Alt),
     Shift("shift", KeyBarCategory.Control, "Shift", modifier = Mod.Shift),
     Enter("enter", KeyBarCategory.Control, "↵", KeyPress("enter", 0)),
-    ShiftTab("shift_tab", KeyBarCategory.Control, "S-Tab", KeyPress("tab", 0), ownMods = "shift"),
-    NewLine("new_line", KeyBarCategory.Control, "S-↵", KeyPress("enter", 0), ownMods = "shift"),
+    ShiftTab("shift_tab", KeyBarCategory.Control, "S-Tab", KeyPress("tab", 0), ownMods = setOf(Mod.Shift)),
+    NewLine("new_line", KeyBarCategory.Control, "S-↵", KeyPress("enter", 0), ownMods = setOf(Mod.Shift)),
 
     // Navigation & editing
     ArrowLeft("arrow_left", KeyBarCategory.Navigation, "←", KeyPress("arrow_left", 0)),
@@ -50,15 +50,15 @@ enum class BuiltinKey(
     Delete("delete", KeyBarCategory.Navigation, "Del", KeyPress("delete", 0)),
 
     // Common control chords
-    CtrlD("ctrl_d", KeyBarCategory.Shortcuts, "C-d", KeyPress("key_d", 'd'.code, text = "d"), ownMods = "ctrl"),
-    CtrlZ("ctrl_z", KeyBarCategory.Shortcuts, "C-z", KeyPress("key_z", 'z'.code, text = "z"), ownMods = "ctrl"),
-    CtrlR("ctrl_r", KeyBarCategory.Shortcuts, "C-r", KeyPress("key_r", 'r'.code, text = "r"), ownMods = "ctrl"),
-    CtrlL("ctrl_l", KeyBarCategory.Shortcuts, "C-l", KeyPress("key_l", 'l'.code, text = "l"), ownMods = "ctrl"),
-    CtrlA("ctrl_a", KeyBarCategory.Shortcuts, "C-a", KeyPress("key_a", 'a'.code, text = "a"), ownMods = "ctrl"),
-    CtrlE("ctrl_e", KeyBarCategory.Shortcuts, "C-e", KeyPress("key_e", 'e'.code, text = "e"), ownMods = "ctrl"),
-    CtrlW("ctrl_w", KeyBarCategory.Shortcuts, "C-w", KeyPress("key_w", 'w'.code, text = "w"), ownMods = "ctrl"),
-    CtrlU("ctrl_u", KeyBarCategory.Shortcuts, "C-u", KeyPress("key_u", 'u'.code, text = "u"), ownMods = "ctrl"),
-    CtrlB("ctrl_b", KeyBarCategory.Shortcuts, "C-b", KeyPress("key_b", 'b'.code, text = "b"), ownMods = "ctrl"),
+    CtrlD("ctrl_d", KeyBarCategory.Shortcuts, "C-d", KeyPress("key_d", 'd'.code, text = "d"), ownMods = setOf(Mod.Ctrl)),
+    CtrlZ("ctrl_z", KeyBarCategory.Shortcuts, "C-z", KeyPress("key_z", 'z'.code, text = "z"), ownMods = setOf(Mod.Ctrl)),
+    CtrlR("ctrl_r", KeyBarCategory.Shortcuts, "C-r", KeyPress("key_r", 'r'.code, text = "r"), ownMods = setOf(Mod.Ctrl)),
+    CtrlL("ctrl_l", KeyBarCategory.Shortcuts, "C-l", KeyPress("key_l", 'l'.code, text = "l"), ownMods = setOf(Mod.Ctrl)),
+    CtrlA("ctrl_a", KeyBarCategory.Shortcuts, "C-a", KeyPress("key_a", 'a'.code, text = "a"), ownMods = setOf(Mod.Ctrl)),
+    CtrlE("ctrl_e", KeyBarCategory.Shortcuts, "C-e", KeyPress("key_e", 'e'.code, text = "e"), ownMods = setOf(Mod.Ctrl)),
+    CtrlW("ctrl_w", KeyBarCategory.Shortcuts, "C-w", KeyPress("key_w", 'w'.code, text = "w"), ownMods = setOf(Mod.Ctrl)),
+    CtrlU("ctrl_u", KeyBarCategory.Shortcuts, "C-u", KeyPress("key_u", 'u'.code, text = "u"), ownMods = setOf(Mod.Ctrl)),
+    CtrlB("ctrl_b", KeyBarCategory.Shortcuts, "C-b", KeyPress("key_b", 'b'.code, text = "b"), ownMods = setOf(Mod.Ctrl)),
 
     // Common terminal symbols
     Slash("slash", KeyBarCategory.Symbols, "/", KeyPress("slash", '/'.code, text = "/")),
@@ -141,8 +141,6 @@ enum class ShortcutSpecialKey(
     F12("f12", "F12"),
     ;
 
-    fun toKeyPress(): KeyPress = KeyPress(code = code, codepoint = codepoint, text = text)
-
     companion object {
         private val byCode = entries.associateBy { it.code }
 
@@ -155,17 +153,15 @@ sealed interface CustomKeyAction {
     /** Sends literal text or symbol sequence to the active terminal. */
     data class Text(val text: String) : CustomKeyAction
 
-    /** Sends a Rex `client.key` press with optional own modifiers (e.g. `"ctrl"`, `"shift+ctrl"`). */
+    /** Sends a Rex `client.key` press with optional own modifiers. */
     data class Key(
         val code: String,
-        val mods: String = "",
+        val mods: Set<Mod> = emptySet(),
         val text: String = "",
         val codepoint: Int = 0,
         val shifted: Boolean = false,
     ) : CustomKeyAction {
         fun toKeyPress(): KeyPress = KeyPress(code = code, codepoint = codepoint, shifted = shifted, text = text)
-
-        fun modifierSet(): Set<Mod> = parseModSet(mods)
     }
 }
 
@@ -174,7 +170,7 @@ sealed interface KeyBarItem {
     val id: String
 
     data class Builtin(val key: BuiltinKey) : KeyBarItem {
-        override val id: String get() = "builtin:${key.wireId}"
+        override val id: String = "builtin:${key.wireId}"
     }
 
     data class Custom(
@@ -184,20 +180,12 @@ sealed interface KeyBarItem {
     ) : KeyBarItem
 }
 
-/**
- * Default key bar items in the canonical order, optionally preserving legacy `keybar_alt` and
- * `keybar_shift` toggles when migrating an existing install.
- */
-fun defaultKeyBarItems(
-    includeAlt: Boolean = false,
-    includeShift: Boolean = false,
-): List<KeyBarItem> = buildList {
+/** Default key bar items in the canonical order. */
+fun defaultKeyBarItems(): List<KeyBarItem> = buildList {
     add(KeyBarItem.Builtin(BuiltinKey.Escape))
     add(KeyBarItem.Builtin(BuiltinKey.Tab))
     add(KeyBarItem.Builtin(BuiltinKey.Ctrl))
     add(KeyBarItem.Builtin(BuiltinKey.CtrlC))
-    if (includeAlt) add(KeyBarItem.Builtin(BuiltinKey.Alt))
-    if (includeShift) add(KeyBarItem.Builtin(BuiltinKey.Shift))
     add(KeyBarItem.Builtin(BuiltinKey.Enter))
     add(KeyBarItem.Builtin(BuiltinKey.Slash))
     add(KeyBarItem.Builtin(BuiltinKey.Minus))
@@ -240,23 +228,21 @@ fun List<KeyBarItem>.upsertCustom(item: KeyBarItem.Custom): List<KeyBarItem> {
 
 fun List<KeyBarItem>.removeById(id: String): List<KeyBarItem> = filterNot { it.id == id }
 
-/** Joins [mods] in canonical Rex modifier order (`shift+ctrl+alt`). */
-fun formatModsWire(mods: Set<Mod>): String =
-    Mod.entries.filter { it in mods }.joinToString("+") { it.wire }
-
-fun parseModSet(mods: String): Set<Mod> {
-    if (mods.isBlank()) return emptySet()
-    val parts = mods.split('+').map { it.trim().lowercase() }.toSet()
-    return Mod.entries.filterTo(LinkedHashSet()) { it.wire in parts }
-}
-
 /**
  * Extracts the last Unicode code point from [input] so single-key fields never split UTF-16
  * surrogate pairs (e.g. emoji) into lone surrogates.
  */
 fun lastCodePointText(input: String): String {
-    if (input.isEmpty()) return ""
-    return String(Character.toChars(input.codePointBefore(input.length)))
+    var i = input.length
+    while (i > 0) {
+        val cp = input.codePointBefore(i)
+        val count = Character.charCount(cp)
+        if (count > 1 || !Character.isSurrogate(cp.toChar())) {
+            return String(Character.toChars(cp))
+        }
+        i -= count
+    }
+    return ""
 }
 
 /**
@@ -285,16 +271,28 @@ fun defaultShortcutLabel(mods: Set<Mod>, keyLabel: String): String {
 /** Compact label for a custom text key when the user leaves the label blank. */
 fun defaultCustomTextLabel(text: String): String {
     val compact = text.replace('\r', ' ').replace('\n', ' ').trim()
-    return if (compact.isEmpty()) "␣" else compact.take(8)
+    if (compact.isEmpty()) return "␣"
+    val out = StringBuilder(minOf(compact.length, 16))
+    var i = 0
+    var count = 0
+    while (i < compact.length && count < 8) {
+        val cp = compact.codePointAt(i)
+        val chars = Character.charCount(cp)
+        if (chars > 1 || !Character.isSurrogate(cp.toChar())) {
+            out.appendCodePoint(cp)
+            count++
+        }
+        i += chars
+    }
+    return if (out.isEmpty()) "␣" else out.toString()
 }
 
 /** Human-readable summary of a [CustomKeyAction.Key] for list rows, e.g. `Ctrl+B` or `F2`. */
 fun describeShortcutAction(action: CustomKeyAction.Key): String {
-    val mods = action.modifierSet()
     val parts = buildList {
-        if (Mod.Ctrl in mods) add("Ctrl")
-        if (Mod.Alt in mods) add("Alt")
-        if (Mod.Shift in mods) add("Shift")
+        if (Mod.Ctrl in action.mods) add("Ctrl")
+        if (Mod.Alt in action.mods) add("Alt")
+        if (Mod.Shift in action.mods) add("Shift")
         add(shortcutKeyDisplayName(action))
     }
     return parts.joinToString("+")
@@ -312,7 +310,6 @@ fun shortcutKeyDisplayName(action: CustomKeyAction.Key): String {
 }
 
 private val REVERSE_SHIFTED: Map<Char, Char> = SHIFTED.entries
-    .filter { (unshifted, shifted) -> unshifted != shifted }
     .associate { (unshifted, shifted) -> shifted to unshifted }
 
 /** JSON serialization/deserialization for [KeyBarItem] lists stored in app preferences. */
@@ -342,7 +339,7 @@ object KeyBarCodec {
                             .put("id", item.id)
                             .put("label", item.label)
                             .put("code", action.code)
-                            .put("mods", formatModsWire(action.modifierSet()))
+                            .put("mods", formatModsWire(action.mods))
                             .put("text", action.text)
                             .put("codepoint", action.codepoint)
                             .put("shifted", action.shifted),
@@ -360,30 +357,29 @@ object KeyBarCodec {
      */
     fun decode(raw: String): List<KeyBarItem>? {
         val arr = runCatching { JSONArray(raw) }.getOrNull() ?: return null
-        val seenBuiltins = HashSet<BuiltinKey>()
         val seenIds = HashSet<String>()
         return buildList(arr.length()) {
-            for (i in 0 until arr.length()) {
-                val o = arr.optJSONObject(i) ?: continue
+            arr.forEachObject { o ->
                 when (o.optNullableString("type")) {
                     "builtin" -> {
-                        val key = BuiltinKey.fromWireId(o.optNullableString("key") ?: continue) ?: continue
-                        if (seenBuiltins.add(key)) add(KeyBarItem.Builtin(key))
+                        val key = BuiltinKey.fromWireId(o.optNullableString("key") ?: return@forEachObject) ?: return@forEachObject
+                        val item = KeyBarItem.Builtin(key)
+                        if (seenIds.add(item.id)) add(item)
                     }
 
                     "text" -> {
-                        val id = o.optNullableString("id")?.takeIf { it.isNotBlank() } ?: continue
+                        val id = o.optNullableString("id")?.takeIf { it.isNotBlank() && !it.startsWith(BUILTIN_ID_PREFIX) } ?: return@forEachObject
                         val text = o.optNullableString("text").orEmpty()
-                        if (text.isEmpty() || !seenIds.add(id)) continue
+                        if (text.isEmpty() || !seenIds.add(id)) return@forEachObject
                         val label = o.optNullableString("label").orEmpty().trim().ifEmpty { defaultCustomTextLabel(text) }
                         add(KeyBarItem.Custom(id = id, label = label, action = CustomKeyAction.Text(text)))
                     }
 
                     "shortcut" -> {
-                        val id = o.optNullableString("id")?.takeIf { it.isNotBlank() } ?: continue
-                        val code = o.optNullableString("code")?.trim()?.takeIf { it.isNotEmpty() } ?: continue
-                        if (!seenIds.add(id)) continue
-                        val mods = formatModsWire(parseModSet(o.optNullableString("mods").orEmpty()))
+                        val id = o.optNullableString("id")?.takeIf { it.isNotBlank() && !it.startsWith(BUILTIN_ID_PREFIX) } ?: return@forEachObject
+                        val code = o.optNullableString("code")?.trim()?.takeIf { it.isNotEmpty() } ?: return@forEachObject
+                        if (!seenIds.add(id)) return@forEachObject
+                        val mods = parseModSet(o.optNullableString("mods").orEmpty())
                         val text = o.optNullableString("text").orEmpty()
                         val codepoint = o.optInt("codepoint", 0)
                         val shifted = o.optBoolean("shifted", false)
@@ -395,7 +391,7 @@ object KeyBarCodec {
                             shifted = shifted,
                         )
                         val label = o.optNullableString("label").orEmpty().trim().ifEmpty {
-                            defaultShortcutLabel(action.modifierSet(), shortcutKeyDisplayName(action))
+                            defaultShortcutLabel(action.mods, shortcutKeyDisplayName(action))
                         }
                         add(KeyBarItem.Custom(id = id, label = label, action = action))
                     }
@@ -403,4 +399,6 @@ object KeyBarCodec {
             }
         }
     }
+
+    private const val BUILTIN_ID_PREFIX = "builtin:"
 }

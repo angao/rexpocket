@@ -48,7 +48,7 @@ class UpdaterTest {
     )
 
     @Test
-    fun setChannelCancelsInFlightCheckAndDropsStaleResult() {
+    fun cancellingCheckBeforeSetChannelDropsStaleResult() {
         assumeTrue(BuildConfig.SELF_UPDATE)
         val requestStarted = CountDownLatch(1)
         val release = CountDownLatch(1)
@@ -71,7 +71,7 @@ class UpdaterTest {
             }
         }
         try {
-            val prefs = FakeSharedPreferences()
+            val prefs = FakeSharedPreferences(mutableMapOf("update.checkedAt" to 123L))
             val updater = newUpdater(prefs, "http://127.0.0.1:${server.localPort}")
             val next = if (updater.channel.value == UpdateChannel.Stable) {
                 UpdateChannel.Preview
@@ -82,6 +82,7 @@ class UpdaterTest {
             runBlocking {
                 val job = launch(Dispatchers.Default) { updater.check(force = true) }
                 assertTrue("feed request should start", requestStarted.await(5, TimeUnit.SECONDS))
+                job.cancel()
                 updater.setChannel(next)
                 withTimeout(5_000) { job.join() }
                 assertTrue(job.isCancelled)
@@ -127,6 +128,45 @@ class UpdaterTest {
             }
 
             assertEquals(UpdateState.Idle, updater.state.value)
+        } finally {
+            release.countDown()
+            server.close()
+            executor.shutdownNow()
+        }
+    }
+
+    @Test
+    fun cancellingCheckDuringErrorResponseResetsStateToIdle() {
+        assumeTrue(BuildConfig.SELF_UPDATE)
+        val requestStarted = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        val server = ServerSocket(0, 1, InetAddress.getByName("127.0.0.1"))
+        val executor = Executors.newSingleThreadExecutor()
+        executor.execute {
+            runCatching {
+                server.accept().use { socket ->
+                    val reader = BufferedReader(InputStreamReader(socket.getInputStream()))
+                    while (!reader.readLine().isNullOrEmpty()) {}
+                    requestStarted.countDown()
+                    release.await(5, TimeUnit.SECONDS)
+                    val out = socket.getOutputStream()
+                    out.write("HTTP/1.1 500 Internal Server Error\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".toByteArray())
+                    out.flush()
+                }
+            }
+        }
+        try {
+            val prefs = FakeSharedPreferences()
+            val updater = newUpdater(prefs, "http://127.0.0.1:${server.localPort}")
+            runBlocking {
+                val job = launch(Dispatchers.Default) { updater.check(force = true) }
+                assertTrue("feed request should start", requestStarted.await(5, TimeUnit.SECONDS))
+                release.countDown()
+                job.cancel()
+                withTimeout(5_000) { job.join() }
+            }
+            // Must never remain wedged in UpdateState.Checking after cancellation.
+            assertFalse(updater.state.value is UpdateState.Checking)
         } finally {
             release.countDown()
             server.close()

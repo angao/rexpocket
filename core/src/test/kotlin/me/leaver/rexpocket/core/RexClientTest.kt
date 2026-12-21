@@ -68,7 +68,7 @@ class RexClientTest {
             server.start()
             val client = RexClient(
                 connectTimeoutMs = 5_000,
-                client = ClientInfo(name = "RexPocket Next", version = "0.2.2"),
+                client = ClientInfo(version = "0.2.2"),
             )
             // No welcome comes back, so the connect keeps waiting while its hello is read.
             val connecting = launch {
@@ -83,7 +83,7 @@ class RexClientTest {
             try {
                 val message = withTimeout(5_000) { hello.await() }
                 assertEquals("hello", message.getString("type"))
-                assertEquals("RexPocket Next", message.getJSONObject("client").getString("name"))
+                assertEquals("RexPocket", message.getJSONObject("client").getString("name"))
                 assertEquals("0.2.2", message.getJSONObject("client").getString("version"))
             } finally {
                 client.close()

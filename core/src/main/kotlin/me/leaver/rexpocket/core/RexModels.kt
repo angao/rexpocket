@@ -12,13 +12,9 @@ data class Endpoint(
 ) {
     val viaSsh: Boolean get() = !sshUser.isNullOrBlank()
 
-    fun httpBase(): String = url("http", "https")
-
-    fun ws(path: String): String = url("ws", "wss", path)
-
-    private fun url(plainScheme: String, tlsScheme: String, path: String = ""): String {
-        if (viaSsh) return "$plainScheme://$SSH_HOST:$SSH_PORT$path"
-        val scheme = if (plaintext) plainScheme else tlsScheme
+    fun ws(path: String): String {
+        if (viaSsh) return "ws://$SSH_HOST:$SSH_PORT$path"
+        val scheme = if (plaintext) "ws" else "wss"
         return "$scheme://${normalizedHost()}:$port$path"
     }
 
@@ -29,7 +25,10 @@ data class Endpoint(
     private fun normalizedHost(): String {
         var h = host.trim()
         for (prefix in SCHEME_PREFIXES) {
-            if (h.startsWith(prefix)) h = h.removePrefix(prefix)
+            if (h.startsWith(prefix, ignoreCase = true)) {
+                h = h.substring(prefix.length)
+                break
+            }
         }
         h = h.trimEnd('/')
         val slash = h.indexOf('/')
@@ -85,8 +84,6 @@ data class WindowInfo(
 ) {
     /** The pane this tab shows on the phone: its focused block, or its first one. */
     fun focusedBlock(): BlockInfo? = blocks.firstOrNull { it.id == focusedBlockId } ?: blocks.firstOrNull()
-
-    fun focusedIndex(): Int = focusedBlock()?.let { blocks.indexOf(it) } ?: -1
 }
 
 data class SessionView(
@@ -110,27 +107,32 @@ data class SessionView(
     fun paneToShow(remembered: String?, windowId: String? = null): BlockInfo? {
         val tab = windowId?.let { id -> windows.firstOrNull { it.id == id } }
         if (tab != null) return remembered?.let { id -> tab.blocks.firstOrNull { it.id == id } } ?: tab.focusedBlock()
-        return remembered?.let { id -> allBlocks().firstOrNull { it.id == id } } ?: focusedBlock()
+        return remembered?.let(::findBlock) ?: focusedBlock()
     }
 
     fun allBlocks(): List<BlockInfo> = windows.flatMap { it.blocks }
 
-    /**
-     * The same view with one block's owner replaced. Rex's events decide an owner change at once,
-     * while a view fetched in their wake can still name the old owner; the revision stays the
-     * server's to raise, because this is not a new snapshot of the session.
-     */
-    fun withOwner(blockId: String, owner: String?): SessionView = copy(
-        windows = windows.map { window ->
-            if (window.blocks.none { it.id == blockId }) {
-                window
-            } else {
-                window.copy(blocks = window.blocks.map { block ->
-                    if (block.id == blockId) block.copy(owner = owner) else block
-                })
-            }
-        },
-    )
+    fun findBlock(id: String): BlockInfo? {
+        for (w in windows) {
+            for (b in w.blocks) if (b.id == id) return b
+        }
+        return null
+    }
+
+    fun containsBlock(id: String): Boolean = findBlock(id) != null
+
+    inline fun anyBlock(predicate: (BlockInfo) -> Boolean): Boolean {
+        for (w in windows) {
+            for (b in w.blocks) if (predicate(b)) return true
+        }
+        return false
+    }
+
+    inline fun forEachBlock(action: (BlockInfo) -> Unit) {
+        for (w in windows) {
+            for (b in w.blocks) action(b)
+        }
+    }
 
     /**
      * This view as the phone shows it, on its own [place] - the pane it chose - and each tab's
@@ -203,19 +205,19 @@ private fun statusRank(state: String): Int = when (state) {
     else -> 9
 }
 
-fun summarizeStatus(records: Collection<ProgramRecord>): ProgramRecord? {
+internal fun summarizeStatus(records: Collection<ProgramRecord>): ProgramRecord? {
     if (records.isEmpty()) return null
     return records.minBy { statusRank(it.state) }
 }
 
-private inline fun JSONArray?.forEachObject(action: (JSONObject) -> Unit) {
+inline fun JSONArray?.forEachObject(action: (JSONObject) -> Unit) {
     if (this == null) return
     for (i in 0 until length()) {
         optJSONObject(i)?.let(action)
     }
 }
 
-fun parseView(obj: JSONObject): SessionView {
+internal fun parseView(obj: JSONObject): SessionView {
     val windows = buildList {
         obj.optJSONArray("windows").forEachObject { w ->
             val blocks = ArrayList<BlockInfo>()
@@ -257,7 +259,7 @@ fun parseView(obj: JSONObject): SessionView {
     )
 }
 
-fun parseSessions(array: JSONArray?): List<ListedSession> {
+internal fun parseSessions(array: JSONArray?): List<ListedSession> {
     if (array == null) return emptyList()
     val seen = LinkedHashMap<String, ListedSession>()
     array.forEachObject { o ->
@@ -269,7 +271,7 @@ fun parseSessions(array: JSONArray?): List<ListedSession> {
     return seen.values.toList()
 }
 
-fun parseProgramRecords(obj: JSONObject): List<ProgramRecord> = buildList {
+internal fun parseProgramRecords(obj: JSONObject): List<ProgramRecord> = buildList {
     obj.optJSONArray("records").forEachObject { o ->
         add(parseProgramRecord(o, o.optNullableString("id") ?: ""))
     }
@@ -287,7 +289,7 @@ private fun parseProgramRecord(o: JSONObject, id: String) = ProgramRecord(
  * A pane's status records, keyed by record id, after Rex's `program_status_changed` [event]: each
  * report replaces its record, and an event without one clears it.
  */
-fun applyStatusEvent(records: Map<String, ProgramRecord>, event: JSONObject): Map<String, ProgramRecord> {
+internal fun applyStatusEvent(records: Map<String, ProgramRecord>, event: JSONObject): Map<String, ProgramRecord> {
     val id = event.optNullableString("id") ?: ""
     val record = event.optJSONObject("record") ?: return records - id
     return records + (id to parseProgramRecord(record, id))
@@ -298,7 +300,7 @@ fun applyStatusEvent(records: Map<String, ProgramRecord>, event: JSONObject): Ma
  * The name it was started by comes first: an agent written for node runs as `node` but is started
  * as `pi`, and that is the name a person knows it by. A login shell's leading dash is dropped.
  */
-fun foregroundProgram(process: JSONObject): String? {
+internal fun foregroundProgram(process: JSONObject): String? {
     val fg = process.optJSONObject("foreground") ?: return null
     val started = fg.optNullableString("argv0")?.removePrefix("-")?.substringAfterLast('/')
     return started?.takeIf { it.isNotBlank() } ?: fg.optNullableString("name")?.takeIf { it.isNotBlank() }
@@ -310,7 +312,7 @@ fun foregroundProgram(process: JSONObject): String? {
  * title; that is noise, and Rex says who set it, so only a title from a program other than a shell
  * is kept - `π - rexpocket` from pi, not `( exec -a claude … )` from zsh.
  */
-fun programTitle(answer: JSONObject): String? {
+internal fun programTitle(answer: JSONObject): String? {
     val title = answer.optNullableString("title")?.trim()?.takeIf { it.isNotEmpty() } ?: return null
     val owner = answer.optJSONObject("owner")?.optNullableString("name")
     return if (programMark(owner) == ProgramMark.Shell) null else title
@@ -321,7 +323,7 @@ fun programTitle(answer: JSONObject): String? {
  * records (`idle`, `done`, `error`) can outlive the process that emitted them in OSC 7501; once
  * the foreground has returned to a shell, show the shell instead of the exited program.
  */
-fun paneProgram(status: ProgramRecord?, foreground: String?): String? {
+internal fun paneProgram(status: ProgramRecord?, foreground: String?): String? {
     val reported = status?.app?.takeIf { it.isNotBlank() }
     val fg = foreground?.takeIf { it.isNotBlank() }
     if (reported != null && (fg == null || status.isActive || programMark(fg) != ProgramMark.Shell)) {
@@ -364,16 +366,17 @@ fun programMark(program: String?, reportedApp: String? = null): ProgramMark {
         }
         val full = trimmed.normalizeExe().replace(WHITESPACE, "-")
         val head = trimmed.split(WHITESPACE, limit = 2).first().normalizeExe()
-        if (full.isEmpty() && head.isEmpty()) return ProgramMark.Shell
         return markForName(full, reportedApp)
             ?: head.takeIf { it != full }?.let { markForName(it, reportedApp) }
             ?: ProgramMark.Other
     }
     // A path is the executable and everything after its last separator; a command line's first
     // word is the program, and the rest only matters when the path itself has spaces in it.
-    val firstRaw = trimmed.split(WHITESPACE, limit = 2).first()
+    val parts = trimmed.split(WHITESPACE, limit = 2)
+    val firstRaw = parts.first()
+    val rest = parts.getOrNull(1).orEmpty()
     val firstToken = firstRaw.basename().normalizeExe()
-    val tailBase = if ('/' in firstRaw || '\\' in firstRaw) {
+    val tailBase = if (looksLikeSpacedExecutablePath(firstRaw, rest)) {
         trimmed.basename().normalizeExe().replace(WHITESPACE, "-")
     } else {
         ""
@@ -387,7 +390,21 @@ fun programMark(program: String?, reportedApp: String? = null): ProgramMark {
 /** The one fallback letter for a program, ignoring its directory and its arguments. */
 fun programInitial(program: String?): String {
     val trimmed = cleanProgram(program) ?: return ""
-    return trimmed.split(WHITESPACE, limit = 2).first().basename().take(1).uppercase()
+    val parts = trimmed.split(WHITESPACE, limit = 2)
+    val firstRaw = parts.first()
+    val rest = parts.getOrNull(1).orEmpty()
+    val base = if (looksLikeSpacedExecutablePath(firstRaw, rest)) trimmed.basename() else firstRaw.basename()
+    return base.take(1).uppercase()
+}
+
+private fun looksLikeSpacedExecutablePath(firstRaw: String, rest: String): Boolean {
+    if (rest.isEmpty()) return false
+    if ('/' !in firstRaw && '\\' !in firstRaw) return false
+    if ('/' !in rest && '\\' !in rest) return false
+    if (firstRaw.endsWith(".exe", ignoreCase = true)) return false
+    if (rest[0] == '/' || rest[0] == '\\' || rest[0] == '-' || rest[0] == '~') return false
+    if (rest.length >= 2 && rest[1] == ':') return false
+    return true
 }
 
 private fun markForName(name: String, reportedApp: String?): ProgramMark? = when (name) {
@@ -427,12 +444,12 @@ private fun markForName(name: String, reportedApp: String?): ProgramMark? = when
     else -> null
 }
 
-fun shortId(id: String): String {
+internal fun shortId(id: String): String {
     val tail = id.substringAfterLast(':').substringAfterLast('-')
     return if (tail.length >= 4) tail.takeLast(6) else id.takeLast(6)
 }
 
-fun JSONObject.optNullableString(key: String): String? {
+internal fun JSONObject.optNullableString(key: String): String? {
     if (!has(key) || isNull(key)) return null
     return optString(key)
 }
@@ -472,4 +489,4 @@ private fun collectPlacements(node: JSONObject, bounds: Rect, into: MutableList<
     split.optJSONObject("after")?.let { collectPlacements(it, bounds, into) }
 }
 
-class RexCallException(val code: String, message: String) : Exception(message)
+internal class RexCallException(val code: String, message: String) : Exception(message)

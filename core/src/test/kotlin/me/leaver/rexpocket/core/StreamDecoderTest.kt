@@ -202,6 +202,64 @@ class StreamDecoderTest {
         }
         assertEquals(listOf("SNAP", "OUT:old", "RESIZE:60x20@10x22", "OUT:new"), merged)
     }
+
+    @Test
+    fun splitRexResizeSurvivesUpdateNonceAcrossResume() {
+        val oldNonce = 111uL
+        val newNonce = 222uL
+        val decoder = StreamDecoder(oldNonce)
+        assertTrue(decoder.feed(snapshot()).single() is TerminalFeed.Snapshot)
+
+        val firstHalf = "\u001b_rex1;$oldNonce;{\"type\":\"resi".toByteArray()
+        assertTrue(decoder.feed(firstHalf).isEmpty())
+
+        decoder.updateNonce(newNonce)
+        val secondHalf = (
+            "ze\",\"cols\":80,\"rows\":24}\u001b\\" +
+                "\u001b_rex1;$newNonce;{\"type\":\"resize\",\"cols\":90,\"rows\":30}\u001b\\" +
+                "\u001b_rex1;$oldNonce;{\"type\":\"resize\",\"cols\":70,\"rows\":20}\u001b\\"
+            ).toByteArray()
+        val feeds = decoder.feed(secondHalf)
+        assertEquals(3, feeds.size)
+        assertEquals(TerminalFeed.Resize(80, 24), feeds[0])
+        assertEquals(TerminalFeed.Resize(90, 30), feeds[1])
+        // An old-nonce APC that starts strictly AFTER resume is program output, not Rex's.
+        assertEquals(
+            "\u001b_rex1;$oldNonce;{\"type\":\"resize\",\"cols\":70,\"rows\":20}\u001b\\",
+            (feeds[2] as TerminalFeed.Output).bytes.decodeToString(),
+        )
+    }
+
+    @Test
+    fun splitTrailingEscFollowedByCsiPassesFollowingChunkThroughWithoutLoss() {
+        val decoder = StreamDecoder(42uL)
+        assertTrue(decoder.feed(snapshot()).single() is TerminalFeed.Snapshot)
+
+        val first = decoder.feed("hello\u001b".toByteArray())
+        assertEquals(listOf("hello"), first.map { (it as TerminalFeed.Output).bytes.decodeToString() })
+
+        val csi = "[32mworld".toByteArray()
+        val second = decoder.feed(csi)
+        assertEquals(listOf("\u001b", "[32mworld"), second.map { (it as TerminalFeed.Output).bytes.decodeToString() })
+        // Zero-copy passthrough keeps the incoming array reference for the non-APC continuation.
+        assertTrue((second[1] as TerminalFeed.Output).bytes === csi)
+    }
+
+    @Test
+    fun nonV1GhostsnpPrefixFlushesToOutputInsteadOfWedgingSnapshotFraming() {
+        val v2 = "GHOSTSNP".toByteArray(Charsets.US_ASCII) +
+            byteArrayOf(2, 0, 1, 0, 0, 0, 0, 0x40, 0, 0) +
+            "after".toByteArray(Charsets.US_ASCII)
+        val decoder = StreamDecoder(42uL)
+        val out = java.io.ByteArrayOutputStream()
+        for (b in v2) {
+            for (feed in decoder.feed(byteArrayOf(b))) {
+                assertTrue("non-v1 GHOSTSNP must never emit Snapshot", feed is TerminalFeed.Output)
+                out.write((feed as TerminalFeed.Output).bytes)
+            }
+        }
+        assertArrayEquals(v2, out.toByteArray())
+    }
 }
 
 /** The two handshakes a data connection can open with, byte for byte. */

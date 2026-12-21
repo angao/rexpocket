@@ -13,9 +13,7 @@ data class HostAddress(
     val viaSsh: Boolean = false,
     /** The account when the address itself names one, as in `ssh://user@host`. */
     val sshUser: String? = null,
-) {
-    fun endpoint(): Endpoint = Endpoint(host, port, plaintext, sshUser = sshUser)
-}
+)
 
 object HostAddressParser {
     /** Rex's own port for a plaintext connection. */
@@ -49,12 +47,14 @@ object HostAddressParser {
                 break
             }
         }
-        text = text.substringBefore('/').substringBefore('?').trim()
+        text = text.substringBefore('/').substringBefore('?').substringBefore('#').trim()
         if (text.isEmpty()) return null
 
         if (scheme == "ssh") return parseSsh(text)
+        if ('@' in text) return null
 
-        val (host, portText) = splitHostPort(text) ?: return null
+        val (rawHost, portText) = splitHostPort(text) ?: return null
+        val host = normalizeHost(rawHost) ?: return null
         val explicitPort = portText?.let { it.toIntOrNull()?.takeIf { port -> port in 1..65535 } }
         if (portText != null && explicitPort == null) return null
 
@@ -78,7 +78,8 @@ object HostAddressParser {
         val user = if (at > 0) text.substring(0, at).trim() else null
         if (user != null && (user.isEmpty() || user.any { it.isWhitespace() || it == '@' })) return null
         val rest = if (at > 0) text.substring(at + 1) else text
-        val (host, portText) = splitHostPort(rest) ?: return null
+        val (rawHost, portText) = splitHostPort(rest) ?: return null
+        val host = normalizeHost(rawHost) ?: return null
         val port = if (portText == null) SSH_PORT
         else portText.toIntOrNull()?.takeIf { it in 1..65535 } ?: return null
         return HostAddress(
@@ -93,14 +94,21 @@ object HostAddressParser {
 
     /** A MagicDNS name, a `100.64/10` address or one of the Tailscale IPv6 addresses. */
     fun isTailnet(host: String): Boolean {
-        val name = host.trim().trim('[', ']').lowercase()
-        if (name.endsWith(".ts.net")) return true
+        val name = host.trim().trim('[', ']').trimEnd('.').lowercase()
+        if (name.length > ".ts.net".length && name.endsWith(".ts.net")) return true
         if (name.startsWith("fd7a:115c:a1e0:")) return true
-        val parts = name.split('.')
-        if (parts.size != 4) return false
-        val octets = parts.map { it.toIntOrNull() ?: return false }
-        if (octets.any { it !in 0..255 }) return false
+        val octets = parseIpv4Octets(name) ?: return false
         return octets[0] == 100 && octets[1] in 64..127
+    }
+
+    /** Strips trailing DNS root dots so TLS SNI (RFC 6066) stays valid; validates IPv6 literals. */
+    private fun normalizeHost(host: String): String? {
+        if (host.any { it.isWhitespace() || it.code < 0x20 || it.code == 0x7f }) return null
+        if (host.startsWith('[') || host.count { it == ':' } > 1) {
+            return host.takeIf { isIpv6Literal(it.trim('[', ']')) }
+        }
+        val clean = host.trimEnd('.')
+        return clean.takeIf { it.isNotEmpty() && !it.startsWith('.') }
     }
 
     /** Splits `host:port`, keeping an IPv6 literal in brackets or bare multi-colon form as the host. */
@@ -127,4 +135,18 @@ object HostAddressParser {
         }
         return text to null
     }
+}
+
+internal fun parseIpv4Octets(name: String): IntArray? {
+    val parts = name.split('.')
+    if (parts.size != 4) return null
+    val octets = IntArray(4)
+    for (i in 0..3) {
+        val p = parts[i]
+        if (p.isEmpty() || !p.all { it.isDigit() }) return null
+        val value = p.toIntOrNull() ?: return null
+        if (value !in 0..255) return null
+        octets[i] = value
+    }
+    return octets
 }

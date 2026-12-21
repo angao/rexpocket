@@ -22,6 +22,28 @@ class TailnetPathTest {
     }
 
     @Test
+    fun peerForPrioritizesIpLiteralsAndEnforcesDomainBoundariesAndValidIpv6() {
+        val peers = mapOf("100" to "100.64.0.99", "dev" to "100.64.0.5")
+        // A numeric peer name must never hijack a literal IPv4 address.
+        assertEquals("100.64.0.5", peerFor("100.64.0.5", peers))
+        assertEquals("100.64.0.5", peerFor("alice@100.64.0.5", peers))
+        // An unrelated FQDN sharing a first label must not alias a tailnet peer.
+        assertEquals(null, peerFor("dev.corp.internal", peers))
+        assertEquals(null, peerFor("dev.other.example", peers))
+        assertEquals("100.64.0.5", peerFor("dev.tail1234.ts.net", peers))
+        assertEquals("100.64.0.5", peerFor("dev", peers))
+        // Malformed colon strings are not IPv6 literals.
+        assertEquals(null, peerFor(":::", peers))
+        assertEquals(null, peerFor("a:b", peers))
+        assertEquals(null, peerFor("1::2::3", peers))
+        assertEquals(null, peerFor("1:2:3:4:5:6:7:8:9", peers))
+        assertEquals(null, peerFor("1.2.3.4::", peers))
+        assertEquals(null, peerFor("1:2.3.4.5::", peers))
+        assertEquals("::1", peerFor("[::1]", peers))
+        assertEquals("::ffff:100.64.0.1", peerFor("::ffff:100.64.0.1", peers))
+    }
+
+    @Test
     fun anEndpointMeansADirectPath() {
         assertEquals(
             TailnetPath.Direct("192.168.31.66:61511", 4.2),

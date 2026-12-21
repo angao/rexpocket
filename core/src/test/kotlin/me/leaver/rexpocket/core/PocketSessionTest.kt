@@ -1,5 +1,6 @@
 package me.leaver.rexpocket.core
 
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -40,11 +41,10 @@ class PocketSessionTest {
                 withTimeout(15_000) { session.awaitReady() }
                 val ready = session.state.value
                 assertEquals(Phase.Live, ready.phase)
-                assertTrue("handshake client id missing", ready.clientId.orEmpty().startsWith("client:"))
+                assertTrue("handshake client id missing", session.currentClientId.orEmpty().startsWith("client:"))
 
                 session.setSize(80, 24, 8, 16)
-                val label = "rexpocket-test-" + System.currentTimeMillis()
-                session.createShell(label)
+                session.createShell()
                 val created = session.state.value
                 sessionId = created.activeSessionId
                 val view = created.view
@@ -54,15 +54,16 @@ class PocketSessionTest {
                 blockId = view.focusedBlock()?.id
                 assertTrue("focused block missing", blockId.orEmpty().startsWith("block:"))
 
+                val expectedOwner = session.currentClientId
                 val owned = withTimeout(15_000) {
                     while (true) {
-                        val owner = session.state.value.view?.focusedBlock()?.owner
-                        if (owner == created.clientId) return@withTimeout owner
+                        val owner = ownerOf(endpoint, sessionId!!, blockId!!)
+                        if (owner == expectedOwner) return@withTimeout owner
                         delay(50)
                     }
                     null
                 }
-                assertEquals(created.clientId, owned)
+                assertEquals(expectedOwner, owned)
 
                 val stream = StringBuilder()
                 val feeder = collectPane(scope, session, blockId!!, stream)
@@ -113,7 +114,7 @@ class PocketSessionTest {
                 session.start(scope, preferredSessionId = null)
                 withTimeout(15_000) { session.awaitReady() }
                 session.setSize(80, 24, 8, 16)
-                session.createShell("rexpocket-test-yield-" + System.currentTimeMillis())
+                session.createShell()
                 val created = session.state.value
                 sessionId = created.activeSessionId
                 val block = created.view?.focusedBlock()?.id
@@ -121,7 +122,7 @@ class PocketSessionTest {
                 val watch = scope.launch(Dispatchers.Default) { session.watchPane(block!!).collect { } }
                 try {
                     withTimeout(15_000) { session.state.first { it.owning } }
-                    assertEquals(created.clientId, ownerOf(endpoint, sessionId!!, block!!))
+                    assertEquals(session.currentClientId, ownerOf(endpoint, sessionId!!, block!!))
 
                     val deskId = desktop.connect(endpoint).clientId
                     desktop.call("session.attach", JSONObject().put("session_id", sessionId))
@@ -137,11 +138,9 @@ class PocketSessionTest {
                     )
 
                     val taken = System.nanoTime()
-                    withTimeout(2_000) { session.state.first { it.released && !it.owning } }
+                    withTimeout(2_000) { session.state.first { !it.owning } }
                     val yieldedMs = (System.nanoTime() - taken) / 1_000_000
                     assertTrue("yielded after $yieldedMs ms", yieldedMs < 1_000)
-                    // The event carried the new owner, so the cached view needed no round trip.
-                    assertEquals(deskId, session.state.value.view?.focusedBlock()?.owner)
 
                     // No take-back: the phone shows the desktop's screen until asked again.
                     delay(1_500)
@@ -178,7 +177,7 @@ class PocketSessionTest {
                 session.start(scope, preferredSessionId = null)
                 withTimeout(15_000) { session.awaitReady() }
                 session.setSize(200, 24, 8, 16)
-                session.createShell("rexpocket-test-order-" + System.currentTimeMillis())
+                session.createShell()
                 sessionId = session.state.value.activeSessionId
                 val block = awaitOwnedFocus(session)
                 val stream = StringBuilder()
@@ -191,7 +190,7 @@ class PocketSessionTest {
                     val letter = 'a' + (i % 26)
                     for (d in 0 until 4) {
                         expected.append((i + d) % 10)
-                        session.writeBytes("${(i + d) % 10}".toByteArray())
+                        session.writeBytesTo(sessionId!!, block, "${(i + d) % 10}".toByteArray())
                     }
                     expected.append(letter)
                     session.sendKey("key_$letter", text = "$letter")
@@ -232,7 +231,7 @@ class PocketSessionTest {
                 session.start(scope, preferredSessionId = null)
                 withTimeout(15_000) { session.awaitReady() }
                 session.setSize(80, 24, 8, 16)
-                session.createShell("rexpocket-test-again-" + System.currentTimeMillis())
+                session.createShell()
                 sessionId = session.state.value.activeSessionId
                 val block = awaitOwnedFocus(session)
 
@@ -282,7 +281,7 @@ class PocketSessionTest {
             try {
                 session.start(scope, preferredSessionId = null)
                 withTimeout(15_000) { session.awaitReady() }
-                session.createShell("rexpocket-test-once-" + System.currentTimeMillis())
+                session.createShell()
                 sessionId = session.state.value.activeSessionId
                 // The created event can land just after the call returns.
                 delay(500)
@@ -317,14 +316,14 @@ class PocketSessionTest {
                 session.start(scope, preferredSessionId = null)
                 withTimeout(15_000) { session.awaitReady() }
                 session.setSize(52, 21, 8, 16)
-                session.createShell("rexpocket-test-owner-" + System.currentTimeMillis())
+                session.createShell()
                 sessionId = session.state.value.activeSessionId!!
                 val blockId = awaitOwnedFocus(session)
 
                 val watched = StringBuilder()
                 val watcher = collectPane(scope, session, blockId, watched)
                 try {
-                    val mine = session.state.value.clientId
+                    val mine = session.currentClientId
                     // Watching the pane takes it first; only then can the desktop take it away.
                     withTimeout(15_000) { while (ownerOnServer(endpoint, sessionId!!, blockId) != mine) delay(100) }
                     // The desktop focuses the pane and takes it, as Rex does while someone is at the desk.
@@ -338,7 +337,7 @@ class PocketSessionTest {
                             .put("mode", "take"),
                     )
                     val desk = desktop.welcome!!.clientId
-                    withTimeout(10_000) { while (!session.state.value.released) delay(100) }
+                    withTimeout(10_000) { while (session.state.value.owning) delay(100) }
                     assertTrue("the pane is still reported as this phone's", !session.state.value.owning)
                     // Several of the phone's ownership checks later, the desktop still holds it.
                     delay(7_000)
@@ -381,24 +380,23 @@ class PocketSessionTest {
                 session.start(scope, preferredSessionId = null)
                 withTimeout(15_000) { session.awaitReady() }
                 session.setSize(52, 21, 8, 16)
-                session.createShell("rexpocket-test-reconnect-" + System.currentTimeMillis())
+                session.createShell()
                 val sid = session.state.value.activeSessionId!!
                 sessionId = sid
                 val blockId = awaitOwnedFocus(session)
                 val watcher = collectPane(scope, session, blockId, StringBuilder())
                 try {
                     withTimeout(15_000) { while (columnsOnServer(endpoint, sid, blockId) != 52) delay(100) }
-                    val before = session.state.value.clientId
+                    val before = session.currentClientId
 
                     session.reconnectNow()
                     withTimeout(10_000) {
-                        while (session.state.value.phase != Phase.Live || session.state.value.clientId == null) delay(50)
+                        while (session.state.value.phase != Phase.Live || session.currentClientId == null) delay(50)
                     }
                     // Several ownership checks on the new connection.
                     delay(7_000)
-                    val mine = session.state.value.clientId
+                    val mine = session.currentClientId
                     assertEquals("the new connection does not hold the pane (was $before)", mine, ownerOnServer(endpoint, sid, blockId))
-                    assertTrue("the pane is reported released", !session.state.value.released)
                     assertTrue("the pane is not reported as this phone's", session.state.value.owning)
 
                     // The phone's size still reaches the pane: the keyboard coming up, say.
@@ -439,30 +437,28 @@ class PocketSessionTest {
                 session.start(scope, preferredSessionId = null)
                 withTimeout(15_000) { session.awaitReady() }
                 session.setSize(52, 21, 8, 16)
-                session.createShell("rexpocket-test-release-" + System.currentTimeMillis())
+                session.createShell()
                 sessionId = session.state.value.activeSessionId!!
                 val blockId = awaitOwnedFocus(session)
 
                 val watched = StringBuilder()
                 val watcher = collectPane(scope, session, blockId, watched)
                 try {
-                    val mine = session.state.value.clientId
+                    val mine = session.currentClientId
                     withTimeout(15_000) { while (ownerOnServer(endpoint, sessionId!!, blockId) != mine) delay(100) }
 
                     session.releasePane()
-                    assertTrue("the pane was not reported released", session.state.value.released)
                     assertTrue("the pane is still reported as this phone's", !session.state.value.owning)
                     assertDisowned(endpoint, sessionId!!, blockId)
                     // The take-back loop runs every few seconds; one round is enough to expose a release
                     // it undoes.
                     delay(6_000)
                     assertDisowned(endpoint, sessionId!!, blockId)
-                    assertTrue("released state did not survive", session.state.value.released)
+                    assertFalse("released state did not survive", session.state.value.owning)
 
                     session.takeOver()
                     withTimeout(15_000) { while (ownerOnServer(endpoint, sessionId!!, blockId) != mine) delay(100) }
                     assertTrue("the phone did not report the pane as its own", session.state.value.owning)
-                    assertTrue("released flag stayed after taking over", !session.state.value.released)
                 } finally {
                     watcher.cancel()
                 }
@@ -494,9 +490,9 @@ class PocketSessionTest {
                 session.start(scope, preferredSessionId = null)
                 withTimeout(15_000) { session.awaitReady() }
                 session.setSize(52, 21, 8, 16)
-                session.createShell("rexpocket-test-sticky-release-" + System.currentTimeMillis())
+                session.createShell()
                 sessionId = session.state.value.activeSessionId!!
-                val mine = session.state.value.clientId
+                val mine = session.currentClientId
                 val blockA = awaitOwnedFocus(session)
 
                 val firstWatch = collectPane(scope, session, blockA, StringBuilder())
@@ -521,7 +517,7 @@ class PocketSessionTest {
                 val secondWatch = collectPane(scope, session, blockB!!, StringBuilder())
                 try {
                     withTimeout(15_000) { while (ownerOnServer(endpoint, sessionId!!, blockB) != mine) delay(100) }
-                    assertFalse("showing another pane should not be released", session.state.value.released)
+                    assertTrue("showing another pane should take ownership", session.state.value.owning)
                 } finally {
                     secondWatch.cancel()
                 }
@@ -530,12 +526,12 @@ class PocketSessionTest {
                 session.focusBlock(blockA)
                 val thirdWatch = collectPane(scope, session, blockA, StringBuilder())
                 try {
-                    withTimeout(5_000) { session.state.first { it.released } }
+                    withTimeout(5_000) { session.state.first { !it.owning } }
                     // Longer than the take-back loop's first wait, which is what a forgotten
                     // release would be undone by.
                     delay(4_000)
                     assertDisowned(endpoint, sessionId!!, blockA)
-                    assertTrue("the released flag did not survive the switch", session.state.value.released)
+                    assertFalse("the released pane must stay unowned after switching back", session.state.value.owning)
                 } finally {
                     thirdWatch.cancel()
                 }
@@ -569,7 +565,7 @@ class PocketSessionTest {
                 session.start(scope, preferredSessionId = null)
                 withTimeout(15_000) { session.awaitReady() }
                 session.setSize(80, 24, 8, 16)
-                session.createShell("rexpocket-test-events-" + System.currentTimeMillis())
+                session.createShell()
                 sessionId = session.state.value.activeSessionId
                 val block = awaitOwnedFocus(session)
                 // The first read of each pane is allowed; after that the screen only listens.
@@ -620,7 +616,7 @@ class PocketSessionTest {
                 session.start(scope, preferredSessionId = null)
                 withTimeout(15_000) { session.awaitReady() }
                 session.setSize(80, 24, 8, 16)
-                session.createShell("rexpocket-test-tabs-" + System.currentTimeMillis())
+                session.createShell()
                 val sid = session.state.value.activeSessionId!!
                 sessionId = sid
                 val first = session.state.value.view!!.activeWindowId!!
@@ -682,7 +678,7 @@ class PocketSessionTest {
                 session.start(scope, preferredSessionId = null)
                 withTimeout(15_000) { session.awaitReady() }
                 session.setSize(52, 21, 8, 16)
-                session.createShell("rexpocket-test-two-tabs-" + System.currentTimeMillis())
+                session.createShell()
                 val sid = session.state.value.activeSessionId!!
                 sessionId = sid
                 val phonePane = session.state.value.view!!.focusedBlock()!!.id
@@ -693,7 +689,7 @@ class PocketSessionTest {
                 val seen = StringBuilder()
                 val watcher = collectPane(scope, session, phonePane, seen)
                 try {
-                    val mine = session.state.value.clientId
+                    val mine = session.currentClientId
                     withTimeout(15_000) { while (ownerOnServer(endpoint, sid, phonePane) != mine) delay(100) }
                     // The desktop shows its own tab and takes that tab's pane, as Rex.app does.
                     desktop.connect(endpoint)
@@ -737,14 +733,12 @@ class PocketSessionTest {
                 session.start(scope, preferredSessionId = null)
                 withTimeout(15_000) { session.awaitReady() }
                 session.setSize(80, 24, 8, 16)
-                val stamp = System.currentTimeMillis()
-
-                session.createShell("rexpocket-test-a-$stamp")
+                session.createShell()
                 val first = session.state.value.activeSessionId!!
                 created += first
                 // Taking a pane is part of watching it, so both panes are actually watched here.
                 val firstBlock = awaitWatchedPane(scope, session)
-                session.createShell("rexpocket-test-b-$stamp")
+                session.createShell()
                 created += session.state.value.activeSessionId!!
                 awaitWatchedPane(scope, session)
 
@@ -811,7 +805,7 @@ private suspend fun awaitOwnedFocus(session: PocketSession): String = withTimeou
     while (true) {
         val st = session.state.value
         val block = st.view?.takeIf { it.sessionId == st.activeSessionId }?.focusedBlock()
-        if (block != null && block.owner == st.clientId) return@withTimeout block.id
+        if (block != null && block.owner == session.currentClientId) return@withTimeout block.id
         delay(50)
     }
     error("unreachable")
@@ -897,4 +891,19 @@ private fun destroyQuietly(endpoint: Endpoint, sessionId: String) {
             probe.close()
         }
     }
+}
+
+internal suspend fun PocketSession.awaitReady() {
+    val st = state.first { it.phase == Phase.Live || it.phase == Phase.Failed }
+    if (st.phase == Phase.Failed) error("Session failed: ${st.problem}")
+}
+
+internal fun PocketSession.writeBytesAwaitable(data: ByteArray): CompletableDeferred<Unit> {
+    val (sid, block) = requireBlock()
+    return inputQueue.enqueueWrite(liveClient(), sid, block, String(data, Charsets.UTF_8))
+}
+
+internal suspend fun PocketSession.sendText(text: String) {
+    if (text.isEmpty()) return
+    writeBytesAwaitable(text.toByteArray(Charsets.UTF_8)).await()
 }

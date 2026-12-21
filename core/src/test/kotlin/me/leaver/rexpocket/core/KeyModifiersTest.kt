@@ -40,14 +40,16 @@ class KeyModifiersTest {
         assertEquals(Latch.Locked, mods[Mod.Shift])
     }
 
+    private val anyKey = KeyPress("tab", 0)
+
     @Test
     fun aTapArmsAModifierForOneKey() {
         val armed = KeyModifiers().tap(Mod.Ctrl, now = 1_000)
         assertEquals(Latch.Once, armed[Mod.Ctrl])
-        assertEquals("ctrl", armed.mods())
+        assertEquals("ctrl", armed.event(anyKey).mods)
         val used = armed.consume()
         assertEquals(Latch.Off, used[Mod.Ctrl])
-        assertEquals("", used.mods())
+        assertEquals("", used.event(anyKey).mods)
     }
 
     @Test
@@ -67,16 +69,16 @@ class KeyModifiersTest {
     @Test
     fun modifiersAreJoinedInRexOrder() {
         val all = KeyModifiers().tap(Mod.Alt, now = 1).tap(Mod.Ctrl, now = 1).tap(Mod.Shift, now = 1)
-        assertEquals("shift+ctrl+alt", all.mods())
+        assertEquals("shift+ctrl+alt", all.event(anyKey).mods)
         // A key that carries its own modifier, such as a C-r shortcut, adds to the armed ones once.
-        assertEquals("ctrl+alt", KeyModifiers().tap(Mod.Alt, now = 1).mods("ctrl"))
-        assertEquals("ctrl", KeyModifiers().tap(Mod.Ctrl, now = 1).mods("ctrl"))
+        assertEquals("ctrl+alt", KeyModifiers().tap(Mod.Alt, now = 1).event(anyKey, setOf(Mod.Ctrl)).mods)
+        assertEquals("ctrl", KeyModifiers().tap(Mod.Ctrl, now = 1).event(anyKey, setOf(Mod.Ctrl)).mods)
     }
 
     @Test
     fun consumingKeepsLockedModifiers() {
         val mixed = KeyModifiers().tap(Mod.Ctrl, now = 1).tap(Mod.Ctrl, now = 2).tap(Mod.Shift, now = 3)
-        assertEquals("ctrl", mixed.consume().mods())
+        assertEquals("ctrl", mixed.consume().event(anyKey).mods)
     }
 
     @Test
@@ -110,7 +112,7 @@ class KeyModifiersTest {
         val alt = KeyModifiers().tap(Mod.Alt, now = 1)
         assertEquals(KeyEvent("key_b", "alt", "", "b", 'b'.code), alt.event(keyPressFor("b")!!))
         // A chord from the ctrl grid brings its own ctrl.
-        assertEquals(KeyEvent("key_c", "ctrl", "", "c", 'c'.code), KeyModifiers().event(keyPressFor("c")!!, own = "ctrl"))
+        assertEquals(KeyEvent("key_c", "ctrl", "", "c", 'c'.code), KeyModifiers().event(keyPressFor("c")!!, own = setOf(Mod.Ctrl)))
     }
 
     @Test
@@ -127,15 +129,5 @@ class KeyModifiersTest {
         assertNull(keyPressFor("中"))
         assertNull(keyPressFor("\u001b[A"))
         assertNull(keyPressFor(""))
-    }
-
-    @Test
-    fun onlyWebLinksAreOpened() {
-        assertEquals(true, isWebLink("https://github.com/leizhiyuan/rexpocket/pull/1"))
-        assertEquals(true, isWebLink("HTTP://example.com"))
-        assertEquals(false, isWebLink("file:///etc/passwd"))
-        assertEquals(false, isWebLink("javascript:alert(1)"))
-        assertEquals(false, isWebLink("https://"))
-        assertEquals(false, isWebLink("not a link"))
     }
 }

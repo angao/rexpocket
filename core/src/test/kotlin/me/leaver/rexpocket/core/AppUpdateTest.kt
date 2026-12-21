@@ -38,6 +38,8 @@ class AppUpdateTest {
         assertTrue(AppVersion.parse("0.1.0-alpha2")!! < AppVersion.parse("0.1.0-alpha10")!!)
         assertTrue(AppVersion.parse("0.1.0-alpha10")!! < AppVersion.parse("0.1.0-beta1")!!)
         assertTrue(AppVersion.parse("0.1.0-rc1")!! < AppVersion.parse("0.1.0")!!)
+        assertTrue(AppVersion.parse("0.1.0-alpha")!! < AppVersion.parse("0.1.0-alpha0")!!)
+        assertTrue(AppVersion.parse("0.1.0-alpha0")!! < AppVersion.parse("0.1.0-alpha1")!!)
         assertTrue(AppVersion.parse("0.1.0-alpha")!! < AppVersion.parse("0.1.0-alpha.1")!!)
     }
 
@@ -46,6 +48,8 @@ class AppUpdateTest {
         assertNull(AppVersion.parse(""))
         assertNull(AppVersion.parse("latest"))
         assertNull(AppVersion.parse("0.x.1"))
+        assertNull(AppVersion.parse("1.0.0-"))
+        assertNull(AppVersion.parse("1.0.0--"))
     }
 
     @Test
@@ -158,5 +162,17 @@ class AppUpdateTest {
         assertNull(releases[0].apk)
         assertEquals("https://example.test/app.apk", releases[1].apk?.url)
         assertNull(releases[1].apk?.sha256)
+    }
+
+    @Test
+    fun `stable channel skips prerelease version tags even when prerelease flag is false`() {
+        val releases = AppRelease.parseFeed(
+            feed(
+                """{"tag_name":"v1.1.0-alpha.1","prerelease":false,"draft":false,"assets":[{"name":"RexPocket.apk","browser_download_url":"https://example.test/a.apk","size":10}]}""",
+            ),
+        )
+        val current = AppVersion.parse("1.0.0")!!
+        assertNull(releases.newestFor(current, UpdateChannel.Stable))
+        assertEquals("v1.1.0-alpha.1", releases.newestFor(current, UpdateChannel.Preview)?.tag)
     }
 }

@@ -1,84 +1,65 @@
 package me.leaver.rexpocket.core
 
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.channels.Channel
-import kotlinx.coroutines.delay
-import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
-import java.util.concurrent.atomic.AtomicReference
+import kotlinx.coroutines.withTimeoutOrNull
 
 /**
- * Tracks the phone's terminal grid dimensions and pushes resize RPCs while this phone owns the pane.
+ * Tracks the phone's terminal grid dimensions and pushes resize RPCs for a single ownership span.
  */
-internal class PaneSizeSync(initial: TermSize = TermSize(80, 24, 8, 16)) {
-    private data class Target(val size: TermSize, val version: Long)
-
-    private val target = AtomicReference(Target(initial, 1L))
-    private val wake = Channel<Unit>(Channel.CONFLATED)
+internal class PaneSizeSync(initial: TermSize? = null) {
+    private val target = MutableStateFlow(initial)
 
     fun update(cols: Int, rows: Int, cellWidthPx: Int, cellHeightPx: Int) {
-        val next = TermSize(
+        target.value = TermSize(
             cols.coerceIn(20, 400),
             rows.coerceIn(4, 200),
             cellWidthPx.coerceIn(1, 128),
             cellHeightPx.coerceIn(1, 128),
         )
-        var changed = false
-        target.updateAndGet { current ->
-            if (current.size == next) {
-                current
-            } else {
-                changed = true
-                Target(next, current.version + 1L)
-            }
-        }
-        if (changed) wake.trySend(Unit)
     }
 
-    /** Forces the next [run] iteration to re-send the current size. */
-    fun invalidate() {
-        target.updateAndGet { current -> Target(current.size, current.version + 1L) }
-        wake.trySend(Unit)
-    }
-
-    /** Applies the phone's size to the pane whenever it changes, while this phone owns it. */
-    suspend fun run(
-        attached: StateFlow<Boolean>,
-        canResize: () -> Boolean,
-        awaitCanResize: suspend () -> Unit = { wake.receive() },
-        sendResize: suspend (TermSize) -> Unit,
-    ) {
-        var appliedVersion = 0L
+    /**
+     * Syncs [target] to the active owned pane until cancelled. Each call starts with an empty
+     * applied size so every ownership span pushes the current size once, then follows changes.
+     */
+    suspend fun sync(sendResize: suspend (TermSize) -> Unit) {
+        var applied: TermSize? = null
+        var retryDelayMs = RESIZE_RETRY_MS
         while (true) {
-            val current = target.get()
-            // A released pane is the desktop's, at the desktop's size. Sending ours would resize it
-            // behind the user's back, which is the one thing release promises not to do.
-            if (!canResize()) {
-                awaitCanResize()
+            val size = target.value ?: target.filterNotNull().first()
+            if (size == applied) {
+                target.first { it != null && it != applied }
                 continue
             }
-            if (appliedVersion != current.version) {
-                try {
-                    sendResize(current.size)
-                    appliedVersion = current.version
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (_: Exception) {
-                    // Nothing else starts this loop again, so it must not end here. A call cut short by
-                    // a dropped connection waits for the next one, which invalidates the target and so
-                    // sends the size again; one Rex turned down is tried again in a moment.
-                    if (attached.value) delay(RESIZE_RETRY_MS) else attached.first { it }
-                    continue
+            try {
+                sendResize(size)
+                applied = size
+                retryDelayMs = RESIZE_RETRY_MS
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                if (e is RexCallException && e.code in PERMANENT_ERROR_CODES) {
+                    // Do not spin against a permanent error; retry on the next size change or ownership span.
+                    applied = size
+                    retryDelayMs = RESIZE_RETRY_MS
+                } else {
+                    val waited = retryDelayMs
+                    retryDelayMs = (retryDelayMs * 2L).coerceAtMost(MAX_RETRY_MS)
+                    if (withTimeoutOrNull(waited) { target.first { it != null && it != size } } != null) {
+                        retryDelayMs = RESIZE_RETRY_MS
+                    }
                 }
             }
-            // update() and invalidate() bump the version before waking this channel, so an
-            // invalidation racing an in-flight sendResize() is never overwritten or lost.
-            while (target.get().version == appliedVersion) wake.receive()
         }
     }
 
     private companion object {
         /** Wait before a resize Rex turned down is sent again. */
         const val RESIZE_RETRY_MS = 1_000L
+        const val MAX_RETRY_MS = 8_000L
+        val PERMANENT_ERROR_CODES = setOf("unsupported", "method_not_found", "not_found", "bad_request")
     }
 }

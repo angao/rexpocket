@@ -15,8 +15,8 @@ class BlockOwnershipTest {
     private val block = "block:1"
     private val other = "block:2"
 
-    private fun change(owner: String?, previous: String? = null, reason: OwnerReason = OwnerReason.Take) =
-        OwnerChange(block, owner, previous, reason)
+    private fun change(owner: String?, previous: String? = null, isLoss: Boolean = false) =
+        OwnerChange(block, owner, previous, isLoss)
 
     @Test
     fun aShownPaneIsTakenWhenRexNamesNoOwner() {
@@ -106,7 +106,7 @@ class BlockOwnershipTest {
             OwnershipDecision.Claim,
             ownership.onOwnerChanged(
                 me, block, shown = true, released = false,
-                change(owner = null, previous = desk, reason = OwnerReason.Disown),
+                change(owner = null, previous = desk),
             ),
         )
         assertNull(ownership.ownerOf(block))
@@ -120,7 +120,7 @@ class BlockOwnershipTest {
             OwnershipDecision.Claim,
             ownership.onOwnerChanged(
                 me, block, shown = true, released = false,
-                change(owner = null, previous = desk, reason = OwnerReason.Disown),
+                change(owner = null, previous = desk),
             ),
         )
         // Because onOwnerChanged does not mutate pending, a concurrent/subsequent onShown is not
@@ -142,7 +142,7 @@ class BlockOwnershipTest {
             OwnershipDecision.Claim,
             ownership.onOwnerChanged(
                 me, block, shown = true, released = false,
-                change(owner = null, previous = me, reason = OwnerReason.Lost),
+                change(owner = null, previous = me, isLoss = true),
             ),
         )
     }
@@ -155,7 +155,7 @@ class BlockOwnershipTest {
             OwnershipDecision.Idle,
             ownership.onOwnerChanged(
                 me, block, shown = false, released = false,
-                change(owner = null, previous = desk, reason = OwnerReason.Disown),
+                change(owner = null, previous = desk),
             ),
         )
     }
@@ -194,10 +194,12 @@ class BlockOwnershipTest {
     fun anAnswerOlderThanAChangeOfOwnerDoesNotNameTheOwner() {
         val ownership = BlockOwnership()
         assertEquals(OwnershipDecision.Claim, ownership.onShown(me, block, released = false))
-        // The desktop took the pane while this phone's own_block was on the wire.
+        // This phone's own_block took effect on the server, then the desktop took the pane while
+        // the RPC answer was still on the wire.
+        ownership.onOwnerChanged(me, block, shown = true, released = false, change(me, null))
         ownership.onOwnerChanged(me, block, shown = true, released = false, change(desk, me))
         // Its answer arrives late and still says the claim won: the newer event stands.
-        assertEquals(me, ownership.claimSettled(block, me))
+        assertEquals(desk, ownership.claimSettled(block, me))
         assertEquals(desk, ownership.ownerOf(block))
     }
 
@@ -210,9 +212,10 @@ class BlockOwnershipTest {
             OwnershipDecision.Idle,
             ownership.onOwnerChanged(me, block, shown = true, released = false, change(desk, me)),
         )
-        // The answer says this phone won, and the stale change must not make it yield.
+        // The answer says this phone won, and the stale change must not make it yield or leave
+        // the known owner pointing at the desktop.
         assertEquals(me, ownership.claimSettled(block, me))
-        assertEquals(desk, ownership.ownerOf(block))
+        assertEquals(me, ownership.ownerOf(block))
     }
 
     @Test
@@ -239,7 +242,7 @@ class BlockOwnershipTest {
         // session.disown_block answers with the owner this phone gave up; taking it here again
         // would undo the release the answer ends.
         val decision =
-            ownership.onOwnerChanged(me, block, shown = true, released = false, change(null, me, OwnerReason.Disown))
+            ownership.onOwnerChanged(me, block, shown = true, released = false, change(null, me))
         assertEquals(OwnershipDecision.Idle, decision)
     }
 
@@ -347,6 +350,14 @@ class BlockOwnershipTest {
     }
 
     @Test
+    fun ownerEventForSelfStaysIdleWhenReleasedOrUnshown() {
+        val ownership = BlockOwnership()
+        assertEquals(OwnershipDecision.Idle, ownership.onOwnerChanged(me, block, shown = true, released = true, change(me)))
+        assertEquals(OwnershipDecision.Idle, ownership.onOwnerChanged(me, block, shown = false, released = false, change(me)))
+        assertEquals(me, ownership.ownerOf(block))
+    }
+
+    @Test
     fun anOwnerChangePayloadIsReadWithItsReason() {
         val parsed = parseOwnerChange(
             JSONObject()
@@ -355,9 +366,11 @@ class BlockOwnershipTest {
                 .put("previous", me)
                 .put("reason", "take"),
         )
-        assertEquals(OwnerChange(block, desk, me, OwnerReason.Take), parsed)
+        assertEquals(OwnerChange(block, desk, me, isLoss = false), parsed)
+        assertEquals(true, parseOwnerChange(JSONObject().put("block_id", block).put("reason", "lost"))?.isLoss)
+        assertEquals(true, parseOwnerChange(JSONObject().put("block_id", block).put("reason", "disconnect"))?.isLoss)
         val unknown = parseOwnerChange(JSONObject().put("block_id", block).put("reason", "from-the-future"))
-        assertEquals(OwnerReason.Unknown, unknown?.reason)
+        assertEquals(false, unknown?.isLoss)
         assertNull(parseOwnerChange(JSONObject().put("owner", desk)))
     }
 }

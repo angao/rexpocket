@@ -5,17 +5,22 @@ import android.net.ConnectivityManager
 import android.net.LinkProperties
 import android.net.Network
 import android.net.NetworkCapabilities
+import android.net.NetworkRequest
 import android.os.Build
 import android.os.ParcelFileDescriptor
 import android.util.Log
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withTimeoutOrNull
 import me.leaver.rexpocket.BuildConfig
+import me.leaver.rexpocket.singleThreadExecutor
 import me.leaver.rexpocket.core.AwayCheck
 import me.leaver.rexpocket.core.TailnetPath
+import me.leaver.rexpocket.core.forEachObject
 import me.leaver.rexpocket.core.peerFor
 import me.leaver.rexpocket.diagnostics.Diagnostics
 import me.leaver.rexpocket.go.tailnet.Node
@@ -27,9 +32,6 @@ import java.io.File
 import java.net.Authenticator
 import java.net.PasswordAuthentication
 import java.util.concurrent.ConcurrentHashMap
-import java.util.concurrent.LinkedBlockingQueue
-import java.util.concurrent.ThreadPoolExecutor
-import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 
 /** Android's SOCKS Socket implementation asks the process authenticator for RFC 1929 credentials. */
@@ -62,8 +64,6 @@ data class TailscaleStatus(
     val networkName: String = "",
 )
 
-class TailscaleException(message: String, cause: Throwable? = null) : Exception(message, cause)
-
 /** Tag shared by the tailnet diagnostics; `adb logcat -s RexPocketTS` shows the node's own log. */
 const val LOG_TAG = "RexPocketTS"
 
@@ -77,7 +77,8 @@ const val LOG_TAG = "RexPocketTS"
  * and only the sockets this app opens for Rex go through the tunnel. That is why the Tailscale app
  * does not have to run, and why this composes with whatever VPN the phone already uses.
  */
-class TailscaleBox(private val context: Context) {
+class TailscaleBox(context: Context) {
+    private val context: Context = context.applicationContext
     private val _status = MutableStateFlow(TailscaleStatus())
     /** Live node state, so the home screen can say whether it still needs a login. */
     val status: StateFlow<TailscaleStatus> = _status
@@ -86,22 +87,79 @@ class TailscaleBox(private val context: Context) {
     @Volatile private var runningHostname: String? = null
     @Volatile private var port: Int = 0
 
-    private val connectivity = context.getSystemService(ConnectivityManager::class.java)
+    private val connectivity = this.context.getSystemService(ConnectivityManager::class.java)
+
+    private class NetworkState(
+        @Volatile var caps: NetworkCapabilities? = null,
+        @Volatile var link: LinkProperties? = null,
+    )
+
+    private class NetworkTracker(private val manager: ConnectivityManager) {
+        val networks = ConcurrentHashMap<Network, NetworkState>()
+        private val seedLock = Any()
+        private var lostDuringSeed: HashSet<Network>? = HashSet()
+
+        val request: NetworkRequest = NetworkRequest.Builder()
+            .removeCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)
+            .build()
+
+        val callback = object : ConnectivityManager.NetworkCallback() {
+            override fun onAvailable(network: Network) {
+                val caps = runCatching { manager.getNetworkCapabilities(network) }.getOrNull()
+                val link = runCatching { manager.getLinkProperties(network) }.getOrNull()
+                update(network, caps = caps, link = link)
+            }
+            override fun onCapabilitiesChanged(network: Network, networkCapabilities: NetworkCapabilities) =
+                update(network, caps = networkCapabilities)
+            override fun onLinkPropertiesChanged(network: Network, linkProperties: LinkProperties) =
+                update(network, link = linkProperties)
+            override fun onLost(network: Network) {
+                synchronized(seedLock) {
+                    lostDuringSeed?.add(network)
+                    networks.remove(network)
+                }
+            }
+        }
+
+        private fun update(network: Network, caps: NetworkCapabilities? = null, link: LinkProperties? = null) {
+            synchronized(seedLock) {
+                val state = networks.computeIfAbsent(network) { NetworkState() }
+                if (caps != null) state.caps = caps
+                if (link != null) state.link = link
+            }
+        }
+
+        /** Seeds existing matching networks after registration without reviving lost or stale entries. */
+        fun seed() {
+            @Suppress("DEPRECATION")
+            val snapshot = runCatching { manager.allNetworks }.getOrNull().orEmpty()
+            val active = manager.activeNetwork
+            fun add(network: Network) {
+                val caps = runCatching { manager.getNetworkCapabilities(network) }.getOrNull() ?: return
+                if (!request.canBeSatisfiedBy(caps)) return
+                val link = runCatching { manager.getLinkProperties(network) }.getOrNull()
+                synchronized(seedLock) {
+                    if (lostDuringSeed?.contains(network) == true) return
+                    val state = networks.computeIfAbsent(network) { NetworkState() }
+                    if (state.caps == null) state.caps = caps
+                    if (state.link == null && link != null) state.link = link
+                }
+            }
+            for (network in snapshot) add(network)
+            if (active != null && active !in snapshot) add(active)
+            synchronized(seedLock) { lostDuringSeed = null }
+        }
+    }
+
+    @Volatile private var networkTracker: NetworkTracker? = null
 
     /** Reads the node's state off the Go callback, one read at a time, coalescing a burst. */
-    private val reader = singleThreadPool("tailnet-state")
-    private val networkResetter = singleThreadPool("tailnet-net")
+    private val reader = singleThreadExecutor("tailnet-state")
+    private val networkResetter = singleThreadExecutor("tailnet-net")
     private val readPending = AtomicBoolean(false)
     private val resetLock = Any()
-    private var resetRunning = false
-    private var pendingResetReason = ""
-    private var inFlightReset: CompletableDeferred<Unit>? = null
-    private var lastResetNetwork: Network? = null
-
-    private fun singleThreadPool(name: String): ThreadPoolExecutor =
-        ThreadPoolExecutor(1, 1, 30L, TimeUnit.SECONDS, LinkedBlockingQueue()) {
-            Thread(it, name).apply { isDaemon = true }
-        }.apply { allowCoreThreadTimeOut(true) }
+    private var pendingResetReason: String? = null
+    private var activeReset: CompletableDeferred<Unit>? = null
 
     /**
      * Starts the node for [hostname] and returns the SOCKS5 port, or reuses the running one when
@@ -118,7 +176,7 @@ class TailscaleBox(private val context: Context) {
         }
         Diagnostics.event(LOG_TAG, "starting the node (hostname=${hostname.ifBlank { "default" }})")
         stopLocked()
-        dropSingBoxLeftovers()
+        watchAllNetworks()
         val started = try {
             Tailnet.start(
                 stateDirectory().apply { mkdirs() }.absolutePath,
@@ -128,7 +186,8 @@ class TailscaleBox(private val context: Context) {
                 BuildConfig.DEBUG,
             )
         } catch (e: Exception) {
-            throw TailscaleException(tailscaleMessage(e), e)
+            unwatchAllNetworks()
+            throw IllegalStateException(e.message.orEmpty().ifBlank { "Tailscale could not start" }, e)
         }
         node = started
         runningHostname = hostname
@@ -136,36 +195,38 @@ class TailscaleBox(private val context: Context) {
         TailnetProxyAuth.register(proxyPort, started.proxyPassword())
         port = proxyPort
         _status.value = TailscaleStatus(backendState = "Starting")
-        watchNetwork()
         readState()
         return port
     }
 
     /** Each peer's MagicDNS name, and its short host name, to its first tailnet address. */
-    @Volatile private var peers: Map<String, String> = emptyMap()
-        set(value) {
-            field = value
-            _peerNames.value = value.keys
-        }
-
-    private val _peerNames = MutableStateFlow<Set<String>>(emptySet())
+    private val peers = MutableStateFlow<Map<String, String>>(emptyMap())
 
     /** Waits until [host] is known by the node, for at most [timeoutMs]; true when it is. */
-    suspend fun awaitPeer(host: String, timeoutMs: Long): Boolean =
-        withTimeoutOrNull(timeoutMs) { _peerNames.first { peerFor(host, peers) != null } } != null
+    suspend fun awaitPeer(host: String, timeoutMs: Long): Boolean {
+        val clean = host.trim().trim('[', ']').trimEnd('.').lowercase()
+        // A subnet-routed corporate FQDN (e.g. dev.corp.internal) is never listed as a Tailscale
+        // peer; once the initial netmap populates `peers`, dial immediately instead of timing out.
+        val subnetFqdn = '.' in clean && !clean.endsWith(".ts.net")
+        return withTimeoutOrNull(timeoutMs) {
+            peers.first { peerFor(host, it) != null || (subnetFqdn && it.isNotEmpty()) }
+        } != null
+    }
 
     /**
      * How this phone's node reaches [host], from a few disco pings: straight over UDP, through a
      * peer relay, or through a DERP server. A tailnet name is looked up among the peers the node
      * knows; a `100.x` address is pinged as it is. Blocking: call from an IO dispatcher.
      */
-    fun probePath(host: String, pings: Int = PROBE_PINGS): TailnetPath {
+    suspend fun probePath(host: String): TailnetPath {
         val current = node ?: return TailnetPath.Unreachable("the node is not running")
-        val ip = peerFor(host, peers) ?: return TailnetPath.Unreachable("$host is not a peer of this tailnet")
+        val ip = peerFor(host, peers.value) ?: return TailnetPath.Unreachable("$host is not a peer of this tailnet")
         // The first ping often still goes through DERP while the direct path is being set up;
         // the last one says where the traffic settled.
         var last: TailnetPath = TailnetPath.Unreachable("no answer")
-        repeat(pings) {
+        repeat(PROBE_PINGS) {
+            currentCoroutineContext().ensureActive()
+            if (node !== current) return TailnetPath.Unreachable("the node is not running")
             last = runCatching { pathOf(current.ping(ip, PROBE_WAIT_MS)) }
                 .getOrElse { TailnetPath.Unreachable(it.message ?: "ping failed") }
             if (last is TailnetPath.Direct) return last
@@ -195,7 +256,6 @@ class TailscaleBox(private val context: Context) {
     private fun performNetworkReset(reason: String) {
         val current = node ?: return
         Diagnostics.event(LOG_TAG, "resetting the node's paths: $reason")
-        away.reset(networkFingerprint())
         runCatching { current.networkChanged() }.onFailure { Diagnostics.event(LOG_TAG, "network reset failed: ${it.message}") }
     }
 
@@ -203,66 +263,50 @@ class TailscaleBox(private val context: Context) {
      * Schedules a coalesced network reset on the dedicated single-thread executor so bursts of
      * connectivity callbacks do not queue redundant rebind/restun calls.
      */
-    fun scheduleNetworkReset(reason: String, network: Network? = null) {
-        val shouldExecute = synchronized(resetLock) {
+    fun scheduleNetworkReset(reason: String) {
+        val batch = synchronized(resetLock) {
             if (node == null) return
-            if (network != null && network == lastResetNetwork) return
-            if (network != null) lastResetNetwork = network
             pendingResetReason = reason
-            if (resetRunning) {
-                if (inFlightReset == null) inFlightReset = CompletableDeferred()
-                false
-            } else {
-                resetRunning = true
-                inFlightReset = CompletableDeferred()
-                true
-            }
+            if (activeReset != null) null else CompletableDeferred<Unit>().also { activeReset = it }
         }
         away.resetIfAway(::networkFingerprint)
-        if (!shouldExecute) return
-        networkResetter.execute {
-            try {
-                while (true) {
-                    val next = synchronized(resetLock) {
-                        val r = pendingResetReason
-                        if (r.isEmpty()) {
-                            resetRunning = false
-                            inFlightReset?.complete(Unit)
-                            inFlightReset = null
-                            null
-                        } else {
-                            pendingResetReason = ""
-                            r
-                        }
-                    } ?: break
-                    performNetworkReset(next)
-                }
-            } catch (t: Throwable) {
-                synchronized(resetLock) {
-                    resetRunning = false
-                    inFlightReset?.complete(Unit)
-                    inFlightReset = null
-                }
-                throw t
+        if (batch == null) return
+        networkResetter.execute { drainNetworkResets(batch) }
+    }
+
+    private fun drainNetworkResets(batch: CompletableDeferred<Unit>) {
+        try {
+            while (true) {
+                val next = synchronized(resetLock) {
+                    val reason = pendingResetReason
+                    if (reason == null) {
+                        if (activeReset === batch) activeReset = null
+                        null
+                    } else {
+                        pendingResetReason = null
+                        reason
+                    }
+                } ?: return
+                performNetworkReset(next)
             }
+        } finally {
+            synchronized(resetLock) {
+                if (activeReset === batch) activeReset = null
+            }
+            batch.complete(Unit)
         }
     }
 
-    /** Records a default-network change before [awaitNetworkReset] so callbacks cannot race ahead. */
-    fun notifyNetworkChanged(network: Network, reason: String) {
-        scheduleNetworkReset(reason, network)
-    }
-
-    /** Schedules a coalesced reset and suspends up to [timeoutMs] until it completes. */
-    suspend fun resetNetworkAndAwait(reason: String, timeoutMs: Long = 5_000L) {
+    /** Schedules a coalesced reset and suspends up to [NETWORK_RESET_TIMEOUT_MS] until it completes. */
+    suspend fun resetNetworkAndAwait(reason: String) {
         scheduleNetworkReset(reason)
-        awaitNetworkReset(timeoutMs)
+        awaitNetworkReset()
     }
 
-    /** Suspends up to [timeoutMs] until any coalesced network reset completes. */
-    suspend fun awaitNetworkReset(timeoutMs: Long = 5_000L) {
-        val deferred = synchronized(resetLock) { inFlightReset } ?: return
-        withTimeoutOrNull(timeoutMs) { deferred.await() }
+    /** Suspends up to [NETWORK_RESET_TIMEOUT_MS] until any coalesced network reset completes. */
+    suspend fun awaitNetworkReset() {
+        val deferred = synchronized(resetLock) { activeReset } ?: return
+        withTimeoutOrNull(NETWORK_RESET_TIMEOUT_MS) { deferred.await() }
     }
 
     private val away = AwayCheck()
@@ -321,19 +365,18 @@ class TailscaleBox(private val context: Context) {
     }
 
     private fun stopLocked() {
-        unwatchNetwork()
+        unwatchAllNetworks()
         val current = node
         node = null
         runningHostname = null
         synchronized(resetLock) {
-            pendingResetReason = ""
-            lastResetNetwork = null
-            inFlightReset?.complete(Unit)
-            inFlightReset = null
+            pendingResetReason = null
+            activeReset?.complete(Unit)
+            activeReset = null
         }
         if (port != 0) TailnetProxyAuth.forget(port)
         port = 0
-        peers = emptyMap()
+        peers.value = emptyMap()
         _status.value = TailscaleStatus()
         runCatching { current?.close() }
     }
@@ -356,16 +399,15 @@ class TailscaleBox(private val context: Context) {
             val parsed = runCatching {
                 val o = JSONObject(json)
                 val found = HashMap<String, String>()
-                val list = o.optJSONArray("peers") ?: JSONArray()
-                for (i in 0 until list.length()) {
-                    val peer = list.optJSONObject(i) ?: continue
-                    val first = peer.optJSONArray("ips")?.optString(0)?.takeIf { it.isNotEmpty() } ?: continue
+                val list = o.optJSONArray("peers")
+                list.forEachObject { peer ->
+                    val first = peer.optJSONArray("ips")?.optString(0)?.takeIf { it.isNotEmpty() } ?: return@forEachObject
                     peer.optString("dnsName").lowercase().takeIf { it.isNotEmpty() }?.let { found[it] = first }
                     peer.optString("hostName").lowercase().takeIf { it.isNotEmpty() }?.let { found[it] = first }
                 }
                 Triple(
                     found,
-                    list.length(),
+                    list?.length() ?: 0,
                     TailscaleStatus(
                         backendState = o.optString("backendState"),
                         authUrl = o.optString("authUrl"),
@@ -379,7 +421,7 @@ class TailscaleBox(private val context: Context) {
             val (found, peerCount, next) = parsed
             synchronized(this@TailscaleBox) {
                 if (node !== current) return@execute
-                peers = found
+                peers.value = found
                 if (next.copy(authUrl = "") != _status.value.copy(authUrl = "")) {
                     Diagnostics.event(LOG_TAG, "node state ${next.backendState} peers=$peerCount".trim())
                 }
@@ -388,83 +430,40 @@ class TailscaleBox(private val context: Context) {
         }
     }
 
-    // The node's own monitor polls; the app hears about a new network at once and passes it on.
-    @Volatile private var networkCallback: ConnectivityManager.NetworkCallback? = null
-
-    private fun watchNetwork() {
+    private fun watchAllNetworks() {
         val manager = connectivity ?: return
-        if (networkCallback != null) return
-        val cb = object : ConnectivityManager.NetworkCallback() {
-            private var last: Network? = null
-            private var lastAddresses: Set<String>? = null
-
-            override fun onAvailable(network: Network) {
-                if (last != network) {
-                    lastAddresses = null
-                    last = network
-                }
-            }
-
-            override fun onLinkPropertiesChanged(network: Network, linkProperties: LinkProperties) {
-                if (network != last) return
-                val addresses = linkProperties.linkAddresses.mapTo(HashSet()) { it.toString() }
-                val previous = lastAddresses
-                lastAddresses = addresses
-                // Ignore the initial delivery right after registration and DNS/route-only updates.
-                if (previous != null && previous != addresses) {
-                    scheduleNetworkReset("link addresses changed")
-                }
-            }
+        if (networkTracker != null) return
+        val tracker = NetworkTracker(manager)
+        try {
+            manager.registerNetworkCallback(tracker.request, tracker.callback)
+        } catch (e: Exception) {
+            Diagnostics.event(LOG_TAG, "network tracking callback failed: ${e.message}")
+            return
         }
-        runCatching { manager.registerDefaultNetworkCallback(cb) }.onSuccess { networkCallback = cb }
+        tracker.seed()
+        networkTracker = tracker
     }
 
-    private fun unwatchNetwork() {
-        val cb = networkCallback ?: return
-        networkCallback = null
-        synchronized(resetLock) { lastResetNetwork = null }
-        runCatching { connectivity?.unregisterNetworkCallback(cb) }
+    private fun unwatchAllNetworks() {
+        val tracker = networkTracker ?: return
+        networkTracker = null
+        runCatching { connectivity?.unregisterNetworkCallback(tracker.callback) }
     }
 
     private fun stateDirectory(): File = File(context.filesDir, "tailscale")
-
-    /**
-     * The node used to run inside sing-box, which kept its cache and crash log in `files/libbox`,
-     * and its configuration and command socket beside it. The login itself was always in
-     * [stateDirectory], in the format tsnet reads, so it carries over; the rest is of no use now.
-     */
-    private fun dropSingBoxLeftovers() {
-        val files = context.filesDir
-        val removed = listOf(File(files, "libbox"), File(files, "configuration.json"), File(files, "command.sock"))
-            // A socket is neither a file nor a directory to the tree walk, which then deletes
-            // nothing and reports success: only a directory is walked.
-            .filter { it.exists() && (if (it.isDirectory) it.deleteRecursively() else it.delete()) }
-        if (removed.isNotEmpty()) Diagnostics.event(LOG_TAG, "removed the sing-box leftovers: ${removed.joinToString { it.name }}")
-    }
-
-    private fun tailscaleMessage(e: Exception): String {
-        val text = e.message.orEmpty()
-        return if (text.contains("auth", ignoreCase = true) || text.contains("login", true)) {
-            "$text (check the Tailscale auth key)"
-        } else {
-            text.ifBlank { "Tailscale could not start" }
-        }
-    }
 
     private val platform = object : Platform {
         /**
          * The phone's interfaces, for the node's network monitor: Go cannot list them on Android,
          * where apps get no netlink. Every network the phone has, each with its addresses.
          */
-        @Suppress("DEPRECATION") // allNetworks also lists networks a callback has not reported yet.
         override fun interfaces(): String {
             val manager = connectivity ?: return "[]"
             val out = JSONArray()
-            for (network in manager.allNetworks) {
-                val link = runCatching { manager.getLinkProperties(network) }.getOrNull() ?: continue
-                val caps = runCatching { manager.getNetworkCapabilities(network) }.getOrNull() ?: continue
-                val name = link.interfaceName ?: continue
-                val java = runCatching { java.net.NetworkInterface.getByName(name) }.getOrNull() ?: continue
+            forEachNetwork(manager, includeLinks = true) { _, caps, link ->
+                if (link == null || caps == null) return@forEachNetwork
+                val name = link.interfaceName ?: return@forEachNetwork
+                val java = runCatching { java.net.NetworkInterface.getByName(name) }.getOrNull() ?: return@forEachNetwork
                 out.put(
                     JSONObject()
                         .put("name", name)
@@ -508,15 +507,48 @@ class TailscaleBox(private val context: Context) {
         override fun stateChanged() = readState()
     }
 
+    private fun forEachNetwork(
+        manager: ConnectivityManager,
+        includeLinks: Boolean,
+        block: (Network, NetworkCapabilities?, LinkProperties?) -> Unit,
+    ) {
+        fun queryAndEmit(network: Network) {
+            val caps = runCatching { manager.getNetworkCapabilities(network) }.getOrNull()
+            val link = if (includeLinks) runCatching { manager.getLinkProperties(network) }.getOrNull() else null
+            block(network, caps, link)
+        }
+        val active = manager.activeNetwork
+        val tracker = networkTracker
+        if (tracker != null) {
+            for ((network, state) in tracker.networks) {
+                val caps = state.caps ?: runCatching { manager.getNetworkCapabilities(network) }.getOrNull()
+                val link = if (includeLinks) {
+                    state.link ?: runCatching { manager.getLinkProperties(network) }.getOrNull()
+                } else {
+                    state.link
+                }
+                block(network, caps, link)
+            }
+            if (active != null && !tracker.networks.containsKey(active)) queryAndEmit(active)
+            return
+        }
+        @Suppress("DEPRECATION")
+        val nets = runCatching { manager.allNetworks }.getOrNull().orEmpty()
+        for (network in nets) queryAndEmit(network)
+        if (active != null && active !in nets) queryAndEmit(active)
+    }
+
     /** The network under any VPN: internet-capable, preferring validated and Wi-Fi/Ethernet. */
-    @Suppress("DEPRECATION") // allNetworks lists networks a callback has not reported yet.
     private fun underlyingNetwork(): Network? {
         val manager = connectivity ?: return null
-        fun score(network: Network): Int {
-            val caps = manager.getNetworkCapabilities(network) ?: return -1
-            if (!caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) ||
+        val active = manager.activeNetwork
+        var best: Network? = null
+        var bestScore = -1
+        forEachNetwork(manager, includeLinks = false) { network, caps, _ ->
+            if (caps == null ||
+                !caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) ||
                 caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)
-            ) return -1
+            ) return@forEachNetwork
             var s = if (caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)) 100 else 0
             s += when {
                 caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET) -> 30
@@ -525,19 +557,18 @@ class TailscaleBox(private val context: Context) {
                 else -> 0
             }
             // Prefer the OS-selected active network over background transports (delta > 30 - 10).
-            if (network == manager.activeNetwork) s += 50
-            return s
+            if (network == active) s += 50
+            if (s > bestScore) {
+                bestScore = s
+                best = network
+            }
         }
-        val candidates = buildList {
-            manager.activeNetwork?.let(::add)
-            addAll(manager.allNetworks)
-        }
-        return candidates.distinct().mapNotNull { net -> score(net).takeIf { it >= 0 }?.let { net to it } }
-            .maxByOrNull { it.second }?.first
+        return best
     }
 
     companion object {
         private const val DEFAULT_MTU = 1500
+        private const val NETWORK_RESET_TIMEOUT_MS = 5_000L
 
         /** Pings in one probe: the direct path usually takes a second or two to be found. */
         private const val PROBE_PINGS = 5

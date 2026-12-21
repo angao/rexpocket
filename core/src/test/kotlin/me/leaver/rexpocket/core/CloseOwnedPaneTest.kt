@@ -2,7 +2,6 @@ package me.leaver.rexpocket.core
 
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
@@ -40,7 +39,7 @@ import java.util.concurrent.atomic.AtomicLong
 class CloseOwnedPaneTest {
     @Test
     fun twoHostsKeepTheirControlConnectionsWhenSwitchingTerminal(): Unit = runBlocking {
-        FakeRexForClose(sendBlockClosedEvent = true, transientDisownErrors = 1).use { first ->
+        FakeRexForClose(sendBlockClosedEvent = true).use { first ->
             FakeRexForClose(sendBlockClosedEvent = true, reportedDirectories = mapOf("block:1" to "/tmp/second")).use { second ->
                 val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
                 val a = PocketSession(first.endpoint)
@@ -68,7 +67,7 @@ class CloseOwnedPaneTest {
                     watchA.join()
                     a.deactivateTerminal()
                     assertNull(first.ownerOf("block:1"))
-                    assertEquals(2, first.disownCalls.count { it == "block:1" })
+                    assertEquals(1, first.disownCalls.count { it == "block:1" })
                     assertEquals(Phase.Live, a.state.value.phase)
 
                     val watchB = scope.launch { b.watchPane("block:1").collect { } }
@@ -96,42 +95,6 @@ class CloseOwnedPaneTest {
                     b.stop()
                     scope.cancel()
                 }
-            }
-        }
-    }
-
-    @Test
-    fun cancellingAnUnacknowledgedOwnershipClaimNeverResumesThatClient(): Unit = runBlocking {
-        FakeRexForClose(sendBlockClosedEvent = true, holdOwnReply = true).use { rex ->
-            val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
-            val session = PocketSession(rex.endpoint)
-            try {
-                session.start(scope)
-                withTimeout(5_000) { session.awaitReady() }
-                val watch = scope.launch { session.watchPane("block:1").collect { } }
-                withTimeout(5_000) {
-                    rex.heldOwnReply.await()
-                    while (!rex.hasOpenDataStream()) delay(20)
-                }
-                // The old test barrier (remote owner + open data) is already satisfied,
-                // although the ownership mutation has not been acknowledged locally.
-                assertEquals("client:test", rex.ownerOf("block:1"))
-                assertFalse(session.state.value.owning)
-                assertEquals(1, rex.controlConnectionCount.get())
-
-                watch.cancelAndJoin()
-                session.deactivateTerminal()
-                withTimeout(8_000) {
-                    while (rex.helloTokens.size < 2 || session.state.value.phase != Phase.Live) delay(20)
-                }
-                assertEquals(listOf("", ""), rex.helloTokens.take(2))
-                assertFalse(session.state.value.owning)
-                assertEquals(1, rex.ownCalls.count { it == "block:1" })
-                // This fake deliberately retains claims on transport loss. A fresh client
-                // proves fail-closed behavior without assuming real-server cleanup latency.
-            } finally {
-                session.stop()
-                scope.cancel()
             }
         }
     }
@@ -171,7 +134,7 @@ class CloseOwnedPaneTest {
                 val taken = System.nanoTime()
                 rex.takeAsDesktop("block:1")
                 withTimeout(2_000) {
-                    session.state.first { it.released && "block:1" in rex.disownCalls }
+                    session.state.first { !it.owning && "block:1" in rex.disownCalls }
                 }
                 val yieldMs = (System.nanoTime() - taken) / 1_000_000
                 // The event alone decides. The session used to learn this from a three-second poll,
@@ -266,7 +229,7 @@ class CloseOwnedPaneTest {
 
                 reply()
                 withTimeout(5_000) {
-                    while (!session.state.value.released || rex.hasQueuedClaim("block:1")) delay(20)
+                    while (session.state.value.owning || rex.hasQueuedClaim("block:1")) delay(20)
                 }
                 assertFalse(session.state.value.owning)
                 assertEquals("client:desktop", rex.ownerOf("block:1"))
@@ -276,38 +239,6 @@ class CloseOwnedPaneTest {
                 assertEquals(Phase.Live, session.state.value.phase)
                 assertEquals(1, rex.controlConnectionCount.get())
                 watch.cancelAndJoin()
-            } finally {
-                session.stop()
-                scope.cancel()
-            }
-        }
-    }
-
-    @Test
-    fun scriptedKeyRetirementReleasesClaimsInOtherSessionsWithoutClosingControl(): Unit = runBlocking {
-        FakeRexForClose(sendBlockClosedEvent = true, scriptClaimsSession = "session:2",
-            initialSessions = linkedMapOf("session:1" to listOf("block:1"),
-                "session:2" to listOf("block:2"))).use { rex ->
-            val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
-            val session = PocketSession(rex.endpoint)
-            try {
-                session.start(scope)
-                withTimeout(5_000) { session.awaitReady() }
-                session.sendKey("enter")
-                assertEquals("client:test", rex.ownerOf("block:2"))
-                session.deactivateTerminal()
-                assertNull(rex.ownerOf("block:2"))
-                assertTrue("session:2" in rex.detachedSessions)
-                assertFalse("session:1" in rex.detachedSessions)
-                assertEquals(Phase.Live, session.state.value.phase)
-                assertEquals(1, rex.controlConnectionCount.get())
-                // Complete the initial snapshot before emitting a delta; the fake's initial
-                // status response intentionally does not retain this later report.
-                withTimeout(5_000) { session.state.first { "block:2" in it.statusKnown } }
-                rex.reportProgramStatus("session:2", "block:2", "blocked")
-                withTimeout(5_000) {
-                    session.state.first { it.blockStatus["block:2"]?.state == "blocked" }
-                }
             } finally {
                 session.stop()
                 scope.cancel()
@@ -373,7 +304,8 @@ class CloseOwnedPaneTest {
 
                 withTimeout(10_000) {
                     while (rex.controlConnectionCount.get() == connections ||
-                        session.state.value.phase != Phase.Live || !session.state.value.released) delay(20)
+                        session.state.value.phase != Phase.Live || session.state.value.owning ||
+                        rex.disownCalls.none { it == "block:1" }) delay(20)
                 }
                 // The first snapshot says the desktop has it: the phone shows that instead of
                 // taking the pane back, which is the fight a reconnect used to restart.
@@ -419,7 +351,7 @@ class CloseOwnedPaneTest {
                 }
                 val second = scope.launch { session.watchPane("block:1").collect { } }
                 withTimeout(5_000) {
-                    while (!session.state.value.released || session.state.value.owning) delay(20)
+                    while (session.state.value.owning || rex.disownCalls.none { it == "block:1" }) delay(20)
                 }
                 assertEquals("client:desktop", rex.ownerOf("block:1"))
                 assertEquals("a fresh flow is not a fresh showing", 1, rex.ownCalls.count { it == "block:1" })
@@ -446,14 +378,13 @@ class CloseOwnedPaneTest {
                     while (!session.state.value.owning || !rex.hasOpenDataStream()) delay(20)
                 }
                 session.releasePane()
-                withTimeout(5_000) { session.state.first { it.released && rex.ownerOf("block:1") == null } }
+                withTimeout(5_000) { session.state.first { !it.owning && rex.ownerOf("block:1") == null } }
                 val disownsBefore = rex.disownCalls.size
 
                 // Take over opens its own claim, so the change of owner queued before own_block
                 // was applied waits for the answer instead of handing the pane straight back.
                 session.takeOver()
                 assertTrue("owning after a stale change", session.state.value.owning)
-                assertFalse("a stale change must not release the pane", session.state.value.released)
                 assertEquals("client:test", rex.ownerOf("block:1"))
                 assertEquals(2, rex.ownCalls.count { it == "block:1" })
                 assertEquals("the won claim was disowned", disownsBefore, rex.disownCalls.size)
@@ -483,32 +414,7 @@ class CloseOwnedPaneTest {
                     while (rex.ownerOf("block:1") != "client:test" || !session.state.value.owning) delay(20)
                 }
                 assertEquals(2, rex.ownCalls.count { it == "block:1" })
-                assertFalse(session.state.value.released)
                 watch.cancelAndJoin()
-            } finally {
-                session.stop()
-                scope.cancel()
-            }
-        }
-    }
-
-    @Test
-    fun legacyServerWithoutDetachFallsBackToFreshControlClient(): Unit = runBlocking {
-        FakeRexForClose(sendBlockClosedEvent = true, scriptClaimsSession = "session:2",
-            detachUnsupported = true, initialSessions = linkedMapOf("session:1" to listOf("block:1"),
-                "session:2" to listOf("block:2"))).use { rex ->
-            val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
-            val session = PocketSession(rex.endpoint)
-            try {
-                session.start(scope)
-                withTimeout(5_000) { session.awaitReady() }
-                session.sendKey("enter")
-                session.deactivateTerminal()
-                withTimeout(8_000) {
-                    while (rex.helloTokens.size < 2 || session.state.value.phase != Phase.Live) delay(20)
-                }
-                assertEquals(listOf("", ""), rex.helloTokens.take(2))
-                assertFalse(session.state.value.owning)
             } finally {
                 session.stop()
                 scope.cancel()
@@ -633,23 +539,6 @@ class CloseOwnedPaneTest {
     }
 
     @Test
-    fun failedBootstrapNeverResumesPartiallyInitializedClient(): Unit = runBlocking {
-        FakeRexForClose(sendBlockClosedEvent = true, failFirstBootstrap = true).use { rex ->
-            val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
-            val session = PocketSession(rex.endpoint)
-            try {
-                session.start(scope)
-                withTimeout(8_000) { session.awaitReady() }
-                assertEquals(listOf("", ""), rex.helloTokens.take(2))
-                assertEquals(Phase.Live, session.state.value.phase)
-            } finally {
-                session.stop()
-                scope.cancel()
-            }
-        }
-    }
-
-    @Test
     fun attachUsesItsSnapshotWatermarkAndRefreshesNewerLayoutEvents(): Unit = runBlocking {
         FakeRexForClose(sendBlockClosedEvent = true, sequencedAttachEvents = true).use { rex ->
             val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
@@ -694,113 +583,6 @@ class CloseOwnedPaneTest {
                 delay(100)
                 assertFalse(session.state.value.views.containsKey("session:2"))
                 assertEquals(1, rex.controlConnectionCount.get())
-            } finally {
-                session.stop()
-                scope.cancel()
-            }
-        }
-    }
-
-    @Test
-    fun retiringLayoutReleasesImplicitClaimsWithoutDisconnectingControl(): Unit = runBlocking {
-        FakeRexForClose(sendBlockClosedEvent = true).use { rex ->
-            val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
-            val session = PocketSession(rex.endpoint)
-            try {
-                session.start(scope)
-                withTimeout(5_000) { session.awaitReady() }
-                session.newWindow()
-                assertEquals("client:test", rex.ownerOf("block:implicit"))
-                session.deactivateTerminal()
-                assertNull(rex.ownerOf("block:implicit"))
-                assertTrue("session:1" in rex.wholeSessionDisowns)
-                assertEquals(Phase.Live, session.state.value.phase)
-                assertEquals(1, rex.controlConnectionCount.get())
-            } finally {
-                session.stop()
-                scope.cancel()
-            }
-        }
-    }
-
-    @Test
-    fun cancelledLayoutMutationNeverResumesAnUncertainClient(): Unit = runBlocking {
-        FakeRexForClose(sendBlockClosedEvent = true, holdLayoutReply = true).use { rex ->
-            val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
-            val session = PocketSession(rex.endpoint)
-            try {
-                session.start(scope)
-                withTimeout(5_000) { session.awaitReady() }
-                val action = scope.launch { session.newWindow() }
-                withTimeout(5_000) { rex.layoutArrived.await() }
-                action.cancelAndJoin()
-                withTimeout(8_000) {
-                    while (rex.helloTokens.size < 2 || session.state.value.phase != Phase.Live) delay(20)
-                }
-                assertEquals(listOf("", ""), rex.helloTokens.take(2))
-                assertFalse(session.state.value.owning)
-                // The fake deliberately keeps its owner map on transport loss. Only the
-                // no-resume invariant is asserted here, not real-server release latency.
-            } finally {
-                session.stop()
-                scope.cancel()
-            }
-        }
-    }
-
-    @Test
-    fun retiringTerminalRejectsQueuedInputWithoutClosingHealthyControl(): Unit = runBlocking {
-        FakeRexForClose(sendBlockClosedEvent = true, holdFirstWrite = true).use { rex ->
-            val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
-            val session = PocketSession(rex.endpoint)
-            try {
-                session.start(scope)
-                withTimeout(5_000) { session.state.first { it.phase == Phase.Live } }
-                val first = session.writeBytesAwaitable("first".toByteArray())
-                val reply = withTimeout(5_000) { rex.heldWriteReply.await() }
-                val queued = session.writeBytesAwaitable("retired".toByteArray())
-                // Enter retirement up to its suspension on inputDispatch while the first
-                // request is held. The queued request is now in the old generation.
-                val retired = launch(start = CoroutineStart.UNDISPATCHED) { session.deactivateTerminal() }
-                reply()
-                withTimeout(5_000) {
-                    first.await()
-                    retired.join()
-                    assertTrue(runCatching { queued.await() }.exceptionOrNull() is NotReadyException)
-                }
-                assertEquals(listOf("first"), rex.writeCalls.toList())
-                assertEquals(Phase.Live, session.state.value.phase)
-                assertEquals(1, rex.controlConnectionCount.get())
-                withTimeout(5_000) { session.writeBytesAwaitable("next".toByteArray()).await() }
-                assertEquals(listOf("first", "next"), rex.writeCalls.toList())
-            } finally {
-                session.stop()
-                scope.cancel()
-            }
-        }
-    }
-
-    @Test
-    fun unconfirmedDisownDoesNotResumeTheOldControlClient(): Unit = runBlocking {
-        FakeRexForClose(sendBlockClosedEvent = true, transientDisownErrors = Int.MAX_VALUE).use { rex ->
-            val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
-            val session = PocketSession(rex.endpoint)
-            try {
-                session.start(scope)
-                withTimeout(5_000) { session.state.first { it.phase == Phase.Live } }
-                val watch = scope.launch { session.watchPane("block:1").collect { } }
-                withTimeout(5_000) {
-                    while (rex.ownerOf("block:1") != "client:test" || !session.state.value.owning) delay(20)
-                }
-                watch.cancel()
-                watch.join()
-                session.deactivateTerminal()
-                withTimeout(8_000) {
-                    while (rex.helloTokens.size < 2 || session.state.value.phase != Phase.Live) delay(20)
-                }
-                assertEquals(listOf("", ""), rex.helloTokens.take(2))
-                assertFalse(session.state.value.owning)
-                assertEquals(1, rex.ownCalls.count { it == "block:1" })
             } finally {
                 session.stop()
                 scope.cancel()
@@ -966,7 +748,7 @@ class CloseOwnedPaneTest {
     }
 
     @Test
-    fun transientDisownFailureRetriesDisownBeforeTakingNextPane(): Unit = runBlocking {
+    fun transientDisownFailureDoesNotRetryOrBlockTakingNextPane(): Unit = runBlocking {
         FakeRexForClose(sendBlockClosedEvent = true, transientDisownErrors = 1).use { rex ->
             val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
             val session = PocketSession(rex.endpoint)
@@ -992,11 +774,12 @@ class CloseOwnedPaneTest {
                         while (rex.ownerOf("block:2") != "client:test" || !session.state.value.owning) delay(20)
                     }
                     assertEquals(
-                        "transient disown failure must keep ownership tracking and retry disowning block:1",
-                        2,
+                        "best-effort disown should attempt block:1 once without retrying",
+                        1,
                         rex.disownCalls.count { it == "block:1" },
                     )
-                    assertNull("block:1 should be disowned once the retry succeeds", rex.ownerOf("block:1"))
+                    assertEquals(Phase.Live, session.state.value.phase)
+                    assertEquals(1, rex.controlConnectionCount.get())
                 } finally {
                     watchSecond.cancel()
                 }

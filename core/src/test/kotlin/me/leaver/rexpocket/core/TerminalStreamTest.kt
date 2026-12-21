@@ -277,6 +277,7 @@ class TerminalStreamTest {
         val nonce = 42uL
         val snapshot = ByteArray(20).apply {
             "GHOSTSNP".toByteArray().copyInto(this, 0)
+            this[8] = 1
             // 10-byte header + 10-byte TAG_FINISH (6) zero-payload record -> 20 bytes total
             this[10] = 6
         }
@@ -410,6 +411,7 @@ class TerminalStreamTest {
         }.toByteString()
         val snapshot = ByteArray(20).apply {
             "GHOSTSNP".toByteArray().copyInto(this, 0)
+            this[8] = 1
             this[10] = 6
         }
         val opcodes = CopyOnWriteArrayList<Int>()
@@ -489,6 +491,7 @@ class TerminalStreamTest {
         }.toByteString()
         val snapshot = ByteArray(20).apply {
             "GHOSTSNP".toByteArray().copyInto(this, 0)
+            this[8] = 1
             this[10] = 6
         }
         val tickets = AtomicInteger(0)
@@ -551,6 +554,7 @@ class TerminalStreamTest {
         }.toByteString()
         val snapshot = ByteArray(20).apply {
             "GHOSTSNP".toByteArray().copyInto(this, 0)
+            this[8] = 1
             this[10] = 6
         }
         val tickets = AtomicInteger(0)

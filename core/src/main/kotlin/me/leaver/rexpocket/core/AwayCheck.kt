@@ -10,20 +10,17 @@ package me.leaver.rexpocket.core
 class AwayCheck {
     enum class Verdict { Unchanged, Changed, Offline }
 
-    private var leftOn: String? = null
-    private var away = false
+    private sealed interface State {
+        data object Foreground : State
+        data class Background(val network: String?) : State
+    }
+
+    private var state: State = State.Foreground
 
     /** The app left the screen while on [network]. */
     @Synchronized
     fun leave(network: String?) {
-        leftOn = network
-        away = true
-    }
-
-    /** The node already found its paths again on [network] while the app was away. */
-    @Synchronized
-    fun reset(network: String?) {
-        if (away) leftOn = network
+        state = State.Background(network)
     }
 
     /**
@@ -32,7 +29,7 @@ class AwayCheck {
      */
     @Synchronized
     fun resetIfAway(network: () -> String?) {
-        if (away) leftOn = network()
+        if (state is State.Background) state = State.Background(network())
     }
 
     /**
@@ -42,13 +39,11 @@ class AwayCheck {
      */
     @Synchronized
     fun returned(network: String?): Verdict {
-        val before = leftOn
-        val wasAway = away
-        away = false
-        leftOn = null
+        val prev = state
+        state = State.Foreground
         return when {
             network == null -> Verdict.Offline
-            wasAway && network == before -> Verdict.Unchanged
+            prev is State.Background && network == prev.network -> Verdict.Unchanged
             else -> Verdict.Changed
         }
     }

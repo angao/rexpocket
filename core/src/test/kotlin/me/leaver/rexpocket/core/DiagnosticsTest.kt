@@ -23,13 +23,6 @@ class DiagnosticsTest {
         secrets,
     )
 
-    @Test fun theLogKeepsTheLastLinesInOrder() {
-        val log = EventLog(limit = 3)
-        for (i in 1..5) log.add("conn", "line $i")
-
-        assertEquals(listOf("line 3", "line 4", "line 5"), log.snapshot().map { it.substringAfter("conn: ") })
-    }
-
     @Test fun aReportSaysWhatItIsAndWhatHappened() {
         val text = report(
             facts = listOf(ReportedFact("android", "16 (SDK 36)"), ReportedFact("phase", "Live")),
@@ -282,5 +275,64 @@ class DiagnosticsSectionsTest {
         assertTrue(text.contains("  beta-2\n"))
         assertFalse(text.contains("alpha-"))
         assertTrue(text.contains("(4 earlier lines left out)"))
+    }
+
+    @Test fun uppercaseTailnetSuffixesAreMasked() {
+        val text = DiagnosticReport(
+            "RexPocket",
+            emptyList(),
+            listOf(ReportSection("log", listOf("dialing MyBox.Tail123.TS.NET and Host.TAILSCALE.NET"))),
+            emptyList(),
+        ).text()
+        assertFalse(text.contains("MyBox"))
+        assertFalse(text.contains("Tail123"))
+        assertFalse(text.contains("TS.NET"))
+        assertTrue(text.contains("<hidden>.ts.net"))
+        assertTrue(text.contains("<hidden>.tailscale.net"))
+    }
+
+    @Test fun secretSubstringOfHiddenMarkerDoesNotCorruptPlaceholders() {
+        val text = DiagnosticReport(
+            "RexPocket",
+            emptyList(),
+            listOf(ReportSection("log", listOf("dialing box.tail123.ts.net from Den"))),
+            listOf("Den"),
+        ).text()
+        assertTrue(text.contains("<hidden>.ts.net from <hidden>"))
+        assertFalse(text.contains("<hid<hidden>>"))
+    }
+
+    @Test fun reportNeverExceedsRequestedLimitEvenWhenHeaderIsLarger() {
+        val withLines = DiagnosticReport(
+            "RexPocket 1.0.0",
+            listOf(ReportedFact("device", "very long device description")),
+            listOf(ReportSection("log", listOf("line 1", "line 2", "line 3"))),
+            emptyList(),
+        ).text(limit = 20)
+        assertTrue("expected <= 20 chars, got ${withLines.length}", withLines.length <= 20)
+
+        val emptySections = DiagnosticReport(
+            "RexPocket 1.0.0",
+            listOf(ReportedFact("device", "very long device description")),
+            emptyList(),
+            emptyList(),
+        ).text(limit = 20)
+        assertTrue("expected <= 20 chars for empty sections, got ${emptySections.length}", emptySections.length <= 20)
+    }
+
+    @Test fun eventJournalTruncatesOversizedSingleLineToLimit() {
+        val file = temp.newFile("journal.log")
+        val journal = EventJournal(file, limitBytes = 32)
+        journal.line("x".repeat(200))
+        journal.flush()
+        assertTrue("file grew past limitBytes: ${file.length()}", file.length() <= 32)
+
+        // Multi-byte UTF-8 line uses full byte budget without halving away usable characters.
+        val utf8File = temp.newFile("utf8.log")
+        val utf8Journal = EventJournal(utf8File, limitBytes = 16)
+        utf8Journal.line("中".repeat(10)) // 3 bytes each -> 5 chars (15 bytes) + '\n' (1 byte) = 16 bytes
+        utf8Journal.flush()
+        assertEquals(16L, utf8File.length())
+        assertEquals("中".repeat(5) + "\n", utf8File.readText())
     }
 }

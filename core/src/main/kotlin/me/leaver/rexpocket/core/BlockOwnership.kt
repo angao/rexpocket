@@ -1,17 +1,14 @@
 package me.leaver.rexpocket.core
 
 /**
- * Why Rex says a block's owner changed; the values its `block_owner_changed` events carry today,
- * and [Unknown] for one a newer server sends.
+ * One `block_owner_changed` payload: who owns [blockId] now, if anyone, who did before, and
+ * whether the change was an involuntary loss (`lost` or `disconnect`).
  */
-internal enum class OwnerReason { Take, Request, Disown, Disconnect, Create, Restore, Lost, Unknown }
-
-/** One `block_owner_changed` payload: who owns [blockId] now, if anyone, and who did before. */
 internal data class OwnerChange(
     val blockId: String,
     val owner: String?,
     val previous: String?,
-    val reason: OwnerReason,
+    val isLoss: Boolean,
 )
 
 /** What the session should do about the shown pane after an ownership change. */
@@ -44,32 +41,23 @@ internal enum class OwnershipDecision {
  * that has not been answered is not sent again - one outstanding claim at a time.
  */
 internal class BlockOwnership {
+    private class PendingClaim(
+        val blockId: String,
+        /** True once a change naming this phone arrives while its claim is on the wire. */
+        var seen: Boolean = false,
+    )
+
     /** The last owner each block was reported to have; a null value means nobody owns it. */
     private val owners = HashMap<String, String?>()
 
     /** The block whose claim is on the wire, if one is: the single-flight guard. */
-    private var pending: String? = null
-
-    /**
-     * True once an event for the pending block arrived that should prevent its RPC answer from
-     * overwriting [owners]: either a change naming another client, or any change away from this
-     * phone after [claimSeen].
-     */
-    private var claimTouched = false
-
-    /**
-     * True once a change naming this phone arrives while its claim is on the wire, so a later
-     * change away from this phone is a takeover or loss after the claim took effect, not a stale one.
-     */
-    private var claimSeen = false
+    private var pending: PendingClaim? = null
 
     /** A new control connection is a new client: the old owners and any claim describe the old one. */
     @Synchronized
     fun reset() {
         owners.clear()
         pending = null
-        claimTouched = false
-        claimSeen = false
     }
 
     /** Takes the owners of a connection's first snapshot; events take over from there. */
@@ -89,11 +77,7 @@ internal class BlockOwnership {
     @Synchronized
     fun forget(blockId: String) {
         owners.remove(blockId)
-        if (pending == blockId) {
-            pending = null
-            claimTouched = false
-            claimSeen = false
-        }
+        if (pending?.blockId == blockId) pending = null
     }
 
     @Synchronized
@@ -115,7 +99,7 @@ internal class BlockOwnership {
         released: Boolean,
         takeFromOthers: Boolean = true,
     ): OwnershipDecision {
-        if (pending == blockId) return OwnershipDecision.Idle
+        if (pending?.blockId == blockId) return OwnershipDecision.Idle
         if (owners[blockId] == me) return OwnershipDecision.Owned
         if (released) return OwnershipDecision.Idle
         if (!takeFromOthers && owners[blockId] != null) return OwnershipDecision.Yield
@@ -137,22 +121,18 @@ internal class BlockOwnership {
     ): OwnershipDecision {
         owners[blockId] = change.owner
         // A claim for this pane is on the wire: its answer decides, not an older change.
-        if (pending == blockId) {
-            if (change.owner == me) {
-                claimSeen = true
-            } else if (change.owner != null || claimSeen) {
-                claimTouched = true
-            }
+        val claim = pending
+        if (claim != null && claim.blockId == blockId) {
+            if (change.owner == me) claim.seen = true
             return OwnershipDecision.Idle
         }
-        if (change.owner == me) return OwnershipDecision.Owned
         if (!shown || released) return OwnershipDecision.Idle
+        if (change.owner == me) return OwnershipDecision.Owned
         if (change.owner == null) {
             // Nobody owns it now. This is also how this phone's own disown comes back, and taking
             // the pane again there is the fight with the desktop that a release ends. Anything
             // else - another client let go, or this client lost the claim - leaves it free to take.
-            val ownDisown = change.previous == me && change.reason != OwnerReason.Lost &&
-                change.reason != OwnerReason.Disconnect
+            val ownDisown = change.previous == me && !change.isLoss
             // Do not open the claim here: onOwnerChanged runs outside PocketSession's ownership
             // lock, so the caller acquires ownership and calls openClaim in takePaneLocked.
             return if (ownDisown) OwnershipDecision.Idle else OwnershipDecision.Claim
@@ -170,28 +150,19 @@ internal class BlockOwnership {
      */
     @Synchronized
     fun claimSettled(blockId: String, owner: String?): String? {
-        // An answer that arrives after a change of owner on this block is older than that change,
-        // so it only settles the claim: it must not name an owner the events already replaced.
-        val isPending = pending == blockId
-        val current = isPending && !claimTouched
-        val superseded = isPending && claimSeen && owners[blockId] != owner
-        if (isPending) {
-            pending = null
-            claimTouched = false
-            claimSeen = false
-        }
-        if (owner != null && current) owners[blockId] = owner
+        // An answer that arrives after this claim already took effect and was superseded by a
+        // later owner event must not overwrite that newer owner; otherwise the reply is current.
+        val claim = pending?.takeIf { it.blockId == blockId }
+        val superseded = claim != null && claim.seen && owners[blockId] != owner
+        if (claim != null) pending = null
+        if (owner != null && claim != null && !superseded) owners[blockId] = owner
         return if (superseded) owners[blockId] else owner
     }
 
     /** The claim ended without an answer; it may be sent again on the next change. */
     @Synchronized
     fun abandonClaim(blockId: String) {
-        if (pending == blockId) {
-            pending = null
-            claimTouched = false
-            claimSeen = false
-        }
+        if (pending?.blockId == blockId) pending = null
     }
 
     /**
@@ -201,10 +172,8 @@ internal class BlockOwnership {
      */
     @Synchronized
     fun openClaim(blockId: String) {
-        if (pending == blockId) return
-        pending = blockId
-        claimTouched = false
-        claimSeen = false
+        if (pending?.blockId == blockId) return
+        pending = PendingClaim(blockId)
     }
 
     private fun claim(blockId: String): OwnershipDecision {
@@ -216,19 +185,11 @@ internal class BlockOwnership {
 /** Reads a `block_owner_changed` payload, or null when it names no block. */
 internal fun parseOwnerChange(payload: org.json.JSONObject): OwnerChange? {
     val block = payload.optNullableString("block_id") ?: return null
+    val reason = payload.optNullableString("reason")
     return OwnerChange(
         blockId = block,
         owner = payload.optNullableString("owner"),
         previous = payload.optNullableString("previous"),
-        reason = when (payload.optNullableString("reason")) {
-            "take" -> OwnerReason.Take
-            "request" -> OwnerReason.Request
-            "disown" -> OwnerReason.Disown
-            "disconnect" -> OwnerReason.Disconnect
-            "create" -> OwnerReason.Create
-            "restore" -> OwnerReason.Restore
-            "lost" -> OwnerReason.Lost
-            else -> OwnerReason.Unknown
-        },
+        isLoss = reason == "lost" || reason == "disconnect",
     )
 }

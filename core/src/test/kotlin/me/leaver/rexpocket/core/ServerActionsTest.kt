@@ -632,4 +632,196 @@ class ServerActionsTest {
             }
         }
     }
+
+    private fun keymapPayload(hash: String, name: String): JSONObject =
+        JSONObject()
+            .put("bindings", JSONArray())
+            .put("diagnostics", JSONArray())
+            .put("actions", JSONArray().put(JSONObject().put("name", name).put("kind", "lua").put("title", name)))
+            .put("config", JSONObject().put("hash", hash).put("instance_id", "i1"))
+
+    private fun keymapChangedEvent(seq: Int, hash: String): String =
+        JSONObject()
+            .put("type", "event")
+            .put("seq", seq)
+            .put("payload", JSONObject().put("type", "keymap_changed").put("payload", JSONObject().put("hash", hash)))
+            .toString()
+
+    private fun withKeymapServer(
+        onKeymap: (callNo: Int, webSocket: WebSocket, response: JSONObject, nextSeq: () -> Int) -> Unit,
+        test: suspend (PocketSession) -> Unit,
+    ) = runBlocking {
+        val seq = AtomicInteger(0)
+        val keymapCalls = AtomicInteger(0)
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        MockWebServer().use { server ->
+            val listener = object : WebSocketListener() {
+                override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
+                    webSocket.close(code, reason)
+                }
+
+                override fun onMessage(webSocket: WebSocket, text: String) {
+                    val message = JSONObject(text)
+                    if (message.getString("type") == "hello") {
+                        webSocket.send("""{"type":"welcome","api_revision":17,"client":{"id":"c1"}}""")
+                        return
+                    }
+                    val response = JSONObject().put("type", "response").put("id", message.getString("id"))
+                    when (message.getString("method")) {
+                        "session.bootstrap" -> {
+                            response.put("seq", seq.incrementAndGet()).put(
+                                "payload",
+                                JSONObject(
+                                    """{
+                                        "attach_all":{"sessions":[{"session_id":"s1","label":"dev"}]},
+                                        "selected_session":{"view":{"session_id":"s1","label":"dev","revision":1,"active_window_id":"w1",
+                                          "windows":[{"window_id":"w1","focused_block_id":"b1","layers":[{"blocks":[{"block_id":"b1"}]}]}]}}
+                                    }""",
+                                ),
+                            )
+                            webSocket.send(response.toString())
+                        }
+                        "client.keymap" -> onKeymap(keymapCalls.incrementAndGet(), webSocket, response) { seq.incrementAndGet() }
+                        else -> webSocket.send(response.put("payload", JSONObject()).toString())
+                    }
+                }
+            }
+            server.enqueue(MockResponse().withWebSocketUpgrade(listener).setHeader("Sec-WebSocket-Protocol", "rex.control.v1"))
+            val session = PocketSession(Endpoint(server.hostName, server.port, plaintext = true))
+            try {
+                withTimeout(10_000) {
+                    session.start(scope)
+                    session.awaitReady()
+                    test(session)
+                }
+            } finally {
+                session.stop()
+                scope.cancel()
+            }
+        }
+    }
+
+    @Test
+    fun keymapRevertWhileRefreshInFlightConvergesToFinalHash() {
+        val calls = AtomicInteger(0)
+        val secondStarted = CompletableDeferred<Unit>()
+        val releaseSecond = CompletableDeferred<Unit>()
+        try {
+            withKeymapServer(onKeymap = { callNo, ws, response, nextSeq ->
+                calls.set(callNo)
+                when (callNo) {
+                    1 -> {
+                        ws.send(response.put("payload", keymapPayload("H1", "action_v1")).toString())
+                        ws.send(keymapChangedEvent(nextSeq(), "H2"))
+                        Thread {
+                            runBlocking {
+                                secondStarted.await()
+                                ws.send(keymapChangedEvent(nextSeq(), "H1"))
+                                kotlinx.coroutines.delay(50)
+                                releaseSecond.complete(Unit)
+                            }
+                        }.start()
+                    }
+                    2 -> {
+                        secondStarted.complete(Unit)
+                        runBlocking { releaseSecond.await() }
+                        ws.send(response.put("payload", keymapPayload("H2", "action_v2")).toString())
+                    }
+                    else -> ws.send(response.put("payload", keymapPayload("H1", "action_v1")).toString())
+                }
+            }) { session ->
+                while (calls.get() < 3) kotlinx.coroutines.delay(20)
+                val finalActions = session.state.first { it.serverActions.firstOrNull()?.name == "action_v1" }.serverActions
+                assertEquals(listOf("action_v1"), finalActions.map { it.name })
+                kotlinx.coroutines.delay(100)
+                assertEquals(3, calls.get())
+            }
+        } finally {
+            releaseSecond.complete(Unit)
+        }
+    }
+
+    @Test
+    fun keymapTransientFailureAllowsSubsequentIdenticalHashEventToRetry() {
+        val calls = AtomicInteger(0)
+        val failedSecond = CompletableDeferred<Unit>()
+        withKeymapServer(onKeymap = { callNo, ws, response, nextSeq ->
+            calls.set(callNo)
+            when (callNo) {
+                1 -> {
+                    ws.send(response.put("payload", keymapPayload("H1", "v1")).toString())
+                    ws.send(keymapChangedEvent(nextSeq(), "H2"))
+                }
+                2 -> {
+                    ws.send(response.put("error", JSONObject().put("code", "internal").put("message", "transient")).toString())
+                    failedSecond.complete(Unit)
+                    Thread {
+                        runBlocking {
+                            kotlinx.coroutines.delay(50)
+                            ws.send(keymapChangedEvent(nextSeq(), "H2"))
+                        }
+                    }.start()
+                }
+                else -> ws.send(response.put("payload", keymapPayload("H2", "v2")).toString())
+            }
+        }) { session ->
+            failedSecond.await()
+            val recovered = session.state.first { it.serverActions.firstOrNull()?.name == "v2" }.serverActions
+            assertEquals(listOf("v2"), recovered.map { it.name })
+            assertEquals(3, calls.get())
+        }
+    }
+
+    @Test
+    fun forcedKeymapRefreshCoalescedDuringInflightRefreshStillPublishesSameHash() {
+        val calls = AtomicInteger(0)
+        val secondStarted = CompletableDeferred<Unit>()
+        val releaseSecond = CompletableDeferred<Unit>()
+        try {
+            withKeymapServer(onKeymap = { callNo, ws, response, nextSeq ->
+                calls.set(callNo)
+                when (callNo) {
+                    1 -> {
+                        ws.send(response.put("payload", keymapPayload("H1", "v1")).toString())
+                        ws.send(keymapChangedEvent(nextSeq(), "H2"))
+                        Thread {
+                            runBlocking {
+                                secondStarted.await()
+                                // event_dropped triggers refreshKeymap(force = true) while call #2 (force = false) is in flight.
+                                ws.send(
+                                    JSONObject()
+                                        .put("type", "event")
+                                        .put("seq", nextSeq())
+                                        .put(
+                                            "payload",
+                                            JSONObject()
+                                                .put("type", "event_dropped")
+                                                .put("payload", JSONObject().put("event_type", "keymap_changed")),
+                                        )
+                                        .toString(),
+                                )
+                                kotlinx.coroutines.delay(50)
+                                releaseSecond.complete(Unit)
+                            }
+                        }.start()
+                    }
+                    2 -> {
+                        secondStarted.complete(Unit)
+                        runBlocking { releaseSecond.await() }
+                        ws.send(response.put("payload", keymapPayload("H2", "v2_stale")).toString())
+                    }
+                    else -> {
+                        // Same hash H2, updated action name — must still publish because force = true was coalesced.
+                        ws.send(response.put("payload", keymapPayload("H2", "v2_forced")).toString())
+                    }
+                }
+            }) { session ->
+                val forced = session.state.first { it.serverActions.firstOrNull()?.name == "v2_forced" }.serverActions
+                assertEquals(listOf("v2_forced"), forced.map { it.name })
+                assertEquals(3, calls.get())
+            }
+        } finally {
+            releaseSecond.complete(Unit)
+        }
+    }
 }

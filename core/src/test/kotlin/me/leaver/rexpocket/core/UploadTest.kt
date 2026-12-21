@@ -154,6 +154,93 @@ class UploadTest {
             }
         }
     }
+
+    @Test
+    fun pocketSessionUploadConflatesFastProgressAndAlwaysDeliversDone() = runBlocking {
+        MockRex(revision = 11).use { rex ->
+            // 5 MiB triggers > 64 progress callbacks (64 KiB step) before any backpressure delay.
+            val payload = ByteArray(5 * 1024 * 1024) { (it % 251).toByte() }
+            val file = File.createTempFile("rexpocket-upload-5m", ".bin").apply { writeBytes(payload) }
+            try {
+                val session = PocketSession(
+                    endpoint = rex.endpoint,
+                    httpFactory = { RexClient.defaultHttp() },
+                    uploadClientFactory = { RexClient(apiRevision = FileUpload.API_REVISION) },
+                )
+                val observed = mutableListOf<UploadPhase>()
+                session.upload(file, "big.bin", "session:test", "block:test").collect { progress ->
+                    if (observed.isEmpty()) kotlinx.coroutines.delay(50)
+                    observed += progress.phase
+                }
+                assertEquals(UploadPhase.Done, observed.last())
+                assertEquals(payload.size, rex.received.size())
+            } finally {
+                file.delete()
+            }
+        }
+    }
+
+    @Test
+    fun cancellingSmallUploadDuringStreamingStopsBeforeHalfClose() = runBlocking {
+        MockRex(revision = 11).use { rex ->
+            val file = File.createTempFile("rexpocket-upload-cancel", ".bin")
+                .apply { writeBytes(ByteArray(2 * 1024 * 1024) { 3 }) }
+            try {
+                val firstSending = CompletableDeferred<Unit>()
+                val cancelled = CompletableDeferred<CancellationException>()
+                lateinit var job: kotlinx.coroutines.Job
+                job = launch(Dispatchers.IO) {
+                    try {
+                        FileUpload(
+                            rex.endpoint,
+                            { RexClient.defaultHttp() },
+                            { RexClient(apiRevision = FileUpload.API_REVISION) },
+                        ).upload("session:test", "block:test", file, "small.bin") { progress ->
+                            if (progress.phase == UploadPhase.Sending && progress.sent > 0) {
+                                job.cancel()
+                                firstSending.complete(Unit)
+                            }
+                        }
+                    } catch (e: CancellationException) {
+                        cancelled.complete(e)
+                        throw e
+                    }
+                }
+                withTimeout(5_000) { firstSending.await() }
+                withTimeout(5_000) { cancelled.await() }
+                assertFalse("cancelled small upload must not send half-close", rex.halfClosed.await(200, TimeUnit.MILLISECONDS))
+            } finally {
+                file.delete()
+            }
+        }
+    }
+
+    @Test
+    fun onHalfClosedFiresSynchronouslyBeforeFinishingProgress() = runBlocking {
+        MockRex(revision = 11).use { rex ->
+            val file = File.createTempFile("rexpocket-halfclose", ".bin").apply { writeBytes(ByteArray(64) { 1 }) }
+            try {
+                val events = mutableListOf<String>()
+                val done = FileUpload(
+                    rex.endpoint,
+                    { RexClient.defaultHttp() },
+                    { RexClient(apiRevision = FileUpload.API_REVISION) },
+                ).upload(
+                    sessionId = "s",
+                    blockId = "b",
+                    file = file,
+                    name = "a.bin",
+                    onHalfClosed = { events += "halfClosed" },
+                ) { p ->
+                    if (p.phase == UploadPhase.Finishing) events += "finishing"
+                }
+                assertEquals(UploadPhase.Done, done.phase)
+                assertEquals(listOf("halfClosed", "finishing"), events)
+            } finally {
+                file.delete()
+            }
+        }
+    }
 }
 
 /** A Rex that reserves uploads and takes their bytes, enough to prove the client's side of it. */

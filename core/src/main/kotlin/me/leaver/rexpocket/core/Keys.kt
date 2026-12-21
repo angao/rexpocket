@@ -1,11 +1,19 @@
 package me.leaver.rexpocket.core
 
-import java.net.URI
-
 // The modifier keys of the key row, and how a typed character becomes a key Rex can modify.
 
 /** A modifier on the key row, in the order Rex writes them in a key's `mods`. */
 enum class Mod(val wire: String) { Shift("shift"), Ctrl("ctrl"), Alt("alt") }
+
+/** Joins [mods] in canonical Rex modifier order (`shift+ctrl+alt`). */
+fun formatModsWire(mods: Set<Mod>): String =
+    Mod.entries.filter { it in mods }.joinToString("+") { it.wire }
+
+internal fun parseModSet(mods: String): Set<Mod> {
+    if (mods.isBlank()) return emptySet()
+    val parts = mods.split('+').map { it.trim().lowercase() }.toSet()
+    return Mod.entries.filterTo(LinkedHashSet()) { it.wire in parts }
+}
 
 /** Off; on for the next key only; or on until tapped again. */
 enum class Latch { Off, Once, Locked }
@@ -33,29 +41,25 @@ data class KeyModifiers(
 
     /** After a key: the modifiers that were on for it alone are off again. */
     fun consume(): KeyModifiers =
-        copy(latches = latches.mapValues { (_, latch) -> if (latch == Latch.Once) Latch.Off else latch })
+        if (latches.values.none { it == Latch.Once }) this
+        else copy(latches = latches.mapValues { (_, latch) -> if (latch == Latch.Once) Latch.Off else latch })
 
     /** A non-key IME commit consumes one-shot modifiers, but empty input is not a key. */
     fun afterTextCommit(text: String): KeyModifiers = if (text.isEmpty()) this else consume()
-
-    /** The modifiers for a key that carries [own] itself, such as `ctrl` for C-c, joined as Rex wants. */
-    fun mods(own: String = ""): String =
-        formatMods(
-            shift = get(Mod.Shift) != Latch.Off || hasModToken(own, Mod.Shift.wire),
-            ctrl = get(Mod.Ctrl) != Latch.Off || hasModToken(own, Mod.Ctrl.wire),
-            alt = get(Mod.Alt) != Latch.Off || hasModToken(own, Mod.Alt.wire),
-        )
 
     /**
      * [press] as Rex's `client.key` wants it, with these modifiers and the ones it carries itself.
      * Rex makes a printable character only from the key's text, so a printable key always sends its
      * character: shifted, with shift marked as used for it, when shift is on.
      */
-    fun event(press: KeyPress, own: String = ""): KeyEvent {
-        val shift = press.shifted || get(Mod.Shift) != Latch.Off || hasModToken(own, Mod.Shift.wire)
-        val ctrl = get(Mod.Ctrl) != Latch.Off || hasModToken(own, Mod.Ctrl.wire)
-        val alt = get(Mod.Alt) != Latch.Off || hasModToken(own, Mod.Alt.wire)
-        val mods = formatMods(shift = shift, ctrl = ctrl, alt = alt)
+    fun event(press: KeyPress, own: Set<Mod> = emptySet()): KeyEvent {
+        val active = buildSet {
+            if (press.shifted) add(Mod.Shift)
+            for ((mod, latch) in latches) if (latch != Latch.Off) add(mod)
+            addAll(own)
+        }
+        val shift = Mod.Shift in active
+        val mods = formatModsWire(active)
         val base = press.text.lowercase()
         val text = if (base.isEmpty()) "" else if (shift) shifted(base) else base
         val consumed = if (shift && text.isNotEmpty()) Mod.Shift.wire else ""
@@ -65,33 +69,6 @@ data class KeyModifiers(
     private companion object {
         /** Two taps closer than this hold the modifier, as the platform's double tap does. */
         const val DOUBLE_TAP_MS = 320L
-
-        fun hasModToken(own: String, wire: String): Boolean {
-            if (own.isEmpty()) return false
-            if (own == wire) return true
-            var start = 0
-            while (start <= own.length) {
-                val end = own.indexOf('+', start).let { if (it < 0) own.length else it }
-                if (end - start == wire.length && own.regionMatches(start, wire, 0, wire.length)) return true
-                start = end + 1
-            }
-            return false
-        }
-
-        fun formatMods(shift: Boolean, ctrl: Boolean, alt: Boolean): String {
-            if (!shift && !ctrl && !alt) return ""
-            return buildString(16) {
-                if (shift) append(Mod.Shift.wire)
-                if (ctrl) {
-                    if (isNotEmpty()) append('+')
-                    append(Mod.Ctrl.wire)
-                }
-                if (alt) {
-                    if (isNotEmpty()) append('+')
-                    append(Mod.Alt.wire)
-                }
-            }
-        }
     }
 }
 
@@ -114,7 +91,6 @@ private fun shifted(base: String): String {
 internal val SHIFTED = mapOf(
     '1' to '!', '2' to '@', '3' to '#', '4' to '$', '5' to '%', '6' to '^', '7' to '&', '8' to '*', '9' to '(', '0' to ')',
     '-' to '_', '=' to '+', '[' to '{', ']' to '}', '\\' to '|', ';' to ':', '\'' to '"', ',' to '<', '.' to '>', '/' to '?', '`' to '~',
-    ' ' to ' ',
 )
 
 /**
@@ -140,10 +116,3 @@ private val PLAIN_KEYS = mapOf(
     '-' to "minus", '=' to "equal", '[' to "bracket_left", ']' to "bracket_right", '\\' to "backslash",
     ';' to "semicolon", '\'' to "quote", ',' to "comma", '.' to "period", '/' to "slash", '`' to "backquote",
 )
-
-/** True for an http or https link with a host: the only kind the app hands to a browser. */
-fun isWebLink(url: String): Boolean {
-    val uri = runCatching { URI(url.trim()) }.getOrNull() ?: return false
-    val scheme = uri.scheme?.lowercase() ?: return false
-    return (scheme == "http" || scheme == "https") && !uri.host.isNullOrBlank()
-}

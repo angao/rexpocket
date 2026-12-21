@@ -24,6 +24,7 @@ import java.util.Base64
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
+import java.util.concurrent.atomic.AtomicReference
 import kotlin.coroutines.EmptyCoroutineContext
 
 /**
@@ -35,24 +36,30 @@ import kotlin.coroutines.EmptyCoroutineContext
  * twice; when Rex cannot resume it, the stream starts over with a new snapshot. [ticket] asks the
  * control connection for the one-time ticket a new stream needs.
  */
-class TerminalStream(
+internal class TerminalStream(
     private val endpoint: Endpoint,
     private val httpFactory: () -> OkHttpClient,
     /** Diagnostics: each connection, how its handshake went and why it ended. */
     private val trace: (String) -> Unit = {},
     private val ticket: suspend () -> String,
 ) {
-    /** Stream bytes handed over so far: what a RESUME tells Rex it does not need again. */
-    @Volatile private var received = 0L
-    @Volatile private var resumeToken: ByteString? = null
-    @Volatile private var disconnectedAtNs = 0L
-    @Volatile private var active: WebSocket? = null
-    @Volatile private var stopped = false
+    private class ResumeState(
+        val token: ByteString,
+        var received: Long = 0L,
+        var disconnectedAtNs: Long = 0L,
+    )
+
+    private val socketLock = Any()
+    private var activeSocket: WebSocket? = null
+    private var reconnectingSocket: WebSocket? = null
+    @Volatile private var closed = false
     internal var clockNs: () -> Long = System::nanoTime
     internal var maxQueuedFrames: Int = MAX_QUEUED_FRAMES
 
     /** Wakes a wait between attempts, and cuts an attempt short; see [retryNow]. */
     private val wake = Channel<Unit>(Channel.CONFLATED)
+
+    private fun isStopped(): Boolean = closed
 
     /**
      * Starts the next attempt now. An attempt still trying to open is abandoned: it was started
@@ -69,13 +76,42 @@ class TerminalStream(
      * unanswered, half a minute later. Nothing is lost or shown twice.
      */
     fun reconnectNow() {
-        cancelSocket(active)
+        val ws = synchronized(socketLock) {
+            if (closed) null
+            else activeSocket?.also { reconnectingSocket = it }
+        }
+        if (closed) return
+        cancelSocket(ws)
         wake.trySend(Unit)
     }
 
     private fun cancelSocket(ws: WebSocket?) {
         if (ws == null) return
         Dispatchers.IO.dispatch(EmptyCoroutineContext) { ws.cancel() }
+    }
+
+    private fun consumeReconnectRequest(ws: WebSocket): Boolean = synchronized(socketLock) {
+        if (reconnectingSocket === ws) {
+            reconnectingSocket = null
+            true
+        } else {
+            false
+        }
+    }
+
+    /** Releases [ws] if it is still the active socket, closing gracefully on stop/cancellation or cancelling on drop. */
+    private fun releaseSocket(ws: WebSocket, graceful: Boolean) {
+        val owned = synchronized(socketLock) {
+            if (reconnectingSocket === ws) reconnectingSocket = null
+            if (activeSocket === ws) {
+                activeSocket = null
+                true
+            } else {
+                false
+            }
+        }
+        if (!owned) return
+        if (graceful) ws.close(CLOSE_NORMAL, "bye") else cancelSocket(ws)
     }
 
     /**
@@ -85,78 +121,89 @@ class TerminalStream(
     fun feeds(): Flow<TerminalFeed> = flow {
         var attempt = 0
         var decoder: StreamDecoder? = null
-        while (!stopped) {
+        var resume: ResumeState? = null
+        while (!isStopped()) {
             val openedAt = clockNs()
             // Anything left from an earlier wake belongs to an attempt that has ended.
             wake.tryReceive()
+            val curResume = resume
+            val resumeForAttempt = if (curResume != null && curResume.received > 0L) {
+                val offlineSince = curResume.disconnectedAtNs
+                if (offlineSince == 0L || elapsed(offlineSince) < LONG_OFFLINE_SNAPSHOT_MS) {
+                    curResume
+                } else {
+                    trace("stream offline for ${elapsed(offlineSince)}ms; requesting fresh snapshot instead of resuming")
+                    resume = null
+                    null
+                }
+            } else {
+                null
+            }
+            val opened = AtomicReference<Connected?>(null)
             val socket = try {
-                val opened = java.util.concurrent.atomic.AtomicReference<Connected?>(null)
                 coroutineScope {
-                    val opening = async { open().also { opened.set(it) } }
+                    val opening = async { open(resumeForAttempt).also { opened.set(it) } }
                     val woken = launch { wake.receive(); opening.cancel(Retried()) }
                     try {
                         opening.await()
-                    } catch (e: Throwable) {
-                        opened.getAndSet(null)?.let { orphan ->
-                            orphan.frames.cancel()
-                            if (stopped) orphan.webSocket.close(CLOSE_NORMAL, "bye") else cancelSocket(orphan.webSocket)
-                            active = null
-                        }
-                        throw e
                     } finally {
                         woken.cancel()
                     }
                 }
-            } catch (_: StreamClosed) {
-                return@flow
-            } catch (e: Retried) {
-                trace("stream open abandoned after ${elapsed(openedAt)}ms: trying again now")
-                continue
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: DroppedStream) {
-                trace("stream open failed after ${elapsed(openedAt)}ms: DroppedStream: ${e.message}")
-                if (stopped) return@flow
-                if (e.fatal || ++attempt > MAX_ATTEMPTS) throw e
-                pause(backoff(attempt))
-                continue
-            } catch (e: RexCallException) {
-                trace("stream open failed after ${elapsed(openedAt)}ms: RexCallException: ${e.code} ${e.message}")
-                if (stopped) return@flow
-                if (e.code == "not_found" || e.code == "session_not_found" || ++attempt > MAX_ATTEMPTS) throw e
-                pause(backoff(attempt))
-                continue
-            } catch (e: Exception) {
-                trace("stream open failed after ${elapsed(openedAt)}ms: ${e.javaClass.simpleName}: ${e.message}")
-                if (stopped) return@flow
-                if (++attempt > MAX_ATTEMPTS) throw e
-                pause(backoff(attempt))
-                continue
+            } catch (e: Throwable) {
+                opened.getAndSet(null)?.let { orphan ->
+                    orphan.queue.cancel()
+                    releaseSocket(orphan.webSocket, graceful = isStopped() || (e is CancellationException && e !is Retried))
+                }
+                when (e) {
+                    is StreamClosed -> return@flow
+                    is Retried -> {
+                        trace("stream open abandoned after ${elapsed(openedAt)}ms: trying again now")
+                        continue
+                    }
+                    is CancellationException -> throw e
+                    is Exception -> {
+                        val (detail, fatal) = when (e) {
+                            is DroppedStream -> {
+                                if (e.restart) resume = null
+                                "DroppedStream: ${e.message}" to e.fatal
+                            }
+                            is RexCallException -> "RexCallException: ${e.code} ${e.message}" to (e.code == "not_found" || e.code == "session_not_found")
+                            else -> "${e.javaClass.simpleName}: ${e.message}" to false
+                        }
+                        trace("stream open failed after ${elapsed(openedAt)}ms: $detail")
+                        if (isStopped()) return@flow
+                        if (fatal || ++attempt > MAX_ATTEMPTS) throw e
+                        pause(backoff(attempt))
+                        continue
+                    }
+                    else -> throw e
+                }
             }
-            resumeToken = socket.token
-            disconnectedAtNs = 0L
-            trace("stream open after ${elapsed(openedAt)}ms (resumed at $received)")
+            val activeResume = ResumeState(token = socket.token, received = resumeForAttempt?.received ?: 0L)
+            resume = activeResume
+            trace("stream open after ${elapsed(openedAt)}ms (resumed at ${activeResume.received})")
             val existing = decoder
-            val activeDecoder = if (received == 0L || existing == null) {
+            val activeDecoder = if (activeResume.received == 0L || existing == null) {
                 StreamDecoder(socket.nonce).also { decoder = it }
             } else {
                 existing.apply { updateNonce(socket.nonce) }
             }
+            var cancelled = false
             try {
                 try {
-                    for (frame in socket.frames) {
-                        if (socket.overflowed.get()) {
+                    for (frame in socket.queue.frames) {
+                        if (socket.queue.isOverflowed) {
                             throw DroppedStream("Terminal stream buffer overflow", restart = true)
                         }
                         when (frame) {
                             is Frame.Bytes -> {
-                                socket.queuedBytes.addAndGet(-frame.bytes.size.toLong())
-                                socket.queuedFrames.decrementAndGet()
+                                socket.queue.dequeueBytes(frame.bytes.size)
                                 // A stream that carries bytes is a stream that worked: what failed
                                 // before it must not count against how often this one may start over.
                                 attempt = 0
-                                received += frame.bytes.size
-                                for (feed in activeDecoder.feed(frame.bytes)) emit(feed)
+                                activeResume.received += frame.bytes.size
+                                for (feed in activeDecoder.feed(frame.bytes.toByteArray())) emit(feed)
                             }
                             is Frame.Closed -> throw frame.cause ?: DroppedStream("The terminal stream ended")
                         }
@@ -164,45 +211,54 @@ class TerminalStream(
                 } catch (e: CancellationException) {
                     // frames.cancel() on overflow cancels the channel with a CancellationException
                     // while this collector coroutine itself is still active.
-                    if (!socket.overflowed.get() || !currentCoroutineContext().isActive) throw e
+                    if (!socket.queue.isOverflowed || !currentCoroutineContext().isActive) throw e
                 }
-                if (socket.overflowed.get()) {
+                if (socket.queue.isOverflowed) {
                     throw DroppedStream("Terminal stream buffer overflow", restart = true)
                 }
             } catch (e: CancellationException) {
                 // The screen stopped collecting: not a failure, and not worth reconnecting.
+                cancelled = true
                 throw e
             } catch (e: DroppedStream) {
-                trace("stream dropped after ${elapsed(openedAt)}ms at $received bytes: ${e.message}")
-                if (stopped) return@flow
+                val requested = consumeReconnectRequest(socket.webSocket)
+                trace("stream dropped after ${elapsed(openedAt)}ms at ${activeResume.received} bytes: ${e.message}")
+                if (isStopped()) return@flow
                 if (e.restart) {
-                    resumeToken = null
-                    received = 0L
+                    resume = null
+                } else if (!requested && activeResume.disconnectedAtNs == 0L && activeResume.received > 0L) {
+                    activeResume.disconnectedAtNs = clockNs()
                 }
                 if (e.fatal) throw e
-                if (disconnectedAtNs == 0L && received > 0L) disconnectedAtNs = clockNs()
+                if (requested) continue
                 if (++attempt > MAX_ATTEMPTS) throw e
                 pause(backoff(attempt))
             } catch (e: Exception) {
-                trace("stream failed after ${elapsed(openedAt)}ms at $received bytes: ${e.javaClass.simpleName}: ${e.message}")
-                if (stopped) return@flow
-                if (disconnectedAtNs == 0L && received > 0L) disconnectedAtNs = clockNs()
+                val requested = consumeReconnectRequest(socket.webSocket)
+                trace("stream failed after ${elapsed(openedAt)}ms at ${activeResume.received} bytes: ${e.javaClass.simpleName}: ${e.message}")
+                if (isStopped()) return@flow
+                if (requested) continue
+                if (activeResume.disconnectedAtNs == 0L && activeResume.received > 0L) {
+                    activeResume.disconnectedAtNs = clockNs()
+                }
                 if (++attempt > MAX_ATTEMPTS) throw e
-                // A drop asked for by reconnectNow is retried at once: its wake is still pending.
                 pause(backoff(attempt))
             } finally {
                 // Cancel frames first so queued buffers are dropped immediately.
-                socket.frames.cancel()
-                // A deliberate stop ends the stream; a drop keeps it waiting for a resume.
-                if (stopped) socket.webSocket.close(CLOSE_NORMAL, "bye") else cancelSocket(socket.webSocket)
-                active = null
+                socket.queue.cancel()
+                // A deliberate stop or collector cancellation ends the stream cleanly; a drop keeps
+                // Rex's buffer waiting for a resume.
+                releaseSocket(socket.webSocket, graceful = isStopped() || cancelled)
             }
         }
     }.flowOn(Dispatchers.Default)
 
     fun close() {
-        stopped = true
-        active?.close(CLOSE_NORMAL, "bye")
+        val ws = synchronized(socketLock) {
+            closed = true
+            activeSocket.also { activeSocket = null }
+        }
+        ws?.close(CLOSE_NORMAL, "bye")
         wake.trySend(Unit)
     }
 
@@ -218,47 +274,48 @@ class TerminalStream(
     private class StreamClosed : CancellationException("Terminal stream closed")
 
     /** Opens one connection and waits for its WELCOME. */
-    private suspend fun open(): Connected {
-        if (stopped) throw StreamClosed()
-        val hello = handshake()
-        if (stopped) throw StreamClosed()
+    private suspend fun open(resume: ResumeState?): Connected {
+        if (isStopped()) throw StreamClosed()
+        val hello = if (resume != null) {
+            resumeHandshake(resume.token, resume.received)
+        } else {
+            helloHandshake(Base64.getUrlDecoder().decode(ticket()))
+        }
+        if (isStopped()) throw StreamClosed()
         val welcome = CompletableDeferred<Connected>()
-        // Unbounded channel guarded by strict byte + frame counters so OkHttp's reader thread never
-        // blocks inside runBlocking (which would stall WebSocket Pong reading and trigger ping timeouts).
-        val frames = Channel<Frame>(Channel.UNLIMITED)
-        val queuedBytes = AtomicLong(0L)
-        val queuedFrames = AtomicInteger(0)
-        val overflowed = AtomicBoolean(false)
+        val queue = FrameQueue()
         val request = Request.Builder()
             .url(endpoint.ws("/api/data"))
             .header("Sec-WebSocket-Protocol", PROTOCOL)
             .build()
-        val ws = httpFactory().newWebSocket(request, listener(hello, welcome, frames, queuedBytes, queuedFrames, overflowed))
-        active = ws
-        if (stopped) {
-            frames.cancel()
-            ws.close(CLOSE_NORMAL, "bye")
-            active = null
-            throw StreamClosed()
+        val ws = httpFactory().newWebSocket(request, listener(hello, welcome, queue))
+        val registered = synchronized(socketLock) {
+            if (closed || activeSocket != null) {
+                false
+            } else {
+                activeSocket = ws
+                true
+            }
+        }
+        if (!registered) {
+            queue.cancel()
+            if (isStopped()) {
+                ws.close(CLOSE_NORMAL, "bye")
+                throw StreamClosed()
+            }
+            cancelSocket(ws)
+            throw DroppedStream("Terminal stream replaced")
         }
         try {
             return withTimeoutOrNull(HANDSHAKE_MS) { welcome.await() }
                 ?: throw RexTimeoutException("No answer from Rex within ${HANDSHAKE_MS / 1000}s")
         } catch (e: CancellationException) {
-            frames.cancel()
-            cancelSocket(ws)
-            active = null
+            queue.cancel()
+            releaseSocket(ws, graceful = isStopped() || e !is Retried)
             throw e
         } catch (e: Exception) {
-            frames.cancel()
-            cancelSocket(ws)
-            active = null
-            // Only a refusal that names the token or the stream means it is gone; anything else,
-            // and Rex still holds the stream for a resume.
-            if (e is DroppedStream && e.restart) {
-                resumeToken = null
-                received = 0L
-            }
+            queue.cancel()
+            releaseSocket(ws, graceful = isStopped())
             throw e
         }
     }
@@ -266,12 +323,84 @@ class TerminalStream(
     private fun listener(
         hello: ByteArray,
         welcome: CompletableDeferred<Connected>,
-        frames: Channel<Frame>,
-        queuedBytes: AtomicLong,
-        queuedFrames: AtomicInteger,
-        overflowed: AtomicBoolean,
+        queue: FrameQueue,
     ) = object : WebSocketListener() {
-        private fun deliver(webSocket: WebSocket, frame: Frame) {
+        override fun onOpen(webSocket: WebSocket, response: Response) {
+            webSocket.send(hello.toByteString())
+        }
+
+        override fun onMessage(webSocket: WebSocket, bytes: ByteString) {
+            if (queue.isOverflowed) return
+            if (!welcome.isCompleted) {
+                when (val answer = parseWelcome(bytes)) {
+                    is Welcome.Ok -> welcome.complete(Connected(webSocket, answer.token, answer.nonce, queue))
+                    is Welcome.Rejected -> welcome.completeExceptionally(
+                        DroppedStream(
+                            "Rex refused the stream (${answer.reason})",
+                            fatal = answer.reason == REJECT_CLOSED,
+                            // A stream that already exists answers the same way; resuming replaces it.
+                            restart = answer.reason != REJECT_IN_USE,
+                        ),
+                    )
+                }
+                return
+            }
+            queue.enqueue(webSocket, Frame.Bytes(bytes))
+        }
+
+        override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
+            webSocket.close(code, reason)
+        }
+
+        override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
+            val dropped = DroppedStream(describe(code, reason), fatal = code == CLOSE_BLOCK_CLOSED)
+            if (!welcome.isCompleted) welcome.completeExceptionally(dropped)
+            queue.enqueue(webSocket, Frame.Closed(dropped))
+        }
+
+        override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
+            if (!welcome.isCompleted) welcome.completeExceptionally(t)
+            queue.enqueue(webSocket, Frame.Closed(t))
+        }
+    }
+
+    private fun parseWelcome(bytes: ByteString): Welcome = when {
+        bytes.size == 0 -> Welcome.Rejected(REJECT_UNKNOWN)
+        bytes[0] == OP_WELCOME.toByte() ->
+            if (bytes.size < WELCOME_BYTES) {
+                Welcome.Rejected(REJECT_MALFORMED)
+            } else {
+                // The nonce is the last eight bytes, little-endian and unsigned: the first of them
+                // is the least significant, so Rex's own messages carry it in decimal.
+                var nonce = 0uL
+                for (i in 0 until 8) nonce = nonce or (bytes[WELCOME_BYTES - 8 + i].toUByte().toULong() shl (8 * i))
+                Welcome.Ok(bytes.substring(1, 1 + TOKEN_BYTES), nonce)
+            }
+        bytes[0] == OP_REJECT.toByte() -> Welcome.Rejected(if (bytes.size > 1) bytes[1] else REJECT_UNKNOWN)
+        else -> Welcome.Rejected(REJECT_UNKNOWN)
+    }
+
+    private fun describe(code: Int, reason: String): String = when {
+        code == CLOSE_BLOCK_CLOSED -> "The pane closed"
+        reason.isNotBlank() -> reason
+        else -> "The terminal stream closed ($code)"
+    }
+
+    private fun elapsed(since: Long): Long = (clockNs() - since) / 1_000_000
+
+    /**
+     * Unbounded frame channel guarded by strict byte + frame counters so OkHttp's reader thread
+     * never blocks inside runBlocking (which would stall WebSocket Pong reading and trigger ping timeouts).
+     */
+    private inner class FrameQueue {
+        val frames = Channel<Frame>(Channel.UNLIMITED)
+        private val queuedBytes = AtomicLong(0L)
+        private val queuedFrames = AtomicInteger(0)
+        private val overflowed = AtomicBoolean(false)
+
+        val isOverflowed: Boolean get() = overflowed.get()
+
+        fun enqueue(webSocket: WebSocket, frame: Frame) {
             if (overflowed.get()) return
             if (frame is Frame.Bytes) {
                 val nextBytes = queuedBytes.addAndGet(frame.bytes.size.toLong())
@@ -289,98 +418,25 @@ class TerminalStream(
             frames.trySend(frame)
         }
 
-        override fun onOpen(webSocket: WebSocket, response: Response) {
-            webSocket.send(hello.toByteString())
+        fun dequeueBytes(size: Int) {
+            queuedBytes.addAndGet(-size.toLong())
+            queuedFrames.decrementAndGet()
         }
 
-        override fun onMessage(webSocket: WebSocket, bytes: ByteString) {
-            if (overflowed.get()) return
-            if (!welcome.isCompleted) {
-                when (val answer = parseWelcome(bytes.toByteArray())) {
-                    is Welcome.Ok -> {
-                        welcome.complete(Connected(webSocket, answer.token, answer.nonce, frames, queuedBytes, queuedFrames, overflowed))
-                    }
-                    is Welcome.Rejected -> welcome.completeExceptionally(
-                        DroppedStream(
-                            "Rex refused the stream (${answer.reason})",
-                            fatal = answer.reason == REJECT_CLOSED,
-                            // A stream that already exists answers the same way; resuming replaces it.
-                            restart = answer.reason != REJECT_IN_USE,
-                        ),
-                    )
-                }
-                return
-            }
-            deliver(webSocket, Frame.Bytes(bytes.toByteArray()))
-        }
-
-        override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
-            webSocket.close(code, reason)
-        }
-
-        override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
-            val dropped = DroppedStream(describe(code, reason), fatal = code == CLOSE_BLOCK_CLOSED)
-            if (!welcome.isCompleted) welcome.completeExceptionally(dropped)
-            deliver(webSocket, Frame.Closed(dropped))
-        }
-
-        override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
-            if (!welcome.isCompleted) welcome.completeExceptionally(t)
-            deliver(webSocket, Frame.Closed(t))
+        fun cancel() {
+            frames.cancel()
         }
     }
-
-    /** HELLO with a fresh ticket, or RESUME where the last stream stopped. */
-    private suspend fun handshake(): ByteArray {
-        val token = resumeToken
-        if (token != null && received > 0) {
-            val offlineSince = disconnectedAtNs
-            if (offlineSince == 0L || elapsed(offlineSince) < LONG_OFFLINE_SNAPSHOT_MS) {
-                return resumeHandshake(token, received)
-            }
-            trace("stream offline for ${elapsed(offlineSince)}ms; requesting fresh snapshot instead of resuming")
-            resumeToken = null
-            received = 0L
-            disconnectedAtNs = 0L
-        }
-        return helloHandshake(Base64.getUrlDecoder().decode(ticket()))
-    }
-
-    private fun parseWelcome(bytes: ByteArray): Welcome = when (bytes.firstOrNull()) {
-        OP_WELCOME.toByte() ->
-            if (bytes.size < WELCOME_BYTES) {
-                Welcome.Rejected(REJECT_MALFORMED)
-            } else {
-                // The nonce is the last eight bytes, little-endian and unsigned: the first of them
-                // is the least significant, so Rex's own messages carry it in decimal.
-                var nonce = 0uL
-                for (i in 0 until 8) nonce = nonce or (bytes[WELCOME_BYTES - 8 + i].toUByte().toULong() shl (8 * i))
-                Welcome.Ok(bytes.toByteString(1, TOKEN_BYTES), nonce)
-            }
-        OP_REJECT.toByte() -> Welcome.Rejected(bytes.getOrElse(1) { REJECT_UNKNOWN })
-        else -> Welcome.Rejected(REJECT_UNKNOWN)
-    }
-
-    private fun describe(code: Int, reason: String): String = when {
-        code == CLOSE_BLOCK_CLOSED -> "The pane closed"
-        reason.isNotBlank() -> reason
-        else -> "The terminal stream closed ($code)"
-    }
-
-    private fun elapsed(since: Long): Long = (clockNs() - since) / 1_000_000
 
     private class Connected(
         val webSocket: WebSocket,
         val token: ByteString,
         val nonce: ULong,
-        val frames: Channel<Frame>,
-        val queuedBytes: AtomicLong,
-        val queuedFrames: AtomicInteger,
-        val overflowed: AtomicBoolean,
+        val queue: FrameQueue,
     )
 
     private sealed interface Frame {
-        class Bytes(val bytes: ByteArray) : Frame
+        class Bytes(val bytes: ByteString) : Frame
         class Closed(val cause: Throwable?) : Frame
     }
 
@@ -437,7 +493,7 @@ class TerminalStream(
             require(token.size == TOKEN_BYTES) { "a reconnect token is $TOKEN_BYTES bytes" }
             val out = ByteArray(RESUME_BYTES)
             out[0] = OP_RESUME.toByte()
-            token.toByteArray().copyInto(out, 1)
+            for (i in 0 until TOKEN_BYTES) out[1 + i] = token[i]
             for (i in 0 until 8) out[1 + TOKEN_BYTES + i] = ((received ushr (8 * i)) and 0xff).toByte()
             return out
         }
@@ -448,4 +504,4 @@ class TerminalStream(
  * The stream ended. [fatal] when connecting again cannot help, such as a pane that closed;
  * [restart] when the resume token is spent and a new stream is the only way forward.
  */
-class DroppedStream(message: String, val fatal: Boolean = false, val restart: Boolean = false) : Exception(message)
+internal class DroppedStream(message: String, val fatal: Boolean = false, val restart: Boolean = false) : Exception(message)

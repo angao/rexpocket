@@ -9,7 +9,7 @@ import org.junit.Test
 
 class KeyBarTest {
     @Test
-    fun defaultsPreserveLegacyOrderAndOptionalAltShiftMigration() {
+    fun defaultsPreserveCanonicalOrder() {
         val base = defaultKeyBarItems()
         assertEquals(
             listOf(
@@ -26,26 +26,6 @@ class KeyBarTest {
                 BuiltinKey.Attach,
             ).map { KeyBarItem.Builtin(it) },
             base,
-        )
-
-        val migrated = defaultKeyBarItems(includeAlt = true, includeShift = true)
-        assertEquals(
-            listOf(
-                BuiltinKey.Escape,
-                BuiltinKey.Tab,
-                BuiltinKey.Ctrl,
-                BuiltinKey.CtrlC,
-                BuiltinKey.Alt,
-                BuiltinKey.Shift,
-                BuiltinKey.Enter,
-                BuiltinKey.Slash,
-                BuiltinKey.Minus,
-                BuiltinKey.Pipe,
-                BuiltinKey.Tilde,
-                BuiltinKey.Paste,
-                BuiltinKey.Attach,
-            ).map { KeyBarItem.Builtin(it) },
-            migrated,
         )
     }
 
@@ -64,7 +44,7 @@ class KeyBarTest {
                 label = "C-b",
                 action = CustomKeyAction.Key(
                     code = "key_b",
-                    mods = "ctrl",
+                    mods = setOf(Mod.Ctrl),
                     text = "b",
                     codepoint = 'b'.code,
                 ),
@@ -74,7 +54,7 @@ class KeyBarTest {
                 label = "F2",
                 action = CustomKeyAction.Key(
                     code = "f2",
-                    mods = "alt+shift",
+                    mods = setOf(Mod.Alt, Mod.Shift),
                 ),
             ),
         )
@@ -93,7 +73,7 @@ class KeyBarTest {
             KeyBarItem.Custom(
                 id = "custom-3",
                 label = "F2",
-                action = CustomKeyAction.Key(code = "f2", mods = "shift+alt"),
+                action = CustomKeyAction.Key(code = "f2", mods = setOf(Mod.Shift, Mod.Alt)),
             ),
             decoded[4],
         )
@@ -127,7 +107,7 @@ class KeyBarTest {
                 KeyBarItem.Custom(
                     "s1",
                     "C-A-X",
-                    CustomKeyAction.Key(code = "key_x", mods = "ctrl+alt", text = "x", codepoint = 'x'.code),
+                    CustomKeyAction.Key(code = "key_x", mods = setOf(Mod.Ctrl, Mod.Alt), text = "x", codepoint = 'x'.code),
                 ),
             ),
             decoded,
@@ -194,11 +174,11 @@ class KeyBarTest {
         assertEquals("C-S-B", defaultShortcutLabel(setOf(Mod.Ctrl, Mod.Shift), "B"))
         assertEquals("A-F2", defaultShortcutLabel(setOf(Mod.Alt), "F2"))
         assertEquals("␣", defaultCustomTextLabel("   "))
-        assertEquals("Ctrl+Alt+B", describeShortcutAction(CustomKeyAction.Key("key_b", "ctrl+alt", "b", 'b'.code)))
+        assertEquals("Ctrl+Alt+B", describeShortcutAction(CustomKeyAction.Key("key_b", setOf(Mod.Ctrl, Mod.Alt), "b", 'b'.code)))
         val dollarPress = shortcutKeyPressForChar('$')!!
         val ctrlDollar = CustomKeyAction.Key(
             code = dollarPress.code,
-            mods = "ctrl",
+            mods = setOf(Mod.Ctrl),
             text = dollarPress.text,
             codepoint = dollarPress.codepoint,
             shifted = dollarPress.shifted,
@@ -216,6 +196,12 @@ class KeyBarTest {
         assertEquals("中", lastCodePointText("a中"))
         assertEquals("😀", lastCodePointText("😀"))
         assertEquals("😀", lastCodePointText("a😀"))
+        assertEquals("", lastCodePointText("\uD83D"))
+        assertEquals("", lastCodePointText("\uDE00"))
+        assertEquals("x", lastCodePointText("x\uD83D"))
+        assertEquals("a😀😀😀😀", defaultCustomTextLabel("a😀😀😀😀"))
+        assertEquals("a😀😀😀😀😀😀😀", defaultCustomTextLabel("a😀😀😀😀😀😀😀😀"))
+        assertEquals("␣", defaultCustomTextLabel("\uD83D\uDE00".take(1)))
     }
 
     @Test
@@ -237,5 +223,17 @@ class KeyBarTest {
                 }
             }
         }
+    }
+
+    @Test
+    fun decodeRejectsCustomItemCollidingWithBuiltinId() {
+        val raw = """[
+            {"type":"text","id":"builtin:escape","label":"Fake","text":"x"},
+            {"type":"shortcut","id":"builtin:tab","label":"FakeTab","code":"tab"},
+            {"type":"builtin","key":"escape"}
+        ]"""
+        val decoded = KeyBarCodec.decode(raw)!!
+        assertEquals(1, decoded.size)
+        assertEquals(KeyBarItem.Builtin(BuiltinKey.Escape), decoded.single())
     }
 }

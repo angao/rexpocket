@@ -33,7 +33,7 @@ data class ServerAction(
 )
 
 /** Parsed result of `client.keymap`: the palette-visible actions and the config identity they came from. */
-data class KeymapSnapshot(
+internal data class KeymapSnapshot(
     val actions: List<ServerAction>,
     val hash: String,
     val instanceId: String,
@@ -81,29 +81,27 @@ sealed interface PromptReply {
     }
 }
 
-sealed interface ParsedPrompt {
+internal sealed interface ParsedPrompt {
     data class Supported(val prompt: ServerPrompt) : ParsedPrompt
     data class Unsupported(val callId: String, val kind: String) : ParsedPrompt
     data object Invalid : ParsedPrompt
 }
 
-fun parseKeymapSnapshot(obj: JSONObject): KeymapSnapshot {
+internal fun parseKeymapSnapshot(obj: JSONObject): KeymapSnapshot {
     val config = obj.optJSONObject("config")
     val hash = config?.optNullableString("hash").orEmpty()
     val instanceId = config?.optNullableString("instance_id").orEmpty()
-    val arr = obj.optJSONArray("actions") ?: JSONArray()
     val actions = buildList {
-        for (i in 0 until arr.length()) {
-            val item = arr.optJSONObject(i) ?: continue
-            val name = item.optNullableString("name")?.trim()?.takeIf { it.isNotEmpty() } ?: continue
+        obj.optJSONArray("actions").forEachObject { item ->
+            val name = item.optNullableString("name")?.trim()?.takeIf { it.isNotEmpty() } ?: return@forEachObject
             // Block methods have no title and are meant for key bindings, not the command palette.
-            val title = item.optNullableString("title")?.trim()?.takeIf { it.isNotEmpty() } ?: continue
+            val title = item.optNullableString("title")?.trim()?.takeIf { it.isNotEmpty() } ?: return@forEachObject
             val rawKind = item.optNullableString("kind")?.trim()?.ifEmpty { null }
                 ?: if ('.' in name) "block" else "lua"
             val kind = when (rawKind) {
                 "lua" -> ServerActionKind.Lua
                 "block" -> ServerActionKind.Block
-                else -> continue
+                else -> return@forEachObject
             }
             val description = item.optNullableString("description")?.trim()?.takeIf { it.isNotEmpty() }
             val category = item.optNullableString("category")?.trim()?.takeIf { it.isNotEmpty() } ?: DEFAULT_ACTION_CATEGORY
@@ -145,7 +143,7 @@ private fun parseRequiredArgs(schema: JSONObject?): List<ServerActionArg> {
     }
 }
 
-fun parseServerPrompt(payload: JSONObject): ParsedPrompt {
+internal fun parseServerPrompt(payload: JSONObject): ParsedPrompt {
     val callId = payload.optNullableString("call_id")?.trim()?.takeIf { it.isNotEmpty() }
         ?: return ParsedPrompt.Invalid
     val prompt = payload.optJSONObject("prompt") ?: return ParsedPrompt.Invalid
@@ -182,24 +180,20 @@ fun parseServerPrompt(payload: JSONObject): ParsedPrompt {
     )
 }
 
-private fun parsePromptItems(array: JSONArray?, multiple: Boolean): List<PromptItem> {
-    if (array == null) return emptyList()
-    return buildList {
-        for (i in 0 until array.length()) {
-            val item = array.optJSONObject(i) ?: continue
-            val id = item.optNullableString("id") ?: continue
-            val title = item.optNullableString("title")?.takeIf { it.isNotEmpty() } ?: id
-            add(
-                PromptItem(
-                    id = id,
-                    title = title,
-                    subtitle = item.optNullableString("subtitle")?.takeIf { it.isNotEmpty() },
-                    icon = item.optNullableString("icon")?.trim()?.takeIf { it.isNotEmpty() },
-                    detail = item.optNullableString("detail")?.takeIf { it.isNotEmpty() },
-                    selected = multiple && item.optBoolean("selected", false),
-                ),
-            )
-        }
+private fun parsePromptItems(array: JSONArray?, multiple: Boolean): List<PromptItem> = buildList {
+    array.forEachObject { item ->
+        val id = item.optNullableString("id") ?: return@forEachObject
+        val title = item.optNullableString("title")?.takeIf { it.isNotEmpty() } ?: id
+        add(
+            PromptItem(
+                id = id,
+                title = title,
+                subtitle = item.optNullableString("subtitle")?.takeIf { it.isNotEmpty() },
+                icon = item.optNullableString("icon")?.trim()?.takeIf { it.isNotEmpty() },
+                detail = item.optNullableString("detail")?.takeIf { it.isNotEmpty() },
+                selected = multiple && item.optBoolean("selected", false),
+            ),
+        )
     }
 }
 

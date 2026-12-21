@@ -44,10 +44,10 @@ data class Problem(val trouble: Trouble, val detail: String?)
 data class Notice(val id: Long, val problem: Problem)
 
 /** Rex took the request, or the connection, and did not answer in time. Not a cancellation. */
-class RexTimeoutException(message: String) : Exception(message)
+internal class RexTimeoutException(message: String) : Exception(message)
 
 /** The control connection closed after it was up. */
-class ConnectionDroppedException(message: String, cause: Throwable?) : Exception(message, cause)
+internal class ConnectionDroppedException(message: String, cause: Throwable?) : Exception(message, cause)
 
 /** An action that needs a connection, a session or a pane before there is one. */
 class NotReadyException(message: String) : IllegalStateException(message)
@@ -57,7 +57,7 @@ class NotReadyException(message: String) : IllegalStateException(message)
  * reason. When the transport knows what happened, and the generic failure says nothing specific,
  * the transport's exception is the one the person needs to see.
  */
-fun Throwable.explainedBy(transport: Throwable?): Throwable {
+internal fun Throwable.explainedBy(transport: Throwable?): Throwable {
     if (transport == null) return this
     return when (toProblem().trouble) {
         Trouble.Other, Trouble.Unreachable, Trouble.TimedOut -> transport

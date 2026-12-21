@@ -16,7 +16,7 @@ class AttentionLedger {
     private val stamps = HashMap<String, String>()
 
     /** A partial refresh is not proof that an absent pane has settled. */
-    fun observe(statuses: Map<String, ProgramRecord>, knownAbsent: Set<String>? = null): AttentionChanges {
+    fun observe(statuses: Map<String, ProgramRecord>, knownAbsent: Set<String>): AttentionChanges {
         val raised = ArrayList<String>()
         val settled = ArrayList<String>()
         for ((block, record) in statuses) {
@@ -33,7 +33,7 @@ class AttentionLedger {
         val iter = stamps.entries.iterator()
         while (iter.hasNext()) {
             val block = iter.next().key
-            if (block !in statuses && (knownAbsent == null || block in knownAbsent)) {
+            if (block !in statuses && block in knownAbsent) {
                 iter.remove()
                 settled += block
             }
@@ -55,6 +55,10 @@ class AttentionLedger {
  * takes it, and that resizes it on the desktop.
  */
 class AlertTokens<T>(private val limit: Int = 64) {
+    init {
+        require(limit > 0) { "AlertTokens limit must be positive: $limit" }
+    }
+
     private val issued = LinkedHashMap<String, T>()
 
     @Synchronized

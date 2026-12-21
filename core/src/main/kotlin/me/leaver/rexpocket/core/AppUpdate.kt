@@ -66,7 +66,13 @@ class AppVersion private constructor(
             val core = if (dash < 0) trimmed else trimmed.substring(0, dash)
             val tail = if (dash < 0) "" else trimmed.substring(dash + 1)
             val numbers = core.split('.').map { it.toIntOrNull()?.takeIf { n -> n >= 0 } ?: return null }
-            val preRelease = if (tail.isEmpty()) emptyList() else tail.split('.', '-').filter { it.isNotEmpty() }
+            val preRelease = if (dash < 0) {
+                emptyList()
+            } else {
+                val parts = tail.split('.', '-').filter { it.isNotEmpty() }
+                if (parts.isEmpty()) return null
+                parts
+            }
             return AppVersion(numbers, preRelease)
         }
 
@@ -87,7 +93,7 @@ class AppVersion private constructor(
         private fun splitPart(part: String): Pair<String, String> {
             val digitsFrom = part.indexOfLast { !it.isDigit() } + 1
             val rawDigits = part.substring(digitsFrom)
-            val normalized = rawDigits.trimStart('0').ifEmpty { "0" }
+            val normalized = if (rawDigits.isEmpty()) "" else rawDigits.trimStart('0').ifEmpty { "0" }
             return part.substring(0, digitsFrom) to normalized
         }
     }
@@ -116,34 +122,28 @@ data class AppRelease(
          * cannot be installed, so neither is offered; a version the app cannot parse is skipped
          * rather than guessed at.
          */
-        fun parseFeed(json: String): List<AppRelease> {
-            val releases = JSONArray(json)
-            return buildList {
-                for (i in 0 until releases.length()) {
-                    val release = releases.optJSONObject(i) ?: continue
-                    if (release.optBoolean("draft")) continue
-                    val tag = release.optNullableString("tag_name") ?: continue
-                    val version = AppVersion.parse(tag) ?: continue
-                    add(
-                        AppRelease(
-                            tag = tag,
-                            version = version,
-                            preRelease = release.optBoolean("prerelease"),
-                            apk = apkOf(release),
-                        ),
-                    )
-                }
+        fun parseFeed(json: String): List<AppRelease> = buildList {
+            JSONArray(json).forEachObject { release ->
+                if (release.optBoolean("draft")) return@forEachObject
+                val tag = release.optNullableString("tag_name") ?: return@forEachObject
+                val version = AppVersion.parse(tag) ?: return@forEachObject
+                add(
+                    AppRelease(
+                        tag = tag,
+                        version = version,
+                        preRelease = release.optBoolean("prerelease"),
+                        apk = apkOf(release),
+                    ),
+                )
             }
         }
 
         private fun apkOf(release: JSONObject): UpdateApk? {
-            val assets = release.optJSONArray("assets") ?: return null
-            for (i in 0 until assets.length()) {
-                val asset = assets.optJSONObject(i) ?: continue
-                val name = asset.optNullableString("name") ?: continue
-                if (!name.endsWith(".apk")) continue
-                val url = asset.optNullableString("browser_download_url") ?: continue
-                if (url.isEmpty()) continue
+            release.optJSONArray("assets").forEachObject { asset ->
+                val name = asset.optNullableString("name") ?: return@forEachObject
+                if (!name.endsWith(".apk")) return@forEachObject
+                val url = asset.optNullableString("browser_download_url") ?: return@forEachObject
+                if (url.isEmpty()) return@forEachObject
                 return UpdateApk(
                     name = name,
                     url = url,
@@ -175,5 +175,7 @@ fun defaultChannel(current: AppVersion?): UpdateChannel =
  * Only newer builds are offered, so turning the channel back to stable never installs an older one.
  */
 fun List<AppRelease>.newestFor(current: AppVersion, channel: UpdateChannel): AppRelease? =
-    filter { it.apk != null && it.version > current && (channel == UpdateChannel.Preview || !it.preRelease) }
-        .maxByOrNull { it.version }
+    filter {
+        it.apk != null && it.version > current &&
+            (channel == UpdateChannel.Preview || (!it.preRelease && !it.version.isPreRelease))
+    }.maxByOrNull { it.version }

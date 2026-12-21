@@ -22,16 +22,14 @@ class MainActivity : ComponentActivity() {
         // singleTask covers normal launches; the process gate also guards exceptional intent
         // flags/task recreation. Allow a fresh launch to take over from a finishing instance
         // whose onDestroy() has not run yet, so relaunches and alert taps are never dropped.
-        if (!activityOwners.claim(
-                candidate = this,
-                canReplace = { it.isFinishing || it.isDestroyed },
-                onReplace = { it.beginTeardownForReplacement() },
-            )
-        ) {
-            if (savedInstanceState == null) activityOwners.current?.acceptAlert(intent)
+        val existing = currentOwner
+        if (existing != null && existing !== this && !existing.isFinishing && !existing.isDestroyed) {
+            if (savedInstanceState == null) existing.acceptAlert(intent)
             finish()
             return
         }
+        currentOwner = this
+        if (existing != null && existing !== this) existing.beginTeardownForReplacement()
         enableEdgeToEdge()
         // The journal that holds the last few hours, a recording the last process left running (a
         // bug that kills the app is the one worth recording), and the crash handler that writes a
@@ -44,7 +42,7 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun acceptAlert(intent: Intent) {
-        if (activityOwners.current === this && !isFinishing && !isDestroyed) {
+        if (currentOwner === this && !isFinishing && !isDestroyed) {
             Alerts.consume(intent)?.let(model::openAlert)
         }
     }
@@ -52,18 +50,18 @@ class MainActivity : ComponentActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
-        activityOwners.current?.acceptAlert(intent)
+        currentOwner?.acceptAlert(intent)
     }
 
     // Leaving the app is the usual trigger for a tunnel that has to find its way back, so the
     // moment it happens belongs in the diagnostics next to the node's own log.
     override fun onStart() {
         super.onStart()
-        if (activityOwners.current === this) Diagnostics.event(LIFECYCLE_TAG, "foreground")
+        if (currentOwner === this) Diagnostics.event(LIFECYCLE_TAG, "foreground")
     }
 
     override fun onStop() {
-        if (activityOwners.current === this) Diagnostics.event(LIFECYCLE_TAG, "background")
+        if (currentOwner === this) Diagnostics.event(LIFECYCLE_TAG, "background")
         super.onStop()
     }
 
@@ -84,11 +82,12 @@ class MainActivity : ComponentActivity() {
             // registered before a new Activity can claim the process gate on Main.
             super.onDestroy()
         } finally {
-            activityOwners.release(this)
+            if (currentOwner === this) currentOwner = null
         }
     }
 }
 
-private val activityOwners = ActivityOwnerGate<MainActivity>()
+/** Process-local Activity admission, confined to the Android main thread. */
+private var currentOwner: MainActivity? = null
 
 private const val LIFECYCLE_TAG = "RexPocketLife"

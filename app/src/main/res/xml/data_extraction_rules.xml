@@ -5,11 +5,13 @@
         <exclude domain="file" path="tailscale" />
         <!-- Diagnostic journals and recordings are unmasked on disk until exported. -->
         <exclude domain="file" path="diagnostics" />
+        <exclude domain="sharedpref" path="diagnostics.xml" />
         <!-- Downloaded/imported terminal fonts can exceed the 25 MB cloud backup quota. -->
         <exclude domain="file" path="terminal-fonts" />
     </cloud-backup>
     <device-transfer>
         <exclude domain="file" path="tailscale" />
         <exclude domain="file" path="diagnostics" />
+        <exclude domain="sharedpref" path="diagnostics.xml" />
     </device-transfer>
 </data-extraction-rules>

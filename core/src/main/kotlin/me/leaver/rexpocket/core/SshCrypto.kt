@@ -4,6 +4,7 @@ import com.jcraft.jsch.JSch
 import com.jcraft.jsch.KeyPair
 import com.jcraft.jsch.KeyPairGenEdDSA
 import com.jcraft.jsch.SignatureEdDSA
+import com.jcraft.jsch.XDH
 import net.i2p.crypto.eddsa.EdDSAEngine
 import net.i2p.crypto.eddsa.EdDSAPrivateKey
 import net.i2p.crypto.eddsa.EdDSAPublicKey
@@ -12,13 +13,69 @@ import net.i2p.crypto.eddsa.spec.EdDSAParameterSpec
 import net.i2p.crypto.eddsa.spec.EdDSAPrivateKeySpec
 import net.i2p.crypto.eddsa.spec.EdDSAPublicKeySpec
 import java.io.ByteArrayOutputStream
+import java.security.KeyFactory
+import java.security.KeyPairGenerator
 import java.security.MessageDigest
 import java.security.SecureRandom
+import java.security.spec.X509EncodedKeySpec
+import javax.crypto.KeyAgreement
 
 /**
- * Ed25519 for JSch on a JVM without its Java 15 classes, which is every Android phone: JSch's own
- * implementation and X25519 come from `java.security` additions Android does not carry. The
- * signature is RFC 8032 over the pure-Java eddsa library that ships with the app.
+ * JCA `X25519` adapter for JSch (matching JSch's Java 11 MRJAR `com.jcraft.jsch.jce.XDH`, which
+ * Android's D8/ART skips). Uses RFC 8410 SPKI (`X509EncodedKeySpec`) so it works on both Android
+ * Conscrypt (API 33+, `minSdk = 35`, which rejects `NamedParameterSpec`/`XECPublicKeySpec` and
+ * does not implement `XECPublicKey`) and SunEC on host JVM tests.
+ */
+class X25519KeyAgreement : XDH {
+    private class Initialized(val publicQ: ByteArray, val agreement: KeyAgreement)
+
+    private var state: Initialized? = null
+
+    override fun init(name: String, keylen: Int) {
+        require(name.equals("X25519", ignoreCase = true) && keylen == KEY_LEN) {
+            "Unsupported XDH curve: $name ($keylen)"
+        }
+        val agreement = KeyAgreement.getInstance("X25519")
+        val pair = KeyPairGenerator.getInstance("X25519").generateKeyPair()
+        val encoded = pair.public.encoded
+        check(encoded.size == SPKI_PREFIX.size + KEY_LEN && hasSpkiPrefix(encoded)) {
+            "Unexpected X25519 SPKI encoding (${encoded.size} bytes)"
+        }
+        val q = encoded.copyOfRange(SPKI_PREFIX.size, encoded.size)
+        agreement.init(pair.private)
+        state = Initialized(q, agreement)
+    }
+
+    override fun getQ(): ByteArray = checkNotNull(state) { "X25519KeyAgreement not initialized" }.publicQ
+
+    override fun getSecret(Q: ByteArray): ByteArray {
+        val agreement = checkNotNull(state) { "X25519KeyAgreement not initialized" }.agreement
+        val peerKey = KeyFactory.getInstance("X25519")
+            .generatePublic(X509EncodedKeySpec(SPKI_PREFIX + Q))
+        agreement.doPhase(peerKey, true)
+        return agreement.generateSecret()
+    }
+
+    override fun validate(u: ByteArray): Boolean = u.size == KEY_LEN
+
+    private companion object {
+        private const val KEY_LEN = 32
+        // RFC 8410 SubjectPublicKeyInfo header for id-X25519 (OID 1.3.101.110), 32-byte BIT STRING.
+        private val SPKI_PREFIX = byteArrayOf(
+            0x30, 0x2a, 0x30, 0x05, 0x06, 0x03, 0x2b, 0x65, 0x6e, 0x03, 0x21, 0x00,
+        )
+
+        private fun hasSpkiPrefix(encoded: ByteArray): Boolean {
+            for (i in SPKI_PREFIX.indices) if (encoded[i] != SPKI_PREFIX[i]) return false
+            return true
+        }
+    }
+}
+
+/**
+ * Ed25519 for JSch on Android: JSch's own Java 15 MRJAR classes are ignored by D8/ART, and JCA
+ * has no raw 32-byte seed-to-public-key derivation API required by `keypairgen_fromprivate.eddsa`.
+ * The signature is RFC 8032 over the pure-Java eddsa library that ships with the app.
  */
 class Ed25519Signature : SignatureEdDSA {
     private val params: EdDSAParameterSpec = EdDSANamedCurveTable.getByName(EdDSANamedCurveTable.ED_25519)
@@ -57,6 +114,8 @@ class Ed25519Signature : SignatureEdDSA {
 
     override fun verify(sig: ByteArray): Boolean {
         val engine = engine ?: fresh()
+        val data = message.toByteArray()
+        message.reset()
         // SSH wraps a signature in two strings: its algorithm's name, then the raw signature.
         // JSch also calls this with a bare 64-byte signature, so only a well-formed name is unwrapped.
         var raw = sig
@@ -76,12 +135,11 @@ class Ed25519Signature : SignatureEdDSA {
                     ((raw[lengthAt + 2].toInt() and 0xff) shl 8) or
                     (raw[lengthAt + 3].toInt() and 0xff)
                 val start = lengthAt + 4
-                if (length < 0 || length > raw.size - start) return false
+                if (length < 0 || start + length != raw.size) return false
                 raw = raw.copyOfRange(start, start + length)
             }
         }
-        val data = message.toByteArray()
-        message.reset()
+        if (raw.size != 64) return false
         return engine.verifyOneShot(data, raw)
     }
 
@@ -94,8 +152,7 @@ class Ed25519Signature : SignatureEdDSA {
 /** The key half of [Ed25519Signature]: JSch derives a public key from an OpenSSH private key here. */
 class Ed25519KeyPairGen : KeyPairGenEdDSA {
     private val params: EdDSAParameterSpec = EdDSANamedCurveTable.getByName(EdDSANamedCurveTable.ED_25519)
-    private var publicKey: ByteArray? = null
-    private var privateKey: ByteArray? = null
+    private var key: EdDSAPrivateKey? = null
 
     override fun init(name: String, keylen: Int) {
         require(name == "Ed25519") { "Unsupported curve $name" }
@@ -109,26 +166,13 @@ class Ed25519KeyPairGen : KeyPairGenEdDSA {
         derive(prv)
     }
 
-    override fun getPub(): ByteArray = publicKey ?: throw IllegalStateException("No Ed25519 key")
+    override fun getPub(): ByteArray = key?.abyte ?: throw IllegalStateException("No Ed25519 key")
 
-    override fun getPrv(): ByteArray = privateKey ?: throw IllegalStateException("No Ed25519 key")
+    override fun getPrv(): ByteArray = key?.seed ?: throw IllegalStateException("No Ed25519 key")
 
     private fun derive(seed: ByteArray) {
-        val key = EdDSAPrivateKey(EdDSAPrivateKeySpec(seed, params))
-        privateKey = key.seed
-        publicKey = key.abyte
+        key = EdDSAPrivateKey(EdDSAPrivateKeySpec(seed, params))
     }
-}
-
-/** A freshly generated OpenSSH key pair ready to store and authorise on a server. */
-data class GeneratedSshKey(
-    val privateKey: String,
-    val publicKey: String,
-    val fingerprint: String,
-    val algorithm: String,
-) {
-    override fun toString(): String =
-        "GeneratedSshKey(privateKey=<redacted>, publicKey=$publicKey, fingerprint=$fingerprint, algorithm=$algorithm)"
 }
 
 /** Public metadata derived from an OpenSSH or PEM private key without persisting duplicates. */
@@ -138,7 +182,6 @@ data class SshKeySummary(
     /** `SHA256:...` fingerprint, or null when [publicKey] cannot be read before decryption. */
     val fingerprint: String?,
     val algorithm: String,
-    val encrypted: Boolean,
     val passphraseValid: Boolean,
 )
 
@@ -147,26 +190,14 @@ data class SshKeySummary(
  * configured Android-compatible Ed25519 implementation.
  */
 object SshKeyPair {
-    fun generateEd25519(comment: String = "rexpocket", passphrase: String = ""): GeneratedSshKey {
+    fun generateEd25519(): String {
         configureJsch()
-        val jsch = JSch()
-        val pair = KeyPair.genKeyPair(jsch, KeyPair.ED25519)
-        val passBytes = passphrase.takeIf { it.isNotEmpty() }?.toByteArray(Charsets.UTF_8)
+        val pair = KeyPair.genKeyPair(JSch(), KeyPair.ED25519)
         try {
             val privateOut = ByteArrayOutputStream()
-            pair.writeOpenSSHv1PrivateKey(privateOut, passBytes)
-            val publicOut = ByteArrayOutputStream()
-            val sanitizedComment = comment.replace('\r', ' ').replace('\n', ' ').trim().ifBlank { "rexpocket" }
-            pair.writePublicKey(publicOut, sanitizedComment)
-            val blob = pair.publicKeyBlob ?: throw IllegalStateException("Generated key has no public key blob")
-            return GeneratedSshKey(
-                privateKey = privateOut.toString(Charsets.UTF_8.name()),
-                publicKey = publicOut.toString(Charsets.UTF_8.name()).trim(),
-                fingerprint = SshFingerprint.of(blob),
-                algorithm = algorithmName(pair),
-            )
+            pair.writeOpenSSHv1PrivateKey(privateOut, null)
+            return privateOut.toString(Charsets.UTF_8.name())
         } finally {
-            passBytes?.fill(0)
             pair.dispose()
         }
     }
@@ -178,7 +209,7 @@ object SshKeyPair {
      * [verifyPassphrase] false avoids running the expensive bcrypt KDF during UI rendering (in
      * which case [SshKeySummary.passphraseValid] stays false for encrypted keys until verified).
      * Legacy encrypted PEM/PKCS#8 keys hide their public key until decrypted: when recognised but
-     * still locked, this returns a summary with `encrypted = true`, `passphraseValid = false`, and
+     * still locked, this returns a summary with `passphraseValid = false`, and
      * null [SshKeySummary.publicKey]/[SshKeySummary.fingerprint]. Returns null only when the input
      * is not a recognisable private key.
      */
@@ -211,7 +242,6 @@ object SshKeyPair {
                     publicKey = null,
                     fingerprint = null,
                     algorithm = algorithmName(pair),
-                    encrypted = true,
                     passphraseValid = false,
                 )
             }
@@ -225,7 +255,6 @@ object SshKeyPair {
                 publicKey = publicOut.toString(Charsets.UTF_8.name()).trim(),
                 fingerprint = SshFingerprint.of(blob),
                 algorithm = algorithmName(pair),
-                encrypted = encrypted,
                 passphraseValid = passphraseValid,
             )
         } catch (_: Exception) {

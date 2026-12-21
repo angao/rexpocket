@@ -9,6 +9,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Assume.assumeTrue
 import org.junit.Test
@@ -16,6 +17,8 @@ import java.net.InetSocketAddress
 import java.net.ServerSocket
 import java.net.Socket
 import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 import kotlin.concurrent.thread
 
@@ -51,9 +54,12 @@ class ReconnectTest {
     fun retryNowSkipsTheBackoff() = runBlocking {
         val port = ServerSocket(0).use { it.localPort }
         val attempts = AtomicInteger()
+        val attempt5Gate = CountDownLatch(1)
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
         val session = PocketSession(Endpoint("127.0.0.1", port)) {
-            attempts.incrementAndGet()
+            if (attempts.incrementAndGet() == 5) {
+                attempt5Gate.await(5, TimeUnit.SECONDS)
+            }
             RexClient()
         }
         try {
@@ -63,7 +69,56 @@ class ReconnectTest {
             assertEquals(Trouble.Unreachable, session.state.value.problem?.trouble)
             delay(100)
             session.retryNow()
+            assertNull(session.state.value.problem)
             withTimeout(1_000) { while (attempts.get() < 5) delay(20) }
+            attempt5Gate.countDown()
+        } finally {
+            attempt5Gate.countDown()
+            session.stop()
+            scope.cancel()
+        }
+    }
+
+    /** Retrying while the device is offline does not clear the error into an endless spinner. */
+    @Test
+    fun retryNowPreservesProblemWhileOffline() = runBlocking {
+        val port = ServerSocket(0).use { it.localPort }
+        val attempts = AtomicInteger()
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        val session = PocketSession(Endpoint("127.0.0.1", port)) {
+            attempts.incrementAndGet()
+            RexClient()
+        }
+        try {
+            session.start(scope)
+            withTimeout(5_000) { while (session.state.value.problem == null) delay(20) }
+            session.setOnline(false)
+            val beforeRetry = attempts.get()
+            session.retryNow()
+            assertEquals(Trouble.Unreachable, session.state.value.problem?.trouble)
+            delay(100)
+            assertEquals(beforeRetry, attempts.get())
+        } finally {
+            session.stop()
+            scope.cancel()
+        }
+    }
+
+    /** After a fatal failure ends the retry loop, retryNow must not wipe the recorded problem. */
+    @Test
+    fun retryNowPreservesProblemWhenFailed() = runBlocking {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        val session = PocketSession(Endpoint("127.0.0.1", 1)) {
+            throw SshAuthException("Permission denied")
+        }
+        try {
+            val job = session.start(scope)
+            withTimeout(5_000) { job.join() }
+            assertEquals(Phase.Failed, session.state.value.phase)
+            assertEquals(Trouble.SshAuth, session.state.value.problem?.trouble)
+            session.retryNow()
+            assertEquals(Phase.Failed, session.state.value.phase)
+            assertEquals(Trouble.SshAuth, session.state.value.problem?.trouble)
         } finally {
             session.stop()
             scope.cancel()
@@ -164,7 +219,7 @@ class ForegroundStreamTest {
         try {
             session.start(scope)
             withTimeout(15_000) { session.awaitReady() }
-            session.createShell("rexpocket-test-stream-back-" + System.currentTimeMillis())
+            session.createShell()
             sessionId = session.state.value.activeSessionId
             val block = withTimeout(10_000) {
                 var id: String? = null
@@ -312,7 +367,7 @@ class InputPipelineTest {
         try {
             session.start(scope)
             withTimeout(15_000) { session.awaitReady() }
-            session.createShell("rexpocket-test-burst-" + System.currentTimeMillis())
+            session.createShell()
             sessionId = session.state.value.activeSessionId
             withTimeout(10_000) { while (session.state.value.view?.focusedBlock() == null) delay(20) }
             val started = System.nanoTime()

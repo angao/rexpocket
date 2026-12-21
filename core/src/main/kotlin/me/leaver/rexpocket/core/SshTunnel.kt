@@ -14,6 +14,7 @@ import java.io.ByteArrayOutputStream
 import java.io.Closeable
 import java.io.IOException
 import java.io.InputStream
+import java.io.InterruptedIOException
 import java.io.OutputStream
 import java.net.InetAddress
 import java.net.InetSocketAddress
@@ -23,10 +24,10 @@ import java.net.SocketAddress
 import java.net.SocketException
 import java.security.MessageDigest
 import java.util.Base64
+import java.util.concurrent.CompletableFuture
+import java.util.concurrent.ExecutionException
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
-import java.util.concurrent.atomic.AtomicLong
-import java.util.concurrent.atomic.AtomicReference
 import kotlin.coroutines.EmptyCoroutineContext
 
 /** How to sign in to the machine that runs Rex. Tailscale SSH can authenticate the peer without a password or key. */
@@ -55,33 +56,29 @@ data class SshSettings(
 )
 
 /** Something SSH could not do. The UI turns these into its own words. */
-open class SshException(message: String, cause: Throwable? = null) : IOException(message, cause)
+internal open class SshException(message: String, cause: Throwable? = null) : IOException(message, cause)
 
 /** The machine is not the one that was trusted before, or it has not been trusted yet. */
-class SshHostKeyException(val fingerprint: String, val changed: Boolean) :
+internal class SshHostKeyException(val fingerprint: String, val changed: Boolean) :
     SshException(
         if (changed) "The host key changed to $fingerprint" else "The host key $fingerprint has not been confirmed",
-    ),
-    FatalConnectionProblem
+    )
 
 /** The password or key was refused, or the key could not be read. Retrying cannot help. */
-class SshAuthException(message: String, cause: Throwable? = null) :
-    SshException(message, cause),
-    FatalConnectionProblem
+internal class SshAuthException(message: String, cause: Throwable? = null) :
+    SshException(message, cause)
 
 /** The machine is reachable but cannot run Rex, so there is nothing to talk to. */
-class SshCommandException(message: String, cause: Throwable? = null) :
-    SshException(message, cause),
-    FatalConnectionProblem
+internal class SshCommandException(message: String, cause: Throwable? = null) :
+    SshException(message, cause)
 
-/** A failure that a retry cannot fix: the person has to change the host or trust a key. */
-interface FatalConnectionProblem
-
-fun Throwable.isFatalConnectionProblem(): Boolean =
-    generateSequence(this) { it.cause }.any { it is FatalConnectionProblem }
+internal fun Throwable.isFatalConnectionProblem(): Boolean =
+    generateSequence(this) { it.cause }.any {
+        it is SshHostKeyException || it is SshAuthException || it is SshCommandException
+    }
 
 /** `SHA256:...`, the fingerprint OpenSSH prints, over a host's public key blob. */
-object SshFingerprint {
+internal object SshFingerprint {
     fun of(blob: ByteArray): String =
         "SHA256:" + Base64.getEncoder().withoutPadding()
             .encodeToString(MessageDigest.getInstance("SHA-256").digest(blob))
@@ -100,14 +97,19 @@ class SshTunnel(
     private val trace: (String) -> Unit = {},
     private val baseHttp: OkHttpClient? = null,
 ) : Closeable {
+    private class InflightConnect(val generation: Long) {
+        val future = CompletableFuture<Session>()
+        var session: Session? = null
+        var socket: Socket? = null
+    }
+
     private val closed = AtomicBoolean(false)
+    // Short non-I/O lock serializing state transitions of session, in-flight handshake, and generation.
     private val lock = Any()
-    private val session = AtomicReference<Session?>(null)
-    private val connectingSession = AtomicReference<Session?>(null)
-    private val connectingSocket = AtomicReference<Socket?>(null)
-    private val resetGeneration = AtomicLong(0)
-    @Volatile private var hostKey: String? = null
-    @Volatile private var lastFailure: SshException? = null
+    private var session: Session? = null
+    private var inflight: InflightConnect? = null
+    private var resetGeneration: Long = 0L
+    private var lastFailure: SshException? = null
     @Volatile private var client: OkHttpClient? = null
 
     private fun httpClient(): OkHttpClient {
@@ -141,7 +143,16 @@ class SshTunnel(
     /** The last transport failure, when OkHttp reduced it to "exhausted all routes" and lost the
      * reason. A missing `rex`, a refused key or a changed host key still reaches the screen.
      */
-    fun lastFailure(): SshException? = lastFailure
+    internal fun lastFailure(): SshException? = synchronized(lock) { lastFailure }
+
+    private fun setLastFailure(failure: SshException?) {
+        synchronized(lock) { lastFailure = failure }
+    }
+
+    /** Clears any prior error once a live exec channel actually exchanges Rex bytes. */
+    private fun clearLastFailure() {
+        synchronized(lock) { lastFailure = null }
+    }
 
     /**
      * Drops the current or in-flight SSH session without blocking the caller (safe from the main
@@ -149,23 +160,31 @@ class SshTunnel(
      * timeout on a vanished network.
      */
     fun resetSession() {
-        val (established, inflightSession, inflightSocket) = detachSessions() ?: return
+        val detached = detachSessions("The SSH session was reset") ?: return
         trace("ssh: resetting session to ${settings.user}@${settings.host}")
         Dispatchers.IO.dispatch(EmptyCoroutineContext) {
-            closeDetached(established, inflightSession, inflightSocket)
+            closeDetached(detached.first, detached.second)
         }
     }
 
-    private fun detachSessions(): Triple<Session?, Session?, Socket?>? {
-        resetGeneration.incrementAndGet()
-        val established = session.getAndSet(null)
-        val inflightSession = connectingSession.getAndSet(null)
-        val inflightSocket = connectingSocket.getAndSet(null)
-        if (established == null && inflightSession == null && inflightSocket == null) return null
-        return Triple(established, inflightSession, inflightSocket)
+    private fun detachSessions(reason: String): Pair<Session?, InflightConnect?>? {
+        val (established, pending) = synchronized(lock) {
+            resetGeneration += 1L
+            val curInflight = inflight
+            inflight = null
+            val curSession = session.also { session = null }
+            curSession to curInflight
+        }
+        pending?.future?.completeExceptionally(SshException(reason))
+        return if (established == null && pending == null) null else established to pending
     }
 
-    private fun closeDetached(established: Session?, inflightSession: Session?, inflightSocket: Socket?) {
+    private fun closeDetached(established: Session?, pending: InflightConnect?) {
+        val (inflightSession, inflightSocket) = synchronized(lock) {
+            val s = pending?.session.also { pending?.session = null }
+            val sock = pending?.socket.also { pending?.socket = null }
+            s to sock
+        }
         runCatching { inflightSocket?.close() }
         runCatching { inflightSession?.disconnect() }
         runCatching { established?.disconnect() }
@@ -177,36 +196,92 @@ class SshTunnel(
      */
     private fun openChannel(timeoutMs: Int, stderr: OutputStream): ChannelExec {
         val channelTimeout = minOf(timeoutMs, CHANNEL_OPEN_TIMEOUT_MS)
-        var current = synchronized(lock) { connectLocked() }
+        var current = connectSingleFlight()
         try {
             return channel(current, channelTimeout, stderr)
         } catch (e: JSchException) {
             // A session can still say it is connected after the network under it went away; replacing
             // it once is cheap, and the next attempt is what tells a dead session from a refusal.
             trace("ssh: opening a channel on the session to ${settings.user}@${settings.host} failed: ${e.message}")
-            val stale = if (session.compareAndSet(current, null)) current else null
+            val stale = synchronized(lock) {
+                if (session === current) {
+                    session = null
+                    current
+                } else {
+                    null
+                }
+            }
             runCatching { stale?.disconnect() }
-            current = synchronized(lock) { connectLocked() }
+            current = connectSingleFlight()
             try {
                 return channel(current, channelTimeout, stderr)
             } catch (next: JSchException) {
-                throw classify(next).also { lastFailure = it }
+                throw classify(next).also(::setLastFailure)
             }
         }
     }
 
-    /** Connects when there is no live session. Callers hold [lock]. */
-    private fun connectLocked(): Session {
-        session.get()?.takeIf { it.isConnected }?.let {
-            lastFailure = null
-            return it
+    /** Connects when there is no live session, coalescing concurrent callers without holding [lock] over I/O. */
+    private fun connectSingleFlight(): Session {
+        var existing: CompletableFuture<Session>? = null
+        var owned: InflightConnect? = null
+        var stale: Session? = null
+        synchronized(lock) {
+            val cur = session
+            if (cur != null && cur.isConnected) {
+                return cur
+            }
+            val active = inflight
+            if (active != null) {
+                existing = active.future
+            } else {
+                if (closed.get()) throw SshException("The SSH connection is closed")
+                if (cur != null) {
+                    session = null
+                    stale = cur
+                }
+                lastFailure = null
+                owned = InflightConnect(resetGeneration).also { inflight = it }
+            }
         }
-        session.getAndSet(null)?.let { runCatching { it.disconnect() } }
-        if (closed.get()) throw SshException("The SSH connection is closed")
+        existing?.let { future ->
+            return try {
+                future.get()
+            } catch (e: InterruptedException) {
+                Thread.currentThread().interrupt()
+                throw InterruptedIOException("Interrupted while connecting to SSH").apply { initCause(e) }
+            } catch (e: ExecutionException) {
+                throw e.cause ?: e
+            }
+        }
+        val mine = checkNotNull(owned)
+        val result = runCatching {
+            stale?.let { runCatching { it.disconnect() } }
+            connectAttempt(mine)
+        }
+        synchronized(lock) { if (inflight === mine) inflight = null }
+        return result.fold(
+            onSuccess = { connected ->
+                mine.future.complete(connected)
+                connected
+            },
+            onFailure = { t ->
+                mine.future.completeExceptionally(t)
+                throw t
+            },
+        )
+    }
 
-        val generation = resetGeneration.get()
-        hostKey = null
-        lastFailure = null
+    /** Executes one SSH handshake without holding [lock] during I/O; stale generations never touch shared state. */
+    private fun connectAttempt(attempt: InflightConnect): Session {
+        val generation = attempt.generation
+        fun recordFailure(failure: SshException): SshException {
+            synchronized(lock) {
+                if (resetGeneration == generation && !closed.get()) lastFailure = failure
+            }
+            return failure
+        }
+
         val jsch = JSch()
         val startedAt = System.nanoTime()
         val next = try {
@@ -217,12 +292,14 @@ class SshTunnel(
                 try {
                     jsch.addIdentity("rexpocket", keyBytes, null, passphrase)
                 } catch (e: JSchException) {
-                    throw SshAuthException("The private key could not be read: ${e.message}", e).also { lastFailure = it }
+                    throw recordFailure(SshAuthException("The private key could not be read: ${e.message}", e))
                 } finally {
                     keyBytes.fill(0)
                     passphrase?.fill(0)
                 }
             }
+            val hostKeys = HostKeys()
+            val socketFactory = TunnelSocketFactory(attempt)
             val candidate = jsch.getSession(settings.user, settings.host, settings.port)
             candidate.setConfig("StrictHostKeyChecking", "yes")
             // Only the methods this host has a credential for. A password-only host would otherwise
@@ -237,8 +314,8 @@ class SshTunnel(
                     else -> "" // JSch tries SSH none authentication before these fallback methods.
                 },
             )
-            candidate.setHostKeyRepository(HostKeys())
-            candidate.setSocketFactory(TunnelSocketFactory(generation))
+            candidate.setHostKeyRepository(hostKeys)
+            candidate.setSocketFactory(socketFactory)
             candidate.setServerAliveInterval(SERVER_ALIVE_INTERVAL_MS)
             candidate.setServerAliveCountMax(SERVER_ALIVE_COUNT_MAX)
             if (!credentials.password.isNullOrEmpty()) {
@@ -248,37 +325,57 @@ class SshTunnel(
                 } finally {
                     passwordBytes.fill(0)
                 }
-                candidate.setUserInfo(Passwords(credentials.password, credentials.passphrase))
+                candidate.setUserInfo(Passwords(credentials.password))
             }
-            connectingSession.set(candidate)
-            try {
-                if (resetGeneration.get() != generation || closed.get()) {
-                    throw SshException("The SSH session was reset")
+            val registered = synchronized(lock) {
+                if (resetGeneration != generation || closed.get()) {
+                    false
+                } else {
+                    attempt.session = candidate
+                    true
                 }
+            }
+            if (!registered) {
+                runCatching { candidate.disconnect() }
+                throw SshException("The SSH session was reset")
+            }
+            try {
                 candidate.connect(CONNECT_TIMEOUT_MS)
             } catch (e: JSchException) {
-                val seen = hostKey
+                val seen = hostKeys.seen
                 runCatching { candidate.disconnect() }
                 if (seen != null && seen != settings.hostKey) {
                     trace("ssh: ${settings.host}: host key ${if (settings.hostKey == null) "not confirmed" else "changed"}")
-                    throw SshHostKeyException(seen, changed = !settings.hostKey.isNullOrBlank()).also { lastFailure = it }
+                    throw recordFailure(SshHostKeyException(seen, changed = !settings.hostKey.isNullOrBlank()))
                 }
                 val failure = classify(e)
                 trace("ssh: ${settings.user}@${settings.host}:${settings.port} failed after ${elapsed(startedAt)}ms: ${failure.message}")
-                lastFailure = failure
-                throw failure
+                throw recordFailure(failure)
             } finally {
                 candidate.setUserInfo(null)
-                connectingSession.compareAndSet(candidate, null)
-                connectingSocket.set(null)
+                synchronized(lock) {
+                    if (attempt.session === candidate) attempt.session = null
+                    attempt.socket = null
+                }
             }
             candidate
         } finally {
             runCatching { jsch.removeAllIdentity() }
         }
-        session.set(next)
-        if (resetGeneration.get() != generation || closed.get()) {
-            if (session.compareAndSet(next, null)) runCatching { next.disconnect() }
+        val (installed, replaced) = synchronized(lock) {
+            if (resetGeneration != generation || closed.get()) {
+                false to null
+            } else {
+                val prev = session
+                session = next
+                true to prev
+            }
+        }
+        if (replaced != null && replaced !== next) {
+            Dispatchers.IO.dispatch(EmptyCoroutineContext) { runCatching { replaced.disconnect() } }
+        }
+        if (!installed) {
+            runCatching { next.disconnect() }
             throw SshException("The SSH session was reset")
         }
         trace("ssh: ${settings.user}@${settings.host}:${settings.port} connected after ${elapsed(startedAt)}ms")
@@ -289,7 +386,6 @@ class SshTunnel(
         val channel = session.openChannel("exec") as ChannelExec
         channel.setCommand(REMOTE_COMMAND)
         channel.setErrStream(stderr)
-        lastFailure = null
         channel.connect(timeoutMs)
         return channel
     }
@@ -314,8 +410,8 @@ class SshTunnel(
 
     override fun close() {
         if (!closed.compareAndSet(false, true)) return
-        detachSessions()?.let { (established, inflightSession, inflightSocket) ->
-            closeDetached(established, inflightSession, inflightSocket)
+        detachSessions("The SSH tunnel was closed")?.let { (established, pending) ->
+            closeDetached(established, pending)
         }
         val existing = synchronized(this) {
             client.also { client = null }
@@ -347,16 +443,22 @@ class SshTunnel(
     }
 
     /** The machine as seen by JSch: the phone's network, or the app's Tailscale node when asked. */
-    private inner class TunnelSocketFactory(private val generation: Long) : com.jcraft.jsch.SocketFactory {
+    private inner class TunnelSocketFactory(private val attempt: InflightConnect) : com.jcraft.jsch.SocketFactory {
         override fun createSocket(host: String, port: Int): Socket {
             val socket = if (settings.socksPort > 0) {
                 Socket(Proxy(Proxy.Type.SOCKS, InetSocketAddress("127.0.0.1", settings.socksPort)))
             } else {
                 Socket()
             }
-            connectingSocket.set(socket)
-            if (resetGeneration.get() != generation || closed.get()) {
-                connectingSocket.compareAndSet(socket, null)
+            val registered = synchronized(lock) {
+                if (resetGeneration != attempt.generation || closed.get()) {
+                    false
+                } else {
+                    attempt.socket = socket
+                    true
+                }
+            }
+            if (!registered) {
                 runCatching { socket.close() }
                 throw SocketException("The SSH session was reset")
             }
@@ -371,7 +473,7 @@ class SshTunnel(
                 socket.keepAlive = true
                 return socket
             } catch (e: IOException) {
-                connectingSocket.compareAndSet(socket, null)
+                synchronized(lock) { if (attempt.socket === socket) attempt.socket = null }
                 runCatching { socket.close() }
                 throw e
             }
@@ -384,9 +486,11 @@ class SshTunnel(
 
     /** Trust on first use, then pin: the tunnel only accepts the key this host was saved with. */
     private inner class HostKeys : HostKeyRepository {
+        @Volatile var seen: String? = null
+
         override fun check(host: String, key: ByteArray): Int {
             val fingerprint = SshFingerprint.of(key)
-            this@SshTunnel.hostKey = fingerprint
+            seen = fingerprint
             val pinned = settings.hostKey
             return when {
                 pinned.isNullOrBlank() -> HostKeyRepository.NOT_INCLUDED
@@ -405,14 +509,13 @@ class SshTunnel(
 
     internal class Passwords(
         private val password: String?,
-        private val passphrase: String?,
     ) : UserInfo, UIKeyboardInteractive {
         private var used = false
 
-        override fun getPassphrase(): String? = passphrase
+        override fun getPassphrase(): String? = null
         override fun getPassword(): String? = password
         override fun promptPassword(message: String?): Boolean = !password.isNullOrEmpty()
-        override fun promptPassphrase(message: String?): Boolean = !passphrase.isNullOrEmpty()
+        override fun promptPassphrase(message: String?): Boolean = false
         override fun promptYesNo(message: String?): Boolean = false
         override fun showMessage(message: String?) = Unit
 
@@ -465,52 +568,48 @@ class SshTunnel(
         configureJsch()
     }
 
+    private class OpenChannel(val channel: ChannelExec, val input: InputStream, val output: OutputStream)
+
     /** A socket whose bytes are one exec channel, enough of [Socket] for OkHttp. */
     private inner class ChannelSocket(private val tunnel: SshTunnel) : Socket() {
-        @Volatile private var channel: ChannelExec? = null
-        @Volatile private var input: InputStream? = null
-        @Volatile private var output: OutputStream? = null
-        private val stderr = Stderr { text ->
-            tunnel.lastFailure = SshCommandException(text)
-        }
+        @Volatile private var open: OpenChannel? = null
         @Volatile private var closed = false
+        private val stderr = Stderr { text ->
+            tunnel.setLastFailure(SshCommandException(text))
+        }
 
         override fun connect(endpoint: SocketAddress?, timeout: Int) {
             if (closed) throw SocketException("The socket is closed")
             val ch = tunnel.openChannel(if (timeout > 0) timeout else CONNECT_TIMEOUT_MS, stderr)
-            channel = ch
-            if (closed) {
-                channel = null
+            // OkHttp 5's WebSocketWriter and Http1ExchangeCodec flush after each frame/request,
+            // so passing JSch's channel output stream directly lets Okio's 8 KB segments coalesce
+            // up to JSch's channel packet size instead of encrypting every write separately.
+            val next = try {
+                OpenChannel(ch, Ending(ch.getInputStream()), ch.getOutputStream())
+            } catch (e: Throwable) {
+                runCatching { ch.disconnect() }
+                throw e
+            }
+            val installed = synchronized(this) {
+                if (closed) {
+                    false
+                } else {
+                    open = next
+                    true
+                }
+            }
+            if (!installed) {
                 runCatching { ch.disconnect() }
                 throw SocketException("The socket is closed")
-            }
-            input = Ending(ch.getInputStream())
-            val raw = ch.getOutputStream()
-            // JSch's channel stream buffers until it is flushed; a socket's does not. OkHttp writes
-            // one HTTP request or one WebSocket frame at a time, so flushing every write sends each
-            // as soon as it is complete.
-            output = object : OutputStream() {
-                override fun write(b: Int) {
-                    raw.write(b)
-                    raw.flush()
-                }
-
-                override fun write(b: ByteArray, off: Int, len: Int) {
-                    raw.write(b, off, len)
-                    raw.flush()
-                }
-
-                override fun flush() = raw.flush()
-                override fun close() = raw.close()
             }
             trace("ssh: channel open")
         }
 
         override fun getInputStream(): InputStream =
-            input ?: throw SocketException("The SSH channel is not open")
+            open?.input ?: throw SocketException("The SSH channel is not open")
 
         override fun getOutputStream(): OutputStream =
-            output ?: throw SocketException("The SSH channel is not open")
+            open?.output ?: throw SocketException("The SSH channel is not open")
 
         override fun setSoTimeout(timeout: Int) {
             // Rex's connections are idle for minutes at a time and its WebSockets run their own
@@ -522,18 +621,17 @@ class SshTunnel(
         override fun setSoLinger(on: Boolean, linger: Int) = Unit
 
         override fun close() {
-            closed = true
-            val ch = channel
-            channel = null
-            input = null
-            output = null
-            if (ch != null) {
-                Dispatchers.IO.dispatch(EmptyCoroutineContext) { runCatching { ch.disconnect() } }
+            val prev = synchronized(this) {
+                closed = true
+                open.also { open = null }
+            }
+            if (prev != null) {
+                Dispatchers.IO.dispatch(EmptyCoroutineContext) { runCatching { prev.channel.disconnect() } }
             }
         }
 
-        override fun isConnected(): Boolean = channel != null && !closed
-        override fun isClosed(): Boolean = closed || channel?.isClosed == true
+        override fun isConnected(): Boolean = open != null && !closed
+        override fun isClosed(): Boolean = closed || open?.channel?.isClosed == true
         override fun isInputShutdown(): Boolean = closed
         override fun isOutputShutdown(): Boolean = closed
         override fun shutdownInput() = Unit
@@ -549,29 +647,40 @@ class SshTunnel(
 
         /**
          * Rex's own words when the remote command stopped. A channel that ends with nothing to say
-         * is a normal end of the HTTP connection.
+         * is a normal end of the HTTP connection (returns null so [Ending.read] returns -1).
          */
-        private fun ended(): IOException {
+        private fun ended(): IOException? {
             val text = stderr.text()
-            if (text.isBlank()) return IOException("The SSH channel closed before the answer")
+            if (text.isBlank()) return null
             trace("ssh: remote command said: $text")
             val lower = text.lowercase()
             if (looksLikeMissingRex(lower)) {
-                return SshCommandException(text).also { tunnel.lastFailure = it }
+                return SshCommandException(text).also(tunnel::setLastFailure)
             }
             return IOException(text)
         }
 
         private inner class Ending(private val raw: InputStream) : InputStream() {
+            private var seenBytes = false
+
+            private fun markHealthy() {
+                if (!seenBytes) {
+                    seenBytes = true
+                    tunnel.clearLastFailure()
+                }
+            }
+
             override fun read(): Int {
                 val byte = raw.read()
-                if (byte < 0 && !closed) throw ended()
+                if (byte < 0 && !closed) ended()?.let { throw it }
+                if (byte >= 0) markHealthy()
                 return byte
             }
 
             override fun read(bytes: ByteArray, offset: Int, length: Int): Int {
                 val count = raw.read(bytes, offset, length)
-                if (count < 0 && !closed) throw ended()
+                if (count < 0 && !closed) ended()?.let { throw it }
+                if (count > 0) markHealthy()
                 return count
             }
 
@@ -592,18 +701,24 @@ class SshTunnel(
         override fun write(b: Int) {
             if (bytes.size() < limit) {
                 bytes.write(b)
-                report()
+                if (b == '\n'.code || bytes.size() == limit) report()
             }
         }
 
         @Synchronized
         override fun write(b: ByteArray, off: Int, len: Int) {
             val room = limit - bytes.size()
-            if (room > 0 && len > 0) {
-                bytes.write(b, off, minOf(len, room))
+            if (room <= 0 || len <= 0) return
+            val n = minOf(len, room)
+            bytes.write(b, off, n)
+            if (reported) return
+            if (bytes.size() == limit || (off until off + n).any { b[it] == '\n'.code.toByte() }) {
                 report()
             }
         }
+
+        @Synchronized
+        override fun close() = report()
 
         @Synchronized
         fun text(): String = bytes.toString(Charsets.UTF_8.name()).trim()
@@ -626,20 +741,26 @@ private fun looksLikeMissingRex(lower: String): Boolean =
         lower.contains("unknown command") || lower.contains("unknown flag")
 
 /** JSch's Android-usable Ed25519, wired in before any connection is made. */
-private val jschConfigured = AtomicBoolean(false)
+private val jschConfigLock = Any()
+private var jschConfigured = false
 
 internal fun configureJsch() {
-    if (!jschConfigured.compareAndSet(false, true)) return
-    // JSch names signature classes after the algorithm itself, and uses two key names: one to
-    // generate, one to derive a public key from an OpenSSH private key.
-    JSch.setConfig("ssh-ed25519", Ed25519Signature::class.java.name)
-    JSch.setConfig("keypairgen.eddsa", Ed25519KeyPairGen::class.java.name)
-    JSch.setConfig("keypairgen_fromprivate.eddsa", Ed25519KeyPairGen::class.java.name)
-    // X25519 needs a JCE implementation Android does not have; ECDH and the group exchanges are
-    // offered by every server Rex runs on, and keep NIST's curve rather than a half-working one.
-    JSch.setConfig(
-        "kex",
-        "ecdh-sha2-nistp256,ecdh-sha2-nistp384,ecdh-sha2-nistp521," +
-            "diffie-hellman-group14-sha256,diffie-hellman-group16-sha512,diffie-hellman-group18-sha512",
-    )
+    synchronized(jschConfigLock) {
+        if (jschConfigured) return
+        // JSch names signature classes after the algorithm itself, and uses two key names: one to
+        // generate, one to derive a public key from an OpenSSH private key.
+        JSch.setConfig("ssh-ed25519", Ed25519Signature::class.java.name)
+        JSch.setConfig("keypairgen.eddsa", Ed25519KeyPairGen::class.java.name)
+        JSch.setConfig("keypairgen_fromprivate.eddsa", Ed25519KeyPairGen::class.java.name)
+        JSch.setConfig("xdh", X25519KeyAgreement::class.java.name)
+        // Prefer X25519 (native via Conscrypt on API 34+ and JDK 11+); Android ignores JSch's MRJAR
+        // META-INF/versions/11 entry, so X25519KeyAgreement supplies the same JCA XDH bridge.
+        JSch.setConfig(
+            "kex",
+            "curve25519-sha256,curve25519-sha256@libssh.org," +
+                "ecdh-sha2-nistp256,ecdh-sha2-nistp384,ecdh-sha2-nistp521," +
+                "diffie-hellman-group14-sha256,diffie-hellman-group16-sha512,diffie-hellman-group18-sha512",
+        )
+        jschConfigured = true
+    }
 }

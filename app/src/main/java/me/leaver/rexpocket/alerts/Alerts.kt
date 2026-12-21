@@ -17,6 +17,7 @@ import java.util.concurrent.atomic.AtomicBoolean
 import me.leaver.rexpocket.MainActivity
 import me.leaver.rexpocket.R
 import me.leaver.rexpocket.core.AlertTokens
+import me.leaver.rexpocket.data.HostStore
 
 // Background alerts: a quiet notification that keeps the app connected while it is away, and a
 // loud one when a program in a pane needs the person.
@@ -116,12 +117,16 @@ object Alerts {
     }
 
     fun clearHost(context: Context, hostId: String) {
-        posted.values.filter { it.hostId == hostId }.forEach { settle(context, hostId, it.blockId) }
+        val had = posted.values.filter { it.hostId == hostId }
+        had.forEach { settle(context, hostId, it.blockId) }
+        if (had.isEmpty()) cancelStaleNotificationsOnce(context)
         tokens.revokeWhere { it.hostId == hostId }
     }
 
     fun clearAll(context: Context) {
-        posted.values.toList().forEach { settle(context, it.hostId, it.blockId) }
+        val had = posted.values.toList()
+        had.forEach { settle(context, it.hostId, it.blockId) }
+        if (had.isEmpty()) cancelStaleNotificationsOnce(context)
         tokens.revokeWhere { true }
     }
 
@@ -195,6 +200,8 @@ class WatchService : Service() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (intent?.action == Alerts.ACTION_STOP) {
             Alerts.enabled.value = false
+            // Persist directly so tapping Stop from the notification survives when MainActivity is gone.
+            HostStore.shared(applicationContext).setAlerts(false)
             // If started via startForegroundService() before startForeground() ran, satisfy the
             // foreground contract before stopping so Android never throws ForegroundServiceDidNotStartInTimeException.
             if (!inForeground) {

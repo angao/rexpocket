@@ -9,7 +9,6 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Semaphore
 import me.leaver.rexpocket.core.AttentionLedger
-import me.leaver.rexpocket.core.ListedSession
 import me.leaver.rexpocket.core.PocketSession
 import me.leaver.rexpocket.core.PocketState
 import me.leaver.rexpocket.core.SshTunnel
@@ -17,8 +16,10 @@ import me.leaver.rexpocket.core.TailnetPath
 import me.leaver.rexpocket.data.SavedHost
 
 /** The identity of a connection is the object, not only its saved host ID. */
-internal class HostConnection(val target: SavedHost, cached: List<ListedSession>) {
-    var state = PocketState(sessions = cached)
+internal class HostConnection(
+    val target: SavedHost,
+    val prioritized: Boolean = false,
+) {
     var session: PocketSession? = null
     var sshTunnel: SshTunnel? = null
     var connectJob: Job? = null
@@ -49,16 +50,16 @@ internal class HostConnectionManager(
     val keys: List<String> get() = connections.keys.toList()
 
     operator fun get(id: String?): HostConnection? = connections[id]
+    fun stateOf(id: String): PocketState? = _states.value[id]
     fun isCurrent(c: HostConnection): Boolean = connections[c.target.id] === c
 
-    fun add(target: SavedHost, cached: List<ListedSession>): HostConnection {
+    fun add(target: SavedHost, prioritized: Boolean = false): HostConnection {
         check(target.id !in connections)
-        return HostConnection(target, cached).also { connections[target.id] = it }
+        return HostConnection(target, prioritized).also { connections[target.id] = it }
     }
 
     fun publish(c: HostConnection, state: PocketState): Boolean {
         if (!isCurrent(c)) return false
-        c.state = state
         _states.value += c.target.id to state
         return true
     }

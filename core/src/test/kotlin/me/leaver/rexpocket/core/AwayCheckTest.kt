@@ -36,7 +36,7 @@ class AwayCheckTest {
     fun aResetDoneWhileAwayIsNotRepeatedOnReturn() {
         val away = AwayCheck()
         away.leave("wifi-42 192.168.1.5/24")
-        away.reset("cell-7 10.1.2.3/30")
+        away.resetIfAway { "cell-7 10.1.2.3/30" }
         assertEquals(AwayCheck.Verdict.Unchanged, away.returned("cell-7 10.1.2.3/30"))
     }
 

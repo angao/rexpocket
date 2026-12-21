@@ -3,11 +3,13 @@ package me.leaver.rexpocket.data
 import android.content.SharedPreferences
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class HostStoreTest {
     private var failSeal = false
+    private var transientOpen = false
 
     private fun newStore(
         prefs: FakeSharedPreferences = FakeSharedPreferences(),
@@ -25,6 +27,7 @@ class HostStoreTest {
         openSecret = { cipher ->
             when {
                 cipher.isEmpty() -> SecretBox.OpenResult.Ok("")
+                transientOpen -> SecretBox.OpenResult.Transient
                 cipher.startsWith("enc:") -> SecretBox.OpenResult.Ok(cipher.removePrefix("enc:"))
                 else -> SecretBox.OpenResult.BadKey
             }
@@ -33,17 +36,25 @@ class HostStoreTest {
 
     private fun host(
         id: String,
-        sshKeyId: String = "",
+        label: String = "Host $id",
         sshPassword: String = "",
     ) = SavedHost(
         id = id,
-        label = "Host $id",
+        label = label,
         host = "10.0.0.$id",
         port = 22,
         plaintext = true,
-        sshKeyId = sshKeyId,
         sshPassword = sshPassword,
     )
+
+    @Test
+    fun terminalFontDefaultsToSystemAndPersists() {
+        val prefs = FakeSharedPreferences()
+        val store = newStore(prefs)
+        assertEquals(SYSTEM_FONT, store.terminalFont())
+        store.setTerminalFont("jetbrains-nerd")
+        assertEquals("jetbrains-nerd", newStore(prefs).terminalFont())
+    }
 
     @Test
     fun corruptHostsJsonIsNotOverwritten() {
@@ -65,15 +76,15 @@ class HostStoreTest {
     }
 
     @Test
-    fun corruptSshKeysJsonIsNotOverwritten() {
-        val corrupt = "[broken"
-        val prefs = FakeSharedPreferences(mutableMapOf("ssh_keys" to corrupt))
+    fun corruptSshKeyJsonIsNotOverwritten() {
+        val corrupt = "{broken"
+        val prefs = FakeSharedPreferences(mutableMapOf("ssh_key" to corrupt))
         val store = newStore(prefs)
 
-        assertTrue(store.sshKeys().isEmpty())
-        assertFalse(store.setSshKeys(listOf(SavedSshKey("k1", "Key", "priv"))))
-        assertFalse(store.deleteSshKey("k1"))
-        assertEquals(corrupt, prefs.getString("ssh_keys", null))
+        assertNull(store.sshKey())
+        assertFalse(store.setSshKey(SavedSshKey("Key", "priv")))
+        assertFalse(store.setSshKey(null))
+        assertEquals(corrupt, prefs.getString("ssh_key", null))
         assertEquals(0, prefs.applyCount)
     }
 
@@ -82,88 +93,92 @@ class HostStoreTest {
         val prefs = FakeSharedPreferences()
         val store = newStore(prefs)
         assertTrue(store.upsert(host("1", sshPassword = "pw1")))
-        assertTrue(store.setSshKeys(listOf(SavedSshKey("k1", "Key 1", "pk1"))))
+        assertTrue(store.setSshKey(SavedSshKey("Key 1", "pk1")))
 
         val hostsRaw = prefs.getString("hosts", null)
-        val keysRaw = prefs.getString("ssh_keys", null)
+        val keyRaw = prefs.getString("ssh_key", null)
         val appliesBefore = prefs.applyCount
 
         failSeal = true
         assertFalse(store.upsert(host("2", sshPassword = "pw2")))
-        assertFalse(store.setSshKeys(listOf(SavedSshKey("k1", "Key 1", "pk1"), SavedSshKey("k2", "Key 2", "pk2"))))
+        assertFalse(store.setSshKey(SavedSshKey("Key 2", "pk2")))
 
         assertEquals(hostsRaw, prefs.getString("hosts", null))
-        assertEquals(keysRaw, prefs.getString("ssh_keys", null))
+        assertEquals(keyRaw, prefs.getString("ssh_key", null))
         assertEquals(appliesBefore, prefs.applyCount)
         assertEquals(listOf("1"), store.list().map { it.id })
-        assertEquals(listOf("k1"), store.sshKeys().map { it.id })
+        assertEquals(SavedSshKey("Key 1", "pk1"), store.sshKey())
     }
 
     @Test
-    fun deleteSshKeyIsAtomicWhenHostsWriteFails() {
+    fun sshKeySavesReloadsAndClears() {
         val prefs = FakeSharedPreferences()
         val store = newStore(prefs)
-        assertTrue(store.setSshKeys(listOf(SavedSshKey("k1", "Key 1", "pk1"))))
-        assertTrue(store.upsert(host("1", sshKeyId = "k1", sshPassword = "pw1")))
+        assertNull(store.sshKey())
 
-        // Corrupt persisted hosts after caching so deleteSshKey sees the referencing host
-        // and then fails during prepareHostsWriteLocked.
-        prefs.putRaw("hosts", "{corrupt")
-        val keysBefore = prefs.getString("ssh_keys", null)
-        val appliesBefore = prefs.applyCount
+        val key = SavedSshKey("Primary", "pk1", "pass1")
+        assertTrue(store.setSshKey(key))
+        assertEquals(key, store.sshKey())
+        assertEquals(key, newStore(prefs).sshKey())
 
-        assertFalse(store.deleteSshKey("k1"))
-        assertEquals(keysBefore, prefs.getString("ssh_keys", null))
-        assertEquals(appliesBefore, prefs.applyCount)
-        assertEquals(listOf("k1"), store.sshKeys().map { it.id })
-        assertEquals("k1", store.list().single().sshKeyId)
+        assertTrue(store.setSshKey(null))
+        assertNull(store.sshKey())
+        assertFalse(prefs.contains("ssh_key"))
+        assertNull(newStore(prefs).sshKey())
     }
 
     @Test
-    fun deleteSshKeyRefusesWhenUncachedHostsAreCorrupt() {
+    fun transientKeystoreErrorProtectsHostPasswordAndSshKey() {
         val prefs = FakeSharedPreferences()
         val seed = newStore(prefs)
-        assertTrue(seed.setSshKeys(listOf(SavedSshKey("k1", "Key 1", "pk1"))))
-        prefs.putRaw("hosts", "{corrupt")
-        val keysBefore = prefs.getString("ssh_keys", null)
-        val appliesBefore = prefs.applyCount
+        assertTrue(seed.upsert(host("1", sshPassword = "pw1")))
+        assertTrue(seed.setSshKey(SavedSshKey("Primary", "pk1")))
+        val keyRaw = prefs.getString("ssh_key", null)
 
-        val fresh = newStore(prefs)
-        assertFalse(fresh.deleteSshKey("k1"))
-        assertEquals(keysBefore, prefs.getString("ssh_keys", null))
-        assertEquals(appliesBefore, prefs.applyCount)
-        assertEquals(listOf("k1"), fresh.sshKeys().map { it.id })
+        transientOpen = true
+        val store = newStore(prefs)
+        assertEquals("", store.list().single().sshPassword)
+        assertNull(store.sshKey())
+        assertFalse(store.setSshKey(SavedSshKey("Other", "pk2")))
+        assertFalse(store.setSshKey(null))
+        assertEquals(keyRaw, prefs.getString("ssh_key", null))
+
+        // Saving another host while keystore is transiently failing preserves host 1's ciphertext.
+        assertTrue(store.upsert(host("2")))
+
+        transientOpen = false
+        val recovered = newStore(prefs)
+        assertEquals("pw1", recovered.list().first { it.id == "1" }.sshPassword)
+        assertEquals(SavedSshKey("Primary", "pk1"), recovered.sshKey())
     }
 
     @Test
-    fun deleteSshKeyCommitsKeysAndHostsInSingleApply() {
-        val prefs = FakeSharedPreferences()
-        val store = newStore(prefs)
-        assertTrue(
-            store.setSshKeys(
-                listOf(
-                    SavedSshKey("k1", "Key 1", "pk1"),
-                    SavedSshKey("k2", "Key 2", "pk2"),
-                ),
+    fun badKeySecretsAreTreatedAsMissingAndNotRetained() {
+        val prefs = FakeSharedPreferences(
+            mutableMapOf(
+                "hosts" to """[{"id":"1","label":"H","host":"10.0.0.1","port":22,"plaintext":true,"sshPassword":"bad-cipher"}]""",
+                "ssh_key" to """{"label":"Old","privateKey":"bad-cipher","passphrase":""}""",
             ),
         )
-        assertTrue(store.upsert(host("1", sshKeyId = "k1")))
-        assertTrue(store.upsert(host("2", sshKeyId = "k2")))
+        val store = newStore(prefs)
+        assertEquals("", store.list().single().sshPassword)
+        assertNull(store.sshKey())
 
-        val batchesBefore = prefs.appliedBatches.size
-        assertTrue(store.deleteSshKey("k1"))
+        assertTrue(store.upsert(host("1", label = "Renamed", sshPassword = "")))
+        assertFalse(prefs.getString("hosts", "").orEmpty().contains("bad-cipher"))
 
-        assertEquals(batchesBefore + 1, prefs.appliedBatches.size)
-        assertEquals(setOf("ssh_keys", "hosts"), prefs.appliedBatches.last())
-        assertEquals(listOf("k2"), store.sshKeys().map { it.id })
-        assertEquals("", store.list().first { it.id == "1" }.sshKeyId)
-        assertEquals("k2", store.list().first { it.id == "2" }.sshKeyId)
+        val replacement = SavedSshKey("New", "pk2")
+        assertTrue(store.setSshKey(replacement))
+        assertEquals(replacement, newStore(prefs).sshKey())
+    }
 
-        // Confirm persisted state matches when reloaded in a fresh store.
-        val reloaded = newStore(prefs)
-        assertEquals(listOf("k2"), reloaded.sshKeys().map { it.id })
-        assertEquals("", reloaded.list().first { it.id == "1" }.sshKeyId)
-        assertEquals("k2", reloaded.list().first { it.id == "2" }.sshKeyId)
+    @Test
+    fun blankSshPrivateKeyIsRejectedWithoutDivergingCache() {
+        val prefs = FakeSharedPreferences()
+        val store = newStore(prefs)
+        assertFalse(store.setSshKey(SavedSshKey("Blank", "   ")))
+        assertNull(store.sshKey())
+        assertEquals(0, prefs.applyCount)
     }
 }
 

@@ -30,14 +30,40 @@ fun tailnetRoute(hostOnTailnet: Boolean, mode: TailscaleMode, builtInJoined: Boo
 fun peerFor(host: String, peers: Map<String, String>): String? =
     host.substringAfterLast('@').trim().trim('[', ']').trimEnd('.').lowercase().takeIf { it.isNotEmpty() }
         ?.let { name ->
-            peers[name] ?: peers[name.substringBefore('.')] ?: name.takeIf(::isIpLiteral)
+            if (isIpLiteral(name)) return@let name
+            peers[name] ?: if ('.' !in name || name.endsWith(".ts.net")) peers[name.substringBefore('.')] else null
         }
 
 private fun isIpLiteral(name: String): Boolean {
-    if (':' in name) return name.all { it == ':' || it == '.' || it in '0'..'9' || it in 'a'..'f' }
-    val parts = name.split('.')
-    if (parts.size != 4) return false
-    return parts.all { p -> p.isNotEmpty() && p.all { it.isDigit() } && (p.toIntOrNull() ?: -1) in 0..255 }
+    if (':' in name) return isIpv6Literal(name)
+    return parseIpv4Octets(name) != null
+}
+
+internal fun isIpv6Literal(name: String): Boolean {
+    if (name.length < 2 || ":::" in name) return false
+    val compressed = name.indexOf("::")
+    if (compressed >= 0 && name.indexOf("::", compressed + 2) >= 0) return false
+    val parts = if (compressed >= 0) {
+        val left = if (compressed == 0) emptyList() else name.substring(0, compressed).split(':')
+        val rightStart = compressed + 2
+        val right = if (rightStart == name.length) emptyList() else name.substring(rightStart).split(':')
+        left + right
+    } else {
+        name.split(':')
+    }
+    var groups = 0
+    for (i in parts.indices) {
+        val part = parts[i]
+        if (part.isEmpty()) return false
+        if (i == parts.lastIndex && !name.endsWith("::") && '.' in part) {
+            if (parseIpv4Octets(part) == null) return false
+            groups += 2
+        } else {
+            if (part.length !in 1..4 || !part.all { it in '0'..'9' || it in 'a'..'f' }) return false
+            groups += 1
+        }
+    }
+    return if (compressed >= 0) groups < 8 else groups == 8
 }
 
 /**

@@ -83,6 +83,12 @@ class SshTunnelTest {
         stderr.write("rex was not found on this machine\n".toByteArray())
         assertEquals(listOf("rex was not found on this machine"), notes)
 
+        val noNewline = mutableListOf<String>()
+        SshTunnel.Stderr { noNewline += it }.use {
+            it.write("rex was not found on this machine".toByteArray())
+        }
+        assertEquals(listOf("rex was not found on this machine"), noNewline)
+
         val quiet = mutableListOf<String>()
         SshTunnel.Stderr { quiet += it }.write("a login shell said hello\n".toByteArray())
         assertTrue(quiet.isEmpty())
@@ -112,17 +118,6 @@ class SshTunnelTest {
         assertFalse(settingsText.contains("p@ss"))
         assertFalse(settingsText.contains("PRIV-KEY"))
         assertFalse(settingsText.contains("secret-pass"))
-
-        val key = GeneratedSshKey(
-            privateKey = "SUPER-SECRET-PEM",
-            publicKey = "ssh-ed25519 AAAA",
-            fingerprint = "SHA256:fp",
-            algorithm = "Ed25519",
-        )
-        val keyText = key.toString()
-        assertFalse(keyText.contains("SUPER-SECRET-PEM"))
-        assertTrue(keyText.contains("<redacted>"))
-        assertTrue(keyText.contains("SHA256:fp"))
     }
 
     @Test
@@ -266,89 +261,92 @@ class SshTunnelTest {
 
     @Test
     fun ed25519KeyPairGenerationAndInspectionRoundTrip() {
-        val generated = SshKeyPair.generateEd25519(comment = "pixel-phone")
-        assertTrue(generated.privateKey.startsWith("-----BEGIN OPENSSH PRIVATE KEY-----"))
-        assertTrue(generated.privateKey.trimEnd().endsWith("-----END OPENSSH PRIVATE KEY-----"))
-        assertTrue(generated.publicKey.startsWith("ssh-ed25519 "))
-        assertTrue(generated.publicKey.endsWith(" pixel-phone"))
-        assertTrue(generated.fingerprint.startsWith("SHA256:"))
-        assertEquals("Ed25519", generated.algorithm)
+        val privateKey = SshKeyPair.generateEd25519()
+        assertTrue(privateKey.startsWith("-----BEGIN OPENSSH PRIVATE KEY-----"))
+        assertTrue(privateKey.trimEnd().endsWith("-----END OPENSSH PRIVATE KEY-----"))
 
-        val summary = SshKeyPair.inspect(generated.privateKey, comment = "pixel-phone")
+        val summary = SshKeyPair.inspect(privateKey, comment = "pixel-phone")
         assertTrue(summary != null)
-        assertEquals(generated.publicKey, summary!!.publicKey)
-        assertEquals(generated.fingerprint, summary.fingerprint)
+        assertTrue(summary!!.publicKey!!.startsWith("ssh-ed25519 "))
+        assertTrue(summary.publicKey.endsWith(" pixel-phone"))
+        assertTrue(summary.fingerprint!!.startsWith("SHA256:"))
         assertEquals("Ed25519", summary.algorithm)
-        assertFalse(summary.encrypted)
         assertTrue(summary.passphraseValid)
 
         // JSch must accept the generated OpenSSH v1 private key directly as an identity.
         val jsch = com.jcraft.jsch.JSch()
-        jsch.addIdentity("generated", generated.privateKey.toByteArray(Charsets.UTF_8), null, null)
+        jsch.addIdentity("generated", privateKey.toByteArray(Charsets.UTF_8), null, null)
 
         // Regenerating must produce a distinct key pair.
-        val regenerated = SshKeyPair.generateEd25519(comment = "pixel-phone")
-        assertTrue(generated.privateKey != regenerated.privateKey)
-        assertTrue(generated.publicKey != regenerated.publicKey)
-        assertTrue(generated.fingerprint != regenerated.fingerprint)
+        val regenerated = SshKeyPair.generateEd25519()
+        val regeneratedSummary = SshKeyPair.inspect(regenerated, comment = "pixel-phone")!!
+        assertTrue(privateKey != regenerated)
+        assertTrue(summary.publicKey != regeneratedSummary.publicKey)
+        assertTrue(summary.fingerprint != regeneratedSummary.fingerprint)
     }
 
     @Test
     fun ed25519KeyPairWithPassphraseValidatesSecret() {
-        val generated = SshKeyPair.generateEd25519(comment = "work", passphrase = "correct horse")
-        assertTrue(generated.privateKey.startsWith("-----BEGIN OPENSSH PRIVATE KEY-----"))
+        configureJsch()
+        val jschGen = com.jcraft.jsch.JSch()
+        val pair = com.jcraft.jsch.KeyPair.genKeyPair(jschGen, com.jcraft.jsch.KeyPair.ED25519)
+        val keyOut = java.io.ByteArrayOutputStream()
+        try {
+            pair.writeOpenSSHv1PrivateKey(keyOut, "correct horse".toByteArray(Charsets.UTF_8))
+        } finally {
+            pair.dispose()
+        }
+        val privateKey = keyOut.toString(Charsets.UTF_8.name())
+        assertTrue(privateKey.startsWith("-----BEGIN OPENSSH PRIVATE KEY-----"))
 
         val withRightPass = SshKeyPair.inspect(
-            generated.privateKey,
+            privateKey,
             passphrase = "correct horse",
             comment = "work",
             verifyPassphrase = true,
         )
         assertTrue(withRightPass != null)
-        assertEquals(generated.publicKey, withRightPass!!.publicKey)
-        assertEquals(generated.fingerprint, withRightPass.fingerprint)
-        assertTrue(withRightPass.encrypted)
+        assertTrue(withRightPass!!.publicKey!!.startsWith("ssh-ed25519 "))
+        assertTrue(withRightPass.publicKey.endsWith(" work"))
+        assertTrue(withRightPass.fingerprint!!.startsWith("SHA256:"))
         assertTrue(withRightPass.passphraseValid)
 
         val withWrongPass = SshKeyPair.inspect(
-            generated.privateKey,
+            privateKey,
             passphrase = "wrong",
             comment = "work",
             verifyPassphrase = true,
         )
         assertTrue(withWrongPass != null)
-        assertTrue(withWrongPass!!.encrypted)
-        assertFalse(withWrongPass.passphraseValid)
+        assertFalse(withWrongPass!!.passphraseValid)
 
         val withEmptyPass = SshKeyPair.inspect(
-            generated.privateKey,
+            privateKey,
             passphrase = "",
             comment = "work",
             verifyPassphrase = true,
         )
         assertTrue(withEmptyPass != null)
-        assertTrue(withEmptyPass!!.encrypted)
-        assertFalse(withEmptyPass.passphraseValid)
+        assertFalse(withEmptyPass!!.passphraseValid)
 
         // Fast header-only inspection still derives the public key and fingerprint without decrypting,
         // and never claims an unverified passphrase is valid.
         val fastPreview = SshKeyPair.inspect(
-            generated.privateKey,
+            privateKey,
             passphrase = "wrong",
             comment = "work",
             verifyPassphrase = false,
         )
         assertTrue(fastPreview != null)
-        assertEquals(generated.publicKey, fastPreview!!.publicKey)
-        assertEquals(generated.fingerprint, fastPreview.fingerprint)
-        assertTrue(fastPreview.encrypted)
+        assertEquals(withRightPass.publicKey, fastPreview!!.publicKey)
+        assertEquals(withRightPass.fingerprint, fastPreview.fingerprint)
         assertFalse(fastPreview.passphraseValid)
 
         // JSch accepts the passphrase-protected key when given its passphrase.
         val jsch = com.jcraft.jsch.JSch()
         jsch.addIdentity(
             "protected",
-            generated.privateKey.toByteArray(Charsets.UTF_8),
+            privateKey.toByteArray(Charsets.UTF_8),
             null,
             "correct horse".toByteArray(Charsets.UTF_8),
         )
@@ -373,15 +371,13 @@ class SshTunnelTest {
         val locked = SshKeyPair.inspect(encryptedPem, passphrase = "", verifyPassphrase = true)
         assertTrue(locked != null)
         assertEquals("RSA", locked!!.algorithm)
-        assertTrue(locked.encrypted)
         assertFalse(locked.passphraseValid)
         assertEquals(null, locked.publicKey)
         assertEquals(null, locked.fingerprint)
 
         val wrongPass = SshKeyPair.inspect(encryptedPem, passphrase = "wrong", verifyPassphrase = true)
         assertTrue(wrongPass != null)
-        assertTrue(wrongPass!!.encrypted)
-        assertFalse(wrongPass.passphraseValid)
+        assertFalse(wrongPass!!.passphraseValid)
         assertEquals(null, wrongPass.publicKey)
 
         val unlocked = SshKeyPair.inspect(
@@ -392,7 +388,6 @@ class SshTunnelTest {
         )
         assertTrue(unlocked != null)
         assertEquals("RSA", unlocked!!.algorithm)
-        assertTrue(unlocked.encrypted)
         assertTrue(unlocked.passphraseValid)
         assertTrue(unlocked.publicKey!!.startsWith("ssh-rsa "))
         assertTrue(unlocked.publicKey.endsWith(" legacy"))
@@ -433,13 +428,13 @@ class SshTunnelTest {
             "ops@token-host's password: ",
             "Password: ",
         )) {
-            val auth = SshTunnel.Passwords(password = "s3cr3t", passphrase = null)
+            val auth = SshTunnel.Passwords(password = "s3cr3t")
             assertArrayEquals(prompt, arrayOf("s3cr3t"), auth.promptKeyboardInteractive("d", "", "", arrayOf(prompt), hidden))
             // Single-use: a second prompt round must be rejected.
             assertNull(auth.promptKeyboardInteractive("d", "", "", arrayOf(prompt), hidden))
         }
 
-        val auth = SshTunnel.Passwords(password = "s3cr3t", passphrase = null)
+        val auth = SshTunnel.Passwords(password = "s3cr3t")
         assertArrayEquals(emptyArray<String>(), auth.promptKeyboardInteractive("d", "", "", emptyArray(), booleanArrayOf()))
         assertNull(auth.promptKeyboardInteractive("d", "", "", arrayOf("Password: "), booleanArrayOf(true)))
         assertNull(auth.promptKeyboardInteractive("d", "", "", arrayOf("Verification code: "), hidden))
@@ -478,6 +473,51 @@ class SshTunnelTest {
         val standaloneExecutor = standalone.http().dispatcher.executorService
         standalone.close()
         assertTrue(standaloneExecutor.isShutdown)
+    }
+
+    @Test
+    fun x25519KeyAgreementProducesMatchingSecret() {
+        val alice = X25519KeyAgreement().apply { init("X25519", 32) }
+        val bob = X25519KeyAgreement().apply { init("X25519", 32) }
+        assertTrue(alice.validate(bob.q))
+        assertTrue(bob.validate(alice.q))
+        assertFalse(alice.validate(ByteArray(31)))
+        assertEquals(32, alice.q.size)
+        val shared = alice.getSecret(bob.q)
+        assertEquals(32, shared.size)
+        assertArrayEquals(shared, bob.getSecret(alice.q))
+        // Verify raw little-endian byte order against RFC 7748 / JDK XECPublicKeySpec (big-endian u).
+        val aliceU = java.math.BigInteger(1, alice.q.reversedArray())
+        val peerSpec = java.security.spec.XECPublicKeySpec(java.security.spec.NamedParameterSpec.X25519, aliceU)
+        val peerPub = java.security.KeyFactory.getInstance("XDH").generatePublic(peerSpec)
+        val bobSpki = byteArrayOf(0x30, 0x2a, 0x30, 0x05, 0x06, 0x03, 0x2b, 0x65, 0x6e, 0x03, 0x21, 0x00) + bob.q
+        assertArrayEquals(bobSpki, java.security.KeyFactory.getInstance("X25519").generatePublic(
+            java.security.spec.X509EncodedKeySpec(bobSpki),
+        ).encoded)
+        assertTrue(peerPub.encoded.isNotEmpty())
+        assertTrue(runCatching { X25519KeyAgreement().init("X448", 56) }.exceptionOrNull() is IllegalArgumentException)
+        assertTrue(runCatching { X25519KeyAgreement().init("X25519", 31) }.exceptionOrNull() is IllegalArgumentException)
+    }
+
+    @Test
+    fun ed25519VerifyReturnsFalseWithoutThrowingOnMalformedLengths() {
+        val gen = Ed25519KeyPairGen().apply { init("Ed25519", 32) }
+        val msg = "hello".toByteArray()
+        val sig = Ed25519Signature().apply {
+            init()
+            setPrvKey(gen.prv)
+            update(msg)
+        }.sign()
+        fun verify(blob: ByteArray): Boolean = Ed25519Signature().apply {
+            init()
+            setPubKey(gen.pub)
+            update(msg)
+        }.verify(blob)
+
+        assertTrue(verify(sig))
+        for (bad in listOf(ByteArray(0), ByteArray(10), ByteArray(63), ByteArray(65), sshString("not-ed25519".toByteArray()) + sig)) {
+            assertFalse("malformed length ${bad.size} must return false without throwing", verify(bad))
+        }
     }
 
     private fun sshString(bytes: ByteArray): ByteArray =

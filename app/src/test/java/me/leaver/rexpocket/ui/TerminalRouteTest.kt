@@ -108,7 +108,7 @@ class TerminalRouteTest {
 
     @Test
     fun `leaves terminal when live and no active session remains`() {
-        val state = PocketState(phase = Phase.Live, activeSessionId = null, view = null)
+        val state = PocketState(phase = Phase.Live, activeSessionId = null)
         assertTrue(shouldLeaveTerminal(state))
     }
 
@@ -117,7 +117,7 @@ class TerminalRouteTest {
         val state = PocketState(
             phase = Phase.Live,
             activeSessionId = "session:1",
-            view = view("session:1", emptyList()),
+            views = mapOf("session:1" to view("session:1", emptyList())),
         )
         assertTrue(shouldLeaveTerminal(state))
     }
@@ -127,17 +127,16 @@ class TerminalRouteTest {
         val state = PocketState(
             phase = Phase.Live,
             activeSessionId = "session:2",
-            view = null,
         )
         assertFalse(shouldLeaveTerminal(state))
     }
 
     @Test
-    fun `stays on terminal while view still belongs to a previous session`() {
+    fun `stays on terminal while the active session has no loaded view yet`() {
         val state = PocketState(
             phase = Phase.Live,
             activeSessionId = "session:2",
-            view = view("session:1", emptyList()),
+            views = mapOf("session:1" to view("session:1", emptyList())),
         )
         assertFalse(shouldLeaveTerminal(state))
     }
@@ -147,14 +146,14 @@ class TerminalRouteTest {
         val state = PocketState(
             phase = Phase.Live,
             activeSessionId = "session:1",
-            view = view("session:1", listOf("block:1")),
+            views = mapOf("session:1" to view("session:1", listOf("block:1"))),
         )
         assertFalse(shouldLeaveTerminal(state))
     }
 
     @Test
     fun `stays on terminal while reconnecting`() {
-        val state = PocketState(phase = Phase.Reconnecting, activeSessionId = null, view = null)
+        val state = PocketState(phase = Phase.Reconnecting, activeSessionId = null)
         assertFalse(shouldLeaveTerminal(state))
     }
 

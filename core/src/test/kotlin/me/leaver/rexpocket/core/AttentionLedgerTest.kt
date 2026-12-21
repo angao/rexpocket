@@ -82,3 +82,6 @@ class AttentionLedgerTest {
         assertEquals("c", tokens.consume(c))
     }
 }
+
+internal fun AttentionLedger.observe(statuses: Map<String, ProgramRecord>): AttentionChanges =
+    observe(statuses, pendingBlocks())

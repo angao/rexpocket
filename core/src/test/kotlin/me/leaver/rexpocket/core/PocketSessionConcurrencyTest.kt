@@ -108,7 +108,7 @@ class PocketSessionConcurrencyTest {
                 rex.sendSessionMoved(seq = 2)
                 val releaseAttachAll = withTimeout(5_000) { rex.heldAttachAllReply.await() }
 
-                val createJob = scope.launch { session.createShell("two") }
+                val createJob = scope.launch { session.createShell() }
                 delay(100)
                 assertEquals("createShell must wait for attach_all under structure lock", 0, rex.createCalls.get())
 
@@ -145,7 +145,6 @@ class PocketSessionConcurrencyTest {
                 watch.cancelAndJoin()
                 session.deactivateTerminal()
                 assertFalse(session.state.value.owning)
-                assertFalse(session.state.value.released)
 
                 releaseLossAttach()
                 withTimeout(5_000) { openDuringLoss.join() }
@@ -158,12 +157,10 @@ class PocketSessionConcurrencyTest {
 
                 session.takeOver()
                 assertTrue(session.state.value.owning)
-                assertFalse(session.state.value.released)
 
                 releaseGainAttach()
                 withTimeout(5_000) { openDuringGain.join() }
                 assertTrue("stale pre-RPC null claim must not clobber owning=true", session.state.value.owning)
-                assertFalse(session.state.value.released)
             } finally {
                 session.stop()
                 scope.cancel()
@@ -199,18 +196,15 @@ class PocketSessionConcurrencyTest {
                 releaseAttach()
                 withTimeout(5_000) { openDuringOwn.join() }
                 assertFalse("in-flight unconfirmed claim must not publish owning=true", session.state.value.owning)
-                assertFalse(session.state.value.released)
 
                 // (b) session.own_block fails (leaving an unconfirmed claim, block not in releasedBlocks).
                 releaseOwn()
                 withTimeout(5_000) { takeJob.join() }
                 assertTrue("expected takeOver to fail with unavailable", ownError.get() is RexCallException)
                 assertFalse(session.state.value.owning)
-                assertFalse(session.state.value.released)
 
                 withTimeout(5_000) { session.openSession("session:1") }
                 assertFalse("failed unconfirmed claim must not publish owning=true", session.state.value.owning)
-                assertFalse(session.state.value.released)
             } finally {
                 session.stop()
                 scope.cancel()
@@ -263,14 +257,38 @@ class PocketSessionConcurrencyTest {
             session.start(scope)
             try {
                 withTimeout(5_000) { session.awaitReady() }
-                fail("expected awaitReady() to fail with SshAuthException")
-            } catch (e: SshAuthException) {
-                assertEquals("bad key", e.message)
+                fail("expected awaitReady() to fail on fatal connection error")
+            } catch (_: IllegalStateException) {
+                // awaitReady() fails once state reaches Phase.Failed.
             }
-            assertEquals(Phase.Failed, session.state.value.phase)
+            val failed = session.state.value
+            assertEquals(Phase.Failed, failed.phase)
+            assertEquals(Trouble.SshAuth, failed.problem?.trouble)
+            assertEquals("bad key", failed.problem?.detail)
         } finally {
             session.stop()
             scope.cancel()
+        }
+    }
+
+    @Test
+    fun disconnectTriggersOnTransportResetBeforeRetry(): Unit = runBlocking {
+        FakeRexServer().use { rex ->
+            val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+            val resets = AtomicInteger(0)
+            val session = PocketSession(rex.endpoint, onTransportReset = { resets.incrementAndGet() })
+            try {
+                session.start(scope)
+                withTimeout(5_000) { session.awaitReady() }
+                rex.dropControl()
+                withTimeout(5_000) {
+                    session.state.first { resets.get() >= 1 && it.phase == Phase.Live && rex.controlConnectionCount.get() >= 2 }
+                }
+                assertTrue(resets.get() >= 1)
+            } finally {
+                session.stop()
+                scope.cancel()
+            }
         }
     }
 }
@@ -432,7 +450,6 @@ private class FakeRexServer(
                 val reply = when {
                     ownNotFound -> error(id, "not_found", 404, "block $blockId not found")
                     remainingOwnFailures.getAndUpdate { if (it > 0) it - 1 else 0 } > 0 ->
-                        // Use a non-abandoning error code so mutationCall keeps the control connection up.
                         error(id, "unavailable", 503, "busy")
                     else -> null
                 }
@@ -511,6 +528,10 @@ private class FakeRexServer(
 
     private fun data() = object : WebSocketListener() {
         private var greeted = false
+        override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
+            webSocket.close(code, reason)
+        }
+
         override fun onMessage(webSocket: WebSocket, bytes: ByteString) {
             if (!greeted) {
                 greeted = true

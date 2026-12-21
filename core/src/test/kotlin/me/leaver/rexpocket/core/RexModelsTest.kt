@@ -269,6 +269,8 @@ class RexModelsTest {
         assertEquals(ProgramMark.Droid, programMark("/Applications/Factory Droid/droid"))
         // An argument that names another program is not the program that runs.
         assertEquals(ProgramMark.Other, programMark("cat /bin/zsh"))
+        assertEquals(ProgramMark.Other, programMark("/usr/bin/cat /bin/zsh"))
+        assertEquals(ProgramMark.Other, programMark("/usr/bin/mytool /home/me/claude"))
         assertEquals(ProgramMark.Shell, programMark("/bin/zsh"))
         assertEquals(ProgramMark.Shell, programMark("-/bin/zsh"))
         // Nothing left once the path and the arguments are gone.
@@ -280,6 +282,7 @@ class RexModelsTest {
     fun aFallbackInitialComesFromTheExecutableNotItsPath() {
         assertEquals("F", programInitial("/usr/bin/ffmpeg"))
         assertEquals("M", programInitial("C:\\tools\\mytool.exe"))
+        assertEquals("M", programInitial("/Applications/Factory Droid/mytool"))
         assertEquals("F", programInitial("ffmpeg /tmp/video.mp4"))
         assertEquals("C", programInitial("cat /bin/zsh"))
         assertEquals("F", programInitial("ffmpeg"))
@@ -299,8 +302,7 @@ class RexModelsTest {
     fun focusedBlockFallsBackToTheFirstPaneOfTheTab() {
         val w = window("w1", focused = null, "a", "b")
         assertEquals("a", w.focusedBlock()?.id)
-        assertEquals(0, w.focusedIndex())
-        assertEquals(1, window("w1", focused = "b", "a", "b").focusedIndex())
+        assertEquals("b", window("w1", focused = "b", "a", "b").focusedBlock()?.id)
     }
 
     @Test
@@ -331,6 +333,26 @@ class RexModelsTest {
         val sessions = parseSessions(json)
         assertEquals(listOf("session:a", "session:b"), sessions.map { it.id })
         assertEquals("renamed", sessions.first().label)
+    }
+
+    @Test
+    fun endpointNormalizesUppercaseSchemes() {
+        assertEquals("ws://box.ts.net:7297/ws", Endpoint("HTTPS://box.ts.net/").ws("/ws"))
+        assertEquals("wss://box.ts.net:7297/ws", Endpoint("WS://box.ts.net:9999/old", plaintext = false).ws("/ws"))
+    }
+
+    @Test
+    fun parseReportedPwdDecodesFileUrisWithSpaces() {
+        assertEquals("/Users/me/My Project", parseReportedPwd("file://macbook.local/Users/me/My Project"))
+        assertEquals("/Users/me/foo bar", parseReportedPwd("file:///Users/me/foo%20bar"))
+        assertEquals("/Users/me/plain dir", parseReportedPwd("/Users/me/plain dir"))
+        assertEquals("/home/user/c#proj", parseReportedPwd("file://host/home/user/c#proj"))
+        assertEquals("/home/user/dir[1]", parseReportedPwd("file://host/home/user/dir[1]"))
+        assertEquals("/home/user/a#b[2] c", parseReportedPwd("file://[::1]/home/user/a#b[2] c"))
+        assertEquals("/home/user/why?dir", parseReportedPwd("file://host/home/user/why?dir"))
+        assertEquals("/home/user/100%done", parseReportedPwd("file://host/home/user/100%done"))
+        assertEquals("/home/user/{a}|^b", parseReportedPwd("file://host/home/user/{a}|^b"))
+        assertNull(parseReportedPwd("   "))
     }
 
     private fun view(active: String, vararg windows: WindowInfo) =

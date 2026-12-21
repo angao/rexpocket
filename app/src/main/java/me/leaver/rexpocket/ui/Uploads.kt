@@ -2,7 +2,6 @@ package me.leaver.rexpocket.ui
 
 import android.content.Context
 import android.net.Uri
-import android.provider.OpenableColumns
 import java.io.File
 import java.util.UUID
 import kotlinx.coroutines.Dispatchers
@@ -12,6 +11,7 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import me.leaver.rexpocket.core.FileUpload
 import me.leaver.rexpocket.core.UploadPhase
+import me.leaver.rexpocket.data.queryDisplayName
 
 /** What the pill under the pane says about the file on its way to the desktop. */
 data class UploadStatus(
@@ -71,11 +71,7 @@ internal suspend fun stageUpload(context: Context, uri: Uri): StagedFile {
 
 /** The name the desktop should see: the final path component, without control characters. */
 private fun uploadName(context: Context, uri: Uri): String {
-    val queried = runCatching {
-        context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->
-            if (cursor.moveToFirst() && cursor.columnCount > 0) cursor.getString(0) else null
-        }
-    }.getOrNull()
+    val queried = runCatching { context.contentResolver.queryDisplayName(uri) }.getOrNull()
     val raw = queried?.takeIf { it.isNotBlank() } ?: uri.lastPathSegment
     val base = raw.orEmpty().substringAfterLast('/').substringAfterLast('\\').trim()
     return base.filter { !it.isISOControl() }.trim().take(200).ifBlank { "file" }

@@ -74,6 +74,7 @@ class HostAddressTest {
         assertFalse(HostAddressParser.isTailnet("8.8.8.8"))
         assertFalse(HostAddressParser.isTailnet("100.128.0.1"))
         assertFalse(HostAddressParser.isTailnet("not-a-tailnet-host"))
+        assertFalse(HostAddressParser.isTailnet(".ts.net"))
         assertTrue(HostAddressParser.isTailnet("100.64.0.1"))
         assertTrue(HostAddressParser.isTailnet("100.127.255.254"))
     }
@@ -129,7 +130,6 @@ class HostAddressTest {
         assertEquals("root@studio.example.com:2222", endpoint.label())
         assertTrue(endpoint.viaSsh)
         assertEquals("ws://127.0.0.1:7297/api/control", endpoint.ws("/api/control"))
-        assertEquals("http://127.0.0.1:7297", endpoint.httpBase())
     }
 
     @Test
@@ -139,5 +139,25 @@ class HostAddressTest {
         assertNull(HostAddressParser.parse("https://"))
         assertNull(HostAddressParser.parse("host:notaport"))
         assertNull(HostAddressParser.parse("host:70000"))
+        assertNull(HostAddressParser.parse("my server"))
+        assertNull(HostAddressParser.parse("ssh://root@my server"))
+        assertNull(HostAddressParser.parse("root@100.64.0.1"))
+        assertNull(HostAddressParser.parse("[not-an-ip]"))
+        assertNull(HostAddressParser.parse(":::"))
+        assertNull(HostAddressParser.parse(".ts.net"))
+    }
+
+    @Test
+    fun tailnetHandlesTrailingDotAndFragmentsAreStripped() {
+        assertTrue(HostAddressParser.isTailnet("box.tail123.ts.net."))
+        val parsed = HostAddressParser.parse("https://box.tail123.ts.net.#section")!!
+        // Trailing DNS root dot is stripped so Android Conscrypt emits TLS SNI cleanly.
+        assertEquals("box.tail123.ts.net", parsed.host)
+        assertTrue(parsed.viaTailscale)
+        assertEquals(443, parsed.port)
+        assertNull(HostAddressParser.parse("."))
+        assertNull(HostAddressParser.parse("https://..."))
     }
 }
+
+internal fun HostAddress.endpoint(): Endpoint = Endpoint(host, port, plaintext, sshUser = sshUser)
