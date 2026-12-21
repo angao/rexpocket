@@ -51,8 +51,22 @@ type Platform interface {
 	StateChanged()
 }
 
-// The platform hooks are process-wide in tailscale.com, so they read whichever node is current.
-var current atomic.Pointer[Node]
+// The platform hooks are process-wide in tailscale.com, so they read the registered platform
+// shared by the built-in Tailscale node and pairing tunnels.
+type platformBox struct{ p Platform }
+
+var platformHook atomic.Pointer[platformBox]
+
+func registerPlatform(p Platform) {
+	platformHook.Store(&platformBox{p: p})
+}
+
+func activePlatform() Platform {
+	if b := platformHook.Load(); b != nil {
+		return b.p
+	}
+	return nil
+}
 
 var installOnce sync.Once
 
@@ -86,8 +100,19 @@ func Start(dir, hostname, authKey string, platform Platform, verbose bool) (*Nod
 	if err := useAppDirs(dir); err != nil {
 		return nil, err
 	}
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		return nil, err
+	}
 	ctx, cancel := context.WithCancel(context.Background())
-	n := &Node{platform: platform, proxyPassword: rand.Text(), ctx: ctx, cancel: cancel, verbose: verbose}
+	n := &Node{
+		platform:      platform,
+		proxy:         ln,
+		proxyPassword: rand.Text(),
+		ctx:           ctx,
+		cancel:        cancel,
+		verbose:       verbose,
+	}
 	logf := logger.Discard
 	if verbose {
 		logf = func(format string, args ...any) { platform.Log(fmt.Sprintf(format, args...)) }
@@ -99,17 +124,11 @@ func Start(dir, hostname, authKey string, platform Platform, verbose bool) (*Nod
 		Logf:     logf,
 		UserLogf: logf,
 	}
-	current.Store(n)
+	registerPlatform(platform)
 	if err := n.server.Start(); err != nil {
 		n.Close()
 		return nil, err
 	}
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		n.Close()
-		return nil, err
-	}
-	n.proxy = ln
 	proxy := n.socksServer()
 	go proxy.Serve(ln)
 
@@ -125,36 +144,49 @@ func (n *Node) socksServer() *socks5.Server {
 	if n.verbose {
 		logf = func(format string, args ...any) { n.platform.Log("socks: " + fmt.Sprintf(format, args...)) }
 	}
+	return newLoopbackSocksServer(n.proxyPassword, logf, &n.closed, "tailnet: node closed", n.ctx, n.server.Dial)
+}
+
+func newLoopbackSocksServer(password string, logf logger.Logf, closed *atomic.Bool, closedMsg string, parentCtx context.Context, dial func(context.Context, string, string) (net.Conn, error)) *socks5.Server {
 	return &socks5.Server{
 		Username: "rexpocket",
-		Password: n.proxyPassword,
+		Password: password,
 		Logf:     logf,
 		Dialer: func(ctx context.Context, network, addr string) (net.Conn, error) {
-			if n.closed.Load() {
-				return nil, errors.New("tailnet: node closed")
+			if closed.Load() {
+				return nil, errors.New(closedMsg)
 			}
-			if n.ctx != nil {
-				if err := n.ctx.Err(); err != nil {
-					return nil, err
-				}
-				var cancel context.CancelFunc
-				ctx, cancel = context.WithCancel(ctx)
-				stop := context.AfterFunc(n.ctx, cancel)
-				defer func() {
-					stop()
-					cancel()
-				}()
+			dialCtx, release, err := bindContext(ctx, parentCtx)
+			if err != nil {
+				return nil, err
 			}
-			return n.server.Dial(ctx, network, addr)
+			defer release()
+			return dial(dialCtx, network, addr)
 		},
 	}
 }
+
+func listenerPort(ln net.Listener) int32 {
+	if ln == nil {
+		return 0
+	}
+	return int32(ln.Addr().(*net.TCPAddr).Port)
+}
+
+var appDirsMu sync.Mutex
 
 // useAppDirs gives the node somewhere to write besides its state file. An Android app process has
 // no $HOME or $TMPDIR and runs in "/", so tailscale.com's own fallbacks for its log state -
 // the user cache, the working directory, a temp directory - all fail, and it panics. Everything
 // goes under the app's private state directory instead.
 func useAppDirs(dir string) error {
+	appDirsMu.Lock()
+	defer appDirsMu.Unlock()
+	if dir != "" {
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			return fmt.Errorf("tailnet: dir: %w", err)
+		}
+	}
 	for env, sub := range map[string]string{"TS_LOGS_DIR": "logs", "TMPDIR": "tmp", "HOME": "home"} {
 		if os.Getenv(env) != "" {
 			continue
@@ -169,11 +201,32 @@ func useAppDirs(dir string) error {
 }
 
 // ProxyPort is the loopback port of the SOCKS5 proxy into the tailnet.
-func (n *Node) ProxyPort() int32 {
-	if n.proxy == nil {
-		return 0
+func (n *Node) ProxyPort() int32 { return listenerPort(n.proxy) }
+
+func bindContext(ctx, parent context.Context) (context.Context, func(), error) {
+	if parent == nil {
+		return ctx, func() {}, nil
 	}
-	return int32(n.proxy.Addr().(*net.TCPAddr).Port)
+	if err := parent.Err(); err != nil {
+		return nil, nil, err
+	}
+	bound, cancel := context.WithCancel(ctx)
+	stop := context.AfterFunc(parent, cancel)
+	return bound, func() {
+		stop()
+		cancel()
+	}, nil
+}
+
+func sleepCtx(ctx context.Context, d time.Duration) bool {
+	timer := time.NewTimer(d)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return false
+	case <-timer.C:
+		return true
+	}
 }
 
 // State is the node's state as JSON: {"backendState", "authUrl", "tailnet", "self",
@@ -245,21 +298,21 @@ func (n *Node) Ping(ip string, timeoutMillis int32) (string, error) {
 // netlink, so the node's own monitor only polls every few minutes; without this a switch from
 // Wi-Fi to mobile data would leave it on dead sockets until then.
 func (n *Node) NetworkChanged() {
-	if n.closed.Load() {
+	if n.closed.Load() || n.server == nil {
 		return
 	}
-	if nm, ok := n.server.Sys().NetMon.GetOK(); ok && nm != nil {
+	sys := n.server.Sys()
+	if sys == nil {
+		return
+	}
+	if nm, ok := sys.NetMon.GetOK(); ok && nm != nil {
 		nm.InjectEvent()
 	}
-	lc, err := n.server.LocalClient()
-	if err != nil {
-		return
-	}
-	ctx, cancel := context.WithTimeout(n.ctx, 5*time.Second)
-	defer cancel()
 	// Rebind gives magicsock fresh sockets on the new network; restun finds the new endpoints.
-	_ = lc.DebugAction(ctx, "rebind")
-	_ = lc.DebugAction(ctx, "restun")
+	if mc, ok := sys.MagicSock.GetOK(); ok && mc != nil {
+		mc.Rebind()
+		mc.ReSTUN("network-changed")
+	}
 }
 
 // Close stops the proxy and the node.
@@ -273,46 +326,37 @@ func (n *Node) Close() {
 	if n.proxy != nil {
 		n.proxy.Close()
 	}
-	n.server.Close()
-	current.CompareAndSwap(n, nil)
+	if n.server != nil {
+		n.server.Close()
+	}
 }
 
 // watch tells the platform whenever the IPN bus says something changed: the state, a login URL,
 // a new netmap.
 func (n *Node) watch(ctx context.Context) {
+	lc, err := n.server.LocalClient()
+	if err != nil {
+		return
+	}
 	for ctx.Err() == nil {
-		lc, err := n.server.LocalClient()
-		if err != nil {
-			return
-		}
 		w, err := lc.WatchIPNBus(ctx, ipn.NotifyInitialState|ipn.NotifyPeerChanges)
-		if err != nil {
-			select {
-			case <-ctx.Done():
-				return
-			case <-time.After(time.Second):
-				continue
+		if err == nil {
+			for {
+				note, err := w.Next()
+				if err != nil {
+					break
+				}
+				// The state, a login URL, the node itself, or the peers it can reach: each is a reason
+				// to read the status again. Engine counters are left out; they tick constantly.
+				if !n.closed.Load() && (note.State != nil || note.BrowseToURL != nil || note.LoginFinished != nil ||
+					note.SelfChange != nil || len(note.PeersChanged) > 0 || len(note.PeersRemoved) > 0) {
+					n.platform.StateChanged()
+				}
 			}
+			w.Close()
 		}
-		for {
-			note, err := w.Next()
-			if err != nil {
-				break
-			}
-			// The state, a login URL, the node itself, or the peers it can reach: each is a reason
-			// to read the status again. Engine counters are left out; they tick constantly.
-			if !n.closed.Load() && (note.State != nil || note.BrowseToURL != nil || note.LoginFinished != nil ||
-				note.SelfChange != nil || len(note.PeersChanged) > 0 || len(note.PeersRemoved) > 0) {
-				n.platform.StateChanged()
-			}
-		}
-		w.Close()
-		if ctx.Err() == nil {
-			select {
-			case <-ctx.Done():
-				return
-			case <-time.After(time.Second):
-			}
+		if !sleepCtx(ctx, time.Second) {
+			return
 		}
 	}
 }
@@ -362,9 +406,9 @@ func addrs(list []netip.Addr) []string {
 // interfaces is netmon's interface getter: the platform's description, turned into what Go's
 // net package would have returned had Android let it look.
 func interfaces() ([]netmon.Interface, error) {
-	n := current.Load()
-	if n == nil {
-		return nil, errors.New("tailnet: no node")
+	p := activePlatform()
+	if p == nil {
+		return nil, errors.New("tailnet: no platform")
 	}
 	var described []struct {
 		Name         string   `json:"name"`
@@ -376,7 +420,7 @@ func interfaces() ([]netmon.Interface, error) {
 		Multicast    bool     `json:"multicast"`
 		Addrs        []string `json:"addrs"`
 	}
-	if err := json.Unmarshal([]byte(n.platform.Interfaces()), &described); err != nil {
+	if err := json.Unmarshal([]byte(p.Interfaces()), &described); err != nil {
 		return nil, err
 	}
 	out := make([]netmon.Interface, 0, len(described))
@@ -415,17 +459,17 @@ func interfaces() ([]netmon.Interface, error) {
 // every packet falls back to DERP. TCP - the control plane, DERP itself - keeps the default
 // route, because where tailscale.com is blocked, the VPN is what reaches it at all.
 func bindUDP(fd int) error {
-	n := current.Load()
-	if n == nil {
+	p := activePlatform()
+	if p == nil {
 		return nil
 	}
 	kind, err := unix.GetsockoptInt(fd, unix.SOL_SOCKET, unix.SO_TYPE)
 	if err != nil || kind != unix.SOCK_DGRAM {
 		return nil
 	}
-	if err := n.platform.BindUDP(int32(fd)); err != nil {
+	if err := p.BindUDP(int32(fd)); err != nil {
 		// Not fatal: the socket keeps the default route, which still works through DERP.
-		n.platform.Log("a UDP socket stays on the default route: " + err.Error())
+		p.Log("a UDP socket stays on the default route: " + err.Error())
 	}
 	return nil
 }

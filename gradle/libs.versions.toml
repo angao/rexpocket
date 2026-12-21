@@ -10,6 +10,8 @@ okhttp = "5.5.1"
 orgJson = "20260814"
 jsch = "2.28.9"
 eddsa = "0.3.0"
+camerax = "1.4.2"
+zxingCore = "3.5.3"
 junit = "4.13.2"
 androidxTestCore = "1.7.0"
 androidxTestRunner = "1.7.0"
@@ -30,6 +32,11 @@ okhttp-mockwebserver = { module = "com.squareup.okhttp3:mockwebserver", version.
 org-json = { module = "org.json:json", version.ref = "orgJson" }
 jsch = { module = "com.github.mwiede:jsch", version.ref = "jsch" }
 eddsa = { module = "net.i2p.crypto:eddsa", version.ref = "eddsa" }
+androidx-camera-core = { module = "androidx.camera:camera-core", version.ref = "camerax" }
+androidx-camera-camera2 = { module = "androidx.camera:camera-camera2", version.ref = "camerax" }
+androidx-camera-lifecycle = { module = "androidx.camera:camera-lifecycle", version.ref = "camerax" }
+androidx-camera-view = { module = "androidx.camera:camera-view", version.ref = "camerax" }
+zxing-core = { module = "com.google.zxing:core", version.ref = "zxingCore" }
 junit = { module = "junit:junit", version.ref = "junit" }
 androidx-test-core = { module = "androidx.test:core", version.ref = "androidxTestCore" }
 androidx-test-runner = { module = "androidx.test:runner", version.ref = "androidxTestRunner" }

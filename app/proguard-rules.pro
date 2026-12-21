@@ -12,9 +12,7 @@
 # JSch instantiates algorithms and auth handlers via Class.forName(config).
 -keep class com.jcraft.jsch.CipherNone { <init>(); }
 -keep class com.jcraft.jsch.UserAuthNone { <init>(); }
--keep class com.jcraft.jsch.UserAuthPassword { <init>(); }
 -keep class com.jcraft.jsch.UserAuthPublicKey { <init>(); }
--keep class com.jcraft.jsch.UserAuthKeyboardInteractive { <init>(); }
 -keep class com.jcraft.jsch.DH25519 { <init>(); }
 -keep class com.jcraft.jsch.DHEC256 { <init>(); }
 -keep class com.jcraft.jsch.DHEC384 { <init>(); }

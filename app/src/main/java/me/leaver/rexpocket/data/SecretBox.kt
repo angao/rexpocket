@@ -12,7 +12,7 @@ import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
 
 /**
- * The SSH passwords and private keys, sealed with a key that never leaves Android's keystore.
+ * The SSH private keys and pairing credentials, sealed with a key that never leaves Android's keystore.
  *
  * The settings file is plain SharedPreferences and is included in Android's backup; a private key
  * must not be readable from either. The keystore key is not backed up, so a restored file holds

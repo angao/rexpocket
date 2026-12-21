@@ -3,6 +3,8 @@
     <cloud-backup>
         <!-- Tailscale state holds private machine/node keys and must stay on this device. -->
         <exclude domain="file" path="tailscale" />
+        <!-- Pairing runtime logs and cached relay lists stay local to this device. -->
+        <exclude domain="file" path="pairing" />
         <!-- Diagnostic journals and recordings are unmasked on disk until exported. -->
         <exclude domain="file" path="diagnostics" />
         <exclude domain="sharedpref" path="diagnostics.xml" />
@@ -11,6 +13,7 @@
     </cloud-backup>
     <device-transfer>
         <exclude domain="file" path="tailscale" />
+        <exclude domain="file" path="pairing" />
         <exclude domain="file" path="diagnostics" />
         <exclude domain="sharedpref" path="diagnostics.xml" />
     </device-transfer>

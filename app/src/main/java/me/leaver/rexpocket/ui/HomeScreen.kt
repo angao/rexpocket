@@ -118,7 +118,6 @@ import me.leaver.rexpocket.core.Phase
 import me.leaver.rexpocket.core.PocketState
 import me.leaver.rexpocket.core.ProgramRecord
 import me.leaver.rexpocket.core.SessionView
-import me.leaver.rexpocket.core.TailnetPath
 import me.leaver.rexpocket.core.WindowInfo
 import me.leaver.rexpocket.data.SavedHost
 
@@ -188,7 +187,6 @@ internal data class HomeActions(
     val onNewTab: (SavedHost, String) -> Unit,
     val onDisconnect: (String) -> Unit,
     val onRetry: (String) -> Unit,
-    val onProbePath: (String) -> Unit,
     val onDismissHostNotice: (String, Long) -> Unit,
     val onAddHost: () -> Unit,
     val onEditHost: (SavedHost) -> Unit,
@@ -220,7 +218,6 @@ internal fun HomeScreen(
     onCollapseSidebar: (() -> Unit)?,
     /** Caps list and floating-control width while keeping the atmospheric canvas edge-to-edge. */
     contentMaxWidth: Dp,
-    tailnetPaths: Map<String, TailnetPath>,
     opening: Opening?,
     actions: HomeActions,
 ) {
@@ -328,7 +325,6 @@ internal fun HomeScreen(
                                 pullOffsetPx = { pull.offsetPx },
                                 selectedHostId = selectedHostId,
                                 hostStates = hostStates,
-                                tailnetPaths = tailnetPaths,
                                 opening = opening,
                                 collapsedHosts = collapsedHosts,
                                 collapsedSessions = collapsedSessions,
@@ -645,7 +641,6 @@ private fun HomeHostList(
     pullOffsetPx: () -> Float,
     selectedHostId: String?,
     hostStates: Map<String, PocketState>,
-    tailnetPaths: Map<String, TailnetPath>,
     opening: Opening?,
     collapsedHosts: Set<String>,
     collapsedSessions: Set<String>,
@@ -702,8 +697,6 @@ private fun HomeHostList(
                     )
                     if (state != null) HostNotice(
                         state,
-                        tailnetPaths[host.id],
-                        { actions.onProbePath(host.id) },
                         { actions.onDismissHostNotice(host.id, it) },
                     )
                 }
@@ -1121,62 +1114,31 @@ private fun HostConnectingSpinner(modifier: Modifier = Modifier) {
     }
 }
 
-/** A recent action failure on a connected host, or how the tailnet carries it. */
+/** A recent action failure on a connected host (e.g. a server-rejected session or tab action). */
 @Composable
 private fun HostNotice(
     state: PocketState,
-    path: TailnetPath?,
-    onProbe: () -> Unit,
     onDismiss: (Long) -> Unit,
 ) {
-    val notice = state.notice
-    if (notice != null) {
-        Row(
-            Modifier.fillMaxWidth().heightIn(min = 48.dp).clip(RoundedCornerShape(Radius.chip))
-                .clickable { onDismiss(notice.id) }
-                .padding(start = KEY_TEXT, end = 12.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Text(
-                problemText(notice.problem, state.endpointLabel),
-                color = Colors.danger,
-                fontSize = TextStyles.label,
-                modifier = Modifier.weight(1f),
-            )
-            Spacer(Modifier.width(12.dp))
-            Text(
-                stringResource(R.string.action_dismiss),
-                color = Colors.accent,
-                fontSize = TextStyles.label,
-            )
-        }
-    }
-    if (path != null) {
-        val ms = path.latencyMs?.let { " · ${it.toInt()} ms" }.orEmpty()
-        val (text, color) = when (path) {
-            is TailnetPath.Direct -> stringResource(R.string.tailnet_path_direct) + ms to Colors.ok
-            is TailnetPath.PeerRelay -> stringResource(R.string.tailnet_path_peer_relay) + ms to Colors.amber
-            is TailnetPath.Derp ->
-                stringResource(
-                    R.string.tailnet_path_derp,
-                    path.regionCode.ifBlank { path.regionId.toString() }) + ms to Colors.amber
-
-            is TailnetPath.Unreachable -> stringResource(
-                R.string.tailnet_path_unreachable,
-                path.reason
-            ) to Colors.danger
-        }
-        Box(
-            Modifier
-                .padding(start = KEY_TEXT - 8.dp)
-                .heightIn(min = 48.dp)
-                .clip(RoundedCornerShape(Radius.chip))
-                .clickable(role = Role.Button, onClick = onProbe)
-                .padding(horizontal = 8.dp),
-            contentAlignment = Alignment.CenterStart,
-        ) {
-            Text(text, color = color, fontSize = TextStyles.label)
-        }
+    val notice = state.notice ?: return
+    Row(
+        Modifier.fillMaxWidth().heightIn(min = 48.dp).clip(RoundedCornerShape(Radius.chip))
+            .clickable { onDismiss(notice.id) }
+            .padding(start = KEY_TEXT, end = 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(
+            problemText(notice.problem, state.endpointLabel),
+            color = Colors.danger,
+            fontSize = TextStyles.label,
+            modifier = Modifier.weight(1f),
+        )
+        Spacer(Modifier.width(12.dp))
+        Text(
+            stringResource(R.string.action_dismiss),
+            color = Colors.accent,
+            fontSize = TextStyles.label,
+        )
     }
 }
 

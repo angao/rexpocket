@@ -134,6 +134,7 @@ internal fun SettingsSheet(
     onAppLanguage: (AppLanguage) -> Unit,
     onImportFont: () -> Unit,
     onUpdate: (UpdateState) -> Unit,
+    onRequestCameraPermission: ((Boolean) -> Unit) -> Unit,
     onDismiss: () -> Unit,
 ) {
     val context = LocalContext.current
@@ -142,6 +143,7 @@ internal fun SettingsSheet(
     var search by remember { mutableStateOf("") }
     val recording by Diagnostics.captureState.collectSelectedAsState { it != null }
     LaunchedEffect(context) { Diagnostics.capture(context) }
+    var showConnectChooser by remember { mutableStateOf(false) }
     val current = stack.last()
 
     fun push(dest: SettingsDest) {
@@ -278,7 +280,7 @@ internal fun SettingsSheet(
                                 SettingsDest.RemoteHosts -> SettingsRemoteHostsPage(
                                     model = model,
                                     onEditHost = { push(SettingsDest.HostDraft(PendingHostEdit(it))) },
-                                    onAddHost = { push(SettingsDest.HostDraft(PendingHostEdit(null))) },
+                                    onAddHost = { showConnectChooser = true },
                                     onOpenSshKeys = { push(SettingsDest.SshKeys) },
                                 )
 
@@ -362,6 +364,21 @@ internal fun SettingsSheet(
                 }
             }
         }
+    }
+
+    if (showConnectChooser) {
+        ConnectHostChooserSheet(
+            onManual = {
+                showConnectChooser = false
+                push(SettingsDest.HostDraft(PendingHostEdit(null)))
+            },
+            onScanned = { link ->
+                showConnectChooser = false
+                model.startPairing(link)
+            },
+            onRequestCameraPermission = onRequestCameraPermission,
+            onDismiss = { showConnectChooser = false },
+        )
     }
 }
 
@@ -1124,7 +1141,11 @@ private fun RemoteHostRow(
             )
             Spacer(Modifier.height(2.dp))
             Text(
-                formatHostAddress(host, includeUser = true, omitDefaultSshPort = true),
+                if (host.viaPairing) {
+                    stringResource(R.string.host_transport_paired)
+                } else {
+                    formatHostAddress(host, includeUser = true, omitDefaultSshPort = true)
+                },
                 color = Colors.muted,
                 fontSize = TextStyles.label,
                 maxLines = 1,

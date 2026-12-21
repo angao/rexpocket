@@ -18,8 +18,6 @@
     <string name="host_transport_ssh">SSH</string>
     <string name="ssh_user">Username</string>
     <string name="ssh_user_required">A username is needed to sign in.</string>
-    <string name="ssh_auth_password">Password</string>
-    <string name="ssh_password_placeholder">Leave blank for SSH key or Tailscale SSH</string>
     <string name="ssh_private_key">Private key (OpenSSH or PEM)</string>
     <string name="ssh_passphrase">Passphrase (if the key has one)</string>
     <string name="ssh_key_file">Choose key file</string>
@@ -40,7 +38,7 @@
     <string name="ssh_key_public_copied">Public key copied</string>
     <string name="ssh_key_delete_title">Delete %1$s?</string>
     <string name="ssh_key_delete_body">This removes the key pair from this phone and cannot be undone.</string>
-    <string name="ssh_key_delete_affected">Used by %1$s. Those hosts will need another key or password to reconnect.</string>
+    <string name="ssh_key_delete_affected">Used by %1$s. Those hosts will need another SSH key to reconnect.</string>
     <string name="ssh_key_protected">Passphrase</string>
     <string name="remote_hosts_section">Hosts</string>
     <string name="ssh_key_status_none">Not set</string>
@@ -101,10 +99,6 @@
     <string name="tailscale_state_starting">Starting…</string>
     <string name="tailscale_state_needs_login">Login needed</string>
     <string name="tailscale_state_needs_approval">Waiting for approval</string>
-    <string name="tailnet_path_direct">Tailscale: direct</string>
-    <string name="tailnet_path_peer_relay">Tailscale: through a peer relay</string>
-    <string name="tailnet_path_derp">Tailscale: relayed by DERP %1$s</string>
-    <string name="tailnet_path_unreachable">Tailscale: no path (%1$s)</string>
     <string name="tailscale_state_failed">Failed to start</string>
     <string name="tailscale_state_stopped">Stopped</string>
     <string name="tailscale_login_hint">Approve this node in the browser, then come back: the connection is retrying.</string>
@@ -423,4 +417,35 @@
     <string name="error_update_saved_hosts">Could not update saved hosts</string>
     <string name="error_save_ssh_key">Could not save SSH key; check Android Keystore</string>
     <string name="error_update_saved_ssh_keys">Could not update saved SSH keys</string>
+
+    <string name="host_transport_paired">Paired</string>
+    <string name="connect_host_title">Connect to Remote Host</string>
+    <string name="connect_host_subtitle">Enter your Rex server\'s address or scan its pairing code.</string>
+    <string name="connect_host_manual">Set Up Manually</string>
+    <string name="connect_host_pair_qr">Pair via QR Code</string>
+    <string name="pairing_action_pair">Pair</string>
+    <string name="pairing_title">Pair with %1$s</string>
+    <string name="pairing_connecting">Connecting through relay…</string>
+    <string name="pairing_waiting_hint">Confirm this code on %1$s to finish pairing.</string>
+    <string name="pairing_allowed">Paired with %1$s</string>
+    <string name="pairing_refused">Pairing was declined on %1$s.</string>
+    <string name="pairing_closed">The pairing window closed on %1$s. Open a new pairing code and try again.</string>
+    <string name="pairing_failed_not_pairing">This pairing link has expired or stopped working.</string>
+    <string name="pairing_failed_busy">Another device is already waiting to pair with %1$s.</string>
+    <string name="pairing_failed_generic">Could not pair: %1$s</string>
+    <string name="pairing_link_detected">Pairing link for %1$s · tap check to pair</string>
+    <string name="pairing_link_invalid">That does not look like a valid rex://pair link.</string>
+    <string name="pairing_edit_readonly">Update the details for this remote host.</string>
+    <string name="host_connection_section">Connection</string>
+    <string name="pairing_connected_device">Paired with this device</string>
+    <string name="host_details_section">Host Details</string>
+    <string name="pairing_credentials_missing">Pairing credentials are not available on this device. Pair again to reconnect.</string>
+    <string name="pairing_external_confirm_title">Pair with %1$s?</string>
+    <string name="pairing_external_confirm_body">Only continue if you opened this pairing link from %1$s yourself.</string>
+    <string name="qr_scanner_paste">Paste pairing link</string>
+    <string name="qr_scanner_not_pair">That QR code is not a Rex pairing link.</string>
+    <string name="qr_scanner_camera_denied">Camera permission is needed to scan QR codes.</string>
+    <string name="qr_scanner_open_settings">Open settings</string>
+    <string name="qr_scanner_camera_unavailable">Could not start the camera.</string>
+    <string name="action_done">Done</string>
 </resources>

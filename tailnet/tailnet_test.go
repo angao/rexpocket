@@ -21,13 +21,12 @@ func (f fakePlatform) StateChanged()          {}
 
 // What Kotlin describes is what netmon sees: names, flags and addresses, IPv4 and IPv6.
 func TestInterfacesComeFromThePlatform(t *testing.T) {
-	n := &Node{platform: fakePlatform{interfaces: `[
+	registerPlatform(fakePlatform{interfaces: `[
 		{"name":"wlan0","index":30,"mtu":1500,"up":true,"multicast":true,"addrs":["10.38.164.14/24","fe80::1/64"]},
 		{"name":"tun0","index":40,"mtu":9000,"up":true,"pointToPoint":true,"addrs":["198.18.0.1/30","not an address"]},
 		{"name":"rmnet_data2","index":12,"mtu":1500,"up":false,"addrs":[]}
-	]`}}
-	current.Store(n)
-	defer current.Store(nil)
+	]`})
+	defer platformHook.Store(nil)
 
 	got, err := interfaces()
 	if err != nil {
@@ -54,10 +53,10 @@ func TestInterfacesComeFromThePlatform(t *testing.T) {
 	}
 }
 
-func TestInterfacesWithoutANodeFail(t *testing.T) {
-	current.Store(nil)
+func TestInterfacesWithoutAPlatformFail(t *testing.T) {
+	platformHook.Store(nil)
 	if _, err := interfaces(); err == nil {
-		t.Fatal("want an error with no node")
+		t.Fatal("want an error with no platform")
 	}
 }
 

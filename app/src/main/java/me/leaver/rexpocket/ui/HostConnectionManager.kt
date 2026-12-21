@@ -14,6 +14,7 @@ import me.leaver.rexpocket.core.PocketState
 import me.leaver.rexpocket.core.SshTunnel
 import me.leaver.rexpocket.core.TailnetPath
 import me.leaver.rexpocket.data.SavedHost
+import me.leaver.rexpocket.net.PairedHostTunnel
 
 /** The identity of a connection is the object, not only its saved host ID. */
 internal class HostConnection(
@@ -22,6 +23,7 @@ internal class HostConnection(
 ) {
     var session: PocketSession? = null
     var sshTunnel: SshTunnel? = null
+    @Volatile var pairedTunnel: PairedHostTunnel? = null
     var connectJob: Job? = null
     var sessionJob: Job? = null
     var watch: Job? = null
@@ -42,8 +44,8 @@ internal class HostConnectionManager(
     private val pending = mutableMapOf<String, Job>()
     private val _states = MutableStateFlow<Map<String, PocketState>>(emptyMap())
     val states: StateFlow<Map<String, PocketState>> = _states
-    private val _paths = MutableStateFlow<Map<String, TailnetPath>>(emptyMap())
-    val paths: StateFlow<Map<String, TailnetPath>> = _paths
+    private val _paths = linkedMapOf<String, TailnetPath>()
+    val paths: Map<String, TailnetPath> get() = _paths.toMap()
 
     val dialLimiter = Semaphore(4)
     val values: List<HostConnection> get() = connections.values.toList()
@@ -66,7 +68,7 @@ internal class HostConnectionManager(
 
     fun publishPath(c: HostConnection, path: TailnetPath): Boolean {
         if (!isCurrent(c)) return false
-        _paths.value += c.target.id to path
+        _paths[c.target.id] = path
         return true
     }
 
@@ -80,7 +82,7 @@ internal class HostConnectionManager(
         val id = c.target.id
         connections.remove(id)
         _states.value -= id
-        _paths.value -= id
+        _paths.remove(id)
         c.connectJob?.cancel()
         c.pathJob?.cancel()
         c.ready.cancel()
@@ -95,6 +97,7 @@ internal class HostConnectionManager(
                 c.session?.stop()
             } finally {
                 c.sshTunnel?.close()
+                c.pairedTunnel?.close()
             }
         }
         pending[id] = job

@@ -29,7 +29,7 @@ enum class Trouble {
     /** The machine's SSH key is not the one that was trusted; [Problem.detail] is the new one. */
     SshHostKeyChanged,
 
-    /** SSH refused the password or the key, or the key could not be read. */
+    /** SSH refused the key, or the key could not be read. */
     SshAuth,
 
     /** SSH reached the machine, but Rex is not installed or cannot run there. */

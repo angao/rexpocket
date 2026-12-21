@@ -37,14 +37,16 @@ class HostStoreTest {
     private fun host(
         id: String,
         label: String = "Host $id",
-        sshPassword: String = "",
+        pairingAddress: String = "",
+        pairingClientKey: String = "",
     ) = SavedHost(
         id = id,
         label = label,
         host = "10.0.0.$id",
         port = 22,
         plaintext = true,
-        sshPassword = sshPassword,
+        pairingAddress = pairingAddress,
+        pairingClientKey = pairingClientKey,
     )
 
     @Test
@@ -92,7 +94,7 @@ class HostStoreTest {
     fun sealFailureAbortsWriteWithoutMutatingStore() {
         val prefs = FakeSharedPreferences()
         val store = newStore(prefs)
-        assertTrue(store.upsert(host("1", sshPassword = "pw1")))
+        assertTrue(store.upsert(host("1", pairingAddress = "rxADDR1", pairingClientKey = "privkey:1")))
         assertTrue(store.setSshKey(SavedSshKey("Key 1", "pk1")))
 
         val hostsRaw = prefs.getString("hosts", null)
@@ -100,7 +102,7 @@ class HostStoreTest {
         val appliesBefore = prefs.applyCount
 
         failSeal = true
-        assertFalse(store.upsert(host("2", sshPassword = "pw2")))
+        assertFalse(store.upsert(host("2", pairingAddress = "rxADDR2", pairingClientKey = "privkey:2")))
         assertFalse(store.setSshKey(SavedSshKey("Key 2", "pk2")))
 
         assertEquals(hostsRaw, prefs.getString("hosts", null))
@@ -128,16 +130,17 @@ class HostStoreTest {
     }
 
     @Test
-    fun transientKeystoreErrorProtectsHostPasswordAndSshKey() {
+    fun transientKeystoreErrorProtectsHostCredentialsAndSshKey() {
         val prefs = FakeSharedPreferences()
         val seed = newStore(prefs)
-        assertTrue(seed.upsert(host("1", sshPassword = "pw1")))
+        assertTrue(seed.upsert(host("1", pairingAddress = "rxADDR1", pairingClientKey = "privkey:1")))
         assertTrue(seed.setSshKey(SavedSshKey("Primary", "pk1")))
         val keyRaw = prefs.getString("ssh_key", null)
 
         transientOpen = true
         val store = newStore(prefs)
-        assertEquals("", store.list().single().sshPassword)
+        assertEquals("", store.list().single().pairingAddress)
+        assertEquals("", store.list().single().pairingClientKey)
         assertNull(store.sshKey())
         assertFalse(store.setSshKey(SavedSshKey("Other", "pk2")))
         assertFalse(store.setSshKey(null))
@@ -148,7 +151,8 @@ class HostStoreTest {
 
         transientOpen = false
         val recovered = newStore(prefs)
-        assertEquals("pw1", recovered.list().first { it.id == "1" }.sshPassword)
+        assertEquals("rxADDR1", recovered.list().first { it.id == "1" }.pairingAddress)
+        assertEquals("privkey:1", recovered.list().first { it.id == "1" }.pairingClientKey)
         assertEquals(SavedSshKey("Primary", "pk1"), recovered.sshKey())
     }
 
@@ -156,15 +160,15 @@ class HostStoreTest {
     fun badKeySecretsAreTreatedAsMissingAndNotRetained() {
         val prefs = FakeSharedPreferences(
             mutableMapOf(
-                "hosts" to """[{"id":"1","label":"H","host":"10.0.0.1","port":22,"plaintext":true,"sshPassword":"bad-cipher"}]""",
+                "hosts" to """[{"id":"1","label":"H","host":"10.0.0.1","port":22,"plaintext":true,"pairingAddress":"bad-cipher"}]""",
                 "ssh_key" to """{"label":"Old","privateKey":"bad-cipher","passphrase":""}""",
             ),
         )
         val store = newStore(prefs)
-        assertEquals("", store.list().single().sshPassword)
+        assertEquals("", store.list().single().pairingAddress)
         assertNull(store.sshKey())
 
-        assertTrue(store.upsert(host("1", label = "Renamed", sshPassword = "")))
+        assertTrue(store.upsert(host("1", label = "Renamed")))
         assertFalse(prefs.getString("hosts", "").orEmpty().contains("bad-cipher"))
 
         val replacement = SavedSshKey("New", "pk2")
@@ -179,6 +183,108 @@ class HostStoreTest {
         assertFalse(store.setSshKey(SavedSshKey("Blank", "   ")))
         assertNull(store.sshKey())
         assertEquals(0, prefs.applyCount)
+    }
+
+    @Test
+    fun pairedHostCredentialsAreSealedAndRelayUpdatesPersist() {
+        val prefs = FakeSharedPreferences()
+        val store = newStore(prefs)
+        val paired = SavedHost(
+            id = "p1",
+            label = "MacBook Pro",
+            host = "rex.paired",
+            port = 80,
+            plaintext = true,
+            viaPairing = true,
+            pairingAddress = "rxOLD_ADDR",
+            pairingClientKey = "privkey:abc123",
+            icon = HostIcon.MacBook,
+        )
+        assertTrue(store.upsert(paired))
+        val rawStored = prefs.getString("hosts", "").orEmpty()
+        assertTrue(rawStored.contains("enc:rxOLD_ADDR"))
+        assertTrue(rawStored.contains("enc:privkey:abc123"))
+
+        val reloaded = newStore(prefs).list().single()
+        assertTrue(reloaded.viaPairing)
+        assertEquals("rxOLD_ADDR", reloaded.pairingAddress)
+        assertEquals("privkey:abc123", reloaded.pairingClientKey)
+
+        assertTrue(store.updatePairingAddress("p1", "rxNEW_ADDR"))
+        assertFalse(store.updatePairingAddress("p1", "rxNEW_ADDR"))
+        val updated = newStore(prefs).list().single()
+        assertEquals("rxNEW_ADDR", updated.pairingAddress)
+        assertEquals("privkey:abc123", updated.pairingClientKey)
+    }
+
+    @Test
+    fun badKeyOnPairedHostPreservesPairedFlagWithoutCredentials() {
+        val prefs = FakeSharedPreferences(
+            mutableMapOf(
+                "hosts" to """[{"id":"p1","label":"Mac","host":"rex.paired","port":80,"plaintext":true,"viaPairing":true,"pairingAddress":"bad","pairingClientKey":"bad"}]""",
+            ),
+        )
+        val store = newStore(prefs)
+        val restored = store.list().single()
+        assertTrue(restored.viaPairing)
+        assertFalse(restored.hasPairingCredentials)
+        assertFalse(store.updatePairingAddress("p1", "rxNEW"))
+    }
+
+    @Test
+    fun upsertAfterTransientKeystoreRecoveryAndRelayRotationPreservesPairingCredentials() {
+        val prefs = FakeSharedPreferences()
+        val seed = newStore(prefs)
+        val paired = SavedHost(
+            id = "p1",
+            label = "Mac",
+            host = "rex.paired",
+            port = 80,
+            plaintext = true,
+            viaPairing = true,
+            pairingAddress = "rxADDR1",
+            pairingClientKey = "privkey:1",
+            icon = HostIcon.MacBook,
+        )
+        assertTrue(seed.upsert(paired))
+
+        var transient = true
+        val flaky = HostStore(
+            prefs,
+            FakeSharedPreferences(),
+            sealSecret = { "enc:$it" },
+            openSecret = { raw ->
+                when {
+                    raw.isEmpty() -> SecretBox.OpenResult.Ok("")
+                    transient -> SecretBox.OpenResult.Transient
+                    raw.startsWith("enc:") -> SecretBox.OpenResult.Ok(raw.removePrefix("enc:"))
+                    else -> SecretBox.OpenResult.BadKey
+                }
+            },
+        )
+        // Snapshot read during transient Keystore unavailability has empty pairing fields.
+        val staleFromPartial = flaky.list().single()
+        assertEquals("", staleFromPartial.pairingAddress)
+        assertEquals("", staleFromPartial.pairingClientKey)
+
+        // Keystore recovers and another read transitions HostStore to VaultState.Ready.
+        transient = false
+        assertEquals("rxADDR1", flaky.list().single().pairingAddress)
+        assertTrue(flaky.updatePairingAddress("p1", "rxADDR2"))
+
+        // Saving a label edit from the stale snapshot must preserve both rotated address and key.
+        assertTrue(flaky.upsert(staleFromPartial.copy(label = "Mac Renamed")))
+        val afterPartialEdit = newStore(prefs).list().single()
+        assertEquals("Mac Renamed", afterPartialEdit.label)
+        assertEquals("rxADDR2", afterPartialEdit.pairingAddress)
+        assertEquals("privkey:1", afterPartialEdit.pairingClientKey)
+
+        // Saving a label edit from an older dialog snapshot also preserves the rotated relay address.
+        assertTrue(flaky.upsert(paired.copy(label = "Mac v3")))
+        val afterStaleDialog = newStore(prefs).list().single()
+        assertEquals("Mac v3", afterStaleDialog.label)
+        assertEquals("rxADDR2", afterStaleDialog.pairingAddress)
+        assertEquals("privkey:1", afterStaleDialog.pairingClientKey)
     }
 }
 

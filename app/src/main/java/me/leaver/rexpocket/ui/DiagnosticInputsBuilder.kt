@@ -41,6 +41,7 @@ internal fun buildDiagnosticInputs(
                     append(
                         when {
                             open == null -> "idle"
+                            open.viaPairing -> "paired"
                             open.viaSsh -> "ssh"
                             !open.viaTailscale -> "local"
                             tailscale.mode == TailscaleMode.External -> "tailnet (external)"
@@ -70,10 +71,14 @@ internal fun buildDiagnosticInputs(
                     "host",
                     buildString {
                         append(known.label).append(" · ")
-                        if (known.viaSsh) append("ssh ").append(known.sshUser).append('@')
-                        append(known.host).append(':').append(known.port)
-                        if (!known.viaSsh) append(if (known.plaintext) " · plaintext" else " · tls")
-                        append(if (known.viaTailscale) " · tailnet" else " · local")
+                        if (known.viaPairing) {
+                            append("paired")
+                        } else {
+                            if (known.viaSsh) append("ssh ").append(known.sshUser).append('@')
+                            append(known.host).append(':').append(known.port)
+                            if (!known.viaSsh) append(if (known.plaintext) " · plaintext" else " · tls")
+                            append(if (known.viaTailscale) " · tailnet" else " · local")
+                        }
                         append(" · ").append(hostStates[known.id]?.phase ?: Phase.Idle)
                     },
                 ),

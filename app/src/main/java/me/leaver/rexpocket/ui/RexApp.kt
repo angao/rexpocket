@@ -2,6 +2,7 @@ package me.leaver.rexpocket.ui
 
 import android.Manifest
 import android.content.pm.PackageManager
+import java.util.concurrent.atomic.AtomicReference
 import android.view.PointerIcon as AndroidPointerIcon
 import androidx.activity.compose.rememberLauncherForActivityResult
 import me.leaver.rexpocket.alerts.Alerts
@@ -125,6 +126,7 @@ internal fun <T, R> StateFlow<T>.collectSelectedAsState(key: Any? = Unit, select
 }
 
 private sealed interface RootModal {
+    data object ConnectChooser : RootModal
     data class Host(val edit: PendingHostEdit) : RootModal
     data class Tailscale(val returnTo: PendingHostEdit? = null) : RootModal
 }
@@ -144,6 +146,16 @@ fun RexPocketApp(model: RexViewModel) {
     }
     val askNotifications = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
         if (granted) model.setAlerts(true) else toast(context, R.string.alerts_blocked)
+    }
+    val pendingCameraResult = remember { AtomicReference<((Boolean) -> Unit)?>(null) }
+    val askCamera = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        pendingCameraResult.getAndSet(null)?.invoke(granted)
+    }
+    val requestCameraPermission: ((Boolean) -> Unit) -> Unit = remember(askCamera) {
+        { onResult ->
+            pendingCameraResult.set(onResult)
+            askCamera.launch(Manifest.permission.CAMERA)
+        }
     }
     var settingsOpen by rememberSaveable { mutableStateOf(false) }
     var rootModal by remember { mutableStateOf<RootModal?>(null) }
@@ -179,6 +191,7 @@ fun RexPocketApp(model: RexViewModel) {
                 model = model,
                 onImportFont = { fontPicker.launch(arrayOf("*/*")) },
                 onRequestNotificationPermission = { askNotifications.launch(Manifest.permission.POST_NOTIFICATIONS) },
+                onRequestCameraPermission = requestCameraPermission,
                 onDismiss = dismissSettings,
             )
         }
@@ -191,7 +204,7 @@ fun RexPocketApp(model: RexViewModel) {
                         model = model,
                         onCollapseSidebar = onCollapseSidebar,
                         contentMaxWidth = contentMaxWidth,
-                        onAddHost = { rootModal = RootModal.Host(PendingHostEdit(null)) },
+                        onAddHost = { rootModal = RootModal.ConnectChooser },
                         onEditHost = { rootModal = RootModal.Host(PendingHostEdit(it)) },
                         onOpenSettings = { settingsOpen = true },
                     )
@@ -250,12 +263,23 @@ fun RexPocketApp(model: RexViewModel) {
         if (activeRootModal != null) {
             val dismissCurrent = {
                 rootModal = when (activeRootModal) {
+                    RootModal.ConnectChooser -> null
                     is RootModal.Host -> null
                     is RootModal.Tailscale -> activeRootModal.returnTo?.let { RootModal.Host(it) }
                 }
             }
             RexModalWindow(onDismissRequest = dismissCurrent, imeAware = true) {
                 when (activeRootModal) {
+                    RootModal.ConnectChooser -> ConnectHostChooserSheet(
+                        onManual = { rootModal = RootModal.Host(PendingHostEdit(null)) },
+                        onScanned = { link ->
+                            rootModal = null
+                            model.startPairing(link)
+                        },
+                        onRequestCameraPermission = requestCameraPermission,
+                        onDismiss = { rootModal = null },
+                    )
+
                     is RootModal.Host -> ActionSheet(onDismiss = { rootModal = null }, imeAware = true) {
                         val dismissSheet = LocalSheetDismiss.current ?: { rootModal = null }
                         HostEditorHost(
@@ -280,6 +304,8 @@ fun RexPocketApp(model: RexViewModel) {
         if (settingsOpen) {
             renderSettings { settingsOpen = false }
         }
+        ExternalPairingConfirmHost(model)
+        PairingSheetHost(model)
         SshHostKeyDialogHost(model)
         ServerPromptHost(model)
     }
@@ -309,7 +335,6 @@ private fun HomePaneHost(
     val hosts by model.hosts.collectAsStateWithLifecycle()
     val selectedHostId by model.terminalUi.collectSelectedAsState { it.hostId }
     val hostStates by model.hostStates.collectAsStateWithLifecycle()
-    val tailnetPaths by model.tailnetPaths.collectAsStateWithLifecycle()
     val opening by model.opening.collectAsStateWithLifecycle()
     val actions = remember(model, onAddHost, onEditHost, onOpenSettings) {
         HomeActions(
@@ -322,7 +347,6 @@ private fun HomePaneHost(
             onNewTab = model::newTabOn,
             onDisconnect = model::disconnect,
             onRetry = model::retryNow,
-            onProbePath = model::probeTailnetPath,
             onDismissHostNotice = model::dismissHostNotice,
             onAddHost = onAddHost,
             onEditHost = onEditHost,
@@ -340,7 +364,6 @@ private fun HomePaneHost(
         hosts = hosts,
         selectedHostId = selectedHostId,
         hostStates = hostStates,
-        tailnetPaths = tailnetPaths,
         opening = opening,
         actions = actions,
     )
@@ -613,6 +636,7 @@ private fun SettingsSheetHost(
     model: RexViewModel,
     onImportFont: () -> Unit,
     onRequestNotificationPermission: () -> Unit,
+    onRequestCameraPermission: ((Boolean) -> Unit) -> Unit,
     onDismiss: () -> Unit,
 ) {
     val context = LocalContext.current
@@ -643,6 +667,7 @@ private fun SettingsSheetHost(
         },
         onImportFont = onImportFont,
         onUpdate = { handleUpdateTap(context, model, it) },
+        onRequestCameraPermission = onRequestCameraPermission,
         onDismiss = onDismiss,
     )
 }

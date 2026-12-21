@@ -18,8 +18,6 @@
     <string name="host_transport_ssh">SSH</string>
     <string name="ssh_user">用户名</string>
     <string name="ssh_user_required">登录需要用户名。</string>
-    <string name="ssh_auth_password">密码</string>
-    <string name="ssh_password_placeholder">使用 SSH 密钥或 Tailscale SSH 时可留空</string>
     <string name="ssh_private_key">私钥（OpenSSH 或 PEM）</string>
     <string name="ssh_passphrase">私钥口令（有的话）</string>
     <string name="ssh_key_file">选择私钥文件</string>
@@ -40,7 +38,7 @@
     <string name="ssh_key_public_copied">已复制公钥</string>
     <string name="ssh_key_delete_title">删除 %1$s？</string>
     <string name="ssh_key_delete_body">这会从手机上删除这组密钥，且无法恢复。</string>
-    <string name="ssh_key_delete_affected">正在被 %1$s 使用。删除后这些主机需要重新选择密钥或填写密码才能连接。</string>
+    <string name="ssh_key_delete_affected">正在被 %1$s 使用。删除后这些主机需要重新配置 SSH 密钥才能连接。</string>
     <string name="ssh_key_protected">有口令</string>
     <string name="remote_hosts_section">主机</string>
     <string name="ssh_key_status_none">未设置</string>
@@ -101,10 +99,6 @@
     <string name="tailscale_state_starting">启动中…</string>
     <string name="tailscale_state_needs_login">需要登录</string>
     <string name="tailscale_state_needs_approval">等待审批</string>
-    <string name="tailnet_path_direct">Tailscale：直连</string>
-    <string name="tailnet_path_peer_relay">Tailscale：经 peer relay 中转</string>
-    <string name="tailnet_path_derp">Tailscale：经 DERP %1$s 中转</string>
-    <string name="tailnet_path_unreachable">Tailscale：无路径（%1$s）</string>
     <string name="tailscale_state_failed">启动失败</string>
     <string name="tailscale_state_stopped">已停止</string>
     <string name="tailscale_login_hint">在浏览器里批准这个节点，然后回到应用：连接在自动重试。</string>
@@ -420,4 +414,35 @@
     <string name="error_update_saved_hosts">无法更新已保存的主机</string>
     <string name="error_save_ssh_key">无法保存 SSH 密钥，请检查 Android Keystore</string>
     <string name="error_update_saved_ssh_keys">无法更新已保存的 SSH 密钥</string>
+
+    <string name="host_transport_paired">已配对</string>
+    <string name="connect_host_title">连接到远程主机</string>
+    <string name="connect_host_subtitle">输入 Rex 服务器地址，或扫描配对二维码。</string>
+    <string name="connect_host_manual">手动配置</string>
+    <string name="connect_host_pair_qr">扫码配对</string>
+    <string name="pairing_action_pair">配对</string>
+    <string name="pairing_title">与 %1$s 配对</string>
+    <string name="pairing_connecting">正在通过中继连接…</string>
+    <string name="pairing_waiting_hint">请在 %1$s 上核对此验证码并点击确认。</string>
+    <string name="pairing_allowed">已与 %1$s 配对成功</string>
+    <string name="pairing_refused">%1$s 拒绝了配对请求。</string>
+    <string name="pairing_closed">%1$s 的配对窗口已关闭，请重新生成配对二维码后再试。</string>
+    <string name="pairing_failed_not_pairing">此配对链接已过期或已失效。</string>
+    <string name="pairing_failed_busy">已有其他设备正在等待与 %1$s 配对。</string>
+    <string name="pairing_failed_generic">配对失败：%1$s</string>
+    <string name="pairing_link_detected">识别到 %1$s 的配对链接 · 点击右上角确认配对</string>
+    <string name="pairing_link_invalid">不是有效的 rex://pair 配对链接。</string>
+    <string name="pairing_edit_readonly">更新此远程主机的详细信息。</string>
+    <string name="host_connection_section">连接</string>
+    <string name="pairing_connected_device">已与此设备配对</string>
+    <string name="host_details_section">主机详情</string>
+    <string name="pairing_credentials_missing">此设备缺少该主机的配对凭据，请重新配对后再连接。</string>
+    <string name="pairing_external_confirm_title">要与 %1$s 配对吗？</string>
+    <string name="pairing_external_confirm_body">仅在你本人从 %1$s 打开此配对链接时继续。</string>
+    <string name="qr_scanner_paste">粘贴配对链接</string>
+    <string name="qr_scanner_not_pair">该二维码不是 Rex 配对链接。</string>
+    <string name="qr_scanner_camera_denied">需要相机权限才能扫描二维码。</string>
+    <string name="qr_scanner_open_settings">前往设置</string>
+    <string name="qr_scanner_camera_unavailable">无法启动相机。</string>
+    <string name="action_done">完成</string>
 </resources>

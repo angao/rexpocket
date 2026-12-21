@@ -105,7 +105,7 @@ internal fun SheetScope.SshKeysBody(
     when (val confirm = pendingConfirm) {
         null -> Unit
         is SshKeysConfirm.DeleteKey -> {
-            val affectedHosts = hosts.filter { it.usesDefaultSshKey() }
+            val affectedHosts = hosts.filter { it.viaSsh }
             ConfirmDialog(
                 title = stringResource(R.string.ssh_key_delete_title, confirm.key.label),
                 confirmLabel = stringResource(R.string.ssh_key_remove),

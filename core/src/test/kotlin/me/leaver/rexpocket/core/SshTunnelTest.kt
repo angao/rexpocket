@@ -107,15 +107,13 @@ class SshTunnelTest {
 
     @Test
     fun sshCredentialsAndGeneratedKeyRedactSecretsInToString() {
-        val creds = SshCredentials(password = "p@ss", privateKey = "PRIV-KEY", passphrase = "secret-pass")
+        val creds = SshCredentials(privateKey = "PRIV-KEY", passphrase = "secret-pass")
         val credsText = creds.toString()
-        assertFalse(credsText.contains("p@ss"))
         assertFalse(credsText.contains("PRIV-KEY"))
         assertFalse(credsText.contains("secret-pass"))
         assertTrue(credsText.contains("<redacted>"))
 
         val settingsText = SshSettings(host = "box", user = "dev", credentials = creds).toString()
-        assertFalse(settingsText.contains("p@ss"))
         assertFalse(settingsText.contains("PRIV-KEY"))
         assertFalse(settingsText.contains("secret-pass"))
     }
@@ -138,7 +136,7 @@ class SshTunnelTest {
         val changed = SshHostKeyException("SHA256:other", changed = true).toProblem()
         assertEquals(Trouble.SshHostKeyChanged, changed.trouble)
 
-        assertEquals(Trouble.SshAuth, SshAuthException("The password was refused").toProblem().trouble)
+        assertEquals(Trouble.SshAuth, SshAuthException("The SSH key was refused").toProblem().trouble)
         assertEquals(Trouble.SshCommand, SshCommandException("rex was not found").toProblem().trouble)
     }
 
@@ -156,7 +154,6 @@ class SshTunnelTest {
                     host = "127.0.0.1",
                     port = server.localPort,
                     user = "test",
-                    credentials = SshCredentials(password = "secret"),
                 ),
             )
             try {
@@ -194,10 +191,9 @@ class SshTunnelTest {
         val host = System.getenv("REX_SSH_HOST")
         val user = System.getenv("REX_SSH_USER")
         val keyFile = System.getenv("REX_SSH_KEY")?.let(::File)
-        val password = System.getenv("REX_SSH_PASSWORD")?.takeIf { it.isNotEmpty() }
         assumeTrue(
-            "set REX_SSH_HOST, REX_SSH_USER and REX_SSH_KEY or REX_SSH_PASSWORD to run this against a real SSH host",
-            !host.isNullOrBlank() && !user.isNullOrBlank() && (keyFile?.isFile == true || password != null),
+            "set REX_SSH_HOST, REX_SSH_USER and REX_SSH_KEY to run this against a real SSH host",
+            !host.isNullOrBlank() && !user.isNullOrBlank() && keyFile?.isFile == true,
         )
         val port = System.getenv("REX_SSH_PORT")?.toIntOrNull() ?: 22
         val settings = SshSettings(
@@ -205,9 +201,8 @@ class SshTunnelTest {
             port = port,
             user = user!!,
             credentials = SshCredentials(
-                privateKey = keyFile?.takeIf { it.isFile }?.readText(),
+                privateKey = keyFile!!.readText(),
                 passphrase = System.getenv("REX_SSH_KEY_PASSPHRASE")?.takeIf { it.isNotEmpty() },
-                password = password,
             ),
             hostKey = System.getenv("REX_SSH_HOST_KEY")?.takeIf { it.isNotBlank() },
             socksPort = System.getenv("REX_SSH_SOCKS")?.toIntOrNull() ?: 0,
@@ -419,35 +414,8 @@ class SshTunnelTest {
     }
 
     @Test
-    fun keyboardInteractiveAllowsMfaWordsInHostPrefixAndRejectsMfaOrChangePrompts() {
-        val hidden = booleanArrayOf(false)
-        for (prompt in listOf(
-            "dev@code-server's password: ",
-            "(user@code-server) Password: ",
-            "alice@vscode-box's password: ",
-            "ops@token-host's password: ",
-            "Password: ",
-        )) {
-            val auth = SshTunnel.Passwords(password = "s3cr3t")
-            assertArrayEquals(prompt, arrayOf("s3cr3t"), auth.promptKeyboardInteractive("d", "", "", arrayOf(prompt), hidden))
-            // Single-use: a second prompt round must be rejected.
-            assertNull(auth.promptKeyboardInteractive("d", "", "", arrayOf(prompt), hidden))
-        }
-
-        val auth = SshTunnel.Passwords(password = "s3cr3t")
-        assertArrayEquals(emptyArray<String>(), auth.promptKeyboardInteractive("d", "", "", emptyArray(), booleanArrayOf()))
-        assertNull(auth.promptKeyboardInteractive("d", "", "", arrayOf("Password: "), booleanArrayOf(true)))
-        assertNull(auth.promptKeyboardInteractive("d", "", "", arrayOf("Verification code: "), hidden))
-        assertNull(auth.promptKeyboardInteractive("d", "", "", arrayOf("New password: "), hidden))
-        assertNull(auth.promptKeyboardInteractive("d", "", "", arrayOf("Current password: "), hidden))
-        assertNull(auth.promptKeyboardInteractive("d", "", "", arrayOf("OTP password: "), hidden))
-        assertNull(auth.promptKeyboardInteractive("d", "Token Auth", "", arrayOf("Password: "), hidden))
-        assertNull(auth.promptKeyboardInteractive("d", "", "Enter OTP", arrayOf("Password: "), hidden))
-    }
-
-    @Test
     fun httpClientReusesSharedDispatcherAndKeepsNonSpinningPool() {
-        val settings = SshSettings(host = "127.0.0.1", port = 22, user = "u", credentials = SshCredentials(password = "p"))
+        val settings = SshSettings(host = "127.0.0.1", port = 22, user = "u")
         val shared = OkHttpClient()
         try {
             val tunnel = SshTunnel(settings, baseHttp = shared)

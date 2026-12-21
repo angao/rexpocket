@@ -9,18 +9,24 @@ data class Endpoint(
     val plaintext: Boolean = true,
     /** The SSH account when this host is reached over SSH, null when Rex listens on a port. */
     val sshUser: String? = null,
+    /** True when this host is reached over a Rex pairing tunnel (Tailcat WireGuard+PSK). */
+    val viaPairing: Boolean = false,
 ) {
     val viaSsh: Boolean get() = !sshUser.isNullOrBlank()
 
     fun ws(path: String): String {
         if (viaSsh) return "ws://$SSH_HOST:$SSH_PORT$path"
+        if (viaPairing) return "ws://$PAIRING_HOST:$PAIRING_PORT$path"
         val scheme = if (plaintext) "ws" else "wss"
         return "$scheme://${normalizedHost()}:$port$path"
     }
 
     /** What the screens and a report call this connection: the address as the person typed it. */
-    fun label(): String =
-        if (viaSsh) "$sshUser@$host:$port" else "$host:$port"
+    fun label(): String = when {
+        viaPairing -> host
+        viaSsh -> "$sshUser@$host:$port"
+        else -> "$host:$port"
+    }
 
     private fun normalizedHost(): String {
         var h = host.trim()
@@ -40,11 +46,14 @@ data class Endpoint(
         return h
     }
 
-    private companion object {
+    companion object {
+        /** Virtual host forwarded by the paired tunnel's loopback SOCKS5 proxy to port 80 inside WireGuard. */
+        const val PAIRING_HOST = "rex.paired"
+        const val PAIRING_PORT = 80
         /** No listener lives here: the SSH socket factory turns every connection into a channel. */
-        const val SSH_HOST = "127.0.0.1"
-        const val SSH_PORT = 7297
-        val SCHEME_PREFIXES = arrayOf("http://", "https://", "ws://", "wss://")
+        private const val SSH_HOST = "127.0.0.1"
+        private const val SSH_PORT = 7297
+        private val SCHEME_PREFIXES = arrayOf("http://", "https://", "ws://", "wss://")
     }
 }
 

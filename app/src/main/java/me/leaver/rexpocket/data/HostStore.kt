@@ -41,20 +41,25 @@ data class SavedHost(
     val viaTailscale: Boolean = false,
     /** The SSH account when Rex is reached over SSH, empty when Rex listens on a port. */
     val sshUser: String = "",
-    val sshPassword: String = "",
     /** The `SHA256:...` the person confirmed, empty until the first connection asks. */
     val sshHostKey: String = "",
+    /** True when this host is reached over Rex Pairing, even if its credentials are unavailable. */
+    val viaPairing: Boolean = false,
+    /** Rex pairing address (`rx...`, embeds WireGuard PSK and server keys), empty unless paired. */
+    val pairingAddress: String = "",
+    /** Persistent WireGuard private key (`privkey:...`) identifying this phone to the paired host. */
+    val pairingClientKey: String = "",
     val icon: HostIcon = HostIcon.Desktop,
 ) {
     val viaSsh: Boolean get() = sshUser.isNotBlank()
+    val hasPairingCredentials: Boolean get() = viaPairing && pairingAddress.isNotBlank() && pairingClientKey.isNotBlank()
 
     override fun toString(): String =
         "SavedHost(id=$id, label=$label, host=$host, port=$port, plaintext=$plaintext, " +
-            "viaTailscale=$viaTailscale, sshUser=$sshUser, sshPassword=${if (sshPassword.isEmpty()) "" else "[REDACTED]"}, " +
-            "sshHostKey=$sshHostKey, icon=$icon)"
+            "viaTailscale=$viaTailscale, sshUser=$sshUser, sshHostKey=$sshHostKey, viaPairing=$viaPairing, icon=$icon)"
 }
 
-/** The app's SSH private key stored encrypted in [HostStore], shared across SSH hosts without a password. */
+/** The app's SSH private key stored encrypted in [HostStore], shared across SSH hosts. */
 data class SavedSshKey(
     val label: String,
     val privateKey: String,
@@ -185,15 +190,51 @@ class HostStore internal constructor(
         val priorTransient = (hostsState as? VaultState.Partial)?.transientIds.orEmpty()
         val current = readHostsLocked()
         if (hostsState is VaultState.Corrupt) return false
-        val next = if (current.any { it.id == host.id }) {
-            current.map { if (it.id == host.id) host else it }
+        val existing = current.firstOrNull { it.id == host.id }
+        // Preserve already-stored pairing credentials when an editor submits a stale snapshot read
+        // during transient Keystore unavailability (or before a background relay rotation landed).
+        val merged = if (existing != null && host.viaPairing) {
+            val sameKey = host.pairingClientKey.isEmpty() || host.pairingClientKey == existing.pairingClientKey
+            val keepAddr = if (existing.pairingAddress.isNotEmpty() &&
+                (host.pairingAddress.isEmpty() || (existing.viaPairing && sameKey))
+            ) {
+                existing.pairingAddress
+            } else {
+                host.pairingAddress
+            }
+            host.copy(
+                pairingAddress = keepAddr,
+                pairingClientKey = host.pairingClientKey.ifEmpty { existing.pairingClientKey },
+            )
         } else {
-            current + host
+            host
         }
+        val next = if (existing != null) {
+            current.map { if (it.id == merged.id) merged else it }
+        } else {
+            current + merged
+        }
+        val preserve = if (merged.id in priorTransient &&
+            (merged.pairingAddress.isEmpty() || merged.pairingClientKey.isEmpty())
+        ) setOf(merged.id) else emptySet()
         writeHostsLocked(
             hosts = next,
             priorById = current.associateBy { it.id },
-            preserveTransientIds = if (host.id in priorTransient && host.sshPassword.isEmpty()) setOf(host.id) else emptySet(),
+            preserveTransientIds = preserve,
+        )
+    }
+
+    /** Updates the stored `rx...` pairing address for [hostId] when the server rotates relays. */
+    fun updatePairingAddress(hostId: String, newAddress: String): Boolean = synchronized(lock) {
+        if (newAddress.isBlank()) return false
+        val current = readHostsLocked()
+        if (hostsState is VaultState.Corrupt) return false
+        val existing = current.firstOrNull { it.id == hostId } ?: return false
+        if (!existing.hasPairingCredentials || existing.pairingAddress == newAddress) return false
+        val updated = existing.copy(pairingAddress = newAddress)
+        writeHostsLocked(
+            hosts = current.map { if (it.id == hostId) updated else it },
+            priorById = current.associateBy { it.id },
         )
     }
 
@@ -511,7 +552,7 @@ class HostStore internal constructor(
                 val id = o.optString("id")
                 val host = o.optString("host")
                 if (id.isBlank() || host.isBlank()) return@forEachObject
-                val password = when (val result = openSecret(o.optString("sshPassword", ""))) {
+                fun openField(field: String): String = when (val result = openSecret(o.optString(field, ""))) {
                     is SecretBox.OpenResult.Ok -> result.plain
                     SecretBox.OpenResult.BadKey -> ""
                     SecretBox.OpenResult.Transient -> {
@@ -519,6 +560,8 @@ class HostStore internal constructor(
                         ""
                     }
                 }
+                val pairingAddr = openField("pairingAddress")
+                val pairingKey = openField("pairingClientKey")
                 add(
                     SavedHost(
                         id = id,
@@ -528,8 +571,10 @@ class HostStore internal constructor(
                         plaintext = o.optBoolean("plaintext", true),
                         viaTailscale = o.optBoolean("viaTailscale", false),
                         sshUser = o.optString("sshUser", ""),
-                        sshPassword = password,
                         sshHostKey = o.optString("sshHostKey", ""),
+                        viaPairing = o.optBoolean("viaPairing", false),
+                        pairingAddress = pairingAddr,
+                        pairingClientKey = pairingKey,
                         icon = HostIcon.fromName(o.optString("icon", "")),
                     ),
                 )
@@ -564,28 +609,32 @@ class HostStore internal constructor(
         val arr = JSONArray()
         val nextTransient = HashSet<String>()
         for (h in hosts) {
-            val oldSealed = existingRaw[h.id]?.optString("sshPassword", "").orEmpty()
             val prior = priorById[h.id]
-            val sealedPassword = when {
-                h.sshPassword.isEmpty() -> {
-                    val keepTransient = oldSealed.isNotEmpty() && (
-                        h.id in knownTransient ||
-                            h.id in preserveTransientIds ||
-                            openSecret(oldSealed) == SecretBox.OpenResult.Transient
-                        )
-                    if (keepTransient) {
-                        nextTransient += h.id
-                        oldSealed
-                    } else {
-                        ""
+            fun sealField(field: String, value: String, priorValue: String?): String? {
+                val oldSealed = existingRaw[h.id]?.optString(field, "").orEmpty()
+                return when {
+                    value.isEmpty() -> {
+                        val keepTransient = oldSealed.isNotEmpty() && (
+                            h.id in knownTransient ||
+                                h.id in preserveTransientIds ||
+                                openSecret(oldSealed) == SecretBox.OpenResult.Transient
+                            )
+                        if (keepTransient) {
+                            nextTransient += h.id
+                            oldSealed
+                        } else {
+                            ""
+                        }
+                    }
+                    priorValue != null && priorValue == value && oldSealed.isNotEmpty() -> oldSealed
+                    else -> sealSecret(value) ?: run {
+                        Log.e(TAG, "Could not seal $field for host ${h.id}; keeping previous stored hosts")
+                        null
                     }
                 }
-                prior != null && prior.sshPassword == h.sshPassword && oldSealed.isNotEmpty() -> oldSealed
-                else -> sealSecret(h.sshPassword) ?: run {
-                    Log.e(TAG, "Could not seal sshPassword for host ${h.id}; keeping previous stored hosts")
-                    return false
-                }
             }
+            val sealedPairingAddr = sealField("pairingAddress", h.pairingAddress, prior?.pairingAddress) ?: return false
+            val sealedPairingKey = sealField("pairingClientKey", h.pairingClientKey, prior?.pairingClientKey) ?: return false
             arr.put(
                 JSONObject()
                     .put("id", h.id)
@@ -595,8 +644,10 @@ class HostStore internal constructor(
                     .put("plaintext", h.plaintext)
                     .put("viaTailscale", h.viaTailscale)
                     .put("sshUser", h.sshUser)
-                    .put("sshPassword", sealedPassword)
                     .put("sshHostKey", h.sshHostKey)
+                    .put("viaPairing", h.viaPairing)
+                    .put("pairingAddress", sealedPairingAddr)
+                    .put("pairingClientKey", sealedPairingKey)
                     .put("icon", h.icon.name),
             )
         }

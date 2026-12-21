@@ -234,6 +234,8 @@ class TailscaleBox(context: Context) {
         return last
     }
 
+    internal fun pairingPlatform(): Platform = platform
+
     private fun pathOf(json: String): TailnetPath {
         val o = JSONObject(json)
         return TailnetPath.from(

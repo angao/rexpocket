@@ -6,7 +6,6 @@ import com.jcraft.jsch.HostKeyRepository
 import com.jcraft.jsch.JSch
 import com.jcraft.jsch.JSchException
 import com.jcraft.jsch.Session
-import com.jcraft.jsch.UIKeyboardInteractive
 import com.jcraft.jsch.UserInfo
 import kotlinx.coroutines.Dispatchers
 import okhttp3.OkHttpClient
@@ -30,15 +29,14 @@ import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.coroutines.EmptyCoroutineContext
 
-/** How to sign in to the machine that runs Rex. Tailscale SSH can authenticate the peer without a password or key. */
+/** How to sign in to the machine that runs Rex. Tailscale SSH can authenticate the peer without a key. */
 data class SshCredentials(
-    val password: String? = null,
     val privateKey: String? = null,
     /** The passphrase of [privateKey], when it has one. */
     val passphrase: String? = null,
 ) {
     override fun toString(): String =
-        "SshCredentials(password=${password?.let { "<redacted>" }}, privateKey=${privateKey?.let { "<redacted>" }}, passphrase=${passphrase?.let { "<redacted>" }})"
+        "SshCredentials(privateKey=${privateKey?.let { "<redacted>" }}, passphrase=${passphrase?.let { "<redacted>" }})"
 }
 
 /**
@@ -64,7 +62,7 @@ internal class SshHostKeyException(val fingerprint: String, val changed: Boolean
         if (changed) "The host key changed to $fingerprint" else "The host key $fingerprint has not been confirmed",
     )
 
-/** The password or key was refused, or the key could not be read. Retrying cannot help. */
+/** The SSH key was refused or could not be read. Retrying cannot help. */
 internal class SshAuthException(message: String, cause: Throwable? = null) :
     SshException(message, cause)
 
@@ -302,31 +300,15 @@ class SshTunnel(
             val socketFactory = TunnelSocketFactory(attempt)
             val candidate = jsch.getSession(settings.user, settings.host, settings.port)
             candidate.setConfig("StrictHostKeyChecking", "yes")
-            // Only the methods this host has a credential for. A password-only host would otherwise
-            // spend its retry budget on public keys it does not have and disconnect the connection.
             candidate.setConfig(
                 "PreferredAuthentications",
-                when {
-                    !credentials.privateKey.isNullOrBlank() && !credentials.password.isNullOrEmpty() ->
-                        "publickey,password,keyboard-interactive"
-                    !credentials.privateKey.isNullOrBlank() -> "publickey"
-                    !credentials.password.isNullOrEmpty() -> "password,keyboard-interactive"
-                    else -> "" // JSch tries SSH none authentication before these fallback methods.
-                },
+                // JSch tries SSH none authentication (used by Tailscale SSH) before fallback methods.
+                if (!credentials.privateKey.isNullOrBlank()) "publickey" else "",
             )
             candidate.setHostKeyRepository(hostKeys)
             candidate.setSocketFactory(socketFactory)
             candidate.setServerAliveInterval(SERVER_ALIVE_INTERVAL_MS)
             candidate.setServerAliveCountMax(SERVER_ALIVE_COUNT_MAX)
-            if (!credentials.password.isNullOrEmpty()) {
-                val passwordBytes = credentials.password.toByteArray(Charsets.UTF_8)
-                try {
-                    candidate.setPassword(passwordBytes)
-                } finally {
-                    passwordBytes.fill(0)
-                }
-                candidate.setUserInfo(Passwords(credentials.password))
-            }
             val registered = synchronized(lock) {
                 if (resetGeneration != generation || closed.get()) {
                     false
@@ -352,7 +334,6 @@ class SshTunnel(
                 trace("ssh: ${settings.user}@${settings.host}:${settings.port} failed after ${elapsed(startedAt)}ms: ${failure.message}")
                 throw recordFailure(failure)
             } finally {
-                candidate.setUserInfo(null)
                 synchronized(lock) {
                     if (attempt.session === candidate) attempt.session = null
                     attempt.socket = null
@@ -403,7 +384,7 @@ class SshTunnel(
         message.contains("Passphrase", ignoreCase = true) -> "The key's passphrase was refused"
         message.contains("privatekey", ignoreCase = true) || message.contains("invalid key", ignoreCase = true) ->
             "The private key could not be used"
-        else -> "The password or key was refused"
+        else -> "The SSH key was refused"
     }
 
     private fun elapsed(since: Long) = (System.nanoTime() - since) / 1_000_000
@@ -507,51 +488,12 @@ class SshTunnel(
         override fun getHostKey(host: String?, type: String?): Array<HostKey> = emptyArray()
     }
 
-    internal class Passwords(
-        private val password: String?,
-    ) : UserInfo, UIKeyboardInteractive {
-        private var used = false
-
-        override fun getPassphrase(): String? = null
-        override fun getPassword(): String? = password
-        override fun promptPassword(message: String?): Boolean = !password.isNullOrEmpty()
-        override fun promptPassphrase(message: String?): Boolean = false
-        override fun promptYesNo(message: String?): Boolean = false
-        override fun showMessage(message: String?) = Unit
-
-        override fun promptKeyboardInteractive(
-            destination: String?,
-            name: String?,
-            instruction: String?,
-            prompt: Array<out String>?,
-            echo: BooleanArray?,
-        ): Array<String>? {
-            val pwd = password?.takeIf { it.isNotEmpty() } ?: return null
-            val prompts = prompt ?: return emptyArray()
-            if (prompts.isEmpty()) return emptyArray()
-            if (used || prompts.size != 1 || echo?.getOrNull(0) != false) return null
-            val rawPrompt = prompts[0]
-            // Strip OpenSSH PAM's leading "user@host's " or "(user@host) " prefix so hostnames like "code-server" are not rejected.
-            val promptLabel = rawPrompt.substringAfterLast("'s ").substringAfterLast(") ")
-            val isPasswordPrompt = PASSWORD_PROMPT.containsMatchIn(promptLabel)
-            val isSensitiveOrMfa = MFA_OR_CHANGE_PROMPT.containsMatchIn(promptLabel) ||
-                (!name.isNullOrBlank() && MFA_OR_CHANGE_PROMPT.containsMatchIn(name)) ||
-                (!instruction.isNullOrBlank() && MFA_OR_CHANGE_PROMPT.containsMatchIn(instruction))
-            if (!isPasswordPrompt || isSensitiveOrMfa) return null
-            used = true
-            return arrayOf(pwd)
-        }
-    }
-
     /** The command a phone runs over SSH to reach the server on that machine. */
     companion object {
         const val CONNECT_TIMEOUT_MS = 20_000
         const val CHANNEL_OPEN_TIMEOUT_MS = 5_000
         private const val SERVER_ALIVE_INTERVAL_MS = 30_000
         private const val SERVER_ALIVE_COUNT_MAX = 2
-        private val PASSWORD_PROMPT = Regex("\\b(?:password|passphrase)\\b", RegexOption.IGNORE_CASE)
-        private val MFA_OR_CHANGE_PROMPT =
-            Regex("\\b(?:one-time|otp|verification|token|code|new|current)\\b", RegexOption.IGNORE_CASE)
 
         /**
          * `rex server install` puts the binary in `~/.local/bin`, which a non-interactive shell does

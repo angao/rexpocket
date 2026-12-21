@@ -49,6 +49,8 @@ import kotlinx.coroutines.delay
 import me.leaver.rexpocket.R
 import me.leaver.rexpocket.core.HostAddress
 import me.leaver.rexpocket.core.HostAddressParser
+import me.leaver.rexpocket.core.PairingLink
+import me.leaver.rexpocket.core.PairingLinkParser
 import me.leaver.rexpocket.core.TailnetRoute
 import me.leaver.rexpocket.core.TailscaleMode
 import me.leaver.rexpocket.core.tailnetRoute
@@ -84,6 +86,10 @@ internal fun HostEditorHost(
             onDismiss()
         },
         onJoinTailnet = onJoinTailnet,
+        onPair = { link, alias, pickedIcon ->
+            model.startPairing(link, label = alias, icon = pickedIcon)
+            onDismiss()
+        },
     )
 }
 
@@ -97,14 +103,8 @@ internal data class HostEditorDraft(
     val icon: HostIcon,
     val address: String,
     val sshUser: String,
-    val password: String,
     val lastAppliedAddressUser: String?,
-) {
-    override fun toString(): String {
-        val redactedPassword = if (password.isEmpty()) "" else "[REDACTED]"
-        return "HostEditorDraft(label=$label, icon=$icon, address=$address, sshUser=$sshUser, password=$redactedPassword, lastAppliedAddressUser=$lastAppliedAddressUser)"
-    }
-}
+)
 
 @Composable
 private fun HostEditor(
@@ -115,16 +115,19 @@ private fun HostEditor(
     onCancel: () -> Unit,
     onSave: (SavedHost) -> Unit,
     onJoinTailnet: (unsavedDraft: HostEditorDraft?) -> Unit,
+    onPair: (PairingLink, String, HostIcon?) -> Unit,
 ) {
     val focusManager = LocalFocusManager.current
     val keyboard = LocalSoftwareKeyboardController.current
     val draftKey = initial?.id
+    val editingPaired = initial?.viaPairing == true
     var label by remember(draftKey, initialDraft) {
         mutableStateOf(initialDraft?.label ?: initial?.label ?: "")
     }
-    var icon by remember(draftKey, initialDraft) {
-        mutableStateOf(initialDraft?.icon ?: initial?.icon ?: HostIcon.Desktop)
+    var pickedIcon by remember(draftKey, initialDraft) {
+        mutableStateOf(initialDraft?.icon ?: initial?.icon)
     }
+    val icon = pickedIcon ?: HostIcon.Desktop
     var iconPickerOpen by remember(draftKey) { mutableStateOf(false) }
     var address by remember(draftKey, initialDraft) {
         mutableStateOf(initialDraft?.address ?: initial?.let(::formatHostAddress) ?: "")
@@ -132,18 +135,24 @@ private fun HostEditor(
     var sshUser by remember(draftKey, initialDraft) {
         mutableStateOf(initialDraft?.sshUser ?: initial?.sshUser.orEmpty())
     }
-    var password by remember(draftKey, initialDraft) {
-        mutableStateOf(initialDraft?.password ?: initial?.sshPassword.orEmpty())
-    }
     var lastAppliedAddressUser by remember(draftKey, initialDraft) {
         mutableStateOf(initialDraft?.lastAppliedAddressUser)
     }
-    val parsed = remember(address) { HostAddressParser.parse(address) }
+    val pairingLink = remember(address, initial) {
+        if (initial != null) null else PairingLinkParser.parse(address)
+    }
+    val looksLikePair = remember(address, initial) {
+        initial == null && PairingLinkParser.looksLikePairingLink(address)
+    }
+    val parsed = remember(address, editingPaired, looksLikePair) {
+        if (editingPaired || looksLikePair) null else HostAddressParser.parse(address)
+    }
     val ssh = parsed?.viaSsh == true
     val duplicateHost = remember(parsed, existingHosts, initial) {
         if (parsed == null) null
         else existingHosts.firstOrNull { existing ->
-            existing.id != initial?.id &&
+            !existing.viaPairing &&
+                existing.id != initial?.id &&
                     sameHostLiteral(existing.host, parsed.host) &&
                     existing.port == parsed.port &&
                     existing.viaSsh == parsed.viaSsh
@@ -163,9 +172,19 @@ private fun HostEditor(
             sameHostLiteral(initial.host, parsed.host) && initial.port == parsed.port && initial.sshUser == user
     val pinned = if (sameSshHost) initial.sshHostKey else ""
     val identityReady = !ssh || user.isNotBlank()
-    val canSave = parsed != null && identityReady
+    val canSave = if (initial != null && initial.viaPairing) {
+        label.trim().ifBlank { initial.label } != initial.label || icon != initial.icon
+    } else {
+        pairingLink != null || (parsed != null && identityReady)
+    }
 
     fun savedHost(): SavedHost? {
+        if (initial != null && initial.viaPairing) {
+            return initial.copy(
+                label = label.trim().ifBlank { initial.label },
+                icon = icon,
+            )
+        }
         val hostAddress = parsed ?: return null
         if (!identityReady) return null
         return asSavedHost(
@@ -173,7 +192,6 @@ private fun HostEditor(
             label = label,
             parsed = hostAddress,
             sshUser = user,
-            sshPassword = password,
             sshHostKey = pinned,
             icon = icon,
         )
@@ -184,7 +202,6 @@ private fun HostEditor(
         icon = icon,
         address = address,
         sshUser = sshUser,
-        password = password,
         lastAppliedAddressUser = lastAppliedAddressUser,
     )
 
@@ -195,12 +212,23 @@ private fun HostEditor(
             stringResource(R.string.action_edit_host)
         },
         canConfirm = canSave,
+        confirmLabel = if (pairingLink != null) {
+            stringResource(R.string.pairing_action_pair)
+        } else {
+            stringResource(R.string.action_save)
+        },
         onCancel = onCancel,
-        onConfirm = { savedHost()?.let(onSave) },
+        onConfirm = {
+            if (pairingLink != null) {
+                onPair(pairingLink, label, pickedIcon)
+            } else {
+                savedHost()?.let(onSave)
+            }
+        },
     )
 
     Text(
-        stringResource(R.string.host_address_hint),
+        stringResource(if (editingPaired) R.string.pairing_edit_readonly else R.string.host_address_hint),
         color = Colors.muted,
         fontSize = TextStyles.label,
         lineHeight = labelLeading,
@@ -210,93 +238,131 @@ private fun HostEditor(
             .padding(horizontal = 16.dp, vertical = 4.dp),
     )
 
-    Spacer(Modifier.height(12.dp))
-    AddressInputField(
-        address = address,
-        isNew = initial == null,
-        onChange = { address = it },
-    )
-
-    val hasAddressFooter = parsed != null || address.isNotBlank()
-    if (hasAddressFooter) {
-        Column(
-            Modifier.padding(start = 16.dp, end = 16.dp, top = 8.dp),
-            verticalArrangement = Arrangement.spacedBy(4.dp),
+    if (editingPaired) {
+        Spacer(Modifier.height(12.dp))
+        SectionHeading(stringResource(R.string.host_connection_section))
+        Row(
+            Modifier
+                .fillMaxWidth()
+                .heightIn(min = 50.dp)
+                .glassCard()
+                .padding(horizontal = 18.dp),
+            verticalAlignment = Alignment.CenterVertically,
         ) {
-            if (parsed != null) {
-                Text(
-                    listOfNotNull(
-                        if (ssh && user.isNotBlank()) "$user@${parsed.host}:${parsed.port}" else "${parsed.host}:${parsed.port}",
-                        stringResource(
-                            if (ssh) R.string.host_transport_ssh
-                            else if (parsed.plaintext) R.string.host_transport_plain
-                            else R.string.host_transport_tls,
-                        ),
-                        when {
-                            !parsed.viaTailscale -> null
-                            tailscale.mode == TailscaleMode.External -> stringResource(R.string.tailscale_host_external)
-                            else -> stringResource(R.string.tailscale_title)
-                        },
-                    ).joinToString(" · "),
-                    color = Colors.muted,
-                    fontSize = TextStyles.label,
-                )
-            } else if (address.isNotBlank()) {
-                Text(
-                    stringResource(R.string.host_address_invalid),
-                    color = Colors.danger,
-                    fontSize = TextStyles.label,
-                )
-            }
-            if (duplicateHost != null) {
-                Text(
-                    stringResource(R.string.host_already_saved, duplicateHost.label),
-                    color = Colors.amber,
-                    fontSize = TextStyles.label,
-                )
-            }
-            if (parsed != null && tailnetRoute(
-                    parsed.viaTailscale,
-                    tailscale.mode,
-                    tailscale.enabled,
-                ) == TailnetRoute.NeedsBuiltInJoin
+            Glyph(R.drawable.ic_verified_user, Colors.muted, size = 21.dp)
+            Spacer(Modifier.width(12.dp))
+            Text(
+                stringResource(R.string.pairing_connected_device),
+                color = Colors.muted,
+                fontSize = TextStyles.body,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+    } else {
+        Spacer(Modifier.height(12.dp))
+        AddressInputField(
+            address = address,
+            isNew = initial == null,
+            onChange = { address = it },
+        )
+
+        val hasAddressFooter = parsed != null || pairingLink != null || address.isNotBlank()
+        if (hasAddressFooter) {
+            Column(
+                Modifier.padding(start = 16.dp, end = 16.dp, top = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
             ) {
-                Box(
-                    Modifier
-                        .heightIn(min = 48.dp)
-                        .clip(RoundedCornerShape(Radius.chip))
-                        .clickable(role = Role.Button) {
-                            val saved = savedHost()
-                            if (saved != null) {
-                                onSave(saved)
-                                onJoinTailnet(null)
-                            } else {
-                                onJoinTailnet(currentDraft())
-                            }
-                        }
-                        .padding(vertical = 4.dp),
-                    contentAlignment = Alignment.CenterStart,
-                ) {
+                if (pairingLink != null) {
                     Text(
-                        stringResource(R.string.tailscale_need_join_host),
+                        stringResource(
+                            R.string.pairing_link_detected,
+                            pairingLink.name.ifBlank { "Rex" },
+                        ),
+                        color = Colors.accent,
+                        fontSize = TextStyles.label,
+                    )
+                } else if (looksLikePair) {
+                    Text(
+                        stringResource(R.string.pairing_link_invalid),
+                        color = Colors.danger,
+                        fontSize = TextStyles.label,
+                    )
+                } else if (parsed != null) {
+                    Text(
+                        listOfNotNull(
+                            if (ssh && user.isNotBlank()) "$user@${parsed.host}:${parsed.port}" else "${parsed.host}:${parsed.port}",
+                            stringResource(
+                                if (ssh) R.string.host_transport_ssh
+                                else if (parsed.plaintext) R.string.host_transport_plain
+                                else R.string.host_transport_tls,
+                            ),
+                            when {
+                                !parsed.viaTailscale -> null
+                                tailscale.mode == TailscaleMode.External -> stringResource(R.string.tailscale_host_external)
+                                else -> stringResource(R.string.tailscale_title)
+                            },
+                        ).joinToString(" · "),
+                        color = Colors.muted,
+                        fontSize = TextStyles.label,
+                    )
+                } else if (address.isNotBlank()) {
+                    Text(
+                        stringResource(R.string.host_address_invalid),
+                        color = Colors.danger,
+                        fontSize = TextStyles.label,
+                    )
+                }
+                if (duplicateHost != null) {
+                    Text(
+                        stringResource(R.string.host_already_saved, duplicateHost.label),
                         color = Colors.amber,
                         fontSize = TextStyles.label,
                     )
                 }
-            }
-            if (parsed?.plaintext == true && !ssh) {
-                Text(
-                    stringResource(R.string.field_plaintext_warning),
-                    color = Colors.amber,
-                    fontSize = TextStyles.label,
-                )
+                if (parsed != null && tailnetRoute(
+                        parsed.viaTailscale,
+                        tailscale.mode,
+                        tailscale.enabled,
+                    ) == TailnetRoute.NeedsBuiltInJoin
+                ) {
+                    Box(
+                        Modifier
+                            .heightIn(min = 48.dp)
+                            .clip(RoundedCornerShape(Radius.chip))
+                            .clickable(role = Role.Button) {
+                                val saved = savedHost()
+                                if (saved != null) {
+                                    onSave(saved)
+                                    onJoinTailnet(null)
+                                } else {
+                                    onJoinTailnet(currentDraft())
+                                }
+                            }
+                            .padding(vertical = 4.dp),
+                        contentAlignment = Alignment.CenterStart,
+                    ) {
+                        Text(
+                            stringResource(R.string.tailscale_need_join_host),
+                            color = Colors.amber,
+                            fontSize = TextStyles.label,
+                        )
+                    }
+                }
+                if (parsed?.plaintext == true && !ssh) {
+                    Text(
+                        stringResource(R.string.field_plaintext_warning),
+                        color = Colors.amber,
+                        fontSize = TextStyles.label,
+                    )
+                }
             }
         }
     }
 
     Spacer(Modifier.height(16.dp))
     Field(
-        hint = stringResource(R.string.field_alias),
+        hint = stringResource(if (editingPaired) R.string.host_details_section else R.string.field_alias),
         value = label,
         placeholder = stringResource(R.string.field_name_optional),
         leading = {
@@ -310,7 +376,7 @@ private fun HostEditor(
                 },
                 onDismiss = { iconPickerOpen = false },
                 onSelect = { picked ->
-                    icon = picked
+                    pickedIcon = picked
                     iconPickerOpen = false
                 },
             )
@@ -324,14 +390,6 @@ private fun HostEditor(
             hint = stringResource(R.string.ssh_user),
             value = sshUser,
             onChange = { sshUser = it },
-        )
-        Spacer(Modifier.height(16.dp))
-        Field(
-            hint = stringResource(R.string.ssh_auth_password),
-            value = password,
-            password = true,
-            placeholder = stringResource(R.string.ssh_password_placeholder),
-            onChange = { password = it },
         )
         if (!identityReady) {
             Text(
@@ -490,6 +548,7 @@ internal fun formatHostAddress(
     includeUser: Boolean = false,
     omitDefaultSshPort: Boolean = false,
 ): String {
+    if (host.viaPairing) return "rex://pair"
     val hostText = if (host.host.contains(':') && !host.host.startsWith('[')) "[${host.host}]" else host.host
     return if (host.viaSsh) {
         val userPrefix = if (includeUser && host.sshUser.isNotBlank()) "${host.sshUser}@" else ""
@@ -509,7 +568,6 @@ internal fun asSavedHost(
     label: String,
     parsed: HostAddress,
     sshUser: String = "",
-    sshPassword: String = "",
     sshHostKey: String = "",
     icon: HostIcon = HostIcon.Desktop,
 ) = SavedHost(
@@ -520,7 +578,6 @@ internal fun asSavedHost(
     plaintext = parsed.plaintext,
     viaTailscale = parsed.viaTailscale,
     sshUser = if (parsed.viaSsh) sshUser.trim() else "",
-    sshPassword = if (parsed.viaSsh) sshPassword else "",
     sshHostKey = if (parsed.viaSsh) sshHostKey else "",
     icon = icon,
 )

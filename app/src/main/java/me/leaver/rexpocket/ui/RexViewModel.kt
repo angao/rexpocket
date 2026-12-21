@@ -57,6 +57,8 @@ import me.leaver.rexpocket.core.KeyBarItem
 import me.leaver.rexpocket.core.ListedSession
 import me.leaver.rexpocket.core.NotReadyException
 import me.leaver.rexpocket.core.Phase
+import me.leaver.rexpocket.core.PairingLink
+import me.leaver.rexpocket.core.PairingLinkParser
 import me.leaver.rexpocket.core.PocketSession
 import me.leaver.rexpocket.core.PocketState
 import me.leaver.rexpocket.core.Problem
@@ -76,6 +78,7 @@ import me.leaver.rexpocket.core.UpdateChannel
 import me.leaver.rexpocket.core.tailnetRoute
 import me.leaver.rexpocket.core.toProblem
 import me.leaver.rexpocket.data.DesignMode
+import me.leaver.rexpocket.data.HostIcon
 import me.leaver.rexpocket.data.HostStore
 import me.leaver.rexpocket.data.QuickCommand
 import me.leaver.rexpocket.data.SavedHost
@@ -85,7 +88,10 @@ import me.leaver.rexpocket.data.TerminalCursorSettings
 import me.leaver.rexpocket.data.TerminalThemePreset
 import me.leaver.rexpocket.data.clampFontSizeSp
 import me.leaver.rexpocket.diagnostics.Diagnostics
+import me.leaver.rexpocket.net.ActivePairing
 import me.leaver.rexpocket.net.NetworkWatcher
+import me.leaver.rexpocket.net.PairedTunnelBox
+import me.leaver.rexpocket.net.PairingProgress
 import me.leaver.rexpocket.net.TailscaleBox
 import me.leaver.rexpocket.net.TailscaleStatus
 import me.leaver.rexpocket.update.UpdateState
@@ -132,9 +138,17 @@ data class TerminalUi(
     val pocket: PocketState = PocketState(),
 )
 
+data class PairingUiState(
+    val link: PairingLink,
+    val label: String,
+    val icon: HostIcon,
+    val progress: PairingProgress,
+)
+
 class RexViewModel(app: Application) : AndroidViewModel(app) {
     private val store = HostStore.shared(app)
     private val tailscaleBox = TailscaleBox(app)
+    private val pairedTunnelBox = PairedTunnelBox(app, tailscaleBox)
     private val sharedHttp: OkHttpClient by lazy { RexClient.defaultHttp() }
     private val updater = Updater(app) { sharedHttp }
     private val _toasts = MutableSharedFlow<Int>(extraBufferCapacity = 4)
@@ -164,7 +178,6 @@ class RexViewModel(app: Application) : AndroidViewModel(app) {
 
     private val connections = HostConnectionManager(viewModelScope, teardown)
     val hostStates: StateFlow<Map<String, PocketState>> = connections.states
-    val tailnetPaths: StateFlow<Map<String, TailnetPath>> = connections.paths
     private val _terminalUi = MutableStateFlow(TerminalUi())
     val terminalUi: StateFlow<TerminalUi> = _terminalUi
     private val currentRoute: Route get() = _terminalUi.value.route
@@ -203,7 +216,7 @@ class RexViewModel(app: Application) : AndroidViewModel(app) {
             tailscale.value.enabled
         ) == TailnetRoute.BuiltIn
 
-    fun probeTailnetPath(hostId: String) {
+    private fun probeTailnetPath(hostId: String) {
         val c = connections[hostId] ?: return
         if (!usesBuiltInTailscale(c.target)) return
         c.pathJob?.cancel()
@@ -314,6 +327,13 @@ class RexViewModel(app: Application) : AndroidViewModel(app) {
     private val _tailnetError = MutableStateFlow<String?>(null)
     val tailnetError: StateFlow<String?> = _tailnetError
 
+    private val _pairingUi = MutableStateFlow<PairingUiState?>(null)
+    val pairingUi: StateFlow<PairingUiState?> = _pairingUi
+    private val _pendingExternalPairing = MutableStateFlow<PairingLink?>(null)
+    val pendingExternalPairing: StateFlow<PairingLink?> = _pendingExternalPairing
+    private var activePairing: ActivePairing? = null
+    private var pairingJob: Job? = null
+
     /** The session being opened or created from the list, shown as busy until it is on screen. */
     private val _opening = MutableStateFlow<Opening?>(null)
     val opening: StateFlow<Opening?> = _opening
@@ -336,23 +356,22 @@ class RexViewModel(app: Application) : AndroidViewModel(app) {
             networkJob?.cancel()
             networkJob = viewModelScope.launch {
                 val snapshot = connections.values
-                // Reconnect direct/external hosts right away; wait for the embedded tailnet's
-                // coalesced rebind/restun before marking built-in tailnet hosts online and redialing.
+                // Reconnect direct/external/paired hosts right away; wait for the embedded
+                // tailnet's coalesced rebind/restun before marking built-in tailnet hosts online.
                 val (tailnetHosts, directHosts) = snapshot.partition { usesBuiltInTailscale(it.target) }
-                directHosts.forEach { it.session?.setOnline(true) }
-                for ((index, c) in directHosts.withIndex()) {
-                    if (index > 0) delay(150)
-                    if (connections.isCurrent(c)) c.session?.reconnectNow()
-                }
-                if (tailnetHosts.isNotEmpty()) {
-                    tailscaleBox.awaitNetworkReset()
-                    for ((index, c) in tailnetHosts.withIndex()) {
+                suspend fun reconnectBatch(batch: List<HostConnection>) {
+                    for ((index, c) in batch.withIndex()) {
                         if (index > 0) delay(150)
                         if (connections.isCurrent(c)) {
                             c.session?.setOnline(true)
                             c.session?.reconnectNow()
                         }
                     }
+                }
+                reconnectBatch(directHosts)
+                if (tailnetHosts.isNotEmpty()) {
+                    tailscaleBox.awaitNetworkReset()
+                    reconnectBatch(tailnetHosts)
                 }
             }
         }
@@ -439,6 +458,7 @@ class RexViewModel(app: Application) : AndroidViewModel(app) {
         if (tornDown) return
         tornDown = true
         network.stop()
+        cancelPairingInternal()
         tailnetJob?.cancel()
         networkJob?.cancel()
         refreshJob?.cancel()
@@ -632,7 +652,19 @@ class RexViewModel(app: Application) : AndroidViewModel(app) {
         val previousSession = store.lastSession(target.id)
         val settings = store.tailscale()
         val endpoint = target.endpoint()
-        val tailnet = tailnetRoute(target.viaTailscale, settings.mode, settings.enabled)
+        if (target.viaPairing && !target.hasPairingCredentials) {
+            publish(
+                c, PocketState(
+                    phase = Phase.Failed, endpointLabel = endpoint.label(), sessions = cached,
+                    problem = Problem(
+                        Trouble.Other,
+                        getApplication<Application>().getString(R.string.pairing_credentials_missing),
+                    ),
+                )
+            )
+            return c
+        }
+        val tailnet = if (target.viaPairing) TailnetRoute.Direct else tailnetRoute(target.viaTailscale, settings.mode, settings.enabled)
         if (tailnet == TailnetRoute.NeedsBuiltInJoin) {
             publish(
                 c, PocketState(
@@ -643,57 +675,84 @@ class RexViewModel(app: Application) : AndroidViewModel(app) {
             return c
         }
         val useBuiltInTailscale = tailnet == TailnetRoute.BuiltIn
-        Diagnostics.event(CONN_TAG, "connect ${endpoint.label()} tailnet=${settings.mode} ssh=${target.viaSsh}")
+        Diagnostics.event(CONN_TAG, "connect ${endpoint.label()} tailnet=${settings.mode} ssh=${target.viaSsh} paired=${target.viaPairing}")
         publish(c, PocketState(phase = Phase.Connecting, endpointLabel = endpoint.label(), sessions = cached))
         c.connectJob = viewModelScope.launch {
             activityConnectionsTeardown?.join()
             if (!connections.awaitPriorTeardown(c)) return@launch
+            fun failTailnet(e: Exception) {
+                publish(
+                    c, PocketState(
+                        phase = Phase.Failed, endpointLabel = endpoint.label(), sessions = cached,
+                        problem = Problem(Trouble.Tailnet, e.message),
+                    )
+                )
+                c.ready.completeExceptionally(e)
+            }
+            val pairedTunnel = if (target.viaPairing) {
+                try {
+                    withContext(Dispatchers.IO) {
+                        pairedTunnelBox.openTunnel(
+                            rexAddress = target.pairingAddress,
+                            clientKey = target.pairingClientKey,
+                            onRelaysUpdated = { nextAddr -> persistUpdatedPairingAddress(c, nextAddr) },
+                        ).also { c.pairedTunnel = it }
+                    }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    failTailnet(e)
+                    return@launch
+                }
+            } else {
+                null
+            }
             // A host on the phone's own network (or routed through an external Tailscale app) is
             // dialed directly, and the built-in node stays as it is.
             // The built-in node has to be up before Rex is dialed, because the Rex connection
             // itself is what goes through it. Joining the tailnet takes a moment on the first connect.
-            val socksPort = if (useBuiltInTailscale) {
-                val port = try {
-                    ensureTailnet(settings)
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (e: Exception) {
-                    publish(
-                        c, PocketState(
-                            phase = Phase.Failed, endpointLabel = endpoint.label(), sessions = cached,
-                            problem = Problem(Trouble.Tailnet, e.message),
-                        )
-                    )
-                    c.ready.completeExceptionally(e)
-                    return@launch
-                }
-                // The node reports Running only once its WireGuard session is up; dialing before
-                // that just gets a SOCKS failure, which looks like a broken tunnel.
-                val settled = withTimeoutOrNull(NODE_READY_MS) {
-                    tailscaleBox.status.first {
-                        it.backendState in setOf("Running", "NeedsLogin", "NeedsMachineAuth", "Stopped")
+            val socksPort = when {
+                pairedTunnel != null -> pairedTunnel.socksPort
+                useBuiltInTailscale -> {
+                    val port = try {
+                        ensureTailnet(settings)
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        failTailnet(e)
+                        return@launch
                     }
+                    // The node reports Running only once its WireGuard session is up; dialing before
+                    // that just gets a SOCKS failure, which looks like a broken tunnel.
+                    val settled = withTimeoutOrNull(NODE_READY_MS) {
+                        tailscaleBox.status.first {
+                            it.backendState in setOf("Running", "NeedsLogin", "NeedsMachineAuth", "Stopped")
+                        }
+                    }
+                    // Running comes before the first netmap, and a MagicDNS name dialed before the
+                    // netmap lists that peer fails in the node's DNS: that was the SOCKS error the first
+                    // open showed for a moment. Waiting for the peer costs nothing once it is known.
+                    if (settled?.backendState == "Running" && !tailscaleBox.awaitPeer(target.host, PEER_READY_MS)) {
+                        Diagnostics.event(CONN_TAG, "${target.host} is not in the netmap yet; dialing anyway")
+                    }
+                    port
                 }
-                // Running comes before the first netmap, and a MagicDNS name dialed before the
-                // netmap lists that peer fails in the node's DNS: that was the SOCKS error the first
-                // open showed for a moment. Waiting for the peer costs nothing once it is known.
-                if (settled?.backendState == "Running" && !tailscaleBox.awaitPeer(target.host, PEER_READY_MS)) {
-                    Diagnostics.event(CONN_TAG, "${target.host} is not in the netmap yet; dialing anyway")
-                }
-                port
-            } else {
-                0
+                else -> 0
             }
             val trace = { line: String -> if (BuildConfig.DEBUG) Log.i(CONN_TAG, line) }
             // The SSH tunnel is per host and outlives a reconnect attempt: only the channels under it
             // come and go. Every Rex connection of this host goes through the same route.
             val ssh = if (target.viaSsh) {
+                val key = sshKey.value
                 SshTunnel(
                     SshSettings(
                         host = target.host,
                         port = target.port,
                         user = target.sshUser,
-                        credentials = resolveSshCredentials(target, sshKey.value),
+                        credentials = SshCredentials(
+                            privateKey = key?.privateKey,
+                            passphrase = key?.passphrase?.takeIf { it.isNotEmpty() },
+                        ),
                         hostKey = target.sshHostKey.takeIf { it.isNotEmpty() },
                         socksPort = socksPort,
                     ),
@@ -720,7 +779,10 @@ class RexViewModel(app: Application) : AndroidViewModel(app) {
                 cachedSessions = cached,
                 trace = trace,
                 dialLimiter = if (prioritized) null else connections.dialLimiter,
-                onTransportReset = { ssh?.resetSession() },
+                onTransportReset = {
+                    ssh?.resetSession()
+                    pairedTunnel?.reset()
+                },
             )
             c.session = s
             if (selectedHostId == target.id) selectedSession = s
@@ -1232,7 +1294,7 @@ class RexViewModel(app: Application) : AndroidViewModel(app) {
         tailscale = tailscale.value,
         tailnetError = tailnetError.value,
         tailscaleStatus = tailscaleStatus.value,
-        tailnetPaths = tailnetPaths.value,
+        tailnetPaths = connections.paths,
         alerts = alerts.value,
         foreground = foregroundState.value,
         lastReturn = lastReturn,
@@ -1396,7 +1458,7 @@ class RexViewModel(app: Application) : AndroidViewModel(app) {
             }
             if (credentialChanged) {
                 hosts.value
-                    .filter { it.usesDefaultSshKey() }
+                    .filter { it.viaSsh }
                     .forEach { host ->
                         if (store.monitoringEnabled(host.id)) restartConnection(host)
                         else stopConnection(host.id)
@@ -1449,6 +1511,129 @@ class RexViewModel(app: Application) : AndroidViewModel(app) {
     fun replyPrompt(hostId: String, callId: String, reply: PromptReply) =
         runOnHost(hostId) { replyPrompt(callId, reply) }
 
+    /** Stages an incoming external `rex://pair?...` deep link for explicit user confirmation. */
+    fun openExternalPairingUri(raw: String) {
+        val link = PairingLinkParser.parse(raw)
+        if (link == null) {
+            _toasts.tryEmit(R.string.pairing_link_invalid)
+            return
+        }
+        _pendingExternalPairing.value = link
+    }
+
+    fun confirmExternalPairing() {
+        val link = _pendingExternalPairing.value ?: return
+        _pendingExternalPairing.value = null
+        startPairing(link)
+    }
+
+    fun dismissExternalPairing() {
+        _pendingExternalPairing.value = null
+    }
+
+    private fun findPairedHost(serverId: String): SavedHost? =
+        hosts.value.firstOrNull { host ->
+            host.hasPairingCredentials &&
+                PairingLinkParser.parseAddress(host.pairingAddress)?.serverId == serverId
+        }
+
+    /** Starts an interactive Rex pairing handshake and saves/connects the host on approval. */
+    fun startPairing(link: PairingLink, label: String = "", icon: HostIcon? = null) {
+        cancelPairingInternal()
+        val explicitLabel = label.trim()
+        val existing = findPairedHost(link.address.serverId)
+        val effectiveLabel = explicitLabel
+            .ifBlank { existing?.label.orEmpty() }
+            .ifBlank { link.name }
+            .ifBlank { "Rex" }
+        val effectiveIcon = icon ?: existing?.icon ?: inferHostIcon(effectiveLabel)
+        _pairingUi.value = PairingUiState(
+            link = link,
+            label = effectiveLabel,
+            icon = effectiveIcon,
+            progress = PairingProgress.Connecting,
+        )
+        pairingJob = viewModelScope.launch {
+            val active = try {
+                // StartPairing spawns a Go goroutine immediately; run under NonCancellable so a
+                // concurrent cancel never discards the returned handle before we can cancel it.
+                withContext(Dispatchers.IO + NonCancellable) { pairedTunnelBox.startPairing(link) }
+            } catch (e: Exception) {
+                if (currentCoroutineContext().isActive) {
+                    _pairingUi.value = _pairingUi.value?.copy(
+                        progress = PairingProgress.Failed(reason = "", detail = e.message ?: "Pairing failed"),
+                    )
+                }
+                return@launch
+            }
+            if (!currentCoroutineContext().isActive) {
+                active.cancel()
+                return@launch
+            }
+            activePairing = active
+            val outcome = active.progress.first { step ->
+                val cur = _pairingUi.value ?: return@first true
+                _pairingUi.value = cur.copy(progress = step)
+                step !is PairingProgress.Connecting && step !is PairingProgress.Waiting
+            }
+            activePairing = null
+            if (outcome is PairingProgress.Allowed) {
+                val cur = _pairingUi.value ?: return@launch
+                val currentExisting = findPairedHost(link.address.serverId)
+                val hostId = currentExisting?.id ?: HostStore.newId()
+                // Re-pairing an explicitly disconnected host should bring it back online.
+                store.setMonitoringEnabled(hostId, true)
+                saveHost(
+                    SavedHost(
+                        id = hostId,
+                        label = cur.label,
+                        host = Endpoint.PAIRING_HOST,
+                        port = Endpoint.PAIRING_PORT,
+                        plaintext = true,
+                        viaTailscale = false,
+                        viaPairing = true,
+                        pairingAddress = outcome.address,
+                        pairingClientKey = outcome.clientKey,
+                        icon = cur.icon,
+                    ),
+                )
+            }
+        }
+    }
+
+    fun dismissPairing() {
+        cancelPairingInternal()
+        _pairingUi.value = null
+    }
+
+    private fun cancelPairingInternal() {
+        pairingJob?.cancel()
+        pairingJob = null
+        val active = activePairing
+        activePairing = null
+        active?.cancel()
+    }
+
+    private fun persistUpdatedPairingAddress(c: HostConnection, newAddress: String) {
+        viewModelScope.launch {
+            if (!connections.isCurrent(c)) return@launch
+            val (ok, snapshot) = withContext(storeIo) {
+                store.updatePairingAddress(c.target.id, newAddress) to store.list()
+            }
+            if (ok) hosts.value = snapshot
+        }
+    }
+
+    private fun inferHostIcon(name: String): HostIcon {
+        val lower = name.lowercase()
+        return when {
+            "macbook" in lower -> HostIcon.MacBook
+            "studio" in lower -> HostIcon.MacStudio
+            "mini" in lower -> HostIcon.MacMini
+            else -> HostIcon.Desktop
+        }
+    }
+
     private fun stopConnection(hostId: String, clearAlerts: Boolean = true) {
         val c = connections[hostId] ?: return
         val terminalRetired = if (selectedHostId == hostId) {
@@ -1478,18 +1663,16 @@ private data class AlertKey(
 )
 
 private fun SavedHost.endpoint(): Endpoint =
-    Endpoint(host, port, plaintext, sshUser = sshUser.takeIf { it.isNotBlank() })
-
-internal fun SavedHost.usesDefaultSshKey(): Boolean = viaSsh && sshPassword.isEmpty()
-
-internal fun resolveSshCredentials(host: SavedHost, sshKey: SavedSshKey?): SshCredentials {
-    val password = host.sshPassword.takeIf { it.isNotEmpty() }
-    if (password != null) return SshCredentials(password = password)
-    return SshCredentials(
-        privateKey = sshKey?.privateKey,
-        passphrase = sshKey?.passphrase?.takeIf { it.isNotEmpty() },
-    )
-}
+    if (viaPairing) {
+        Endpoint(
+            host = label.ifBlank { Endpoint.PAIRING_HOST },
+            port = Endpoint.PAIRING_PORT,
+            plaintext = true,
+            viaPairing = true,
+        )
+    } else {
+        Endpoint(host, port, plaintext, sshUser = sshUser.takeIf { it.isNotBlank() })
+    }
 
 /**
  * Runs a session's teardown after whatever started it is gone. The disown it waits for is one
