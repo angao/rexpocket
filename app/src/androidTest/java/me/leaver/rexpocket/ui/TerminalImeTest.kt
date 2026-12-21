@@ -51,7 +51,7 @@ class TerminalImeTest {
         }
         pane = TerminalView(context)
         pane.session = session
-        keyboard = TerminalImeView(context)
+        keyboard = TerminalImeView(context, null)
         keyboard.pane = pane
     }
 
@@ -408,7 +408,7 @@ class TerminalImeTest {
 
             // Simulate switching panes on the same mounted TerminalImeView + TerminalView.
             keyboard.resetForPaneSwitch()
-            pane.resetForPaneSwitch(null)
+            pane.resetForPaneSwitch()
             assertEquals("", ic.getTextBeforeCursor(20, 0).toString())
 
             // Typing while the next pane's snapshot is in flight lands cleanly on the new session.

@@ -6,8 +6,8 @@ internal data class TerminalTheme(
     val background: Int,
     val cursor: Int,
     val selection: Int,
-    val cursorText: Int? = null,
-    val selectionForeground: Int? = null,
+    val cursorText: Int = background,
+    val selectionForeground: Int = foreground,
     val palette: List<Int> = emptyList(),
 )
 

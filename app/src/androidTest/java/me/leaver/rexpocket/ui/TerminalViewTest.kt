@@ -33,27 +33,37 @@ class TerminalViewTest {
         selection = 0xFFFFCC00.toInt(),
     )
     private val sent = StringBuilder()
-    private var resized: List<Int>? = null
+    @Volatile private var resized: List<Int>? = null
+    @Volatile private var cellWidthPx = 0
+    @Volatile private var cellHeightPx = 0
     private lateinit var session: TerminalSession
     private lateinit var view: TerminalView
 
     @Before
-    fun open() = onMain {
-        session = requireNotNull(TerminalSession.create(80, 24)) { "libghostty-vt could not make a terminal" }
-        session.transport = object : TerminalSession.Transport {
-            override fun sendInput(data: ByteArray) {
-                sent.append(String(data, Charsets.UTF_8))
-            }
+    fun open() {
+        onMain {
+            session = requireNotNull(TerminalSession.create(80, 24)) { "libghostty-vt could not make a terminal" }
+            session.transport = object : TerminalSession.Transport {
+                override fun sendInput(data: ByteArray) {
+                    sent.append(String(data, Charsets.UTF_8))
+                }
 
-            override fun sendResize(columns: Int, rows: Int, cellWidthPx: Int, cellHeightPx: Int) {
-                resized = listOf(columns, rows)
+                override fun sendResize(columns: Int, rows: Int, cellWidthPx: Int, cellHeightPx: Int) {
+                    resized = listOf(columns, rows)
+                    this@TerminalViewTest.cellWidthPx = cellWidthPx
+                    this@TerminalViewTest.cellHeightPx = cellHeightPx
+                    session.applyRemoteResize(columns, rows, cellWidthPx, cellHeightPx)
+                }
             }
+            view = TerminalView(context)
+            view.theme = theme
+            view.session = session
+            view.measure(exactly(WIDTH), exactly(HEIGHT))
+            view.layout(0, 0, WIDTH, HEIGHT)
         }
-        view = TerminalView(context)
-        view.theme = theme
-        view.session = session
-        view.measure(exactly(WIDTH), exactly(HEIGHT))
-        view.layout(0, 0, WIDTH, HEIGHT)
+        val deadline = SystemClock.uptimeMillis() + 1_000L
+        while (resized == null && SystemClock.uptimeMillis() < deadline) Thread.sleep(10)
+        InstrumentationRegistry.getInstrumentation().waitForIdleSync()
     }
 
     @After
@@ -153,7 +163,7 @@ class TerminalViewTest {
 
     @Test
     fun aMouseClickFinishesKeyboardInputAtTheOldCursor() {
-        val keyboard = onMainResult { TerminalImeView(context).also { it.pane = view } }
+        val keyboard = onMainResult { TerminalImeView(context, null).also { it.pane = view } }
         val ic = onMainResult { keyboard.onCreateInputConnection(EditorInfo()) }
         onMain { ic.setComposingText("old position", 1) }
         tap(40f, 40f)
@@ -192,9 +202,15 @@ class TerminalViewTest {
         var link: String? = null
         onMain { view.onLink = { link = it.text } }
 
-        longPress(x = 12f * 8, y = 10f)
+        // Column 12 sits inside "https://example.com/pull/7" (columns 5..30) regardless of device DPI.
+        assertTrue("expected measured cellWidthPx > 0", cellWidthPx > 0)
+        longPress(x = 12.5f * cellWidthPx, y = 0.5f * cellHeightPx)
 
-        assertEquals("https://example.com/pull/7", link)
+        assertEquals(
+            "cell=${cellWidthPx}x${cellHeightPx}, resized=$resized, selected=${onMainResult { view.selectedText() }}",
+            "https://example.com/pull/7",
+            link,
+        )
     }
 
     @Test
@@ -203,7 +219,7 @@ class TerminalViewTest {
 
         longPress(x = 3f, y = 10f)
 
-        assertEquals("alpha", session.selectionText())
+        assertEquals("alpha", onMainResult { view.selectedText() })
         val picture = render()
         var highlighted = 0
         for (y in 0 until CELL_PROBE_H) for (x in 0 until WIDTH) if (picture.getPixel(x, y) == theme.selection) highlighted++
@@ -236,7 +252,7 @@ class TerminalViewTest {
         assertTrue("cursor text pixels: $cursorTextPixels", cursorTextPixels > 0)
 
         longPress(x = 3f, y = 10f)
-        assertEquals("MMMM", session.selectionText())
+        assertEquals("MMMM", onMainResult { view.selectedText() })
         val withSelection = render()
         var selectionBgPixels = 0
         var selectionFgPixels = 0

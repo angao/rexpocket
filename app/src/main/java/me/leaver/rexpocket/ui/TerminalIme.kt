@@ -21,7 +21,7 @@ import me.leaver.rexpocket.terminal.TerminalView
  * spans here. Only this keyboard's current input is editable. The remote program owns the screen.
  */
 @SuppressLint("ViewConstructor")
-internal class TerminalImeView(context: Context, private val flushInput: ((String) -> Unit)? = null) : EditText(context) {
+internal class TerminalImeView(context: Context, private val flushInput: ((String) -> Unit)?) : EditText(context) {
     var pane: TerminalView? = null
         set(value) {
             if (value === field) return
@@ -65,6 +65,13 @@ internal class TerminalImeView(context: Context, private val flushInput: ((Strin
         raise()
     }
 
+    fun hideIme() {
+        requestedUntil = 0L
+        context.getSystemService(InputMethodManager::class.java)?.hideSoftInputFromWindow(windowToken, 0)
+        clearFocus()
+        if (pane?.hardwareKeys == true) pane?.requestFocus()
+    }
+
     /** A latched Ctrl/Alt/Shift needs the next letter immediately, even on a composing keyboard. */
     fun setKeyModifiers(active: Boolean) {
         val type = if (active) KEY_INPUT else TEXT_INPUT
@@ -100,7 +107,6 @@ internal class TerminalImeView(context: Context, private val flushInput: ((Strin
             raise()
         } else if (pane != null) {
             finishInput()
-            if (pane?.hardwareKeys == true) pane?.requestFocus()
         }
     }
 
@@ -169,6 +175,7 @@ internal class TerminalImeView(context: Context, private val flushInput: ((Strin
         super.onEndBatchEdit()
         inBatch = false
         if (!rebasing) syncTerminal()
+        committedInBatch = null
     }
 
     private fun syncTerminal() {
@@ -183,7 +190,7 @@ internal class TerminalImeView(context: Context, private val flushInput: ((Strin
             line.compose(buffer.toString(), start, end, committed)
         } else {
             val caret = selectionEnd.takeIf { it >= 0 && selectionStart == it }
-            line.edit(committed ?: buffer.toString(), caret)
+            line.edit(buffer.toString(), caret)
         }
         move(edit.moveBefore)
         repeat(edit.backspaces) { key(KeyEvent.KEYCODE_DEL) }
@@ -303,10 +310,15 @@ internal class TerminalImeView(context: Context, private val flushInput: ((Strin
             return true
         }
         if (event.hasNoModifiers() && (keyCode == KeyEvent.KEYCODE_DEL || keyCode == KeyEvent.KEYCODE_FORWARD_DEL)) {
-            if (selectionStart != selectionEnd) {
+            val selStart = minOf(selectionStart, selectionEnd)
+            val selEnd = maxOf(selectionStart, selectionEnd)
+            if (selStart >= 0 && selStart != selEnd) {
                 beginBatchEdit()
-                editableText.delete(minOf(selectionStart, selectionEnd), maxOf(selectionStart, selectionEnd))
-                endBatchEdit()
+                try {
+                    editableText.delete(selStart, selEnd)
+                } finally {
+                    endBatchEdit()
+                }
                 return true
             }
             val before = if (keyCode == KeyEvent.KEYCODE_DEL) 1 else 0

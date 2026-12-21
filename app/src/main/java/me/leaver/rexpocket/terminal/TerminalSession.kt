@@ -2,11 +2,15 @@ package me.leaver.rexpocket.terminal
 
 import android.os.Handler
 import android.os.Looper
-import java.util.concurrent.LinkedBlockingQueue
-import java.util.concurrent.ThreadPoolExecutor
-import java.util.concurrent.TimeUnit
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
+import java.nio.IntBuffer
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicLong
+import java.util.concurrent.locks.ReentrantLock
+import kotlin.concurrent.withLock
+import me.leaver.rexpocket.singleThreadExecutor
 
 /**
  * One pane's terminal: a libghostty-vt emulator that Rex's output is fed into, and the bytes a
@@ -17,14 +21,8 @@ import java.util.concurrent.atomic.AtomicInteger
  */
 internal class TerminalSession private constructor(
     private var handle: Long,
-    /**
-     * True for Rex-streamed panes: view size changes are reported to Rex (debounced) without
-     * speculatively mutating the local emulator, and the local grid resizes only at the server's
-     * in-band [applyRemoteResize] barrier so byte-stream order stays exact.
-     */
-    private val remoteSized: Boolean = false,
-    /** Shared monitor with [historyDecoder] when scrollback is still being restored incrementally. */
-    private val lock: Any = Any(),
+    /** Shared lock with [historyDecoder] when scrollback is still being restored incrementally. */
+    private val lock: ReentrantLock = ReentrantLock(),
     private var historyDecoder: SnapshotStream? = null,
 ) {
     /** Where what the user types, and the size the pane was given, go: to Rex, not to a local process. */
@@ -42,8 +40,8 @@ internal class TerminalSession private constructor(
 
     /** Program-initiated clipboard access (OSC 52 / OSC 1337 Copy / OSC 5522). */
     interface Clipboard {
-        /** Copies UTF-8 text from the program to the device clipboard; returns true if accepted. */
-        fun write(text: String): Boolean
+        /** Copies UTF-8 text from the program to the device clipboard. */
+        fun write(text: String)
 
         /** Reads UTF-8 text from the device clipboard, or null when empty or unavailable. Called under [lock]; avoid blocking where possible. */
         fun read(): String?
@@ -62,10 +60,6 @@ internal class TerminalSession private constructor(
     /** Called when the viewport explicitly jumps (bottom or prompt), so the view can stop an active fling. */
     @Volatile
     var onScrollJump: (() -> Unit)? = null
-
-    /** Called on the main thread for what the view has selected, when something asks for it as text. */
-    @Volatile
-    var selection: (() -> String)? = null
 
     var theme: TerminalTheme? = null
         set(value) {
@@ -114,7 +108,12 @@ internal class TerminalSession private constructor(
     private val version = AtomicInteger(0)
     private val writeLock = Any()
     private val frameBuildLock = Any()
+    private var frameBuffer: ByteBuffer? = null
+    private var frameInts: IntBuffer? = null
+    private var frameScratch: IntArray = EMPTY_INTS
     private val framePending = AtomicBoolean(false)
+    // Packed scroll state: bit 63 = scrollToBottom flag, low 32 bits = saturating signed line delta.
+    private val pendingScroll = AtomicLong(0L)
     private var notifiedFrame: TerminalFrame? = null
     private var forceNextFull = false
     @Volatile private var published: Published? = null
@@ -128,15 +127,18 @@ internal class TerminalSession private constructor(
     private val pendingClipWrites = ArrayList<String>(1)
     private val pendingClipReplies = ArrayList<ByteArray>(1)
     private val clipboardBridge = object : GhosttyVt.ClipboardBridge {
-        override fun onWrite(location: Int, data: ByteArray): Boolean {
+        override fun onWrite(data: ByteArray) {
             pendingClipWrites += data.toString(Charsets.UTF_8)
-            return true
         }
 
-        override fun onRead(location: Int, listOnly: Boolean): ByteArray? {
+        override fun onRead(listOnly: Boolean): ByteArray? {
             val text = runCatching { clipboard?.read() }.getOrNull()
-            if (text.isNullOrEmpty()) return null
-            return if (listOnly) EMPTY else text.toByteArray(Charsets.UTF_8)
+            // Every UTF-16 code unit encodes to at least 1 UTF-8 byte, so oversized clipboards are
+            // rejected before allocating a multi-megabyte UTF-8 ByteArray.
+            if (text.isNullOrEmpty() || text.length > CLIPBOARD_MAX_BYTES) return null
+            if (listOnly) return EMPTY
+            val bytes = text.toByteArray(Charsets.UTF_8)
+            return if (bytes.size > CLIPBOARD_MAX_BYTES) null else bytes
         }
 
         override fun onReply(bytes: ByteArray) {
@@ -146,7 +148,7 @@ internal class TerminalSession private constructor(
     }
 
     private inline fun <T> withHandle(block: (Long) -> T): T? =
-        synchronized(lock) { if (handle == 0L || closed) null else block(handle) }
+        lock.withLock { if (handle == 0L || closed) null else block(handle) }
 
     /** Feeds what the program printed in bounded chunks so input and scroll are not starved. */
     fun feedOutput(bytes: ByteArray) {
@@ -159,12 +161,13 @@ internal class TerminalSession private constructor(
                 val len = minOf(WRITE_CHUNK_BYTES, bytes.size - offset)
                 var writes: List<String>? = null
                 var replies: List<ByteArray>? = null
-                val ok = synchronized(lock) {
+                val ok = lock.withLock {
                     if (handle == 0L) {
                         false
                     } else {
                         pendingClipWrites.clear()
                         pendingClipReplies.clear()
+                        drainPendingScrollLocked(handle)
                         GhosttyVt.nativeWrite(handle, bytes, offset, len, bridge)
                         version.incrementAndGet()
                         if (pendingClipWrites.isNotEmpty()) {
@@ -215,10 +218,35 @@ internal class TerminalSession private constructor(
                     buildFrame(notify = true)
                     if (version.get() == targetVersion && !framePending.get()) break
                 }
-            } finally {
+            } catch (t: Throwable) {
                 framePending.set(false)
+                throw t
             }
         }
+    }
+
+    private fun ensureFrameBuffer(minWords: Int) {
+        require(minWords in 1..MAX_FRAME_WORDS) { "frame word count $minWords exceeds direct buffer limit" }
+        val existingInts = frameInts
+        if (frameBuffer != null && existingInts != null && existingInts.capacity() >= minWords) return
+        val capWords = maxOf(
+            minWords.toLong(),
+            INITIAL_FRAME_WORDS.toLong(),
+            (existingInts?.capacity() ?: 0).toLong() * 2L,
+        ).coerceAtMost(MAX_FRAME_WORDS.toLong()).toInt()
+        val nextBuf = ByteBuffer.allocateDirect(capWords * 4).order(ByteOrder.nativeOrder())
+        frameBuffer = nextBuf
+        frameInts = nextBuf.asIntBuffer()
+    }
+
+    private fun drainPendingScrollLocked(h: Long, bumpVersion: Boolean = false) {
+        if (pendingScroll.get() == 0L) return
+        val packed = pendingScroll.getAndSet(0L)
+        if (packed == 0L) return
+        if ((packed and SCROLL_TO_BOTTOM_BIT) != 0L) GhosttyVt.nativeScrollToBottom(h)
+        val delta = packed.toInt()
+        if (delta != 0) GhosttyVt.nativeScroll(h, delta)
+        if (bumpVersion) version.incrementAndGet()
     }
 
     private fun buildFrame(notify: Boolean): TerminalFrame? {
@@ -228,7 +256,7 @@ internal class TerminalSession private constructor(
             if (closed) return null
             val targetVersion = version.get()
             val prevPub = published
-            if (prevPub != null && prevPub.version == targetVersion) {
+            if (prevPub != null && prevPub.version == targetVersion && pendingScroll.get() == 0L) {
                 next = prevPub.frame
                 shouldNotify = notify && notifiedFrame !== next
                 if (shouldNotify) notifiedFrame = next
@@ -236,22 +264,41 @@ internal class TerminalSession private constructor(
                 val prev = prevPub?.frame
                 val forceFull = forceNextFull || prev == null
                 var snapshotVersion = targetVersion
-                val words = synchronized(lock) {
+                ensureFrameBuffer(INITIAL_FRAME_WORDS)
+                val wordCount = lock.withLock {
                     if (handle == 0L) {
-                        null
+                        0
                     } else {
+                        // Snapshot version strictly BEFORE draining pendingScroll so a scroll that
+                        // arrives after drain can never be absorbed into snapshotVersion undrained.
                         snapshotVersion = version.get()
-                        GhosttyVt.nativeFrame(handle, forceFull)
+                        drainPendingScrollLocked(handle)
+                        var n = GhosttyVt.nativeFrame(handle, forceFull, frameBuffer)
+                        if (n < 0) {
+                            // libghostty already cleared dirty flags when staging; mark full before allocating
+                            // so an OOM/IAE leaves the session requesting a clean full frame next time.
+                            forceNextFull = true
+                            ensureFrameBuffer(-n)
+                            n = GhosttyVt.nativeFrame(handle, forceFull = false, frameBuffer)
+                        }
+                        n
                     }
                 }
-                if (words == null) {
+                if (wordCount <= 0) {
                     forceNextFull = true
                     return null
                 }
                 // Mark dirty until parse + publish succeed; nativeFrame already cleared libghostty's dirty flags.
                 forceNextFull = true
-                // Parse strictly outside [lock] so concurrent feedOutput/scroll are not stalled.
-                next = TerminalFrame.parse(words, if (forceFull) null else prev)
+                // Bulk-copy direct IntBuffer into a reused IntArray outside [lock] so parse avoids
+                // per-word direct buffer JNI/bounds overhead without stalling feedOutput/scroll.
+                if (frameScratch.size < wordCount) {
+                    frameScratch = IntArray(maxOf(wordCount, frameScratch.size * 2))
+                }
+                val ints = checkNotNull(frameInts)
+                ints.position(0)
+                ints.get(frameScratch, 0, wordCount)
+                next = TerminalFrame.parse(frameScratch, wordCount, if (forceFull) null else prev)
                 published = Published(snapshotVersion, next)
                 forceNextFull = false
                 shouldNotify = notify && notifiedFrame !== next
@@ -263,43 +310,45 @@ internal class TerminalSession private constructor(
     }
 
     /**
-     * Reports the view's desired grid. Standalone/local sessions resize the emulator immediately;
-     * Rex-streamed sessions ([remoteSized]) send the desired size to Rex and wait for the server's
-     * ordered in-band [applyRemoteResize] barrier. Set [immediate] when the target grid is already
+     * Reports the view's desired grid to Rex (debounced) without speculatively mutating the local
+     * emulator; the local grid resizes only at the server's ordered in-band [applyRemoteResize]
+     * barrier so byte-stream order stays exact. Set [immediate] when the target grid is already
      * final (e.g. IME target height for an alt-screen TUI) to avoid waiting for the debounce window.
      */
     fun resize(columns: Int, rows: Int, cellWidthPx: Int, cellHeightPx: Int, immediate: Boolean = false) {
         if (columns <= 0 || rows <= 0 || closed) return
         val cw = cellWidthPx.coerceAtLeast(1)
         val ch = cellHeightPx.coerceAtLeast(1)
-        if (columns == requestedColumns && rows == requestedRows && cw == requestedCellWidthPx && ch == requestedCellHeightPx) return
-        requestedColumns = columns
-        requestedRows = rows
-        requestedCellWidthPx = cw
-        requestedCellHeightPx = ch
-        if (!remoteSized) {
-            val mutated = withHandle { h ->
-                this.cellWidthPx = cw
-                this.cellHeightPx = ch
-                GhosttyVt.nativeResize(h, columns, rows, cw, ch)
-                version.incrementAndGet()
-            }
-            if (mutated != null) scheduleFrameBuild()
-        }
         var immediateTransport: Transport? = null
         synchronized(resizeLock) {
+            if (closed) return
+            val activeTransport = transport
+            if (immediate && activeTransport == null) return
+            if (columns == requestedColumns && rows == requestedRows &&
+                cw == requestedCellWidthPx && ch == requestedCellHeightPx) return
             pendingResize?.let(main::removeCallbacks)
             pendingResize = null
-            if (closed) return
+            requestedColumns = columns
+            requestedRows = rows
+            requestedCellWidthPx = cw
+            requestedCellHeightPx = ch
             if (immediate) {
-                immediateTransport = transport
+                immediateTransport = activeTransport
             } else {
                 val send = Runnable {
-                    val activeTransport = synchronized(resizeLock) {
+                    val t = synchronized(resizeLock) {
                         pendingResize = null
-                        if (closed) null else transport
+                        if (closed) {
+                            null
+                        } else {
+                            val current = transport
+                            if (current == null && requestedColumns == columns && requestedRows == rows) {
+                                requestedColumns = 0
+                            }
+                            current
+                        }
                     }
-                    activeTransport?.sendResize(columns, rows, cw, ch)
+                    t?.sendResize(columns, rows, cw, ch)
                 }
                 pendingResize = send
                 main.postDelayed(send, RESIZE_DEBOUNCE_MS)
@@ -320,6 +369,7 @@ internal class TerminalSession private constructor(
                 val ch = cellHeightPx.takeIf { it > 0 } ?: requestedCellHeightPx.takeIf { it > 0 } ?: this.cellHeightPx
                 this.cellWidthPx = cw
                 this.cellHeightPx = ch
+                drainPendingScrollLocked(h)
                 GhosttyVt.nativeResize(h, columns, rows, cw, ch)
                 version.incrementAndGet()
             }
@@ -327,7 +377,7 @@ internal class TerminalSession private constructor(
         if (applied != null) scheduleFrameBuild()
     }
 
-    internal fun isClosedLocked(): Boolean = handle == 0L
+    internal fun isClosedLocked(): Boolean = closed || handle == 0L
 
     internal fun markChangedLocked() {
         version.incrementAndGet()
@@ -350,41 +400,44 @@ internal class TerminalSession private constructor(
      * emulator version). Otherwise dispatches the scroll and returns `true` even if the native
      * viewport cannot move further.
      */
+    private fun isKnownClamped(lines: Int): Boolean {
+        val current = published ?: return false
+        val atEdge = (lines < 0 && current.frame.scrollOffset <= 0) || (lines > 0 && current.frame.atBottom)
+        if (!atEdge || !lock.tryLock()) return false
+        return try {
+            published === current && current.version == version.get() && pendingScroll.get() == 0L
+        } finally {
+            lock.unlock()
+        }
+    }
+
     fun scroll(lines: Int): Boolean {
-        if (lines == 0) return false
-        val moved = withHandle { h ->
-            val current = published
-            if (current != null && current.version == version.get() &&
-                ((lines < 0 && current.frame.scrollOffset <= 0) || (lines > 0 && current.frame.atBottom))
-            ) {
-                return@withHandle false
-            }
-            GhosttyVt.nativeScroll(h, lines)
-            version.incrementAndGet()
-            true
-        } == true
-        if (moved) scheduleFrameBuild()
-        return moved
+        if (lines == 0 || closed || isKnownClamped(lines)) return false
+        pendingScroll.updateAndGet { cur ->
+            val sum = (cur.toInt().toLong() + lines.toLong()).coerceIn(Int.MIN_VALUE.toLong(), Int.MAX_VALUE.toLong())
+            (cur and SCROLL_TO_BOTTOM_BIT) or (sum and 0xffffffffL)
+        }
+        version.incrementAndGet()
+        scheduleFrameBuild()
+        return true
     }
 
     fun scrollToBottom() {
-        val moved = withHandle { h ->
-            val current = published
-            if (current != null && current.version == version.get() && current.frame.atBottom) return@withHandle false
-            GhosttyVt.nativeScrollToBottom(h)
-            version.incrementAndGet()
-            true
-        } ?: return
+        if (closed) return
         onScrollJump?.let { cb ->
             if (Looper.myLooper() == Looper.getMainLooper()) cb() else main.post(cb)
         }
-        if (moved) scheduleFrameBuild()
+        if (isKnownClamped(1)) return
+        pendingScroll.set(SCROLL_TO_BOTTOM_BIT)
+        version.incrementAndGet()
+        scheduleFrameBuild()
     }
 
     /** Jumps by [delta] OSC 133 prompts relative to the viewport top (negative = previous). */
     fun scrollPrompt(delta: Int) {
         if (delta == 0) return
         val moved = withHandle { h ->
+            drainPendingScrollLocked(h)
             GhosttyVt.nativeScrollPrompt(h, delta)
             version.incrementAndGet()
             true
@@ -435,21 +488,36 @@ internal class TerminalSession private constructor(
     fun encodeClick(column: Int, row: Int, cellWidthPx: Int, cellHeightPx: Int): ByteArray =
         withHandle { GhosttyVt.nativeClick(it, column, row, cellWidthPx, cellHeightPx) } ?: EMPTY
 
+    internal sealed interface ImageLoad {
+        class Ready(val pixels: ImagePixels) : ImageLoad
+        data object Unavailable : ImageLoad
+        data object Rejected : ImageLoad
+    }
+
     /** The pixels of a stored Kitty image, or null when there is none or they have not all arrived. */
-    fun imagePixels(imageId: Int): ImagePixels? {
+    fun imagePixels(imageId: Int): ImagePixels? = (loadImage(imageId) as? ImageLoad.Ready)?.pixels
+
+    /** Loads a stored Kitty image's pixels, distinguishing transient absence from permanent rejection. */
+    internal fun loadImage(imageId: Int): ImageLoad {
         val dims = IntArray(2)
-        val raw = withHandle { GhosttyVt.nativeImageCopy(it, imageId) } ?: return null
-        if (raw == 0L) return null
-        val argb = GhosttyVt.nativeImageToArgb(raw, dims) ?: return null
+        val raw = withHandle { GhosttyVt.nativeImageCopy(it, imageId) } ?: return ImageLoad.Unavailable
+        if (raw == IMAGE_REJECTED) return ImageLoad.Rejected
+        if (raw == 0L) return ImageLoad.Unavailable
+        val argb = GhosttyVt.nativeImageToArgb(raw, dims) ?: return ImageLoad.Unavailable
         val width = dims[0]
         val height = dims[1]
-        if (width <= 0 || height <= 0 || width.toLong() * height != argb.size.toLong()) return null
-        return ImagePixels(width, height, argb)
+        if (width <= 0 || height <= 0 || width.toLong() * height != argb.size.toLong()) {
+            return ImageLoad.Unavailable
+        }
+        return ImageLoad.Ready(ImagePixels(width, height, argb))
     }
 
     /** The link a program attached to a cell with OSC 8, if any. */
     fun hyperlinkAt(column: Int, row: Int): String? =
-        withHandle { GhosttyVt.nativeHyperlinkAt(it, column, row) }?.toString(Charsets.UTF_8)
+        withHandle { h ->
+            drainPendingScrollLocked(h, bumpVersion = true)
+            GhosttyVt.nativeHyperlinkAt(h, column, row)
+        }?.toString(Charsets.UTF_8)
 
     /** Formats plain text across screen coordinates (scrollback + active), unwrapped and trimmed. */
     fun formatSelection(startColumn: Int, startRow: Int, endColumn: Int, endRow: Int): String? =
@@ -459,9 +527,6 @@ internal class TerminalSession private constructor(
     /** OSC 133 semantic command output bounds `[startCol, startRow, endCol, endRow]` for a screen coordinate. */
     fun selectOutputAt(column: Int, screenRow: Int): IntArray? =
         withHandle { GhosttyVt.nativeSelectOutput(it, column, screenRow) }
-
-    /** The text the view has selected, empty if nothing is. */
-    fun selectionText(): String = selection?.invoke().orEmpty()
 
     /**
      * Marks the session closed and synchronously clears callbacks, transport, and any pending
@@ -478,19 +543,21 @@ internal class TerminalSession private constructor(
         clipboard = null
         onChanged = null
         onScrollJump = null
-        selection = null
     }
 
     fun close() {
         detach()
         synchronized(frameBuildLock) {
-            synchronized(lock) {
+            lock.withLock {
                 // Free any active snapshot decoder before freeing the native terminal it borrows.
                 historyDecoder?.closeDecoderLocked()
                 historyDecoder = null
                 if (handle != 0L) GhosttyVt.nativeFree(handle)
                 handle = 0L
             }
+            frameBuffer = null
+            frameInts = null
+            frameScratch = EMPTY_INTS
             notifiedFrame = null
             forceNextFull = false
             published = null
@@ -500,37 +567,25 @@ internal class TerminalSession private constructor(
     companion object {
         private const val RESIZE_DEBOUNCE_MS = 80L
         private const val WRITE_CHUNK_BYTES = 16_384
+        // Matches RP_CLIPBOARD_MAX_BYTES in native/ghostty/shim.h.
+        private const val CLIPBOARD_MAX_BYTES = 512 * 1024
+        private const val IMAGE_REJECTED = -1L
+        private const val INITIAL_FRAME_WORDS = 16_384
+        private const val MAX_FRAME_WORDS = Int.MAX_VALUE / 4
+        private const val SCROLL_TO_BOTTOM_BIT = Long.MIN_VALUE
         private val EMPTY = ByteArray(0)
-        private val frameExecutor = ThreadPoolExecutor(
-            1, 1, 30L, TimeUnit.SECONDS, LinkedBlockingQueue(),
-        ) { Thread(it, "rexpocket-frame").apply { isDaemon = true } }.apply {
-            allowCoreThreadTimeOut(true)
-        }
+        private val EMPTY_INTS = IntArray(0)
+        private val frameExecutor = singleThreadExecutor("rexpocket-frame")
 
         /** An empty terminal, for a pane that has no snapshot to start from. */
-        fun create(columns: Int, rows: Int, remoteSized: Boolean = false): TerminalSession? =
-            GhosttyVt.nativeCreate(columns, rows).takeIf { it != 0L }?.let { TerminalSession(it, remoteSized) }
+        fun create(columns: Int, rows: Int): TerminalSession? =
+            GhosttyVt.nativeCreate(columns, rows).takeIf { it != 0L }?.let { TerminalSession(it) }
 
         /** Wraps a terminal restored incrementally from [decoder], sharing [lock] until history finishes. */
         internal fun restored(
             handle: Long,
-            remoteSized: Boolean,
             decoder: SnapshotStream,
-            lock: Any,
-        ): TerminalSession = TerminalSession(handle, remoteSized = remoteSized, lock = lock, historyDecoder = decoder)
-
-        /** Restores a complete `GHOSTSNP` snapshot synchronously, or returns null if unreadable. */
-        fun restore(snapshot: ByteArray, remoteSized: Boolean = false): TerminalSession? =
-            SnapshotStream(remoteSized = remoteSized).use { stream ->
-                val state = stream.feed(snapshot)
-                if (state != SnapshotStream.SCREEN_IN && state != SnapshotStream.WHOLE) return null
-                val session = stream.ready() ?: return null
-                if (state == SnapshotStream.WHOLE) {
-                    while (stream.history() >= 0) {
-                        // Drain all scrollback pages synchronously.
-                    }
-                }
-                session
-            }
+            lock: ReentrantLock,
+        ): TerminalSession = TerminalSession(handle, lock = lock, historyDecoder = decoder)
     }
 }

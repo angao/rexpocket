@@ -90,13 +90,12 @@ internal object TerminalLinks {
         val text = StringBuilder()
         var pressed = -1
         for (r in top..bottom) {
+            val rowData = frame.row(r)
             for (c in 0 until frame.columns) {
-                val i = frame.index(c, r)
-                val width = frame.width(i)
+                val width = rowData.width(c)
                 if (width == 0) continue
                 val startIndex = text.length
-                val glyph = if (frame.isBlank(i)) " " else frame.cellText(i)
-                text.append(glyph)
+                if (rowData.isBlank(c)) text.append(' ') else rowData.appendCellText(c, text)
                 if (pressed < 0 && r == row && column >= c && column < c + width) {
                     pressed = startIndex
                 }

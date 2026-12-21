@@ -110,7 +110,7 @@ class TerminalPaneFeedTest {
                 current = s
             },
             onEvent = { events += it },
-            decoderFactory = { SnapshotStream(maxBytes = readyEnd.toLong(), remoteSized = true) },
+            decoderFactory = { SnapshotStream(maxBytes = readyEnd.toLong()) },
             ioDispatcher = Dispatchers.Unconfined,
             clockMs = { 0L },
         )
@@ -144,7 +144,7 @@ class TerminalPaneFeedTest {
                 current = s
             },
             onEvent = { events += it },
-            decoderFactory = { SnapshotStream(maxBytes = 16L, remoteSized = true) },
+            decoderFactory = { SnapshotStream(maxBytes = 16L) },
             ioDispatcher = Dispatchers.Unconfined,
             clockMs = { 0L },
         )
@@ -210,7 +210,7 @@ class TerminalPaneFeedTest {
                 current = s
             },
             decoderFactory = {
-                object : SnapshotStream(remoteSized = true) {
+                object : SnapshotStream() {
                     override fun close() {
                         closedCount++
                         super.close()
@@ -241,7 +241,7 @@ class TerminalPaneFeedTest {
                 currentSession = { null },
                 attach = { sessions += it },
                 decoderFactory = {
-                    object : SnapshotStream(remoteSized = true) {
+                    object : SnapshotStream() {
                         override fun close() {
                             closedCount++
                             super.close()
@@ -308,7 +308,7 @@ class TerminalPaneFeedTest {
                 current = s
             },
             onEvent = { events += it },
-            decoderFactory = { SnapshotStream(maxBytes = 16L, remoteSized = true) },
+            decoderFactory = { SnapshotStream(maxBytes = 16L) },
             ioDispatcher = Dispatchers.Unconfined,
             clockMs = { 0L },
         )

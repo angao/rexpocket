@@ -12,6 +12,7 @@ a JDK for jni.h: JAVA_HOME, or --jdk.
 To move to a newer Ghostty: change `revision`, `source_url` and `source_sha256` in the manifest
 (and `zig_version` if the revision asks for another one), then rebuild.
 """
+
 import argparse
 import hashlib
 import json
@@ -59,7 +60,11 @@ def extract(archive, destination):
         for member in tar.getmembers():
             (base / member.name).resolve().relative_to(base)
             if member.issym() or member.islnk():
-                link = (base / member.name).parent / member.linkname if member.issym() else base / member.linkname
+                link = (
+                    (base / member.name).parent / member.linkname
+                    if member.issym()
+                    else base / member.linkname
+                )
                 link.resolve().relative_to(base)
         tar.extractall(base)
 
@@ -75,22 +80,39 @@ def android_ndk():
         for line in properties.read_text().splitlines():
             if line.startswith("sdk.dir="):
                 sdks.append(Path(line.split("=", 1)[1].strip()))
-    sdks += [Path(os.environ[v]) for v in ("ANDROID_HOME", "ANDROID_SDK_ROOT") if os.environ.get(v)]
+    sdks += [
+        Path(os.environ[v])
+        for v in ("ANDROID_HOME", "ANDROID_SDK_ROOT")
+        if os.environ.get(v)
+    ]
     sdks.append(Path.home() / "Library/Android/sdk")
     for sdk in sdks:
-        versions = sorted((sdk / "ndk").glob("*/"), key=lambda p: [int(x) for x in p.name.split(".") if x.isdigit()])
+        versions = sorted(
+            (sdk / "ndk").glob("*/"),
+            key=lambda p: [int(x) for x in p.name.split(".") if x.isdigit()],
+        )
         if versions:
             return versions[-1]
     raise SystemExit("no Android NDK found; install one or set ANDROID_NDK_HOME")
 
 
 def main():
-    parser = argparse.ArgumentParser(description="Build libghostty_jni for Android arm64, or with --host for this computer.")
-    parser.add_argument("--host", action="store_true", help="build for this computer, for the JVM unit tests")
-    parser.add_argument("--jdk", help="JDK providing jni.h for --host; defaults to JAVA_HOME")
+    parser = argparse.ArgumentParser(
+        description="Build libghostty_jni for Android arm64, or with --host for this computer."
+    )
+    parser.add_argument(
+        "--host",
+        action="store_true",
+        help="build for this computer, for the JVM unit tests",
+    )
+    parser.add_argument(
+        "--jdk", help="JDK providing jni.h for --host; defaults to JAVA_HOME"
+    )
     args = parser.parse_args()
     manifest = json.loads((NATIVE / "source.json").read_text())
-    arch = {"arm64": "aarch64", "aarch64": "aarch64", "x86_64": "x86_64"}[platform.machine()]
+    arch = {"arm64": "aarch64", "aarch64": "aarch64", "x86_64": "x86_64"}[
+        platform.machine()
+    ]
     host = {"Darwin": "macos", "Linux": "linux"}[platform.system()]
     cache = BUILD / "cache"
     cache.mkdir(parents=True, exist_ok=True)
@@ -110,7 +132,14 @@ def main():
         # Zig's own HTTP client fetches Ghostty's dependencies, and an HTTP proxy such as a local
         # Surge/Clash one answers it 400 Bad Request. Direct access works; set
         # GHOSTTY_ZIG_KEEP_PROXY=1 if this network only reaches the internet through a proxy.
-        for name in ("http_proxy", "https_proxy", "all_proxy", "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY"):
+        for name in (
+            "http_proxy",
+            "https_proxy",
+            "all_proxy",
+            "HTTP_PROXY",
+            "HTTPS_PROXY",
+            "ALL_PROXY",
+        ):
             env.pop(name, None)
     # Ghostty's Zig dependencies stay with this build, not in the user's shared ~/.cache/zig.
     env.setdefault("ZIG_GLOBAL_CACHE_DIR", str(BUILD / "zig-cache"))
@@ -121,52 +150,137 @@ def main():
     release = manifest["release"]
     if not release.startswith("vt-"):
         raise SystemExit(f"release is not a libghostty-vt tag: {release}")
-    app_version = re.search(r'(?m)^\s*\.version = "([^"]+)"', (source_root / "build.zig.zon").read_text())
+    app_version = re.search(
+        r'(?m)^\s*\.version = "([^"]+)"', (source_root / "build.zig.zon").read_text()
+    )
     if not app_version:
         raise SystemExit(f"no version in {source_root / 'build.zig.zon'}")
-    zig_build = [zig_root / "zig", "build", "-Demit-lib-vt", "-Demit-macos-app=false", "-Demit-xcframework=false",
-                 "-Doptimize=ReleaseFast", f"-Dlib-version-string={release.removeprefix('vt-')}",
-                 f"-Dversion-string={app_version.group(1)}"]
+    zig_build = [
+        zig_root / "zig",
+        "build",
+        "-Demit-lib-vt",
+        "-Demit-macos-app=false",
+        "-Demit-xcframework=false",
+        "-Doptimize=ReleaseFast",
+        f"-Dlib-version-string={release.removeprefix('vt-')}",
+        f"-Dversion-string={app_version.group(1)}",
+    ]
     objects = BUILD / ("obj-host" if args.host else "obj")
     objects.mkdir(parents=True, exist_ok=True)
     sources = [NATIVE / "shim.c", NATIVE / "jni.c"]
-    common = ["-c", "-fPIC", "-O2", "-Wall", "-Wextra", "-Wno-c99-designator", "-DGHOSTTY_STATIC"]
+    common = [
+        "-c",
+        "-fPIC",
+        "-O3",
+        "-Wall",
+        "-Wextra",
+        "-Wno-c99-designator",
+        "-DGHOSTTY_STATIC",
+    ]
 
     if args.host:
         jdk = Path(args.jdk or os.environ.get("JAVA_HOME") or "")
         include = jdk / "include"
         if not (include / "jni.h").exists():
-            raise SystemExit("--host needs a JDK for jni.h: set JAVA_HOME or pass --jdk")
+            raise SystemExit(
+                "--host needs a JDK for jni.h: set JAVA_HOME or pass --jdk"
+            )
         prefix = BUILD / "prefix-host"
         run([*zig_build, "--prefix", prefix], cwd=source_root, env=env)
-        out = BUILD / "host" / ("libghostty_jni.dylib" if host == "macos" else "libghostty_jni.so")
+        out = (
+            BUILD
+            / "host"
+            / ("libghostty_jni.dylib" if host == "macos" else "libghostty_jni.so")
+        )
         out.parent.mkdir(exist_ok=True)
         platform_include = include / ("darwin" if host == "macos" else "linux")
         for source in sources:
-            run(["cc", *common, "-I", prefix / "include", "-I", include, "-I", platform_include,
-                 source, "-o", objects / (source.stem + ".o")], env=env)
-        run(["c++", "-shared", *(objects / (s.stem + ".o") for s in sources), prefix / "lib/libghostty-vt.a", "-o", out], env=env)
+            run(
+                [
+                    "cc",
+                    *common,
+                    "-I",
+                    prefix / "include",
+                    "-I",
+                    include,
+                    "-I",
+                    platform_include,
+                    source,
+                    "-o",
+                    objects / (source.stem + ".o"),
+                ],
+                env=env,
+            )
+        run(
+            [
+                "c++",
+                "-shared",
+                *(objects / (s.stem + ".o") for s in sources),
+                prefix / "lib/libghostty-vt.a",
+                "-o",
+                out,
+            ],
+            env=env,
+        )
         print(f"built {out}")
         return
 
     ndk = android_ndk()
-    toolchain = ndk / "toolchains/llvm/prebuilt" / ("darwin-x86_64" if host == "macos" else "linux-x86_64")
+    toolchain = (
+        ndk
+        / "toolchains/llvm/prebuilt"
+        / ("darwin-x86_64" if host == "macos" else "linux-x86_64")
+    )
     api = manifest["android_api"]
     clang = toolchain / f"bin/aarch64-linux-android{api}-clang"
     env["ANDROID_NDK_HOME"] = str(ndk)
     prefix = BUILD / "prefix-arm64"
-    run([*zig_build, f"-Dtarget=aarch64-linux-android.{api}", "--prefix", prefix], cwd=source_root, env=env)
+    run(
+        [*zig_build, f"-Dtarget=aarch64-linux-android.{api}", "--prefix", prefix],
+        cwd=source_root,
+        env=env,
+    )
 
     OUTPUT.parent.mkdir(parents=True, exist_ok=True)
+    android_flags = [
+        *common,
+        "-ffunction-sections",
+        "-fdata-sections",
+        "-fvisibility=hidden",
+    ]
     for source in sources:
-        run([clang, *common, "-I", prefix / "include", source, "-o", objects / (source.stem + ".o")], env=env)
+        run(
+            [
+                clang,
+                *android_flags,
+                "-I",
+                prefix / "include",
+                source,
+                "-o",
+                objects / (source.stem + ".o"),
+            ],
+            env=env,
+        )
     # Linked with the C++ driver because libghostty-vt carries C++ (SIMD) code; the C++ runtime is
     # linked in statically so the APK needs no libc++_shared.so. 16 KB page alignment: Android 15
     # devices with 16 KB pages refuse a library whose LOAD segments are aligned to less.
-    run([f"{clang}++", "-shared", *(objects / (s.stem + ".o") for s in sources),
-         prefix / "lib/libghostty-vt.a",
-         "-static-libstdc++", "-Wl,-z,max-page-size=16384", "-Wl,--gc-sections", "-Wl,-s",
-         "-o", OUTPUT], env=env)
+    run(
+        [
+            f"{clang}++",
+            "-shared",
+            *(objects / (s.stem + ".o") for s in sources),
+            prefix / "lib/libghostty-vt.a",
+            "-static-libstdc++",
+            "-Wl,-z,max-page-size=16384",
+            "-Wl,--gc-sections",
+            "-Wl,--icf=safe",
+            "-Wl,--exclude-libs,ALL",
+            "-Wl,-s",
+            "-o",
+            OUTPUT,
+        ],
+        env=env,
+    )
     print(f"built {OUTPUT}")
 
 

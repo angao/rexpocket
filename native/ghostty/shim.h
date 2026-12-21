@@ -8,11 +8,11 @@
 // Maximum clipboard payload size in bytes.
 #define RP_CLIPBOARD_MAX_BYTES (512u * 1024u)
 
-// Clipboard write callback: borrowed UTF-8 text bytes; returns non-zero on success.
-typedef int (*ClipboardWriteFn)(void *userdata, int location, const uint8_t *data, size_t len);
+// Clipboard write callback: borrowed UTF-8 text bytes.
+typedef void (*ClipboardWriteFn)(void *userdata, const uint8_t *data, size_t len);
 // Clipboard read callback: sets *out_data (malloc'd, freed by caller) and *out_len; returns non-zero if text is available.
 // When list_only is non-zero, returning non-zero indicates text/plain is available (*out_data may remain NULL).
-typedef int (*ClipboardReadFn)(void *userdata, int location, int list_only, uint8_t **out_data, size_t *out_len);
+typedef int (*ClipboardReadFn)(void *userdata, int list_only, uint8_t **out_data, size_t *out_len);
 // PTY reply bytes produced strictly by clipboard protocol responses (OSC 52 read, OSC 5522).
 typedef void (*PtyReplyFn)(void *userdata, const uint8_t *bytes, size_t len);
 
@@ -64,11 +64,15 @@ typedef struct RpTerminal RpTerminal;
 #define RP_CELL_UNDERLINE_STYLE_MASK (0x7u << RP_CELL_UNDERLINE_STYLE_SHIFT)
 #define RP_CELL_HAS_UL_COLOR (1u << 14)
 #define RP_CELL_WRAPPED (1u << 27)
+#define RP_CELL_STYLE_MASK (RP_CELL_BOLD | RP_CELL_ITALIC | RP_CELL_FAINT | RP_CELL_INVERSE | \
+                            RP_CELL_INVISIBLE | RP_CELL_STRIKETHROUGH | RP_CELL_UNDERLINE | \
+                            RP_CELL_OVERLINE | RP_CELL_BLINK | RP_CELL_UNDERLINE_STYLE_MASK | \
+                            RP_CELL_HAS_UL_COLOR | RP_CELL_FG_DEFAULT | RP_CELL_BG_DEFAULT)
+#define RP_CELL_DEFAULT_STYLE (RP_CELL_FG_DEFAULT | RP_CELL_BG_DEFAULT)
 // RpFrame.input_flags bits.
 #define RP_INPUT_MOUSE 1
 #define RP_INPUT_ALT_SCREEN 2
 #define RP_INPUT_ALT_SCROLL 4
-#define RP_INPUT_FOCUS 8
 
 typedef struct RpDecoder RpDecoder;
 

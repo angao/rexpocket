@@ -18,7 +18,6 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
@@ -92,47 +91,47 @@ internal fun TerminalPane(
     onFont: (Float) -> Unit,
     onInput: (ByteArray) -> Unit,
     onResize: (columns: Int, rows: Int, cellWidthPx: Int, cellHeightPx: Int) -> Unit,
-    modifier: Modifier = Modifier,
-    cjkFallbackTypeface: Typeface? = null,
-    cursorSettings: TerminalCursorSettings = TerminalCursorSettings(),
+    modifier: Modifier,
+    cjkFallbackTypeface: Typeface?,
+    cursorSettings: TerminalCursorSettings,
     /** Interaction generation for the active pane; changing it restarts the stream without recreating views. */
-    epoch: Long = 0L,
+    epoch: Long,
     /** Session that owns [blockId], used to scope per-pane state across switches. */
-    sessionId: String = "",
+    sessionId: String,
     /**
      * Offered what the keyboard typed before it is sent; true when the screen sent it itself, as a
      * key with the key row's modifiers. It calls the second argument first, which sends what is
      * still batched, so the key keeps its place among what was typed before it.
      */
-    onTyped: (ByteArray, () -> Unit) -> Boolean = { _, _ -> false },
+    onTyped: (ByteArray, () -> Unit) -> Boolean,
     /** A link the user long-pressed in the pane: a hyperlink the program set, or a URL in its text. */
-    onLink: (TerminalLink) -> Unit = {},
-    onSession: (TerminalSession?) -> Unit = {},
+    onLink: (TerminalLink) -> Unit,
+    onSession: (TerminalSession?) -> Unit,
     /** The pane's editor, which is what raises and drops the keyboard for it. */
-    onKeyboard: (TerminalImeView?) -> Unit = {},
+    onKeyboard: (TerminalImeView?) -> Unit,
     /** True while a keyboard other than the screen's is attached: the pane keeps the focus then. */
-    hardwareKeyboard: Boolean = false,
+    hardwareKeyboard: Boolean,
     /** A horizontal swipe across the pane: forward means towards the next pane. */
-    onSwipe: ((forward: Boolean) -> Unit)? = null,
+    onSwipe: ((forward: Boolean) -> Unit)?,
     /** Reported when the lowest visible row with content or the cell height changes. */
-    onContentBounds: (contentBottomRow: Int, cellHeightPx: Float, unscaledCellHeightPx: Float) -> Unit = { _, _, _ -> },
+    onContentBounds: (contentBottomRow: Int, cellHeightPx: Float, unscaledCellHeightPx: Float) -> Unit,
     /** Reported when the viewport scrolls into scrollback history or returns to the bottom. */
-    onScrolledBack: (Boolean) -> Unit = {},
+    onScrolledBack: (Boolean) -> Unit,
     /** Reported when the terminal enters or leaves the alternate screen buffer. */
-    onAlternateScreen: (Boolean) -> Unit = {},
+    onAlternateScreen: (Boolean) -> Unit,
     /** Target bottom occlusion (in px) excluded when sizing an owned alternate-screen PTY grid. */
-    bottomOccludedPx: Int = 0,
+    bottomOccludedPx: Int,
     /** Visual vertical translation applied by an ancestor graphicsLayer, used to anchor floating selection UI. */
-    visualTranslationY: () -> Float = { 0f },
+    visualTranslationY: () -> Float,
     /** Current smoothed control-plane RTT in ms, used to gate adaptive local echo prediction. */
-    rttMs: () -> Long = { 0L },
+    rttMs: () -> Long,
     /** Queries Rex's `com.superlogical.terminal.input_mode` echo flag for this pane. */
-    onProbeEcho: (((Boolean) -> Unit) -> Unit)? = null,
+    onProbeEcho: (((Boolean) -> Unit) -> Unit)?,
     /** Incremented by external key senders (key bar, Compose Input) when Enter/Ctrl may change PTY echo. */
-    echoProbeTrigger: Int = 0,
+    echoProbeTrigger: Int,
     /** Optional Kyant0 [TerminalBackdrop] bridged to this pane's GPU grid cache without freezing cursor blink. */
-    terminalBackdrop: TerminalBackdrop? = null,
-    onError: (Exception) -> Unit = {},
+    terminalBackdrop: TerminalBackdrop?,
+    onError: (Exception) -> Unit,
 ) {
     val context = LocalContext.current
     // Pre-fetch ClipboardManager on the main thread so its internal Handler binds to the main
@@ -207,13 +206,12 @@ internal fun TerminalPane(
     }
     LaunchedEffect(epoch, sessionId, blockId) {
         if (blockId.isBlank()) return@LaunchedEffect
-        val activeKey = paneKey
         echoProbeRequests.receiveAsFlow().collectLatest { delayMs ->
             val probe = currentProbeEcho.value ?: return@collectLatest
             if (delayMs > 0L) delay(delayMs.milliseconds)
             lastProbeAtMs.set(SystemClock.uptimeMillis())
             probe { enabled ->
-                if (currentPaneKey.value == activeKey) pane.setRemoteEcho(enabled)
+                if (currentPaneKey.value == paneKey) pane.setRemoteEcho(enabled)
             }
         }
     }
@@ -256,6 +254,7 @@ internal fun TerminalPane(
                             ensureActive()
                             previous = sessionState.value
                             pane.session = restored
+                            previous?.detach()
                             sessionState.value = restored
                             currentOnSession.value(restored)
                             handedOff = true
@@ -323,7 +322,7 @@ internal fun TerminalPane(
 
             override fun onConfigurationChanged(newConfig: Configuration) = Unit
 
-            @Deprecated("Deprecated in Java")
+            @Suppress("OVERRIDE_DEPRECATION")
             override fun onLowMemory() = pane.trimMemory()
         }
         context.applicationContext.registerComponentCallbacks(callbacks)
@@ -383,18 +382,20 @@ internal fun TerminalPane(
     DisposableEffect(epoch, sessionId, blockId) {
         pane.previewFrame = previewFrame
         onDispose {
-            val frame = sessionState.value?.latestFrame() ?: pane.snapshotFrame()
+            val frame = pane.snapshotFrame()
             if (frame != null && blockId.isNotEmpty()) TerminalFrameCache.put(blockId, frame)
             input.flush()
+            val hadSession = pane.session != null
             sessionState.value?.let { s ->
-                if (pane.session === s) pane.session = null
                 s.detach()
-                Dispatchers.Default.dispatch(EmptyCoroutineContext, Runnable { s.close() })
+                Dispatchers.Default.dispatch(EmptyCoroutineContext) { s.close() }
             }
             sessionState.value = null
             currentOnSession.value(null)
-            keyboard.resetForPaneSwitch()
-            pane.resetForPaneSwitch(null)
+            // resetForPaneSwitch() clears pane.session, which invokes onSessionChanged ->
+            // keyboard.resetEditor() whenever a session was attached.
+            pane.resetForPaneSwitch()
+            if (!hadSession) keyboard.resetForPaneSwitch()
         }
     }
 
@@ -430,21 +431,17 @@ internal suspend fun collectTerminalFeeds(
     attach: suspend (TerminalSession) -> Unit,
     onEvent: (String) -> Unit = {},
     onOutputBytes: (Int) -> Unit = {},
-    decoderFactory: () -> SnapshotStream = { SnapshotStream(remoteSized = true) },
+    decoderFactory: () -> SnapshotStream = { SnapshotStream() },
     ioDispatcher: CoroutineDispatcher = Dispatchers.Default,
     clockMs: () -> Long = SystemClock::elapsedRealtime,
 ) {
     var snapshotStartedAt = clockMs()
     var hasSeenSnapshot = false
-    var snapshots: SnapshotStream? = null
-    var shown = false
-    var dropped = false
+    var phase: SnapshotPhase = SnapshotPhase.Idle
 
     suspend fun resetSnapshot(dropUntilEnd: Boolean = false) {
-        val abandoned = snapshots
-        snapshots = null
-        shown = false
-        dropped = dropUntilEnd
+        val abandoned = (phase as? SnapshotPhase.Decoding)?.stream
+        phase = if (dropUntilEnd) SnapshotPhase.DroppingUntilEnd else SnapshotPhase.Idle
         if (abandoned != null) {
             withContext(NonCancellable + ioDispatcher) { abandoned.close() }
         }
@@ -455,7 +452,7 @@ internal suspend fun collectTerminalFeeds(
         rows: Int = DEFAULT_EMPTY_ROWS,
         prepare: (TerminalSession) -> Unit = {},
     ): TerminalSession? {
-        val empty = TerminalSession.create(columns, rows, remoteSized = true) ?: return null
+        val empty = TerminalSession.create(columns, rows) ?: return null
         prepare(empty)
         onEvent("pane $blockId: no snapshot, starting empty")
         attach(empty)
@@ -484,11 +481,13 @@ internal suspend fun collectTerminalFeeds(
                             if (hasSeenSnapshot) snapshotStartedAt = clockMs()
                             hasSeenSnapshot = true
                         }
-                        if (dropped) {
-                            if (feed.end) dropped = false
+                        if (phase is SnapshotPhase.DroppingUntilEnd) {
+                            if (feed.end) phase = SnapshotPhase.Idle
                             return@collect
                         }
-                        val decoder = snapshots ?: decoderFactory().also { snapshots = it }
+                        val decoding = (phase as? SnapshotPhase.Decoding)
+                            ?: SnapshotPhase.Decoding(decoderFactory()).also { phase = it }
+                        val decoder = decoding.stream
                         when (val state = decoder.feed(feed.bytes)) {
                             SnapshotStream.NOT_A_SNAPSHOT -> {
                                 onEvent("pane $blockId: the snapshot could not be read")
@@ -507,20 +506,20 @@ internal suspend fun collectTerminalFeeds(
                             }
 
                             else -> {
-                                if (!shown) {
+                                if (!decoding.shown) {
                                     val restored = decoder.ready()
                                     if (restored == null) {
                                         onEvent("pane $blockId: the snapshot did not restore")
                                         resetSnapshot(dropUntilEnd = !feed.end)
                                         return@collect
                                     }
-                                    shown = true
+                                    phase = decoding.copy(shown = true)
                                     onEvent("pane $blockId: screen after ${clockMs() - snapshotStartedAt}ms")
                                     attach(restored)
                                 }
                                 if (state == SnapshotStream.WHOLE) {
                                     restoreHistory(decoder)
-                                    resetSnapshot()
+                                    resetSnapshot(dropUntilEnd = !feed.end)
                                 } else if (feed.end) {
                                     resetSnapshot()
                                 }
@@ -552,8 +551,14 @@ internal suspend fun collectTerminalFeeds(
             }
         }
     } finally {
-        withContext(NonCancellable + ioDispatcher) { snapshots?.close() }
+        withContext(NonCancellable + ioDispatcher) { (phase as? SnapshotPhase.Decoding)?.stream?.close() }
     }
+}
+
+private sealed interface SnapshotPhase {
+    data object Idle : SnapshotPhase
+    data class Decoding(val stream: SnapshotStream, val shown: Boolean = false) : SnapshotPhase
+    data object DroppingUntilEnd : SnapshotPhase
 }
 
 private const val DEFAULT_EMPTY_COLS = 80
@@ -596,16 +601,13 @@ private fun bind(
         }
     }
     session.clipboard = object : TerminalSession.Clipboard {
-        override fun write(text: String): Boolean {
-            if (clipboardManager == null || text.toByteArray(Charsets.UTF_8).size > MAX_CLIPBOARD_BYTES) {
-                return false
-            }
+        override fun write(text: String) {
+            if (clipboardManager == null) return
             mainHandler.post {
                 runCatching {
                     clipboardManager.setPrimaryClip(ClipData.newPlainText("rex", text))
                 }
             }
-            return true
         }
 
         override fun read(): String? = runCatching {
@@ -615,7 +617,6 @@ private fun bind(
     }
 }
 
-private const val MAX_CLIPBOARD_BYTES = 512 * 1024
 private const val ECHO_PROBE_DEBOUNCE_MS = 200L
 private const val ECHO_PROBE_RTT_MARGIN_MS = 150L
 private const val OUTPUT_PROBE_QUIET_MS = 400L
@@ -655,7 +656,7 @@ private fun WaitingForPane(
             horizontalAlignment = Alignment.CenterHorizontally,
             modifier = if (hasPreview) {
                 Modifier
-                    .floating(RoundedCornerShape(Radius.card))
+                    .liquidGlass(RoundedCornerShape(Radius.card))
                     .padding(horizontal = Space.l, vertical = Space.m)
             } else {
                 Modifier

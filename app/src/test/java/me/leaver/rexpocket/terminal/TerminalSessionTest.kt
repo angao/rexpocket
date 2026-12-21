@@ -1,6 +1,7 @@
 package me.leaver.rexpocket.terminal
 
 import android.view.KeyEvent
+import java.nio.IntBuffer
 import java.util.Base64
 import org.junit.After
 import org.junit.Assert.assertArrayEquals
@@ -32,6 +33,9 @@ class TerminalSessionTest {
     }
 
     private fun TerminalSession.frameOf(): TerminalFrame = requireNotNull(frame()) { "no frame" }
+
+    private fun parseFrame(words: IntArray, previous: TerminalFrame? = null): TerminalFrame =
+        TerminalFrame.parse(IntBuffer.wrap(words), words.size, previous)
 
     private fun TerminalFrame.lines(): List<String> = (0 until rows).map { rowText(it).trimEnd() }
 
@@ -136,8 +140,8 @@ class TerminalSessionTest {
     fun aWideCharacterTakesTwoCellsAndSelectsAsOne() {
         val frame = terminal(10, 1, "你好a").frameOf()
 
-        assertEquals(2, frame.width(frame.index(0, 0)))
-        assertEquals(0, frame.width(frame.index(1, 0)))
+        assertEquals(2, frame.row(0).width(0))
+        assertEquals(0, frame.row(0).width(1))
         assertEquals("你好a", frame.rowText(0).trimEnd())
 
         // A finger on the tail of a wide character selects the character.
@@ -150,7 +154,7 @@ class TerminalSessionTest {
     fun aSnapshotFromRexRestoresThePaneAndTheStreamAfterItContinuesIt() {
         val stream = javaClass.getResourceAsStream("/rex-stream.bin")!!.readBytes()
         // Real stream from a Rex server: its first 1260 bytes are the GHOSTSNP snapshot.
-        val session = requireNotNull(TerminalSession.restore(stream.copyOfRange(0, SNAPSHOT_BYTES))) { "did not restore" }
+        val session = requireNotNull(restoreSnapshot(stream.copyOfRange(0, SNAPSHOT_BYTES))) { "did not restore" }
         sessions += session
         session.feedOutput(stream.copyOfRange(SNAPSHOT_BYTES, stream.size))
         val frame = session.frameOf()
@@ -164,7 +168,7 @@ class TerminalSessionTest {
 
     @Test
     fun aSnapshotThatIsNotOneDoesNotRestore() {
-        assertNull(TerminalSession.restore(ByteArray(64) { 7 }))
+        assertNull(restoreSnapshot(ByteArray(64) { 7 }))
     }
 
     @Test
@@ -214,8 +218,8 @@ class TerminalSessionTest {
         val session = terminal(30, 2, "\u001b]8;;https://example.com/set\u001b\\click\u001b]8;;\u001b\\ here")
         val frame = session.frameOf()
 
-        assertTrue(frame.hasLink(frame.index(2, 0)))
-        assertFalse(frame.hasLink(frame.index(8, 0)))
+        assertTrue(frame.row(0).hasLink(2))
+        assertFalse(frame.row(0).hasLink(8))
         assertEquals("https://example.com/set", session.hyperlinkAt(2, 0))
         assertNull(session.hyperlinkAt(8, 0))
     }
@@ -256,6 +260,76 @@ class TerminalSessionTest {
 
         session.scrollToBottom()
         assertTrue(session.frameOf().atBottom)
+    }
+
+    @Test
+    fun coalescedScrollAndScrollToBottomPreserveOrder() {
+        val session = terminal(10, 3, (1..20).joinToString("\r\n") { "line$it" })
+        session.frameOf()
+
+        session.scroll(-100)
+        session.scrollToBottom()
+        val atBottom = session.frameOf()
+        assertTrue(atBottom.atBottom)
+        assertEquals("line20", atBottom.rowText(2).trimEnd())
+
+        // Scroll up and flush so scrollToBottom() actually sets SCROLL_TO_BOTTOM_BIT before scroll(-4).
+        session.scroll(-15)
+        assertFalse(session.frameOf().atBottom)
+        session.scrollToBottom()
+        session.scroll(-4)
+        val scrolledUp = session.frameOf()
+        assertFalse(scrolledUp.atBottom)
+        assertEquals("line16", scrolledUp.rowText(2).trimEnd())
+    }
+
+    @Test
+    fun scrollingUpBeforeOutputKeepsViewportPinned() {
+        val session = terminal(10, 3, (1..20).joinToString("\r\n") { "line$it" })
+        session.frameOf()
+
+        session.scroll(-5)
+        session.feedOutput(("\r\n" + (21..25).joinToString("\r\n") { "line$it" }).toByteArray())
+        val frame = session.frameOf()
+        assertFalse(frame.atBottom)
+        assertEquals(12, frame.scrollOffset)
+        assertEquals("line15", frame.rowText(2).trimEnd())
+    }
+
+    @Test
+    fun styledLinesAcrossScrollbackPagesKeepDistinctColors() {
+        val totalLines = 1200
+        val rows = 24
+        val output = buildString(totalLines * 32) {
+            for (i in 0 until totalLines) {
+                val r = (i * 37) and 0xFF
+                val g = (i * 73) and 0xFF
+                val b = (i * 151) and 0xFF
+                append("\u001b[38;2;").append(r).append(';').append(g).append(';').append(b).append('m')
+                append("L").append(i.toString().padStart(4, '0'))
+                if (i + 1 < totalLines) append("\r\n")
+            }
+        }
+        val session = terminal(80, rows, output)
+        var verified = 0
+        var offset = 0
+        while (offset < totalLines - rows) {
+            val frame = session.frameOf()
+            for (row in 0 until rows) {
+                val text = frame.rowText(row).trimEnd()
+                assertTrue("unexpected row text: $text", text.startsWith("L"))
+                val idx = text.substring(1).toInt()
+                val expected = (0xFF shl 24) or
+                    (((idx * 37) and 0xFF) shl 16) or
+                    (((idx * 73) and 0xFF) shl 8) or
+                    ((idx * 151) and 0xFF)
+                assertEquals("line $idx fg mismatch", expected, frame.row(row).fg[0])
+                verified++
+            }
+            session.scroll(-rows)
+            offset += rows
+        }
+        assertTrue("expected to verify many styled rows", verified >= 1000)
     }
 
     @Test
@@ -314,7 +388,7 @@ class TerminalSessionTest {
     @Test
     fun restoredRexSnapshotAppliesCursorDefaults() {
         val stream = javaClass.getResourceAsStream("/rex-stream.bin")!!.readBytes()
-        val session = requireNotNull(TerminalSession.restore(stream.copyOfRange(0, SNAPSHOT_BYTES))) { "did not restore" }
+        val session = requireNotNull(restoreSnapshot(stream.copyOfRange(0, SNAPSHOT_BYTES))) { "did not restore" }
         sessions += session
 
         session.cursorConfig = TerminalCursorConfig(style = TerminalFrame.CURSOR_UNDERLINE, blink = true)
@@ -326,7 +400,7 @@ class TerminalSessionTest {
     @Test
     fun resizingReflowsTheEmulator() {
         val session = terminal(10, 3, "abcdefghij")
-        session.resize(5, 3, 8, 16)
+        session.applyRemoteResize(5, 3, 8, 16)
 
         assertEquals(5, session.frameOf().columns)
         assertEquals("abcde", session.frameOf().rowText(0))
@@ -402,7 +476,7 @@ class TerminalSessionTest {
     fun aKittyImageIsPlacedAtTheCursorAndItsPixelsCanBeRead() {
         val session = terminal(10, 5)
         // The terminal sizes images by its cells, so it needs their size in pixels first.
-        session.resize(10, 5, 8, 16)
+        session.applyRemoteResize(10, 5, 8, 16)
         val red = byteArrayOf(-1, 0, 0, -1)
         val halfGreen = byteArrayOf(0, -1, 0, -128)
         session.feedOutput(("\r\n" + kittyImage(7, 2, 1, red + halfGreen)).toByteArray())
@@ -425,7 +499,7 @@ class TerminalSessionTest {
     @Test
     fun aNegativeZPutsTheImageUnderTheText() {
         val session = terminal(10, 5)
-        session.resize(10, 5, 8, 16)
+        session.applyRemoteResize(10, 5, 8, 16)
         session.feedOutput(kittyImage(3, 1, 1, byteArrayOf(1, 2, 3, -1), ",z=-1").toByteArray())
 
         assertEquals(TerminalImage.LAYER_BELOW_TEXT, session.frameOf().images.single().layer)
@@ -434,7 +508,7 @@ class TerminalSessionTest {
     @Test
     fun aDeletedImageLeavesTheFrame() {
         val session = terminal(10, 5)
-        session.resize(10, 5, 8, 16)
+        session.applyRemoteResize(10, 5, 8, 16)
         session.feedOutput(kittyImage(4, 1, 1, byteArrayOf(1, 2, 3, -1)).toByteArray())
         assertEquals(1, session.frameOf().images.size)
 
@@ -484,7 +558,7 @@ class TerminalSessionTest {
     @Test
     fun contentBottomRowIncludesVisibleKittyImages() {
         val session = terminal(10, 8)
-        session.resize(10, 8, 8, 16)
+        session.applyRemoteResize(10, 8, 8, 16)
         // 1x40px image placed at row 1 covers rows 1..3 (16..56px -> bottom row 3), with cursor hidden at row 0.
         val pixels = ByteArray(1 * 40 * 4) { -1 }
         session.feedOutput(("\u001b[?25l\u001b[2;1H" + kittyImage(9, 1, 40, pixels, ",C=1") + "\u001b[1;1H").toByteArray())
@@ -496,10 +570,9 @@ class TerminalSessionTest {
     private class FakeClipboard(var current: String? = null) : TerminalSession.Clipboard {
         val writes = mutableListOf<String>()
 
-        override fun write(text: String): Boolean {
+        override fun write(text: String) {
             writes += text
             current = text
-            return true
         }
 
         override fun read(): String? = current
@@ -635,7 +708,7 @@ class TerminalSessionTest {
     @Test
     fun restoringASnapshotDoesNotTriggerClipboardCallbacks() {
         val stream = javaClass.getResourceAsStream("/rex-stream.bin")!!.readBytes()
-        val session = requireNotNull(TerminalSession.restore(stream.copyOfRange(0, SNAPSHOT_BYTES))) { "did not restore" }
+        val session = requireNotNull(restoreSnapshot(stream.copyOfRange(0, SNAPSHOT_BYTES))) { "did not restore" }
         sessions += session
         val clipboard = FakeClipboard()
         session.clipboard = clipboard
@@ -649,7 +722,7 @@ class TerminalSessionTest {
     fun remoteSizedSessionIgnoresSpeculativeLocalResizeAndAppliesInBandResizeInOrder() {
         val stream = javaClass.getResourceAsStream("/rex-stream.bin")!!.readBytes()
         val session = requireNotNull(
-            TerminalSession.restore(stream.copyOfRange(0, SNAPSHOT_BYTES), remoteSized = true),
+            restoreSnapshot(stream.copyOfRange(0, SNAPSHOT_BYTES)),
         ) { "did not restore" }
         sessions += session
 
@@ -709,9 +782,8 @@ class TerminalSessionTest {
         assertEquals(0, top.scrollOffset)
         assertFalse(top.atBottom)
         selection.move(top, 0, 0, moveAnchor = false)
-        assertTrue(selection.contains(top, 0, 0))
-        assertTrue(selection.contains(top, 0, 1))
-        assertFalse(selection.contains(bottom, 7, 3))
+        assertEquals(TerminalSelection.Point(0, 0), selection.first)
+        assertEquals(TerminalSelection.Point(6, bottom.scrollOffset + 3), selection.last)
 
         val formatted = session.formatSelection(
             selection.first.column,
@@ -783,15 +855,14 @@ class TerminalSessionTest {
         val session = terminal(20, 4)
         session.feedOutput("\u001b[4:3;58;2;255;0;128;53;5mA\u001b[0mB".toByteArray())
         val frame = session.frameOf()
-        val i = frame.index(0, 0)
-        assertEquals(TerminalFrame.UNDERLINE_CURLY, frame.underlineStyle(i))
-        assertEquals(0xFFFF0080.toInt(), frame.underlineColor(i, 0))
-        assertTrue(frame.row(0).flags[0] and TerminalFrame.FLAG_OVERLINE != 0)
-        assertTrue(frame.row(0).flags[0] and TerminalFrame.FLAG_BLINK != 0)
+        val row = frame.row(0)
+        assertEquals(TerminalFrame.UNDERLINE_CURLY, row.underlineStyle(0))
+        assertEquals(0xFFFF0080.toInt(), row.underlineColor(0, 0))
+        assertTrue(row.flags[0] and TerminalFrame.FLAG_OVERLINE != 0)
+        assertTrue(row.flags[0] and TerminalFrame.FLAG_BLINK != 0)
         assertTrue(frame.hasBlinkingCells)
-        val j = frame.index(1, 0)
-        assertEquals(TerminalFrame.UNDERLINE_NONE, frame.underlineStyle(j))
-        assertEquals(0x123456, frame.underlineColor(j, 0x123456))
+        assertEquals(TerminalFrame.UNDERLINE_NONE, row.underlineStyle(1))
+        assertEquals(0x123456, row.underlineColor(1, 0x123456))
     }
 
     @Test
@@ -833,7 +904,7 @@ class TerminalSessionTest {
     @Test
     fun themeChangePreservesKittyImages() {
         val session = terminal(20, 6)
-        session.resize(20, 6, 10, 20, immediate = true)
+        session.applyRemoteResize(20, 6, 10, 20)
         session.feedOutput(kittyImage(11, 1, 1, byteArrayOf(-1, 0, 0, -1)).toByteArray())
         val before = session.frameOf()
         assertEquals(1, before.images.size)
@@ -852,9 +923,8 @@ class TerminalSessionTest {
         session.theme = TerminalTheme(0xFF000000.toInt(), 0xFFFFFFFF.toInt(), 0xFFFFFFFF.toInt(), 0xFF333333.toInt(), palette = palette)
         session.feedOutput("\u001b[4;58;5;1mX\u001b[0m".toByteArray())
         val frame = session.frameOf()
-        val i = frame.index(0, 0)
-        assertEquals(TerminalFrame.UNDERLINE_SINGLE, frame.underlineStyle(i))
-        assertEquals(0xFF112233.toInt(), frame.underlineColor(i, 0))
+        assertEquals(TerminalFrame.UNDERLINE_SINGLE, frame.row(0).underlineStyle(0))
+        assertEquals(0xFF112233.toInt(), frame.row(0).underlineColor(0, 0))
     }
 
     @Test
@@ -873,7 +943,8 @@ class TerminalSessionTest {
             session.frameOf()
         }
         val compacted = session.frameOf()
-        assertTrue("expected compacted textUsed <= 2 * cells + 160, got ${compacted.textUsed}", compacted.textUsed <= compacted.columns * compacted.rows * 2 + 160)
+        val textUsed = (0 until compacted.rows).sumOf { compacted.row(it).textUsed }
+        assertTrue("expected compacted textUsed <= 2 * cells + 160, got $textUsed", textUsed <= compacted.columns * compacted.rows * 2 + 160)
     }
 
     @Test
@@ -888,10 +959,10 @@ class TerminalSessionTest {
             this[16] = dirty
         }
         assertThrows(IllegalArgumentException::class.java) {
-            TerminalFrame.parse(header(dirty = 3, cellCount = 0), base)
+            parseFrame(header(dirty = 3, cellCount = 0), base)
         }
         assertThrows(IllegalArgumentException::class.java) {
-            TerminalFrame.parse(header(dirty = 0, cellCount = 1), base)
+            parseFrame(header(dirty = 0, cellCount = 1), base)
         }
     }
 
@@ -926,7 +997,7 @@ class TerminalSessionTest {
             this[23] = 'Z'.code
         }
         assertThrows(IllegalArgumentException::class.java) {
-            TerminalFrame.parse(bad, prev)
+            parseFrame(bad, prev)
         }
         assertEquals("row1", prev.rowText(1).trimEnd())
     }
@@ -934,7 +1005,7 @@ class TerminalSessionTest {
     @Test
     fun terminalFrameParseReusesImagesOnDirtyFullWhenPreviousPresent() {
         val session = terminal(20, 6)
-        session.resize(20, 6, 10, 20, immediate = true)
+        session.applyRemoteResize(20, 6, 10, 20)
         session.feedOutput(kittyImage(19, 1, 1, byteArrayOf(-1, 0, 0, -1)).toByteArray())
         val base = session.frameOf()
         val words = IntArray(17).apply {
@@ -945,10 +1016,10 @@ class TerminalSessionTest {
             this[12] = -1 // reuse images
             this[16] = 2 // DIRTY_FULL
         }
-        val parsed = TerminalFrame.parse(words, base)
+        val parsed = parseFrame(words, base)
         assertSame(base.images, parsed.images)
         assertThrows(IllegalArgumentException::class.java) {
-            TerminalFrame.parse(words, null)
+            parseFrame(words, null)
         }
     }
 
@@ -970,7 +1041,7 @@ class TerminalSessionTest {
 
     @Test
     fun detachClearsCallbacksAndIsIdempotentWithClose() {
-        val session = requireNotNull(TerminalSession.create(20, 4, remoteSized = true)).also { sessions += it }
+        val session = requireNotNull(TerminalSession.create(20, 4)).also { sessions += it }
         assertNotNull(session.frame())
         var transportCalls = 0
         var changedCalls = 0
@@ -980,12 +1051,11 @@ class TerminalSessionTest {
             override fun sendResize(columns: Int, rows: Int, cellWidthPx: Int, cellHeightPx: Int) { transportCalls++ }
         }
         session.clipboard = object : TerminalSession.Clipboard {
-            override fun write(text: String): Boolean = true
+            override fun write(text: String) = Unit
             override fun read(): String = "clip"
         }
         session.onChanged = { changedCalls++ }
         session.onScrollJump = { scrollJumpCalls++ }
-        session.selection = { "selected" }
         session.resize(30, 5, 10, 20)
 
         session.detach()
@@ -993,8 +1063,6 @@ class TerminalSessionTest {
         assertNull(session.clipboard)
         assertNull(session.onChanged)
         assertNull(session.onScrollJump)
-        assertNull(session.selection)
-        assertEquals("", session.selectionText())
         assertNull(session.latestFrame())
         assertNull(session.frame())
 
@@ -1028,7 +1096,7 @@ class TerminalSessionTest {
             this[21] = 1 or (1 shl 8) // width=1, glyphs=1
             this[22] = 'A'.code
         }
-        val full = TerminalFrame.parse(fullWords)
+        val full = parseFrame(fullWords)
         assertEquals("A", full.rowText(0).trimEnd())
         assertSame(full.row(1), full.row(2))
         assertSame(full.row(2), full.row(3))
@@ -1057,7 +1125,7 @@ class TerminalSessionTest {
             this[25] = 1 or (1 shl 8)
             this[26] = 'B'.code
         }
-        val partial = TerminalFrame.parse(partialWords, full)
+        val partial = parseFrame(partialWords, full)
         assertSame(partial.row(0), partial.row(1))
         assertNotSame(full.row(0), partial.row(0))
         assertNotSame(partial.row(0), partial.row(2))
@@ -1068,7 +1136,85 @@ class TerminalSessionTest {
         assertEquals("", full.rowText(2).trimEnd())
     }
 
+    @Test fun cursorOnlyFrameSharesGridWithPreviousFrame() {
+        val session = requireNotNull(TerminalSession.create(40, 10))
+        try {
+            session.feedOutput("hello".toByteArray())
+            val first = requireNotNull(session.frame())
+            // Move cursor left without mutating any cell content.
+            session.feedOutput("\u001b[D".toByteArray())
+            val moved = requireNotNull(session.frame())
+            assertEquals(first.cursorX - 1, moved.cursorX)
+            assertTrue("cursor-only move must reuse grid", moved.hasSameGridAs(first))
+
+            session.feedOutput("X".toByteArray())
+            val edited = requireNotNull(session.frame())
+            assertFalse("cell mutation must invalidate grid", edited.hasSameGridAs(moved))
+        } finally {
+            session.close()
+        }
+    }
+
+    @Test fun nativeWriteChunksPayloadsLargerThanInternalBuffer() {
+        val handle = GhosttyVt.nativeCreate(80, 24)
+        assertTrue(handle != 0L)
+        try {
+            val marker = "TAIL_MARKER_OK"
+            val payload = (" ".repeat(20_000) + "\r\n$marker").toByteArray()
+            GhosttyVt.nativeWrite(handle, payload, 0, payload.size, null)
+            val buf = java.nio.ByteBuffer.allocateDirect(64 * 1024).order(java.nio.ByteOrder.nativeOrder())
+            val words = GhosttyVt.nativeFrame(handle, true, buf)
+            assertTrue(words > 17)
+            val directFrame = TerminalFrame.parse(buf.asIntBuffer(), words, null)
+            val directScreen = (0 until directFrame.rows).joinToString("\n") { directFrame.rowText(it) }
+            assertTrue("expected marker from direct nativeWrite >16KB: $directScreen", directScreen.contains(marker))
+        } finally {
+            GhosttyVt.nativeFree(handle)
+        }
+    }
+
+    @Test fun oneLineScrollReusesImmutableRowInstancesFromPreviousFrame() {
+        val session = requireNotNull(TerminalSession.create(40, 6))
+        try {
+            val initial = (1..6).joinToString("\r\n") { "line-$it" }
+            session.feedOutput(initial.toByteArray())
+            val before = requireNotNull(session.frame())
+
+            session.feedOutput("\r\nline-7".toByteArray())
+            val after = requireNotNull(session.frame())
+
+            // Rows 0..4 of `after` match rows 1..5 of `before` and must share Row identity.
+            var reused = 0
+            for (y in 0 until 5) {
+                if (after.row(y) === before.row(y + 1)) reused++
+            }
+            assertEquals("expected all 5 shifted rows to preserve Row identity", 5, reused)
+        } finally {
+            session.close()
+        }
+    }
+
+    @Test fun parseIntBufferRejectsWordCountBeyondLimitBeforeAllocating() {
+        val buf = java.nio.ByteBuffer.allocateDirect(64).order(java.nio.ByteOrder.nativeOrder()).asIntBuffer()
+        val error = runCatching { TerminalFrame.parse(buf, Int.MAX_VALUE / 2, null) }.exceptionOrNull()
+        assertTrue("expected IllegalArgumentException, got $error", error is IllegalArgumentException)
+    }
+
     private companion object {
         const val SNAPSHOT_BYTES = 1260
     }
 }
+
+/** Restores a complete `GHOSTSNP` snapshot synchronously for tests, or returns null if unreadable. */
+internal fun restoreSnapshot(snapshot: ByteArray): TerminalSession? =
+    SnapshotStream().use { stream ->
+        val state = stream.feed(snapshot)
+        if (state != SnapshotStream.SCREEN_IN && state != SnapshotStream.WHOLE) return null
+        val session = stream.ready() ?: return null
+        if (state == SnapshotStream.WHOLE) {
+            while (stream.history() >= 0) {
+                // Drain all scrollback pages synchronously.
+            }
+        }
+        session
+    }

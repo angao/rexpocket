@@ -36,10 +36,8 @@ internal class EchoPredictor {
     /** Invoked when a prediction expires without server echo (e.g. password prompt); caller should re-probe input_mode. */
     var onEchoStalled: (() -> Unit)? = null
 
-    var cursorX: Int = -1
-        private set
-    var cursorY: Int = -1
-        private set
+    val cursorX: Int get() = pending.lastOrNull()?.let { it.column + 1 } ?: -1
+    val cursorY: Int get() = pending.lastOrNull()?.row ?: -1
 
     val hasPredictions: Boolean get() = pending.isNotEmpty()
     val isRemoteEchoEnabled: Boolean get() = remoteEchoEnabled
@@ -61,8 +59,6 @@ internal class EchoPredictor {
     fun clear() {
         pending.clear()
         clearTransients()
-        cursorX = -1
-        cursorY = -1
     }
 
     /** Resets per-pane echo trust and cooldown when reusing [TerminalView] for a different pane. */
@@ -122,12 +118,6 @@ internal class EchoPredictor {
                         .add(removed.ch.code)
                     openBackspaces.add(key)
                     transientUntilMs = nowMs + maxOf(srttMs * 3L, MIN_EXPIRY_MS)
-                    cursorX = removed.column
-                    cursorY = removed.row
-                    if (pending.isEmpty()) {
-                        cursorX = -1
-                        cursorY = -1
-                    }
                     changed = true
                 } else {
                     // Deleting server-confirmed text moves the remote cursor left; pause local
@@ -145,8 +135,6 @@ internal class EchoPredictor {
                 if (!isPredictableCell(frame, col, row)) break
                 openBackspaces.remove(cellKey(col, row))
                 pending.add(Cell(col, row, v.toChar(), nowMs))
-                cursorX = col + 1
-                cursorY = row
                 changed = true
             }
         }
@@ -169,7 +157,10 @@ internal class EchoPredictor {
             clear()
             return true
         }
-        if (frame.cursorY != pending[0].row || frame.cursorX < pending[0].column) {
+        if (frame.cursorY != pending[0].row ||
+            frame.cursorX < pending[0].column ||
+            pending.last().column >= frame.columns - 1
+        ) {
             clear()
             return true
         }
@@ -181,10 +172,10 @@ internal class EchoPredictor {
                 clear()
                 return true
             }
-            val idx = frame.index(head.column, head.row)
-            val cp = frame.singleCodePoint(idx)
+            val rowData = frame.row(head.row)
+            val cp = rowData.singleCodePoint(head.column)
             val key = cellKey(head.column, head.row)
-            val matched = (cp == head.ch.code || (head.ch == ' ' && frame.isBlank(idx))) &&
+            val matched = (cp == head.ch.code || (head.ch == ' ' && rowData.isBlank(head.column))) &&
                 frame.cursorX > head.column &&
                 !(transientChars[key]?.contains(cp) == true && hasVisibleTransientAfter(frame, head.column, head.row))
             if (matched) {
@@ -199,7 +190,7 @@ internal class EchoPredictor {
             }
             // We only predict into blank cells, so any different visible glyph means server diverged,
             // unless it is a character we locally backspaced at this exact cell while still in flight.
-            if (!frame.isBlank(idx) && cp != head.ch.code) {
+            if (!rowData.isBlank(head.column) && cp != head.ch.code) {
                 if (transientChars[key]?.contains(cp) == true) {
                     break
                 }
@@ -210,11 +201,7 @@ internal class EchoPredictor {
             break
         }
 
-        if (pending.isEmpty()) {
-            cursorX = -1
-            cursorY = -1
-            return changed
-        }
+        if (pending.isEmpty()) return changed
 
         val expiryMs = maxOf(srttMs * 3L, MIN_EXPIRY_MS)
         if (nowMs - pending[0].createdAtMs > expiryMs) {
@@ -242,8 +229,7 @@ internal class EchoPredictor {
     }
 
     private fun isPredictableCell(frame: TerminalFrame, col: Int, row: Int): Boolean {
-        val idx = frame.index(col, row)
-        if (frame.isBlank(idx)) return true
+        if (frame.row(row).isBlank(col)) return true
         return isVisibleTransientAt(frame, col, row)
     }
 
@@ -256,7 +242,7 @@ internal class EchoPredictor {
 
     private fun isVisibleTransientAt(frame: TerminalFrame, col: Int, row: Int): Boolean {
         val chars = transientChars[cellKey(col, row)] ?: return false
-        return frame.singleCodePoint(frame.index(col, row)) in chars
+        return frame.row(row).singleCodePoint(col) in chars
     }
 
     private fun cellKey(column: Int, row: Int): Long =

@@ -80,7 +80,7 @@ class SnapshotStreamTest {
     fun cutSnapshotEndingAtReadyRestoresActiveScreen() {
         val snapshot = realSnapshot()
         val cut = snapshot.copyOfRange(0, readyEndOffset(snapshot))
-        val session = requireNotNull(TerminalSession.restore(cut)) { "cut snapshot should still restore screen" }
+        val session = requireNotNull(restoreSnapshot(cut)) { "cut snapshot should still restore screen" }
         sessions += session
 
         val frame = requireNotNull(session.frame())
@@ -92,7 +92,7 @@ class SnapshotStreamTest {
     fun overBudgetAfterReadyKeepsScreenAndAllowsSubsequentResize() {
         val snapshot = realSnapshot()
         val readyEnd = readyEndOffset(snapshot)
-        val decoder = SnapshotStream(maxBytes = readyEnd.toLong(), remoteSized = true).also { streams += it }
+        val decoder = SnapshotStream(maxBytes = readyEnd.toLong()).also { streams += it }
 
         assertEquals(SnapshotStream.SCREEN_IN, decoder.feed(snapshot.copyOfRange(0, readyEnd)))
         val session = requireNotNull(decoder.ready())
@@ -120,7 +120,7 @@ class SnapshotStreamTest {
     @Test
     fun closingTerminalBeforeDecoderFreesDecoderSafely() {
         val snapshot = realSnapshot()
-        val decoder = SnapshotStream(remoteSized = true).also { streams += it }
+        val decoder = SnapshotStream().also { streams += it }
         assertEquals(SnapshotStream.WHOLE, decoder.feed(snapshot))
         val session = requireNotNull(decoder.ready())
 

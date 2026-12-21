@@ -12,20 +12,27 @@
 typedef struct {
   int32_t *words;
   size_t len, cap;
-  size_t cell_count;
-  uint64_t dirty_gen;
   int failed;
 } Packed;
 
+#define HEADER 17
+#define CELL_WORDS 5
+#define IMAGE_WORDS 15
+#define MAX_IMAGE_PIXELS (4u * 1000u * 1000u)
+#define MAX_FRAME_WORDS (0x7fffffffu / sizeof(int32_t))
+
 typedef struct {
   RpTerminal *term;
-  Packed *row_cache;
-  uint16_t cached_rows;
-  uint64_t frame_gen;
-  int cache_valid;
+  Packed dirty_rows;
+  Packed cells;
   Packed cached_images;
   uint64_t images_gen;
   int images_valid;
+  int has_staged;
+  int32_t staged_header[HEADER];
+  int staged_dirty;
+  size_t staged_image_words;
+  size_t staged_total_words;
 } JniTerminal;
 
 #define FN(name) Java_me_leaver_rexpocket_terminal_GhosttyVt_##name
@@ -100,9 +107,13 @@ JNIEXPORT jint JNI_OnLoad(JavaVM *loaded, void *reserved) {
   if (!decode_png_method) goto fail;
   jclass bridge_cls = (*env)->FindClass(env, "me/leaver/rexpocket/terminal/GhosttyVt$ClipboardBridge");
   if (!bridge_cls) goto fail;
-  clipboard_write_method = (*env)->GetMethodID(env, bridge_cls, "onWrite", "(I[B)Z");
-  clipboard_read_method = (*env)->GetMethodID(env, bridge_cls, "onRead", "(IZ)[B");
-  clipboard_reply_method = (*env)->GetMethodID(env, bridge_cls, "onReply", "([B)V");
+  clipboard_write_method = (*env)->GetMethodID(env, bridge_cls, "onWrite", "([B)V");
+  if (clipboard_write_method) {
+    clipboard_read_method = (*env)->GetMethodID(env, bridge_cls, "onRead", "(Z)[B");
+  }
+  if (clipboard_read_method) {
+    clipboard_reply_method = (*env)->GetMethodID(env, bridge_cls, "onReply", "([B)V");
+  }
   (*env)->DeleteLocalRef(env, bridge_cls);
   if (!clipboard_write_method || !clipboard_read_method || !clipboard_reply_method) goto fail;
   vm = loaded;
@@ -131,15 +142,6 @@ static jlong wrap_terminal(RpTerminal *t) {
   if (!jt) { rp_free(t); return 0; }
   jt->term = t;
   return (jlong)(intptr_t)jt;
-}
-
-static void free_row_cache(JniTerminal *jt) {
-  if (!jt || !jt->row_cache) return;
-  for (uint16_t i = 0; i < jt->cached_rows; i++) free(jt->row_cache[i].words);
-  free(jt->row_cache);
-  jt->row_cache = NULL;
-  jt->cached_rows = 0;
-  jt->cache_valid = 0;
 }
 
 JNIEXPORT jlong JNICALL FN(nativeCreate)(JNIEnv *env, jclass cls, jint cols, jint rows) {
@@ -208,7 +210,8 @@ JNIEXPORT void JNICALL FN(nativeFree)(JNIEnv *env, jclass cls, jlong handle) {
   (void)env; (void)cls;
   JniTerminal *jt = JNI_TERM(handle);
   if (!jt) return;
-  free_row_cache(jt);
+  free(jt->dirty_rows.words);
+  free(jt->cells.words);
   free(jt->cached_images.words);
   rp_free(jt->term);
   free(jt);
@@ -219,20 +222,22 @@ typedef struct {
   jobject clipboard;
 } WriteCtx;
 
-static int jni_clipboard_write(void *userdata, int location, const uint8_t *data, size_t len) {
-  WriteCtx *ctx = userdata;
-  if (!ctx || !ctx->clipboard || len > 0x7fffffff) return 0;
+static void call_void_bytes(WriteCtx *ctx, jmethodID method, const uint8_t *data, size_t len) {
   JNIEnv *env = ctx->env;
-  jbyteArray arr = (*env)->NewByteArray(env, (jsize)len);
-  if (!arr) { (*env)->ExceptionClear(env); return 0; }
-  if (len > 0) (*env)->SetByteArrayRegion(env, arr, 0, (jsize)len, (const jbyte *)data);
-  jboolean ok = (*env)->CallBooleanMethod(env, ctx->clipboard, clipboard_write_method, (jint)location, arr);
+  jbyteArray arr = to_bytes(env, data, len);
+  if (!arr) return;
+  (*env)->CallVoidMethod(env, ctx->clipboard, method, arr);
   (*env)->DeleteLocalRef(env, arr);
-  if ((*env)->ExceptionCheck(env)) { (*env)->ExceptionClear(env); return 0; }
-  return ok ? 1 : 0;
+  if ((*env)->ExceptionCheck(env)) (*env)->ExceptionClear(env);
 }
 
-static int jni_clipboard_read(void *userdata, int location, int list_only,
+static void jni_clipboard_write(void *userdata, const uint8_t *data, size_t len) {
+  WriteCtx *ctx = userdata;
+  if (!ctx || !ctx->clipboard) return;
+  call_void_bytes(ctx, clipboard_write_method, data, len);
+}
+
+static int jni_clipboard_read(void *userdata, int list_only,
                               uint8_t **out_data, size_t *out_len) {
   WriteCtx *ctx = userdata;
   *out_data = NULL;
@@ -240,7 +245,7 @@ static int jni_clipboard_read(void *userdata, int location, int list_only,
   if (!ctx || !ctx->clipboard) return 0;
   JNIEnv *env = ctx->env;
   jbyteArray arr = (jbyteArray)(*env)->CallObjectMethod(
-      env, ctx->clipboard, clipboard_read_method, (jint)location, list_only ? JNI_TRUE : JNI_FALSE);
+      env, ctx->clipboard, clipboard_read_method, list_only ? JNI_TRUE : JNI_FALSE);
   if ((*env)->ExceptionCheck(env)) { (*env)->ExceptionClear(env); return 0; }
   if (!arr) return 0;
   if (list_only) {
@@ -271,41 +276,20 @@ static int jni_clipboard_read(void *userdata, int location, int list_only,
 
 static void jni_pty_reply(void *userdata, const uint8_t *bytes, size_t len) {
   WriteCtx *ctx = userdata;
-  if (!ctx || !ctx->clipboard || !bytes || len == 0 || len > 0x7fffffff) return;
-  JNIEnv *env = ctx->env;
-  jbyteArray arr = (*env)->NewByteArray(env, (jsize)len);
-  if (!arr) { (*env)->ExceptionClear(env); return; }
-  (*env)->SetByteArrayRegion(env, arr, 0, (jsize)len, (const jbyte *)bytes);
-  (*env)->CallVoidMethod(env, ctx->clipboard, clipboard_reply_method, arr);
-  (*env)->DeleteLocalRef(env, arr);
-  if ((*env)->ExceptionCheck(env)) (*env)->ExceptionClear(env);
+  if (!ctx || !ctx->clipboard || !bytes || len == 0) return;
+  call_void_bytes(ctx, clipboard_reply_method, bytes, len);
 }
 
-JNIEXPORT jint JNICALL FN(nativeWrite)(JNIEnv *env, jclass cls, jlong handle, jbyteArray data,
+JNIEXPORT void JNICALL FN(nativeWrite)(JNIEnv *env, jclass cls, jlong handle, jbyteArray data,
                                        jint offset, jint length, jobject clipboard) {
   (void)cls;
-  if (!handle || !data) return GHOSTTY_INVALID_VALUE;
+  if (!handle || !data) return;
   jsize total = (*env)->GetArrayLength(env, data);
+  uint8_t buf[16384];
   if (offset < 0 || length < 0 || offset > total || length > total - offset) {
-    return GHOSTTY_INVALID_VALUE;
+    return;
   }
-  if (length == 0) return 0;
-  // Copy only the requested slice so chunked feedOutput cannot copy the full array per chunk, and
-  // avoid pinning the JVM array while rp_write may call back into Java for PNG decode or clipboard.
-  uint8_t stack_buf[16384];
-  uint8_t *buf = stack_buf;
-  uint8_t *heap_buf = NULL;
-  if ((size_t)length > sizeof(stack_buf)) {
-    heap_buf = (uint8_t *)malloc((size_t)length);
-    if (!heap_buf) return GHOSTTY_OUT_OF_MEMORY;
-    buf = heap_buf;
-  }
-  (*env)->GetByteArrayRegion(env, data, offset, length, (jbyte *)buf);
-  if ((*env)->ExceptionCheck(env)) {
-    (*env)->ExceptionClear(env);
-    free(heap_buf);
-    return GHOSTTY_INVALID_VALUE;
-  }
+  if (length == 0) return;
   WriteCtx ctx = {.env = env, .clipboard = clipboard};
   RpWriteCallbacks cb = {0};
   if (clipboard) {
@@ -313,38 +297,51 @@ JNIEXPORT jint JNICALL FN(nativeWrite)(JNIEnv *env, jclass cls, jlong handle, jb
     cb.clipboard_read = jni_clipboard_read;
     cb.pty_reply = jni_pty_reply;
   }
-  rp_write(TERM(handle), buf, (size_t)length, clipboard ? &cb : NULL, &ctx);
-  free(heap_buf);
-  return 0;
+  // Copy in bounded slices so chunked feedOutput never copies the full array per chunk, writes
+  // larger than sizeof(buf) are never dropped, and the JVM array is never pinned across callbacks.
+  jsize pos = offset;
+  jsize remaining = length;
+  while (remaining > 0) {
+    jsize chunk = remaining > (jsize)sizeof(buf) ? (jsize)sizeof(buf) : remaining;
+    (*env)->GetByteArrayRegion(env, data, pos, chunk, (jbyte *)buf);
+    if ((*env)->ExceptionCheck(env)) {
+      (*env)->ExceptionClear(env);
+      return;
+    }
+    rp_write(TERM(handle), buf, (size_t)chunk, clipboard ? &cb : NULL, &ctx);
+    pos += chunk;
+    remaining -= chunk;
+  }
 }
 
-JNIEXPORT jint JNICALL FN(nativeResize)(JNIEnv *env, jclass cls, jlong handle, jint cols, jint rows, jint cw, jint ch) {
+JNIEXPORT void JNICALL FN(nativeResize)(JNIEnv *env, jclass cls, jlong handle, jint cols, jint rows, jint cw, jint ch) {
   (void)env; (void)cls;
-  if (!handle || cols <= 0 || rows <= 0 || cols > 0xffff || rows > 0xffff) return GHOSTTY_INVALID_VALUE;
-  return rp_resize(TERM(handle), (uint16_t)cols, (uint16_t)rows, cw > 0 ? (uint32_t)cw : 1, ch > 0 ? (uint32_t)ch : 1);
+  if (!handle || cols <= 0 || rows <= 0 || cols > 0xffff || rows > 0xffff) return;
+  rp_resize(TERM(handle), (uint16_t)cols, (uint16_t)rows, cw > 0 ? (uint32_t)cw : 1, ch > 0 ? (uint32_t)ch : 1);
 }
 
 // which: 0 foreground, 1 background; argb's alpha is ignored.
-JNIEXPORT jint JNICALL FN(nativeSetColor)(JNIEnv *env, jclass cls, jlong handle, jint which, jint argb) {
+JNIEXPORT void JNICALL FN(nativeSetColor)(JNIEnv *env, jclass cls, jlong handle, jint which, jint argb) {
   (void)env; (void)cls;
-  if (!handle) return GHOSTTY_INVALID_VALUE;
+  if (!handle) return;
   uint8_t rgb[3] = {(uint8_t)(argb >> 16), (uint8_t)(argb >> 8), (uint8_t)argb};
-  return rp_color(TERM(handle), which, rgb);
+  rp_color(TERM(handle), which, rgb);
 }
 
 // Sets default palette entries 0..n-1 (ARGB, alpha ignored); null or empty resets to built-in defaults.
-JNIEXPORT jint JNICALL FN(nativeSetPalette)(JNIEnv *env, jclass cls, jlong handle, jintArray argb) {
+JNIEXPORT void JNICALL FN(nativeSetPalette)(JNIEnv *env, jclass cls, jlong handle, jintArray argb) {
   (void)cls;
-  if (!handle) return GHOSTTY_INVALID_VALUE;
-  if (!argb) return rp_palette(TERM(handle), NULL, 0);
+  if (!handle) return;
+  if (!argb) { rp_palette(TERM(handle), NULL, 0); return; }
   jsize len = (*env)->GetArrayLength(env, argb);
-  if (len <= 0) return rp_palette(TERM(handle), NULL, 0);
+  if (len <= 0) { rp_palette(TERM(handle), NULL, 0); return; }
   size_t count = (size_t)len > 256 ? 256 : (size_t)len;
   uint8_t rgb[256 * 3];
-  jint *elems = (*env)->GetIntArrayElements(env, argb, NULL);
-  if (!elems) {
-    if ((*env)->ExceptionCheck(env)) (*env)->ExceptionClear(env);
-    return GHOSTTY_OUT_OF_MEMORY;
+  jint elems[256];
+  (*env)->GetIntArrayRegion(env, argb, 0, (jsize)count, elems);
+  if ((*env)->ExceptionCheck(env)) {
+    (*env)->ExceptionClear(env);
+    return;
   }
   for (size_t i = 0; i < count; i++) {
     uint32_t c = (uint32_t)elems[i];
@@ -352,14 +349,13 @@ JNIEXPORT jint JNICALL FN(nativeSetPalette)(JNIEnv *env, jclass cls, jlong handl
     rgb[i * 3 + 1] = (uint8_t)(c >> 8);
     rgb[i * 3 + 2] = (uint8_t)c;
   }
-  (*env)->ReleaseIntArrayElements(env, argb, elems, JNI_ABORT);
-  return rp_palette(TERM(handle), rgb, count);
+  rp_palette(TERM(handle), rgb, count);
 }
 
-JNIEXPORT jint JNICALL FN(nativeSetCursorDefaults)(JNIEnv *env, jclass cls, jlong handle, jint style, jboolean blink) {
+JNIEXPORT void JNICALL FN(nativeSetCursorDefaults)(JNIEnv *env, jclass cls, jlong handle, jint style, jboolean blink) {
   (void)env; (void)cls;
-  if (!handle) return GHOSTTY_INVALID_VALUE;
-  return rp_cursor_defaults(TERM(handle), style, blink ? 1 : 0);
+  if (!handle) return;
+  rp_cursor_defaults(TERM(handle), style, blink ? 1 : 0);
 }
 
 JNIEXPORT void JNICALL FN(nativeScroll)(JNIEnv *env, jclass cls, jlong handle, jint lines) {
@@ -386,23 +382,14 @@ JNIEXPORT jbyteArray JNICALL FN(nativeFocus)(JNIEnv *env, jclass cls, jlong hand
   uint8_t out[16];
   size_t len = 0;
   if (rp_focus(TERM(handle), gained ? 1 : 0, out, sizeof(out), &len) != 0 || len == 0) return NULL;
-  jbyteArray arr = (*env)->NewByteArray(env, (jsize)len);
-  if (!arr) {
-    if ((*env)->ExceptionCheck(env)) (*env)->ExceptionClear(env);
-    return NULL;
-  }
-  (*env)->SetByteArrayRegion(env, arr, 0, (jsize)len, (const jbyte *)out);
-  return arr;
+  return to_bytes(env, out, len);
 }
 
 // ---- Frame -------------------------------------------------------------------------------------
-// One int[]: HEADER words, then per emitted cell CELL_WORDS + codepoints, then IMAGE_WORDS per
-// image. Cells come row by row, left to right, omitting default blank cells (pre-filled on parse).
-// The layout is read by TerminalFrame.kt.
-#define HEADER 17
-#define CELL_WORDS 5
-#define IMAGE_WORDS 15
-#define MAX_IMAGE_PIXELS (4u * 1000u * 1000u)
+// Packed into a caller-owned direct ByteBuffer (native byte order): HEADER words, optional
+// dirty-row list prefix (count + y indices) when dirty==1, per emitted cell CELL_WORDS +
+// optional underline color + codepoints, then IMAGE_WORDS per image. Cells omit default blank
+// cells (pre-filled on parse). The layout is read by TerminalFrame.kt.
 
 static int reserve(Packed *p, size_t n) {
   if (p->failed) return 0;
@@ -431,53 +418,28 @@ static int push(Packed *p, const int32_t *v, size_t n) {
 
 typedef struct {
   JniTerminal *jt;
-  const RpFrame *frame;
-  Packed *active_row;
+  int want_full;
+  int dirty;
+  size_t cell_count;
   int images_rebuilt;
   int failed;
 } FrameOut;
-
-#define RP_CELL_STYLE_MASK (RP_CELL_BOLD | RP_CELL_ITALIC | RP_CELL_FAINT | RP_CELL_INVERSE | \
-                            RP_CELL_INVISIBLE | RP_CELL_STRIKETHROUGH | RP_CELL_UNDERLINE | \
-                            RP_CELL_OVERLINE | RP_CELL_BLINK | RP_CELL_UNDERLINE_STYLE_MASK | \
-                            RP_CELL_HAS_UL_COLOR | RP_CELL_FG_DEFAULT | RP_CELL_BG_DEFAULT)
-#define RP_CELL_DEFAULT_STYLE (RP_CELL_FG_DEFAULT | RP_CELL_BG_DEFAULT)
 
 static int32_t argb(const uint8_t *c) { return (int32_t)(0xff000000u | (uint32_t)c[0] << 16 | (uint32_t)c[1] << 8 | c[2]); }
 
 static void on_row(void *userdata, uint16_t y) {
   FrameOut *out = (FrameOut *)userdata;
-  JniTerminal *jt = out->jt;
-  if (out->failed) return;
-  uint16_t need = out->frame->rows > y ? out->frame->rows : (uint16_t)(y + 1);
-  if (need > jt->cached_rows) {
-    // Grow row cache once to the full viewport height on first visit or expansion.
-    Packed *next = realloc(jt->row_cache, (size_t)need * sizeof(*next));
-    if (!next) { out->failed = 1; return; }
-    memset(next + jt->cached_rows, 0, (size_t)(need - jt->cached_rows) * sizeof(*next));
-    jt->row_cache = next;
-    jt->cached_rows = need;
-  }
-  Packed *row = &jt->row_cache[y];
-  row->len = 0;
-  row->cell_count = 0;
-  row->dirty_gen = jt->frame_gen;
-  row->failed = 0;
-  out->active_row = row;
+  if (out->failed || out->want_full || out->dirty != 1) return;
+  int32_t ry = (int32_t)y;
+  if (!push(&out->jt->dirty_rows, &ry, 1)) out->failed = 1;
 }
 
 static void on_cell(void *userdata, uint16_t x, uint16_t y, const uint32_t *graphemes, size_t count,
                     const uint8_t *fg, const uint8_t *bg, const uint8_t *ul_color, uint32_t flags,
                     uint8_t width, uint8_t has_link) {
-  // TerminalFrame.parse pre-fills the viewport with default blank cells, so omit unchanged ones.
-  if (count == 0 && width == 1 && !has_link &&
-      (flags & RP_CELL_STYLE_MASK) == RP_CELL_DEFAULT_STYLE &&
-      (x != 0 || (flags & RP_CELL_WRAPPED) == 0)) {
-    return;
-  }
   FrameOut *out = (FrameOut *)userdata;
-  Packed *p = out->active_row;
-  if (!p || out->failed) return;
+  if (out->failed) return;
+  Packed *p = &out->jt->cells;
   size_t has_ul = (flags & RP_CELL_HAS_UL_COLOR) && ul_color ? 1u : 0u;
   size_t total = CELL_WORDS + has_ul + count;
   if (!reserve(p, total)) { out->failed = 1; return; }
@@ -493,7 +455,7 @@ static void on_cell(void *userdata, uint16_t x, uint16_t y, const uint32_t *grap
   }
   for (size_t i = 0; i < count; i++) dst[cp_off + i] = (int32_t)graphemes[i];
   p->len += total;
-  p->cell_count++;
+  out->cell_count++;
 }
 
 // Image: id, generation (low, high), layer, z, column, row, offset x, offset y, width, height,
@@ -518,66 +480,85 @@ static void on_image(void *userdata, const RpImage *image) {
 // total (rows), offset of the viewport (rows), rows visible, input flags, cell count, cursor style,
 // image count (-1 when unchanged and not force_full), cell width px, cell height px, cursor
 // blink, dirty mode (0=none, 1=partial with dirty-row list prefix, 2=full).
-JNIEXPORT jintArray JNICALL FN(nativeFrame)(JNIEnv *env, jclass cls, jlong handle, jboolean force_full) {
+static void write_frame_words(int32_t *dst, const int32_t *header, int emit_dirty,
+                              const Packed *dirty_rows, const Packed *cells,
+                              const Packed *images, size_t image_words) {
+  memcpy(dst, header, HEADER * sizeof(int32_t));
+  size_t pos = HEADER;
+  if (emit_dirty == 1) {
+    dst[pos++] = (int32_t)dirty_rows->len;
+    if (dirty_rows->len) {
+      memcpy(dst + pos, dirty_rows->words, dirty_rows->len * sizeof(int32_t));
+      pos += dirty_rows->len;
+    }
+  }
+  if (emit_dirty != 0 && cells->len) {
+    memcpy(dst + pos, cells->words, cells->len * sizeof(int32_t));
+    pos += cells->len;
+  }
+  if (image_words) {
+    memcpy(dst + pos, images->words, image_words * sizeof(int32_t));
+  }
+}
+
+static size_t direct_capacity_words(JNIEnv *env, jobject buf, int32_t **out_ptr) {
+  *out_ptr = NULL;
+  if (!buf) return 0;
+  jlong cap = (*env)->GetDirectBufferCapacity(env, buf);
+  if (cap <= 0) return 0;
+  void *ptr = (*env)->GetDirectBufferAddress(env, buf);
+  if (!ptr) return 0;
+  *out_ptr = (int32_t *)ptr;
+  return (size_t)cap / sizeof(int32_t);
+}
+
+// Returns word count written into `out_buf`, negative `-needed_words` if `out_buf` is too small
+// (in which case the frame is staged until the next call with a larger buffer under the same lock),
+// or 0 on error.
+JNIEXPORT jint JNICALL FN(nativeFrame)(JNIEnv *env, jclass cls, jlong handle, jboolean force_full, jobject out_buf) {
   (void)cls;
   JniTerminal *jt = JNI_TERM(handle);
-  if (!jt) return NULL;
-  jt->frame_gen++;
+  if (!jt) return 0;
+  int32_t *dst = NULL;
+  size_t cap_words = direct_capacity_words(env, out_buf, &dst);
+  if (force_full) jt->has_staged = 0;
+  if (jt->has_staged) {
+    size_t total = jt->staged_total_words;
+    if (cap_words < total) return -(jint)total;
+    write_frame_words(dst, jt->staged_header, jt->staged_dirty, &jt->dirty_rows, &jt->cells,
+                      &jt->cached_images, jt->staged_image_words);
+    jt->has_staged = 0;
+    return (jint)total;
+  }
+  jt->dirty_rows.len = 0;
+  jt->dirty_rows.failed = 0;
+  jt->cells.len = 0;
+  jt->cells.failed = 0;
   RpFrame frame;
   memset(&frame, 0, sizeof(frame));
   FrameOut out = {0};
   out.jt = jt;
-  out.frame = &frame;
-  int dirty = 2;
-  int want_full = force_full || !jt->cache_valid;
-  int r = rp_frame(jt->term, &frame, want_full, &dirty, on_row, on_cell,
+  out.want_full = force_full ? 1 : 0;
+  out.dirty = 2;
+  int r = rp_frame(jt->term, &frame, out.want_full, &out.dirty, on_row, on_cell,
                    jt->images_valid, jt->images_gen, on_image, &out);
   if (r != 0 || out.failed || jt->cached_images.failed) {
-    jt->cache_valid = 0;
     jt->images_valid = 0;
     jt->cached_images.len = 0;
     jt->cached_images.failed = 0;
-    return NULL;
+    jt->has_staged = 0;
+    return 0;
   }
-  int images_changed = !jt->images_valid || frame.images_generation != jt->images_gen || want_full;
+  int images_changed = !jt->images_valid || frame.images_generation != jt->images_gen || out.want_full;
   if (!jt->images_valid || frame.images_generation != jt->images_gen) {
     if (!out.images_rebuilt) jt->cached_images.len = 0;
     jt->images_gen = frame.images_generation;
     jt->images_valid = 1;
   }
-  if (dirty == 2) {
-    // Trim any excess cached rows if the viewport shrank.
-    for (uint16_t i = frame.rows; i < jt->cached_rows; i++) free(jt->row_cache[i].words);
-    jt->cached_rows = frame.rows;
-  }
-  if (frame.rows > jt->cached_rows || (frame.rows > 0 && !jt->row_cache)) {
-    free_row_cache(jt);
-    jt->cache_valid = 0;
-    jt->images_valid = 0;
-    return NULL;
-  }
-  jt->cache_valid = 1;
-  int emit_dirty = want_full ? 2 : dirty;
-
-  size_t dirty_row_count = 0;
-  size_t total_cells = 0;
-  size_t cell_words = 0;
-  if (emit_dirty == 2) {
-    for (uint16_t y = 0; y < frame.rows; y++) {
-      cell_words += jt->row_cache[y].len;
-      total_cells += jt->row_cache[y].cell_count;
-    }
-  } else if (emit_dirty == 1) {
-    for (uint16_t y = 0; y < frame.rows; y++) {
-      if (jt->row_cache[y].dirty_gen == jt->frame_gen) {
-        dirty_row_count++;
-        cell_words += jt->row_cache[y].len;
-        total_cells += jt->row_cache[y].cell_count;
-      }
-    }
-    if (dirty_row_count == 0) emit_dirty = 0;
-  }
-  size_t dirty_prefix = (emit_dirty == 1) ? (1u + dirty_row_count) : 0u;
+  int emit_dirty = out.want_full ? 2 : out.dirty;
+  if (emit_dirty == 1 && jt->dirty_rows.len == 0) emit_dirty = 0;
+  size_t dirty_prefix = (emit_dirty == 1) ? (1u + jt->dirty_rows.len) : 0u;
+  size_t cell_words = (emit_dirty != 0) ? jt->cells.len : 0u;
   size_t image_words = images_changed ? jt->cached_images.len : 0u;
   size_t total_words = HEADER + dirty_prefix + cell_words + image_words;
   int32_t image_count = images_changed ? (int32_t)(jt->cached_images.len / IMAGE_WORDS) : -1;
@@ -592,7 +573,7 @@ JNIEXPORT jintArray JNICALL FN(nativeFrame)(JNIEnv *env, jclass cls, jlong handl
       (int32_t)frame.scroll_offset,
       (int32_t)frame.scroll_visible,
       frame.input_flags,
-      (int32_t)total_cells,
+      (int32_t)(emit_dirty != 0 ? out.cell_count : 0u),
       frame.cursor_style,
       image_count,
       (int32_t)frame.cell_width_px,
@@ -600,82 +581,21 @@ JNIEXPORT jintArray JNICALL FN(nativeFrame)(JNIEnv *env, jclass cls, jlong handl
       frame.cursor_blinking ? 1 : 0,
       emit_dirty,
   };
-  if (total_words > 0x7fffffffu) {
-    jt->cache_valid = 0;
+  if (total_words > MAX_FRAME_WORDS) {
     jt->images_valid = 0;
-    return NULL;
+    jt->has_staged = 0;
+    return 0;
   }
-  jintArray words = (*env)->NewIntArray(env, (jsize)total_words);
-  if (!words) {
-    if ((*env)->ExceptionCheck(env)) (*env)->ExceptionClear(env);
-    jt->cache_valid = 0;
-    jt->images_valid = 0;
-    return NULL;
+  if (cap_words < total_words) {
+    memcpy(jt->staged_header, header, sizeof(header));
+    jt->staged_dirty = emit_dirty;
+    jt->staged_image_words = image_words;
+    jt->staged_total_words = total_words;
+    jt->has_staged = 1;
+    return -(jint)total_words;
   }
-  int32_t *dst = (int32_t *)(*env)->GetPrimitiveArrayCritical(env, words, NULL);
-  if (dst) {
-    memcpy(dst, header, HEADER * sizeof(int32_t));
-    size_t pos = HEADER;
-    if (emit_dirty == 1) {
-      dst[pos++] = (int32_t)dirty_row_count;
-      for (uint16_t y = 0; y < frame.rows; y++) {
-        if (jt->row_cache[y].dirty_gen == jt->frame_gen) dst[pos++] = (int32_t)y;
-      }
-      for (uint16_t y = 0; y < frame.rows; y++) {
-        Packed *row = &jt->row_cache[y];
-        if (row->dirty_gen == jt->frame_gen && row->len) {
-          memcpy(dst + pos, row->words, row->len * sizeof(int32_t));
-          pos += row->len;
-        }
-      }
-    } else if (emit_dirty == 2) {
-      for (uint16_t y = 0; y < frame.rows; y++) {
-        Packed *row = &jt->row_cache[y];
-        if (row->len) {
-          memcpy(dst + pos, row->words, row->len * sizeof(int32_t));
-          pos += row->len;
-        }
-      }
-    }
-    if (image_words) {
-      memcpy(dst + pos, jt->cached_images.words, image_words * sizeof(int32_t));
-    }
-    (*env)->ReleasePrimitiveArrayCritical(env, words, dst, 0);
-  } else {
-    if ((*env)->ExceptionCheck(env)) (*env)->ExceptionClear(env);
-    jsize offset = 0;
-    (*env)->SetIntArrayRegion(env, words, offset, HEADER, header);
-    offset += HEADER;
-    if (emit_dirty == 1) {
-      int32_t cnt = (int32_t)dirty_row_count;
-      (*env)->SetIntArrayRegion(env, words, offset++, 1, &cnt);
-      for (uint16_t y = 0; y < frame.rows; y++) {
-        if (jt->row_cache[y].dirty_gen == jt->frame_gen) {
-          int32_t row_y = (int32_t)y;
-          (*env)->SetIntArrayRegion(env, words, offset++, 1, &row_y);
-        }
-      }
-      for (uint16_t y = 0; y < frame.rows; y++) {
-        Packed *row = &jt->row_cache[y];
-        if (row->dirty_gen == jt->frame_gen && row->len) {
-          (*env)->SetIntArrayRegion(env, words, offset, (jsize)row->len, row->words);
-          offset += (jsize)row->len;
-        }
-      }
-    } else if (emit_dirty == 2) {
-      for (uint16_t y = 0; y < frame.rows; y++) {
-        Packed *row = &jt->row_cache[y];
-        if (row->len) {
-          (*env)->SetIntArrayRegion(env, words, offset, (jsize)row->len, row->words);
-          offset += (jsize)row->len;
-        }
-      }
-    }
-    if (image_words) {
-      (*env)->SetIntArrayRegion(env, words, offset, (jsize)image_words, jt->cached_images.words);
-    }
-  }
-  return words;
+  write_frame_words(dst, header, emit_dirty, &jt->dirty_rows, &jt->cells, &jt->cached_images, image_words);
+  return (jint)total_words;
 }
 
 static void convert_pixels_argb(int32_t *dst, const uint8_t *px, size_t count, size_t bpp) {
@@ -718,7 +638,8 @@ typedef struct {
 
 // Copies a stored Kitty image's raw pixel bytes into a standalone native buffer so the caller can
 // release TerminalSession.lock before allocating the Java IntArray and swizzling pixels.
-// Returns 0 when absent, incomplete, above MAX_IMAGE_PIXELS, or on OOM.
+// Returns 0 when absent, incomplete, or on OOM; returns -1 when permanently unrenderable (unsupported
+// pixel format or above MAX_IMAGE_PIXELS) so callers can avoid retrying it on every frame.
 JNIEXPORT jlong JNICALL FN(nativeImageCopy)(JNIEnv *env, jclass cls, jlong handle, jint image_id) {
   (void)env; (void)cls;
   if (!handle) return 0;
@@ -730,7 +651,8 @@ JNIEXPORT jlong JNICALL FN(nativeImageCopy)(JNIEnv *env, jclass cls, jlong handl
   size_t bpp = format == GHOSTTY_KITTY_IMAGE_FORMAT_RGBA ? 4 : format == GHOSTTY_KITTY_IMAGE_FORMAT_RGB ? 3
              : format == GHOSTTY_KITTY_IMAGE_FORMAT_GRAY_ALPHA ? 2 : format == GHOSTTY_KITTY_IMAGE_FORMAT_GRAY ? 1 : 0;
   uint64_t count64 = (uint64_t)width * (uint64_t)height;
-  if (!bpp || !count64 || count64 > MAX_IMAGE_PIXELS || count64 * (uint64_t)bpp > (uint64_t)len) return 0;
+  if (!bpp || count64 > MAX_IMAGE_PIXELS) return -1;
+  if (!count64 || count64 * (uint64_t)bpp > (uint64_t)len) return 0;
   size_t raw_bytes = (size_t)(count64 * (uint64_t)bpp);
   if (raw_bytes > SIZE_MAX - sizeof(RawImage)) return 0;
   RawImage *raw = (RawImage *)malloc(sizeof(RawImage) + raw_bytes);
@@ -783,7 +705,8 @@ JNIEXPORT jbyteArray JNICALL FN(nativeWheel)(JNIEnv *env, jclass cls, jlong hand
   if (!handle) return NULL;
   uint8_t out[64];
   size_t len = 0;
-  if (rp_wheel(TERM(handle), down, col, row, (uint32_t)cw, (uint32_t)ch, out, sizeof(out), &len) != 0) return NULL;
+  if (rp_wheel(TERM(handle), down, col, row, cw > 0 ? (uint32_t)cw : 1, ch > 0 ? (uint32_t)ch : 1,
+               out, sizeof(out), &len) != 0) return NULL;
   return to_bytes(env, out, len);
 }
 
@@ -792,7 +715,8 @@ JNIEXPORT jbyteArray JNICALL FN(nativeClick)(JNIEnv *env, jclass cls, jlong hand
   if (!handle) return NULL;
   uint8_t out[64];
   size_t len = 0;
-  if (rp_click(TERM(handle), col, row, (uint32_t)cw, (uint32_t)ch, out, sizeof(out), &len) != 0) return NULL;
+  if (rp_click(TERM(handle), col, row, cw > 0 ? (uint32_t)cw : 1, ch > 0 ? (uint32_t)ch : 1,
+               out, sizeof(out), &len) != 0) return NULL;
   return to_bytes(env, out, len);
 }
 

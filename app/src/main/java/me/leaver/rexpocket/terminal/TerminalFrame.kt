@@ -1,5 +1,7 @@
 package me.leaver.rexpocket.terminal
 
+import java.nio.IntBuffer
+
 /**
  * One picture of the viewport, as libghostty-vt's render state reported it: every cell with its
  * resolved colours, flags and text. The words come from `nativeFrame` in native/ghostty/jni.c,
@@ -61,9 +63,6 @@ internal class TerminalFrame(
         fun isBlank(column: Int): Boolean =
             textLength[column] == 0 || (textLength[column] == 1 && text[textStart[column]] == ' '.code)
 
-        /** The text of a cell as UTF-16, empty for a cell nothing was written to. */
-        fun cellText(column: Int): String = String(text, textStart[column], textLength[column])
-
         /** Appends a cell's code points to [out] without allocating an intermediate [String]. */
         fun appendCellText(column: Int, out: StringBuilder) {
             val start = textStart[column]
@@ -73,6 +72,22 @@ internal class TerminalFrame(
 
         /** The single code point of a plain cell, or -1 when it holds nothing or a grapheme cluster. */
         fun singleCodePoint(column: Int): Int = if (textLength[column] == 1) text[textStart[column]] else -1
+
+        /** Structural equality used to preserve immutable row identity across scrolled frames. */
+        fun contentEquals(other: Row): Boolean {
+            if (this === other) return true
+            if (hasBlinkingCells != other.hasBlinkingCells || textUsed != other.textUsed) return false
+            if (!flags.contentEquals(other.flags)) return false
+            if (!fg.contentEquals(other.fg)) return false
+            if (!bg.contentEquals(other.bg)) return false
+            if (!underlineColors.contentEquals(other.underlineColors)) return false
+            if (!textStart.contentEquals(other.textStart)) return false
+            if (!textLength.contentEquals(other.textLength)) return false
+            for (i in 0 until textUsed) {
+                if (text[i] != other.text[i]) return false
+            }
+            return true
+        }
 
         companion object {
             fun blank(columns: Int, foreground: Int, background: Int): Row = Row(
@@ -90,34 +105,26 @@ internal class TerminalFrame(
     val mouseTracking: Boolean get() = inputFlags and INPUT_MOUSE != 0
     val alternateScreen: Boolean get() = inputFlags and INPUT_ALT_SCREEN != 0
     val alternateScroll: Boolean get() = inputFlags and INPUT_ALT_SCROLL != 0
-    val focusReporting: Boolean get() = inputFlags and INPUT_FOCUS != 0
 
     /** Whether the viewport shows the newest output, rather than something scrolled back to. */
     val atBottom: Boolean get() = scrollOffset + scrollVisible >= scrollTotal
 
-    internal val textUsed: Int
-        get() {
-            var sum = 0
-            for (r in rowData) sum += r.textUsed
-            return sum
-        }
-
     fun row(row: Int): Row = rowData[row]
 
-    fun index(column: Int, row: Int): Int = row * columns + column
-
-    /** 1 for a cell, 2 for the head of a wide one, 0 for the tail that belongs to the cell before it. */
-    fun width(index: Int): Int = rowData[index / columns].width(index % columns)
-
-    fun hasLink(index: Int): Boolean = rowData[index / columns].hasLink(index % columns)
-
-    /** One of [UNDERLINE_NONE]..[UNDERLINE_DASHED]. */
-    fun underlineStyle(index: Int): Int = rowData[index / columns].underlineStyle(index % columns)
-
-    /** Explicit SGR 58 underline color, or [fallback] when unset. */
-    fun underlineColor(index: Int, fallback: Int): Int = rowData[index / columns].underlineColor(index % columns, fallback)
-
-    fun isBlank(index: Int): Boolean = rowData[index / columns].isBlank(index % columns)
+    /**
+     * Whether this frame draws the exact same grid (cells, images, background, and geometry) as
+     * [other]. Cursor-only frames reuse [rowData] and [images] by reference, letting `TerminalView`
+     * skip `gridNode` re-recording and Liquid Glass backdrop invalidation.
+     */
+    fun hasSameGridAs(other: TerminalFrame?): Boolean =
+        other != null &&
+            rowData === other.rowData &&
+            images === other.images &&
+            background == other.background &&
+            columns == other.columns &&
+            rows == other.rows &&
+            cellWidthPx == other.cellWidthPx &&
+            cellHeightPx == other.cellHeightPx
 
     /** Whether a cell draws anything visible on top of the terminal's default background. */
     private fun hasVisibleCell(r: Row, column: Int): Boolean {
@@ -129,8 +136,16 @@ internal class TerminalFrame(
         return false
     }
 
+    @Volatile
+    private var _cachedContentBottomRow: Int = Int.MIN_VALUE
+
     /** Cached result of [contentBottomRow] so repeated draws never re-scan the grid. */
-    val cachedContentBottomRow: Int by lazy(LazyThreadSafetyMode.PUBLICATION) { contentBottomRow() }
+    val cachedContentBottomRow: Int
+        get() {
+            val cached = _cachedContentBottomRow
+            if (cached != Int.MIN_VALUE) return cached
+            return contentBottomRow().also { _cachedContentBottomRow = it }
+        }
 
     /**
      * The lowest visible row that has content: the maximum of [cursorY] (when the cursor is in
@@ -161,12 +176,6 @@ internal class TerminalFrame(
         }
         return lowest
     }
-
-    /** The text of a cell as UTF-16, empty for a cell nothing was written to. */
-    fun cellText(index: Int): String = rowData[index / columns].cellText(index % columns)
-
-    /** The single code point of a plain cell, or -1 when it holds nothing or a grapheme cluster. */
-    fun singleCodePoint(index: Int): Int = rowData[index / columns].singleCodePoint(index % columns)
 
     /** Whether the row carries on into the next one: a line the terminal wrapped, not one the program ended. */
     fun wrapped(row: Int): Boolean = columns > 0 && rowData[row].flags[0] and FLAG_WRAPPED != 0
@@ -215,7 +224,6 @@ internal class TerminalFrame(
         const val INPUT_MOUSE = 1
         const val INPUT_ALT_SCREEN = 2
         const val INPUT_ALT_SCROLL = 4
-        const val INPUT_FOCUS = 8
 
         const val CURSOR_BAR = 0
         const val CURSOR_BLOCK = 1
@@ -229,9 +237,18 @@ internal class TerminalFrame(
         private const val DIRTY_PARTIAL = 1
         private const val DIRTY_FULL = 2
 
-        /** Reads what `nativeFrame` returned; applies incremental updates onto [previous] when present. */
-        fun parse(words: IntArray, previous: TerminalFrame? = null): TerminalFrame {
-            require(words.size >= HEADER) { "frame header is ${words.size} words" }
+        /** Reads [wordCount] native-order ints written by `nativeFrame` into a direct [IntBuffer]. */
+        fun parse(words: IntBuffer, wordCount: Int, previous: TerminalFrame? = null): TerminalFrame {
+            require(wordCount in HEADER..words.limit()) { "frame header is $wordCount words" }
+            val copy = IntArray(wordCount)
+            words.position(0)
+            words.get(copy, 0, wordCount)
+            return parse(copy, wordCount, previous)
+        }
+
+        /** Reads [wordCount] words copied from `nativeFrame` into a caller-owned [IntArray]. */
+        fun parse(words: IntArray, wordCount: Int, previous: TerminalFrame? = null): TerminalFrame {
+            require(wordCount >= HEADER && wordCount <= words.size) { "frame header is $wordCount words" }
             val columns = words[0]
             val rows = words[1]
             require(columns > 0 && rows > 0) { "frame is ${columns}x$rows" }
@@ -255,6 +272,7 @@ internal class TerminalFrame(
             val rowData: Array<Row>
             var hasBlink: Boolean
             val rescanBlink: Boolean
+            val prevForPartial = if (dirty == DIRTY_PARTIAL) checkNotNull(previous) else null
             if (dirty == DIRTY_NONE) {
                 require(cellCount == 0) { "clean frame (dirty=0) with non-zero cell count $cellCount" }
                 val prev = checkNotNull(previous)
@@ -262,10 +280,10 @@ internal class TerminalFrame(
                 hasBlink = prev.hasBlinkingCells
                 rescanBlink = false
             } else if (dirty == DIRTY_PARTIAL) {
-                val prev = checkNotNull(previous)
-                require(at < words.size) { "partial frame missing dirty row count" }
+                val prev = checkNotNull(prevForPartial)
+                require(at < wordCount) { "partial frame missing dirty row count" }
                 val dirtyRows = words[at++]
-                require(dirtyRows >= 0 && dirtyRows <= words.size - at) { "invalid dirty row count $dirtyRows" }
+                require(dirtyRows >= 0 && dirtyRows <= wordCount - at) { "invalid dirty row count $dirtyRows" }
                 rowData = prev.rowData.copyOf()
                 repeat(dirtyRows) {
                     val y = words[at++]
@@ -281,22 +299,23 @@ internal class TerminalFrame(
             }
 
             repeat(cellCount) {
-                require(CELL_WORDS <= words.size - at) { "frame ends inside a cell" }
-                val x = words[at] and 0xffff
-                val y = words[at] ushr 16
+                require(CELL_WORDS <= wordCount - at) { "frame ends inside a cell" }
+                val xy = words[at]
+                val x = xy and 0xffff
+                val y = xy ushr 16
                 require(x < columns && y < rows) { "cell $x,$y is outside ${columns}x$rows" }
                 val wireFlags = words[at + 1]
                 val packed = words[at + 4]
                 val glyphs = packed ushr 8
                 val hasUl = wireFlags and FLAG_HAS_UL_COLOR != 0
                 val payload = (if (hasUl) 1 else 0) + glyphs
-                require(payload <= words.size - at - CELL_WORDS) { "frame ends inside a cell's text" }
+                require(payload <= wordCount - at - CELL_WORDS) { "frame ends inside a cell's text" }
                 var r = rowData[y]
                 if (r === BLANK_SENTINEL) {
                     r = Row.blank(columns, foreground, background)
                     rowData[y] = r
-                } else if (dirty == DIRTY_PARTIAL) {
-                    require(r !== checkNotNull(previous).rowData[y]) { "cell $x,$y in non-dirty row" }
+                } else if (prevForPartial != null) {
+                    require(r !== prevForPartial.rowData[y]) { "cell $x,$y in non-dirty row" }
                 }
                 val width = (packed and 0x3) shl WIDTH_SHIFT
                 val linkBit = if (packed and 0x10 != 0) FLAG_LINK else 0
@@ -327,7 +346,7 @@ internal class TerminalFrame(
                     if (glyphs == 1) {
                         t[used] = words[cpAt]
                     } else {
-                        System.arraycopy(words, cpAt, t, used, glyphs)
+                        words.copyInto(t, used, cpAt, cpAt + glyphs)
                     }
                     r.textStart[x] = used
                     r.textLength[x] = glyphs
@@ -335,11 +354,30 @@ internal class TerminalFrame(
                 }
                 at = cpAt + glyphs
             }
+            val scrollOffset = words[7]
             if (dirty != DIRTY_NONE) {
                 var blankRow: Row? = null
                 for (y in rowData.indices) {
                     if (rowData[y] === BLANK_SENTINEL) {
                         rowData[y] = blankRow ?: Row.blank(columns, foreground, background).also { blankRow = it }
+                    }
+                }
+                // Reuse identical immutable Row instances from the previous frame (especially across
+                // 1-line scrollback shifts and bottom linefeeds) so TerminalView replays existing
+                // RenderNodes without re-recording unchanged rows.
+                if (canReuse) {
+                    val prevRows = checkNotNull(previous).rowData
+                    val shift = scrollOffset - previous.scrollOffset
+                    val reusedBlank = blankRow?.let { b -> prevRows.firstOrNull { b.contentEquals(it) } }
+                    for (y in 0 until rows) {
+                        val r = rowData[y]
+                        if (r === blankRow) {
+                            if (reusedBlank != null) rowData[y] = reusedBlank
+                            continue
+                        }
+                        if (r === prevRows[y]) continue
+                        val matched = matchPreviousRow(r, prevRows, y, shift)
+                        if (matched != null) rowData[y] = matched
                     }
                 }
             }
@@ -355,7 +393,7 @@ internal class TerminalFrame(
             val images: List<TerminalImage> = if (imageCount == -1) {
                 checkNotNull(previous).images
             } else {
-                require(imageCount <= (words.size - at) / IMAGE_WORDS) { "frame ends inside its images" }
+                require(imageCount <= (wordCount - at) / IMAGE_WORDS) { "frame ends inside its images" }
                 val rawImages = List(imageCount) { n ->
                     val w = at + n * IMAGE_WORDS
                     TerminalImage(
@@ -381,7 +419,6 @@ internal class TerminalFrame(
             val cursorX = words[2]
             val cursorY = words[3]
             val scrollTotal = words[6]
-            val scrollOffset = words[7]
             val scrollVisible = words[8]
             val inputFlags = words[9]
             val cursorStyle = words[11]
@@ -416,6 +453,18 @@ internal class TerminalFrame(
                 rowData = rowData,
                 hasBlinkingCells = hasBlink,
             )
+        }
+
+        private fun matchPreviousRow(row: Row, prevRows: Array<Row>, y: Int, shift: Int): Row? {
+            val count = prevRows.size
+            if (shift != 0) {
+                val shifted = y + shift
+                if (shifted in 0 until count && row.contentEquals(prevRows[shifted])) return prevRows[shifted]
+            }
+            if (y in 0 until count && row.contentEquals(prevRows[y])) return prevRows[y]
+            if (y + 1 < count && row.contentEquals(prevRows[y + 1])) return prevRows[y + 1]
+            if (y - 1 >= 0 && row.contentEquals(prevRows[y - 1])) return prevRows[y - 1]
+            return null
         }
 
         private val EMPTY_INTS = IntArray(0)

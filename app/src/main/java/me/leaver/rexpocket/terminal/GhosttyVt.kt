@@ -38,12 +38,11 @@ internal object GhosttyVt {
 
     /** Bridge invoked synchronously during [nativeWrite] for program-initiated clipboard access. */
     interface ClipboardBridge {
-        fun onWrite(location: Int, data: ByteArray): Boolean
-        fun onRead(location: Int, listOnly: Boolean): ByteArray?
+        fun onWrite(data: ByteArray)
+        fun onRead(listOnly: Boolean): ByteArray?
         fun onReply(bytes: ByteArray)
     }
 
-    /** libghostty's result code: 0 on success. */
     @JvmStatic
     external fun nativeWrite(
         handle: Long,
@@ -51,22 +50,22 @@ internal object GhosttyVt {
         offset: Int,
         length: Int,
         clipboard: ClipboardBridge?,
-    ): Int
+    )
 
     @JvmStatic
-    external fun nativeResize(handle: Long, columns: Int, rows: Int, cellWidthPx: Int, cellHeightPx: Int): Int
+    external fun nativeResize(handle: Long, columns: Int, rows: Int, cellWidthPx: Int, cellHeightPx: Int)
 
     /** [which] is [COLOR_FOREGROUND] or [COLOR_BACKGROUND]; the alpha of [argb] is ignored. */
     @JvmStatic
-    external fun nativeSetColor(handle: Long, which: Int, argb: Int): Int
+    external fun nativeSetColor(handle: Long, which: Int, argb: Int)
 
     /** Sets default palette entries `0 until argb.size` (ARGB, alpha ignored); null or empty resets to built-in defaults. */
     @JvmStatic
-    external fun nativeSetPalette(handle: Long, argb: IntArray?): Int
+    external fun nativeSetPalette(handle: Long, argb: IntArray?)
 
     /** Sets the default cursor shape ([TerminalFrame.CURSOR_BAR], etc.) and blink used when the program has not overridden them. */
     @JvmStatic
-    external fun nativeSetCursorDefaults(handle: Long, style: Int, blink: Boolean): Int
+    external fun nativeSetCursorDefaults(handle: Long, style: Int, blink: Boolean)
 
     /** Rows towards the newer output when positive. */
     @JvmStatic
@@ -83,9 +82,13 @@ internal object GhosttyVt {
     @JvmStatic
     external fun nativeFocus(handle: Long, gained: Boolean): ByteArray?
 
-    /** The viewport (or delta when [forceFull] is false) as the words [TerminalFrame.parse] reads. */
+    /**
+     * Packs the viewport (or delta when [forceFull] is false) into caller-owned direct [out]
+     * (native byte order). Returns word count written, negative `-neededWords` if [out] is too
+     * small (staged until the next call under the same lock), or 0 on error.
+     */
     @JvmStatic
-    external fun nativeFrame(handle: Long, forceFull: Boolean = true): IntArray?
+    external fun nativeFrame(handle: Long, forceFull: Boolean, out: java.nio.ByteBuffer?): Int
 
     /** What the program reads for a wheel step over a cell, or null/empty if it asked for no mouse. */
     @JvmStatic
@@ -142,7 +145,6 @@ internal object GhosttyVt {
         return try {
             val width = bitmap.width
             val height = bitmap.height
-            if (width <= 0 || height <= 0 || width.toLong() * height > MAX_IMAGE_PIXELS) return null
             val out = IntArray(2 + width * height)
             out[0] = width
             out[1] = height

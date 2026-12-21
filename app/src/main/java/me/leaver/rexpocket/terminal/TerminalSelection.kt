@@ -23,28 +23,24 @@ internal class TerminalSelection(frame: TerminalFrame, column: Int, viewportRow:
     /** A cell inside [frame], moved to the head of a wide character if it landed on its tail or wrap spacer. */
     private fun point(frame: TerminalFrame, column: Int, viewportRow: Int): Point {
         val r = viewportRow.coerceIn(0, frame.rows - 1)
+        val rowData = frame.row(r)
         var c = column.coerceIn(0, frame.columns - 1)
-        while (c > 0 && frame.width(frame.index(c, r)) == 0) c--
+        while (c > 0 && rowData.width(c) == 0) c--
         return Point(c, frame.scrollOffset + r)
     }
 
-    private fun blank(frame: TerminalFrame, column: Int, viewportRow: Int): Boolean {
-        val i = frame.index(column, viewportRow)
-        return frame.width(i) != 0 && frame.isBlank(i)
-    }
-
     private fun rowIsBlank(frame: TerminalFrame, viewportRow: Int): Boolean {
+        val rowData = frame.row(viewportRow)
         for (c in 0 until frame.columns) {
-            if (!blank(frame, c, viewportRow)) return false
+            if (rowData.width(c) == 0 || !rowData.isBlank(c)) return false
         }
         return true
     }
 
-    private fun charClass(frame: TerminalFrame, column: Int, viewportRow: Int): Int {
-        val i = frame.index(column, viewportRow)
-        if (frame.width(i) == 0) return -1
-        if (frame.isBlank(i)) return 0
-        val cp = frame.singleCodePoint(i)
+    private fun charClass(rowData: TerminalFrame.Row, column: Int): Int {
+        if (rowData.width(column) == 0) return -1
+        if (rowData.isBlank(column)) return 0
+        val cp = rowData.singleCodePoint(column)
         if (cp < 0) return 1 // grapheme cluster
         return if (Character.isLetterOrDigit(cp) || cp == '_'.code || cp == '-'.code || cp == '.'.code || cp == '/'.code) 1 else 2
     }
@@ -53,18 +49,19 @@ internal class TerminalSelection(frame: TerminalFrame, column: Int, viewportRow:
     fun word(frame: TerminalFrame) {
         val r = anchor.screenRow - frame.scrollOffset
         if (r !in 0 until frame.rows) return
-        val cls = charClass(frame, anchor.column, r)
+        val rowData = frame.row(r)
+        val cls = charClass(rowData, anchor.column)
         if (cls <= 0) return
         var left = anchor.column
         var right = anchor.column
         while (left > 0) {
             var probe = left - 1
-            while (probe > 0 && frame.width(frame.index(probe, r)) == 0) probe--
-            if (charClass(frame, probe, r) != cls) break
+            while (probe > 0 && rowData.width(probe) == 0) probe--
+            if (charClass(rowData, probe) != cls) break
             left = probe
         }
         while (right < frame.columns - 1) {
-            val c = charClass(frame, right + 1, r)
+            val c = charClass(rowData, right + 1)
             if (c != cls && c != -1) break
             right++
         }
@@ -126,20 +123,11 @@ internal class TerminalSelection(frame: TerminalFrame, column: Int, viewportRow:
     fun endColumn(point: Point, frame: TerminalFrame): Int {
         val r = point.screenRow - frame.scrollOffset
         val span = if (r in 0 until frame.rows && point.column in 0 until frame.columns) {
-            maxOf(1, frame.width(frame.index(point.column, r)))
+            maxOf(1, frame.row(r).width(point.column))
         } else {
             1
         }
         return point.column + span
-    }
-
-    fun contains(frame: TerminalFrame, column: Int, viewportRow: Int): Boolean {
-        val screenRow = frame.scrollOffset + viewportRow
-        val from = first
-        val to = last
-        val afterStart = screenRow > from.screenRow || (screenRow == from.screenRow && column >= from.column)
-        val beforeEnd = screenRow < to.screenRow || (screenRow == to.screenRow && column < endColumn(to, frame))
-        return afterStart && beforeEnd
     }
 
     /** Viewport-local text extraction fallback when native scrollback formatting is unavailable. */

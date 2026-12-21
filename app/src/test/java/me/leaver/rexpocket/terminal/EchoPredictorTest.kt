@@ -143,6 +143,21 @@ class EchoPredictorTest {
         assertTrue(predictor.onInput("s".toByteArray(), frame, nowMs = 1_100L, srttMs = 150L))
     }
 
+    @Test
+    fun reconcileClearsOutOfBoundsPredictionsAfterTerminalShrink() {
+        val predictor = EchoPredictor().apply { setRemoteEcho(true) }
+        val wide = frameOf(columns = 10, rows = 2, cursorX = 6, cursorY = 0)
+        assertTrue(predictor.onInput("abc".toByteArray(), wide, nowMs = 1_000L, srttMs = 150L))
+        assertEquals(3, predictor.cells().size)
+        assertEquals(9, predictor.cursorX)
+
+        // Narrow grid to 8 columns while cursor stays at column 6: pending[2] (col 8) is now OOB.
+        val narrow = frameOf(columns = 8, rows = 2, cursorX = 6, cursorY = 0)
+        assertTrue(predictor.reconcile(narrow, nowMs = 1_010L, srttMs = 150L))
+        assertFalse(predictor.hasPredictions)
+        assertEquals(-1, predictor.cursorX)
+    }
+
     private fun frameOf(
         columns: Int = 20,
         rows: Int = 5,

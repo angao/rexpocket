@@ -1,6 +1,8 @@
 package me.leaver.rexpocket.terminal
 
 import java.io.Closeable
+import java.util.concurrent.locks.ReentrantLock
+import kotlin.concurrent.withLock
 
 /**
  * Incremental decoder for a single Rex `GHOSTSNP` snapshot.
@@ -16,22 +18,21 @@ import java.io.Closeable
  * All native calls on the decoder and the terminal it restores share [lock], and closing the
  * terminal frees any still-active decoder first so native memory is never accessed after free.
  *
- * Callers must not locally resize the terminal returned by [ready] until scrollback restoration
- * finishes (or [close] is called); [remoteSized] defaults to `true` so Rex-streamed panes defer
- * emulator resizes to in-band server barriers that arrive strictly after `TAG_FINISH`.
+ * Callers must not resize the terminal returned by [ready] until scrollback restoration
+ * finishes (or [close] is called); emulator resizes are deferred to in-band server barriers
+ * that arrive strictly after `TAG_FINISH`.
  */
 internal open class SnapshotStream(
     private val maxBytes: Long = MAX_BYTES,
-    private val remoteSized: Boolean = true,
 ) : Closeable {
-    private val lock = Any()
+    private val lock = ReentrantLock()
     private var decoder: Long = GhosttyVt.nativeDecoderNew()
     private var target: TerminalSession? = null
     private var screenReady: Boolean = false
     private var received: Long = 0L
 
     /** Feeds the next chunk of snapshot bytes. Returns [MORE_TO_COME], [SCREEN_IN], [WHOLE], [NOT_A_SNAPSHOT], or [OVER_BUDGET]. */
-    fun feed(bytes: ByteArray, offset: Int = 0, length: Int = bytes.size - offset): Int = synchronized(lock) {
+    fun feed(bytes: ByteArray, offset: Int = 0, length: Int = bytes.size - offset): Int = lock.withLock {
         val handle = decoder
         if (handle == 0L) return NOT_A_SNAPSHOT
         if (offset < 0 || length < 0 || offset > bytes.size || length > bytes.size - offset) {
@@ -56,7 +57,7 @@ internal open class SnapshotStream(
     }
 
     /** Returns the terminal restored through `TAG_READY`, or null before READY arrives or on failure. */
-    fun ready(): TerminalSession? = synchronized(lock) {
+    fun ready(): TerminalSession? = lock.withLock {
         val handle = decoder
         if (handle == 0L || !screenReady || target != null) return null
         val terminal = GhosttyVt.nativeDecoderReady(handle)
@@ -64,7 +65,7 @@ internal open class SnapshotStream(
             closeDecoderLocked()
             return null
         }
-        TerminalSession.restored(terminal, remoteSized = remoteSized, decoder = this, lock = lock)
+        TerminalSession.restored(terminal, decoder = this, lock = lock)
             .also { target = it }
     }
 
@@ -74,7 +75,7 @@ internal open class SnapshotStream(
      */
     fun history(maxPages: Int = PAGES_PER_CALL): Int {
         var session: TerminalSession? = null
-        val rows = synchronized(lock) {
+        val rows = lock.withLock {
             val handle = decoder
             if (handle == 0L) return HISTORY_DONE
             val restored = target
@@ -105,7 +106,7 @@ internal open class SnapshotStream(
         return rows
     }
 
-    override fun close() = synchronized(lock) {
+    override fun close() = lock.withLock {
         closeAndDetachLocked()
     }
 
