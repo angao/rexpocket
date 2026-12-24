@@ -138,6 +138,7 @@ data class TerminalUi(
     val hostId: String? = null,
     val epoch: Long = 0,
     val pocket: PocketState = PocketState(),
+    val pane: Pair<String, String>? = null,
 )
 
 data class PairingUiState(
@@ -213,6 +214,8 @@ class RexViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope, CoroutineScope(teardown.coroutineContext + Dispatchers.Main.immediate),
     )
     private val foregroundState = MutableStateFlow(true)
+    private val terminalStreamActive = MutableStateFlow(true)
+    private var backgroundReleaseJob: Job? = null
     private var openingJob: Job? = null
     private var displayedPane: Pair<String, String>? = null
     private var restored = false
@@ -260,7 +263,11 @@ class RexViewModel(app: Application) : AndroidViewModel(app) {
                 uploadController.clear()
             }
             updateTerminalUi { ui ->
-                ui.copy(epoch = if (bumpEpoch) ui.epoch + 1 else ui.epoch, pocket = state)
+                ui.copy(
+                    epoch = if (bumpEpoch) ui.epoch + 1 else ui.epoch,
+                    pocket = state,
+                    pane = displayedPane,
+                )
             }
         }
     }
@@ -474,6 +481,8 @@ class RexViewModel(app: Application) : AndroidViewModel(app) {
         refreshJob?.cancel()
         updateJob?.cancel()
         tailnetAwayJob?.cancel()
+        backgroundReleaseJob?.cancel()
+        backgroundReleaseJob = null
         if (fontPersistJob?.isActive == true) {
             fontPersistJob?.cancel()
             store.setFontSizeSp(fontSizeSp.value)
@@ -951,6 +960,8 @@ class RexViewModel(app: Application) : AndroidViewModel(app) {
         nextHostId: String? = selectedHostId,
         nextPocket: PocketState = currentPocket,
     ): Deferred<Unit> {
+        backgroundReleaseJob?.cancel()
+        backgroundReleaseJob = null
         val opening = openingJob
         openingJob = null
         _opening.value = null
@@ -964,6 +975,7 @@ class RexViewModel(app: Application) : AndroidViewModel(app) {
                 hostId = nextHostId,
                 epoch = ui.epoch + 1,
                 pocket = nextPocket,
+                pane = null,
             )
         }
         return cleanup
@@ -1085,7 +1097,7 @@ class RexViewModel(app: Application) : AndroidViewModel(app) {
                         updateTerminalUi { ui ->
                             val nextEpoch = if (keepTerminal) ui.epoch + 1 else ui.epoch
                             activeEpoch = nextEpoch
-                            ui.copy(route = Route.Term, epoch = nextEpoch, pocket = nextState)
+                            ui.copy(route = Route.Term, epoch = nextEpoch, pocket = nextState, pane = displayedPane)
                         }
                     }
                 }
@@ -1189,14 +1201,14 @@ class RexViewModel(app: Application) : AndroidViewModel(app) {
         ) return emptyFlow()
         val pane = target.sessionId to target.blockId
         return channelFlow {
-            combine(foregroundState, s.state) { visible, st ->
-                visible && st.phase == Phase.Live && shownPane(st) == pane
+            combine(terminalStreamActive, s.state) { keepStream, st ->
+                keepStream && st.phase == Phase.Live && shownPane(st) == pane
             }.distinctUntilChanged().collectLatest { ready ->
                 if (!ready || !isCurrentTarget(epoch, target) || selectedConnection !== c) return@collectLatest
                 val job = terminalCoordinator.startStream(
                     release = { s.deactivateTerminal() },
                 ) stream@{
-                    if (!isCurrentTarget(epoch, target) || selectedConnection !== c || !foregroundState.value ||
+                    if (!isCurrentTarget(epoch, target) || selectedConnection !== c || !terminalStreamActive.value ||
                         s.state.value.phase != Phase.Live
                     ) return@stream
                     s.watchPane(blockId).collect { send(it) }
@@ -1262,11 +1274,17 @@ class RexViewModel(app: Application) : AndroidViewModel(app) {
         val builtInTailnet = connections.values.any { usesBuiltInTailscale(it.target) }
         if (leaving && builtInTailnet) enqueueTailnetAway(tailscaleBox::leave)
         if (returning) {
+            backgroundReleaseJob?.cancel()
+            backgroundReleaseJob = null
+            terminalStreamActive.value = true
             // Only measure return-to-live latency when a selected host is actually reconnecting.
-            returnedAt = if (selectedHostId != null && currentPocket.phase != Phase.Live) {
-                SystemClock.elapsedRealtime()
+            if (selectedHostId != null && currentPocket.phase == Phase.Live) {
+                returnedAt = 0L
+                lastReturn = "already live on return"
+            } else if (selectedHostId != null) {
+                returnedAt = SystemClock.elapsedRealtime()
             } else {
-                0L
+                returnedAt = 0L
             }
             val pathKind = when {
                 builtInTailnet -> "tailnet"
@@ -1282,7 +1300,21 @@ class RexViewModel(app: Application) : AndroidViewModel(app) {
             val opening = openingJob
             openingJob = null
             _opening.value = null
-            queueTerminalCleanup(opening)
+            if (currentRoute == Route.Term) {
+                opening?.cancel()
+                // Keep the terminal stream and pane ownership warm across brief app switches so
+                // returning within the grace window needs no full snapshot reload or PTY resize.
+                backgroundReleaseJob?.cancel()
+                backgroundReleaseJob = viewModelScope.launch {
+                    delay(BACKGROUND_TERMINAL_GRACE_MS)
+                    if (!foregroundState.value) {
+                        terminalStreamActive.value = false
+                        queueTerminalCleanup()
+                    }
+                }
+            } else {
+                queueTerminalCleanup(opening)
+            }
         }
         if (visible) foregroundState.value = true
         connections.values.forEach { it.session?.setActive(visible) }
@@ -1718,6 +1750,9 @@ private val storeIo = Dispatchers.IO.limitedParallelism(1)
 // on the prior Activity's tailnet shutdown.
 private var activityConnectionsTeardown: Job? = null
 private var activityTailnetTeardown: Job? = null
+
+/** How long an open terminal stream and pane claim stay warm after switching away from the app. */
+private const val BACKGROUND_TERMINAL_GRACE_MS = 60_000L
 
 /** How long after a connection goes live the path is measured: Tailscale needs a moment to go direct. */
 private const val PATH_SETTLE_MS = 3_000L

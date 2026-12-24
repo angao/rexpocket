@@ -208,6 +208,9 @@ internal fun TermScreen(
     hostLabel: String?,
     /** Icon of the host this terminal belongs to, shown in the session grid switcher. */
     hostIcon: HostIcon,
+    /** Fallback session/pane IDs so a brief reconnect with a null view never disposes TerminalPane. */
+    targetSessionId: String? = null,
+    targetBlockId: String? = null,
     /** True just after the shown pane changed: draw where the pane sits in its tab for a moment. */
     paneHint: Boolean,
     /** Renders the app settings sheet inside the terminal's shared modal window so transitions never flash. */
@@ -246,8 +249,8 @@ internal fun TermScreen(
     val view = state.view
     val tab = view?.activeWindow()
     val focused = view?.focusedBlock()
-    val sessionId = view?.sessionId
-    val shown = focused?.id
+    val sessionId = view?.sessionId ?: targetSessionId
+    val shown = focused?.id ?: targetBlockId
     var echoProbeTrigger by remember(epoch, sessionId, shown) { mutableIntStateOf(0) }
     var scrolledBack by remember(epoch, sessionId, shown) { mutableStateOf(false) }
     val lastStablePane = remember { MutableRef<Triple<Long, String, String>?>(null) }
@@ -542,8 +545,6 @@ internal fun TermScreen(
             .collect { lift -> if (lift >= 0) terminalBackdrop.notifyGridUpdated() }
     }
     val topBarHeight = 64.dp
-    var bannerHeightPx by remember { mutableIntStateOf(0) }
-    val overlayTopInset = topBarHeight + with(density) { bannerHeightPx.toDp() }
     Box(
         Modifier.fillMaxSize()
             .background(termBg)
@@ -597,13 +598,14 @@ internal fun TermScreen(
         }
         val paneOnError = remember(onAct) { { e: Exception -> onAct { note(e.toProblem()) } } }
 
-        // Resting bounds reserve topBarHeight + bannerHeight + bottom dock; GPU translationY glides
-        // behind the floating top/bottom glass chrome while clipToBounds() above keeps the status bar clean.
+        // Resting bounds reserve topBarHeight + bottom dock; transient banners float over the pane
+        // so appearing/disappearing notices never resize the PTY. GPU translationY glides behind
+        // the floating top/bottom glass chrome while clipToBounds() above keeps the status bar clean.
         Box(
             Modifier
                 .fillMaxSize()
                 .padding(
-                    top = overlayTopInset,
+                    top = topBarHeight,
                     bottom = with(density) { (restingNavPx + restingDockPx).toDp() },
                 ),
         ) {
@@ -668,26 +670,25 @@ internal fun TermScreen(
                 },
                 modifier = Modifier.align(Alignment.TopCenter),
             )
-            Box(
+            Column(
                 Modifier
                     .align(Alignment.TopCenter)
                     .fillMaxWidth()
-                    .padding(top = topBarHeight)
-                    .onSizeChanged { bannerHeightPx = it.height },
+                    .padding(top = topBarHeight),
+                horizontalAlignment = Alignment.CenterHorizontally,
             ) {
                 TermBanner(state, onRetry = onRetry, onDismiss = onDismissNotice)
+                OtherHolderNotice(
+                    visible = state.phase == Phase.Live && !state.owning,
+                    onClick = { onAct { takeOver() } },
+                )
             }
-            OtherHolderNotice(
-                visible = state.phase == Phase.Live && !state.owning,
-                onClick = { onAct { takeOver() } },
-                modifier = Modifier.align(Alignment.TopCenter).padding(top = overlayTopInset),
-            )
             PaneLayoutHint(
                 placements = tab?.placements.orEmpty(),
                 shown = shown,
                 visible = paneHint,
                 onSelect = { blockId -> if (blockId != shown) onAct { focusBlock(blockId) } },
-                modifier = Modifier.align(Alignment.TopEnd).padding(top = overlayTopInset),
+                modifier = Modifier.align(Alignment.TopEnd).padding(top = topBarHeight),
             )
             // The bottom of the screen, on its own: the pane's size is measured above against the
             // resting dock, so the keyboard and transient bars can lift or expand this stack without

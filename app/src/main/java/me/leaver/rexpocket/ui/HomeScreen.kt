@@ -155,6 +155,10 @@ private data class HomeSession(
 private fun PocketState.activityOf(block: BlockInfo): ProgramRecord? =
     blockStatus[block.id]?.takeIf { it.isActive }
 
+/** Keeps a host's live tab cards visible across a brief reconnect instead of collapsing to Cached. */
+internal fun shouldShowHostViews(state: PocketState): Boolean =
+    state.phase == Phase.Live || (state.phase == Phase.Reconnecting && state.views.isNotEmpty())
+
 /** The folds of the list, as one saveable value: which hosts and sessions are open. */
 private val StringSetSaver = Saver<Set<String>, List<String>>(
     save = { it.toList() },
@@ -411,11 +415,11 @@ private fun buildHomeRows(
     cachedSessions: (String) -> List<ListedSession>,
 ): List<Pair<SavedHost, List<HomeSession>>> = visibleHosts.mapNotNull { host ->
     val state = hostStates[host.id] ?: PocketState()
-    val live = state.phase == Phase.Live
-    val allSessions = if (live) state.sessions else cachedSessions(host.id)
+    val showViews = shouldShowHostViews(state)
+    val allSessions = if (showViews) state.sessions else cachedSessions(host.id)
     val hostMatch = q.isEmpty() || host.label.lowercase().contains(q) || host.host.contains(q, ignoreCase = true)
     val sessions = allSessions.mapNotNull { session ->
-        val view = if (live) state.views[session.id] else null
+        val view = if (showViews) state.views[session.id] else null
         val tabs = view?.windows.orEmpty()
         val sessionActivity = tabs.any { window -> window.blocks.any { state.activityOf(it) != null } }
         if (activeOnly && !sessionActivity) return@mapNotNull null
@@ -669,16 +673,18 @@ private fun HomeHostList(
         rows.forEachIndexed { index, (host, sessions) ->
             val state = hostStates[host.id]
             val live = state?.phase == Phase.Live
+            val showViews = state != null && shouldShowHostViews(state)
             val hostExpanded = host.id !in collapsedHosts || searchOpen
             item(key = "host-${host.id}", contentType = "host") {
                 val settledProblem = state?.let {
                     rememberSettledProblem(it.phase, it.problem.takeIf { _ -> it.phase != Phase.Live })
                 }
+                val displayPhase = state?.phase?.let { rememberSettledPhase(it) }
                 Column(Modifier.animateItem()) {
                     if (index > 0) Spacer(Modifier.height(12.dp))
                     HostHeader(
                         host = host,
-                        phase = state?.phase,
+                        phase = displayPhase,
                         expanded = hostExpanded,
                         onToggle = {
                             if (state != null) {
@@ -775,7 +781,7 @@ private fun HomeHostList(
                                     EmptyTabs(
                                         text = when {
                                             openingThis -> stringResource(R.string.session_opening)
-                                            !live -> stringResource(R.string.session_cached)
+                                            !showViews -> stringResource(R.string.session_cached)
                                             view == null -> stringResource(R.string.session_open_to_load)
                                             else -> stringResource(R.string.no_tabs)
                                         },
@@ -789,7 +795,7 @@ private fun HomeHostList(
                                         view = view,
                                         state = state,
                                         opening = sessionOpening,
-                                        open = detail && live && selectedHostId == host.id && state.activeSessionId == row.session.id,
+                                        open = detail && showViews && selectedHostId == host.id && state.activeSessionId == row.session.id,
                                         swipeEnabled = live && !searchOpen,
                                         onOpen = { windowId ->
                                             actions.onOpenTab(host, row.session.id, windowId)

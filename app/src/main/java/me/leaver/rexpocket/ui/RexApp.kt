@@ -399,10 +399,11 @@ private fun TerminalPaneHost(
     val epoch = snapshot.epoch
     val terminalHostId = snapshot.hostId
     val termPocket = snapshot.pocket
+    val livePane = termPocket.view?.let { view ->
+        view.focusedBlock()?.let { view.sessionId to it.id }
+    }
     val target = terminalHostId?.let { id ->
-        termPocket.view?.let { view ->
-            view.focusedBlock()?.let { TerminalTarget(id, view.sessionId, it.id) }
-        }
+        (livePane ?: snapshot.pane)?.let { (sid, bid) -> TerminalTarget(id, sid, bid) }
     }
     // Keep TermScreen mounted across pane/tab/session switches on the same host so
     // TerminalImeView stays attached and the soft keyboard never closes mid-switch.
@@ -458,6 +459,8 @@ private fun TerminalPaneHost(
             onToggleSidebar = toggleSidebar,
             hostLabel = hostLabel,
             hostIcon = hostIcon,
+            targetSessionId = target?.sessionId,
+            targetBlockId = target?.blockId,
             paneHint = paneHint,
             keyBarWithKeyboard = keyBar,
             keyBarItems = keyBarItems,

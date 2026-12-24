@@ -31,6 +31,7 @@ internal class PaneStatusTracker(
     private val blockPayload: (sid: String, blockId: String, args: JSONObject) -> JSONObject,
     private val rpc: suspend (method: String, payload: JSONObject) -> JSONObject,
     private val loadSessionViews: suspend (List<String>) -> Unit,
+    private val isViewRefreshed: (String) -> Boolean = { it in state.value.views },
 ) {
     private class PaneStatusEntry(
         var records: Map<String, ProgramRecord> = emptyMap(),
@@ -61,11 +62,10 @@ internal class PaneStatusTracker(
     private val reportedDuringRead = mutableMapOf<String, StatusReadUpdates>()
     private val statusWake = Channel<Unit>(Channel.CONFLATED)
 
-    /** Runs [block] while holding [statusLock] and clears all cached pane status for a new connection. */
+    /** Runs [block] while holding [statusLock] and marks all panes unread for a new connection. */
     fun resetAndLock(block: () -> Unit) {
         synchronized(statusLock) {
             statusRead.clear()
-            paneStatus.clear()
             reportedDuringRead.clear()
             block()
         }
@@ -190,14 +190,14 @@ internal class PaneStatusTracker(
             }
             // Retry missing views as well as missing status reads. An initial view failure
             // must not leave a host's session absent until the next reconnect.
-            val missing = state.value.let { st -> st.sessions.map { it.id }.filter { it !in st.views } }
+            val missing = state.value.let { st -> st.sessions.map { it.id }.filter { !isViewRefreshed(it) } }
             if (missing.isNotEmpty()) loadSessionViews(missing)
             val current = state.value
             fetchStatuses(current.views.entries.mapNotNull { (k, v) -> if (k != shown) k to v else null })
             // Only wait on the idle retry timer if some view or status read is still missing;
             // once everything is loaded, suspend until a new view or pane signals statusWake.
             val hasPending = state.value.let { st ->
-                st.sessions.any { it.id !in st.views } ||
+                st.sessions.any { !isViewRefreshed(it.id) } ||
                     st.views.values.any { v -> v.anyBlock { it.id !in statusRead } }
             }
             if (hasPending) {
@@ -249,8 +249,8 @@ internal class PaneStatusTracker(
     private fun publishStatus() = synchronized(statusLock) {
         state.update { st ->
             val visible = visibleBlocks(st.views)
-            // Prune orphaned entries once every session's view is loaded so pre-view events are never lost.
-            if (st.sessions.all { it.id in st.views }) {
+            // Prune orphaned entries once every session's view is refreshed so pre-view events are never lost.
+            if (st.sessions.all { isViewRefreshed(it.id) }) {
                 paneStatus.keys.removeAll { it !in visible && it !in reportedDuringRead }
             }
             val summary = LinkedHashMap<String, ProgramRecord>()
@@ -332,9 +332,13 @@ internal class PaneStatusTracker(
                         if (!reported.processCwdChanged) {
                             entry.processCwd = processCwd(foreground)
                         }
+                    } else if ("process_changed" !in reported.events) {
+                        entry.processHome = null
+                        entry.foreground = null
+                        if (!reported.processCwdChanged) entry.processCwd = null
                     }
-                    if (titleReply != null && "title_changed" !in reported.events) {
-                        entry.title = programTitle(titleReply)
+                    if ("title_changed" !in reported.events) {
+                        entry.title = titleReply?.let(::programTitle)
                     }
                     statusRead += block
                     true
@@ -349,6 +353,7 @@ internal class PaneStatusTracker(
             ) {
                 return synchronized(statusLock) {
                     if (reportedDuringRead[block] === reported) {
+                        if (reported.events.isEmpty()) paneStatus.remove(block)
                         statusRead += block
                         true
                     } else {

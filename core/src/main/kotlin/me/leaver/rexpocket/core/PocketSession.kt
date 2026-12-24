@@ -158,6 +158,7 @@ class PocketSession(
     // independent locks. A delayed attach/view cannot resurrect a session removed by an event.
     private val structure = Mutex()
     private val attachSequences = mutableMapOf<String, Long>()
+    private val viewsRefreshed: MutableSet<String> = ConcurrentHashMap.newKeySet()
     private var listSequence: Long? = null
 
     private fun covered(sid: String, seq: Long?, membership: Boolean = false): Boolean =
@@ -180,6 +181,7 @@ class PocketSession(
         blockPayload = ::blockPayload,
         rpc = ::rpc,
         loadSessionViews = ::loadSessionViews,
+        isViewRefreshed = { it in viewsRefreshed },
     )
 
     private val serverActions = ServerActionCoordinator(
@@ -207,6 +209,7 @@ class PocketSession(
     private val runnerLock = Mutex()
     private var reconnectToken: String? = null
     @Volatile private var activeRunner: ActiveRunner? = null
+    @Volatile private var dialStartedAtNanos: Long = 0L
 
     /** The pane streams being watched now, so coming back can hurry the ones that are redialing. */
     private val streams: MutableSet<TerminalStream> = ConcurrentHashMap.newKeySet()
@@ -331,10 +334,15 @@ class PocketSession(
         // A pane stream that is redialing may be stuck on a dial made while the network was cut.
         streams.forEach { it.retryNow() }
         if (_state.value.phase != Phase.Live) {
-            // A dial in flight was made while the network may have been cut; start a fresh one.
+            // A dial started while the app was away may be stuck on a dead network; abort it to
+            // start fresh. Keep a dial that only just started (such as right after the OS unfroze
+            // the process on return), so coming back does not cancel a handshake that is succeeding.
             if (_state.value.phase == Phase.Connecting || _state.value.phase == Phase.Reconnecting) {
-                onTransportReset()
-                clientRef.get()?.abortAsync()
+                val started = dialStartedAtNanos
+                if (started != 0L && System.nanoTime() - started >= FRESH_DIAL_GRACE_NS) {
+                    onTransportReset()
+                    clientRef.get()?.abortAsync()
+                }
             }
             retry.trySend(Unit)
             return
@@ -489,9 +497,10 @@ class PocketSession(
             val fromRex = parseView(reply.payload.getJSONObject("view"))
             if (fromRex.sessionId != sessionId) throw NotReadyException("Rex returned a different session")
             val previous = state.value.views[sessionId]
+            val refreshed = sessionId in viewsRefreshed
             // Do not force an older attach view back over a newer accepted view.
             val older = reply.sequence?.let { seq -> attachSequences[sessionId]?.let { seq < it } } == true
-            val view = if (previous != null && (older || fromRex.revision < previous.revision)) previous else fromRex
+            val view = if (refreshed && previous != null && (older || fromRex.revision < previous.revision)) previous else fromRex
             if (older && previous == null) throw NotReadyException("Session changed while attaching")
             val preferredPane =
                 windowId?.let { windowPlaces[sessionId]?.get(it) } ?: rememberedBlock ?: places[sessionId]
@@ -503,6 +512,7 @@ class PocketSession(
             val placed = view.placedAt(places[sessionId], prunedWindowPlaces(view))
             val removed = previous?.blockIds().orEmpty()
             rememberAttachSequence(sessionId, reply.sequence)
+            viewsRefreshed += sessionId
             paneOwners.noteOwners(view.blockOwners())
             preferred = sessionId
             _state.update {
@@ -737,6 +747,7 @@ class PocketSession(
             val nextPhase = if (it.phase == Phase.Reconnecting) Phase.Reconnecting else Phase.Connecting
             it.copy(phase = nextPhase, endpointLabel = endpoint.label())
         }
+        dialStartedAtNanos = System.nanoTime()
         try {
             val welcome = if (dialLimiter == null) client.connect(endpoint, token)
                 else dialLimiter.withPermit { client.connect(endpoint, token) }
@@ -748,12 +759,15 @@ class PocketSession(
             // Reset structural ordering under the same lock used to commit snapshots.
             structure.withLock {
                 attachSequences.clear()
+                viewsRefreshed.clear()
                 listSequence = null
             }
             // Snapshot views before resetting state so bootstrap can fall back to a sibling pane
             // in the same tab if the shown pane closed while the connection was down.
             val previousViews = _state.value.views
             // Events sent while the connection was down are lost, so every pane is read again.
+            // Keep previously loaded views and statuses visible until bootstrap and view refreshes
+            // replace them, so brief reconnects do not flash empty or cached UI.
             statusTracker.resetAndLock {
                 // A new control connection is a new client to Rex: the old owners name the old one.
                 paneOwners.reset()
@@ -761,10 +775,10 @@ class PocketSession(
                 _state.update {
                     it.copy(
                         resumed = welcome.resumed,
-                        views = emptyMap(), blockStatus = emptyMap(),
-                        directories = emptyMap(), programs = emptyMap(), titles = emptyMap(),
-                        statusKnown = emptySet(), owning = false,
-                        serverActions = emptyList(), pendingPrompts = emptyList(),
+                        statusKnown = emptySet(),
+                        owning = false,
+                        serverActions = emptyList(),
+                        pendingPrompts = emptyList(),
                     )
                 }
             }
@@ -795,7 +809,15 @@ class PocketSession(
                     throw ConnectionDroppedException("Client retired during bootstrap", null)
                 }
                 liveClientFlow.value = client
-                _state.update { it.copy(phase = Phase.Live, problem = null) }
+                _state.update {
+                    it.copy(
+                        phase = Phase.Live,
+                        problem = null,
+                        notice = it.notice?.takeUnless { n ->
+                            n.problem.trouble == Trouble.Dropped || n.problem.trouble == Trouble.NotReady
+                        },
+                    )
+                }
                 onLive()
                 bootstrapped.complete(snapshotSequence)
                 streams.forEach { it.retryNow() }
@@ -844,13 +866,20 @@ class PocketSession(
         val active = view?.sessionId ?: selected?.optJSONObject("session")?.optNullableString("session_id")
         // The first snapshot of a connection is what the events that follow it describe.
         view?.let { paneOwners.seed(it.blockOwners()) }
+        val validIds = sessions.mapTo(HashSet()) { it.id }
+        val oldBlocks = previousViews.values.flatMap { it.blockIds() }
+        val nextViews = previousViews.filterKeys { it in validIds }.let { kept ->
+            if (view != null && view.sessionId.isNotEmpty()) kept + (view.sessionId to view) else kept
+        }
         _state.update {
             it.copy(
                 sessions = sessions,
                 activeSessionId = active,
-                views = if (view != null && view.sessionId.isNotEmpty()) it.views + (view.sessionId to view) else it.views,
+                views = nextViews,
             )
         }
+        if (view != null && view.sessionId.isNotEmpty()) viewsRefreshed += view.sessionId
+        statusTracker.forgetRemovedBlocks(oldBlocks)
         preferred = active
         listSequence = reply.sequence
         if (view != null) rememberAttachSequence(view.sessionId, reply.sequence)
@@ -991,7 +1020,7 @@ class PocketSession(
             when (type) {
                 "session_view_changed" -> {
                     val revision = payload.optLong("revision")
-                    val known = _state.value.views[sid]?.revision ?: -1
+                    val known = if (sid in viewsRefreshed) _state.value.views[sid]?.revision ?: -1 else -1
                     revision > known
                 }
                 // A queued label event can precede a view we already hold. Ask for the current
@@ -1021,6 +1050,7 @@ class PocketSession(
     private fun dropSession(id: String) {
         val removed = _state.value.views[id]?.blockIds().orEmpty()
         attachSequences.remove(id)
+        viewsRefreshed -= id
         _state.update {
             val rest = it.sessions.filter { s -> s.id != id }
             val nextViews = it.views - id
@@ -1127,7 +1157,8 @@ class PocketSession(
     private fun applyView(fromRex: SessionView) {
         if (fromRex.sessionId.isEmpty()) return
         val previous = state.value.views[fromRex.sessionId]
-        if (previous != null && fromRex.revision < previous.revision) return
+        val refreshed = fromRex.sessionId in viewsRefreshed
+        if (refreshed && previous != null && fromRex.revision < previous.revision) return
         if (state.value.sessions.none { it.id == fromRex.sessionId }) return
         // If a server action just spawned a new pane in this session (e.g. Leaf opening beside),
         // switch the phone's place to that new pane without disturbing normal desktop focus isolation.
@@ -1152,6 +1183,7 @@ class PocketSession(
                 sessions = mergeSession(it.sessions, ListedSession(view.sessionId, view.label)),
             )
         }
+        viewsRefreshed += view.sessionId
         statusTracker.forgetRemovedBlocks(oldBlocks)
         statusTracker.wakeIfUnread(view)
     }
@@ -1262,6 +1294,10 @@ class PocketSession(
                 // The pane or its session is gone; watching it again cannot help.
                 if (e.isNotFound()) return@flow
                 note(e.toProblem())
+            } catch (e: ConnectionDroppedException) {
+                trace("pane $blockId: ${e.message}")
+            } catch (e: NotReadyException) {
+                trace("pane $blockId: ${e.message}")
             } catch (e: Exception) {
                 trace("pane $blockId: ${e.javaClass.simpleName}: ${e.message}")
                 note(e.toProblem())
@@ -1711,6 +1747,9 @@ private const val PANE_RETRY_MAX_MS = 5_000L
  * half-minute a dead socket takes to be noticed otherwise.
  */
 private const val LIVENESS_MS = 4_000L
+
+/** How long a freshly started dial is kept on return before being treated as stuck. */
+private const val FRESH_DIAL_GRACE_NS = 1_500_000_000L
 
 private fun String.firstCodePoint(): Int =
     if (isEmpty()) 0 else codePointAt(0)

@@ -232,10 +232,11 @@ internal fun SessionTopBar(
                     verticalAlignment = Alignment.Bottom,
                 )
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    Dot(status?.let { statusTint(it) } ?: phaseTint(state.phase), 6.dp)
+                    val displayPhase = rememberSettledPhase(state.phase)
+                    Dot(status?.let { statusTint(it) } ?: phaseTint(displayPhase), 6.dp)
                     Spacer(Modifier.width(6.dp))
                     Text(
-                        view?.label ?: phaseText(state),
+                        view?.label ?: phaseText(state.copy(phase = displayPhase)),
                         color = Colors.muted,
                         fontSize = TextStyles.label,
                         maxLines = 1,
