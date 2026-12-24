@@ -133,6 +133,8 @@ internal fun TerminalPane(
     terminalBackdrop: TerminalBackdrop,
     /** Called on the emulator worker thread before fulfilling an OSC 52 / 5522 clipboard read. */
     canReadClipboard: () -> Boolean = { false },
+    /** When true, requires a double tap (instead of a single tap) to raise the soft keyboard. */
+    keyboardDoubleTap: Boolean = false,
     onError: (Exception) -> Unit,
 ) {
     val context = LocalContext.current
@@ -337,7 +339,8 @@ internal fun TerminalPane(
     SideEffect {
         keyboard.pane = pane
         keyboard.onModifiedCommit = { text -> currentTyped.value(text.toByteArray(Charsets.UTF_8), input::flush) }
-        pane.onTap = { keyboard.showIme() }
+        pane.onTap = if (keyboardDoubleTap) null else ({ keyboard.showIme() })
+        pane.onDoubleTap = if (keyboardDoubleTap) ({ keyboard.showIme() }) else null
         pane.onEchoStalled = { scheduleEchoProbe(0L) }
         pane.onGridRecorded = { terminalBackdrop.notifyGridUpdated() }
         terminalBackdrop.terminalView = pane

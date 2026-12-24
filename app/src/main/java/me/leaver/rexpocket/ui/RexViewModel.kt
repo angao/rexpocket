@@ -362,6 +362,9 @@ class RexViewModel(app: Application) : AndroidViewModel(app) {
         if (_clipboardReadPrompt.value?.scope == scope) _clipboardReadPrompt.value = null
     }
 
+    val keyboardDoubleTap = MutableStateFlow(store.keyboardDoubleTap())
+    fun setKeyboardDoubleTap(enabled: Boolean) = keyboardDoubleTap.updatePref(enabled, store::setKeyboardDoubleTap)
+
     private inline fun <T> MutableStateFlow<T>.updatePref(next: T, persist: (T) -> Unit) {
         persist(next)
         value = next

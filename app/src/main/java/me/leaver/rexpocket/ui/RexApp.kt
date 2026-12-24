@@ -385,6 +385,7 @@ private fun TerminalPaneHost(
     val sidebarCollapsed by model.sidebarCollapsed.collectAsStateWithLifecycle()
     val keyBar by model.keyBar.collectAsStateWithLifecycle()
     val keyBarItems by model.keyBarItems.collectAsStateWithLifecycle()
+    val keyboardDoubleTap by model.keyboardDoubleTap.collectAsStateWithLifecycle()
     val fontSizeSp by model.fontSizeSp.collectAsStateWithLifecycle()
     val terminalTypeface by model.terminalTypeface.collectAsStateWithLifecycle()
     val terminalCjkTypeface by model.terminalCjkTypeface.collectAsStateWithLifecycle()
@@ -479,6 +480,7 @@ private fun TerminalPaneHost(
             paneHint = paneHint,
             keyBarWithKeyboard = keyBar,
             keyBarItems = keyBarItems,
+            keyboardDoubleTap = keyboardDoubleTap,
             state = termPocket,
             fontSizeSp = fontSizeSp,
             terminalTypeface = terminalTypeface,

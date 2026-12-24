@@ -367,6 +367,9 @@ class HostStore internal constructor(
     fun clipboardReadPolicy(): ClipboardReadPolicy = getEnum(KEY_CLIPBOARD_READ, ClipboardReadPolicy.Ask)
     fun setClipboardReadPolicy(policy: ClipboardReadPolicy) = edit { putString(KEY_CLIPBOARD_READ, policy.name) }
 
+    fun keyboardDoubleTap(): Boolean = prefs.getBoolean(KEY_KEYBOARD_DOUBLE_TAP, false)
+    fun setKeyboardDoubleTap(enabled: Boolean) = edit { putBoolean(KEY_KEYBOARD_DOUBLE_TAP, enabled) }
+
     fun designMode(): DesignMode = getEnum(KEY_DESIGN_MODE, DesignMode.System)
     fun setDesignMode(mode: DesignMode) = edit { putString(KEY_DESIGN_MODE, mode.name) }
 
@@ -685,6 +688,7 @@ class HostStore internal constructor(
         private const val KEY_ALERTS = "background_alerts"
         private const val KEY_ALERT_ON_FINISHED = "background_alerts_on_finished"
         private const val KEY_CLIPBOARD_READ = "clipboard_read_policy"
+        private const val KEY_KEYBOARD_DOUBLE_TAP = "keyboard_double_tap"
         private const val KEY_DESIGN_MODE = "design_mode"
         private const val KEY_THEME_PRESET = "terminal_theme_preset"
         private const val KEY_CURSOR_STYLE = "terminal_cursor_style"

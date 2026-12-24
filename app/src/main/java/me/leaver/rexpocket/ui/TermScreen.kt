@@ -206,6 +206,8 @@ internal fun TermScreen(
     /** True when the key bar is kept even with a keyboard on the desk. */
     keyBarWithKeyboard: Boolean,
     keyBarItems: List<KeyBarItem>,
+    /** True when double-tapping the terminal raises the soft keyboard instead of a single tap. */
+    keyboardDoubleTap: Boolean = false,
     /** True while the side host list is collapsed in two-pane mode so the terminal takes the full width. */
     sidebarCollapsed: Boolean,
     /** Collapses or expands the side host list in two-pane mode; null in single-column layouts (shows Back instead). */
@@ -644,6 +646,7 @@ internal fun TermScreen(
                 echoProbeTrigger = echoProbeTrigger,
                 terminalBackdrop = terminalBackdrop,
                 canReadClipboard = actions.canReadClipboard,
+                keyboardDoubleTap = keyboardDoubleTap,
                 onError = paneOnError,
                 epoch = epoch,
                 sessionId = sessionId.orEmpty(),

@@ -137,8 +137,18 @@ internal class TerminalView(context: Context) : View(context) {
     /** A web link or document path the user long-pressed. */
     var onLink: ((TerminalLink) -> Unit)? = null
 
-    /** A tap that was not the start of anything else. */
+    /** A single tap when keyboard activation uses single-tap mode. */
     var onTap: (() -> Unit)? = null
+
+    /** A double tap when keyboard activation uses double-tap mode. */
+    var onDoubleTap: (() -> Unit)? = null
+        set(value) {
+            field = value
+            if (value != null) {
+                tapCandidate = false
+                tapCount = 0
+            }
+        }
 
     /** A horizontal swipe; true when it went towards the next pane. */
     var onSwipe: ((forward: Boolean) -> Unit)? = null
@@ -561,6 +571,11 @@ internal class TerminalView(context: Context) : View(context) {
                     active.sendRaw(active.encodeClick(column, row, cellWidth.roundToInt(), cellHeight.roundToInt()))
                 }
                 onTap?.invoke()
+                return true
+            }
+
+            override fun onDoubleTap(e: MotionEvent): Boolean {
+                onDoubleTap?.invoke()
                 return true
             }
 
@@ -1691,7 +1706,7 @@ internal class TerminalView(context: Context) : View(context) {
         when (action) {
             MotionEvent.ACTION_DOWN -> {
                 touchOwner = if (selection != null) TouchOwner.Selection else TouchOwner.Gesture
-                if (event.pointerCount == 1 && !pinch.isInProgress) {
+                if (onDoubleTap == null && event.pointerCount == 1 && !pinch.isInProgress) {
                     tapCandidate = true
                     tapDownX = event.x
                     tapDownY = event.y
@@ -1720,7 +1735,7 @@ internal class TerminalView(context: Context) : View(context) {
                 lastTapX = event.x
                 lastTapY = event.y
                 val frame = currentFrame()
-                if (frame != null && !frame.mouseTracking && (tapCount == 2 || tapCount == 3)) {
+                if (onDoubleTap == null && frame != null && !frame.mouseTracking && (tapCount == 2 || tapCount == 3)) {
                     val (column, row) = cellAt(event.x, event.y, frame)
                     val sel = TerminalSelection(frame, column, row)
                     if (tapCount == 2) sel.word(frame) else sel.line(frame)

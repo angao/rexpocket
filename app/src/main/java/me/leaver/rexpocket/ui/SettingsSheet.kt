@@ -388,6 +388,7 @@ private sealed interface SettingsSearchAction {
     data object ToggleAlerts : SettingsSearchAction
     data object ToggleAlertOnFinished : SettingsSearchAction
     data object ToggleKeyBar : SettingsSearchAction
+    data object ToggleKeyboardDoubleTap : SettingsSearchAction
 }
 
 private data class SettingsSearchEntry(
@@ -446,6 +447,7 @@ private fun SheetScope.SettingsSearchResults(
     val cursorSettings by model.terminalCursor.collectAsStateWithLifecycle()
     val keyBarItems by model.keyBarItems.collectAsStateWithLifecycle()
     val keyBar by model.keyBar.collectAsStateWithLifecycle()
+    val keyboardDoubleTap by model.keyboardDoubleTap.collectAsStateWithLifecycle()
     val quickCommands by model.quickCommands.collectAsStateWithLifecycle()
     val tailscaleDetail = resolveTailscaleDetail(tailscale, tailscaleStatus, tailnetError)
     val languageLabel = appLanguageLabel(appLanguage)
@@ -464,6 +466,7 @@ private fun SheetScope.SettingsSearchResults(
         terminalFontSelection,
         cursorSettings.style,
         keyBar,
+        keyboardDoubleTap,
         keyBarItems.size,
         quickCommands.size,
         recording,
@@ -565,6 +568,18 @@ private fun SheetScope.SettingsSearchResults(
             )
             add(
                 SettingsSearchEntry(
+                    SettingsSearchAction.ToggleKeyboardDoubleTap,
+                    resources.getString(R.string.keyboard_activation_title),
+                    R.drawable.ic_keyboard,
+                    detail = resources.getString(
+                        if (keyboardDoubleTap) R.string.keyboard_activation_double_tap
+                        else R.string.keyboard_activation_single_tap,
+                    ),
+                    searchTerms = listOf("tap", "double", "keyboard", "双击", "单击"),
+                ),
+            )
+            add(
+                SettingsSearchEntry(
                     SettingsSearchAction.Navigate(SettingsDest.KeyBar),
                     resources.getString(R.string.keybar_customize_title),
                     R.drawable.ic_edit,
@@ -655,6 +670,13 @@ private fun SheetScope.SettingsSearchResults(
                             detail = detail,
                             keepOpen = true,
                         ) { model.setKeyBar(!keyBar) }
+
+                        SettingsSearchAction.ToggleKeyboardDoubleTap -> SheetItem(
+                            label,
+                            icon = icon,
+                            detail = detail,
+                            keepOpen = true,
+                        ) { model.setKeyboardDoubleTap(!keyboardDoubleTap) }
 
                         is SettingsSearchAction.Navigate -> CategoryNavRow(
                             label,
@@ -1004,6 +1026,7 @@ private fun SheetScope.SettingsKeyboardPage(
     onOpenQuickCommands: () -> Unit,
 ) {
     val keyBar by model.keyBar.collectAsStateWithLifecycle()
+    val keyboardDoubleTap by model.keyboardDoubleTap.collectAsStateWithLifecycle()
     val keyBarItems by model.keyBarItems.collectAsStateWithLifecycle()
     val quickCommands by model.quickCommands.collectAsStateWithLifecycle()
     Group {
@@ -1013,6 +1036,16 @@ private fun SheetScope.SettingsKeyboardPage(
             detail = stringResource(if (keyBar) R.string.keybar_always else R.string.keybar_auto),
             keepOpen = true,
             onClick = { model.setKeyBar(!keyBar) },
+        )
+        SheetItem(
+            label = stringResource(R.string.keyboard_activation_title),
+            icon = R.drawable.ic_keyboard,
+            detail = stringResource(
+                if (keyboardDoubleTap) R.string.keyboard_activation_double_tap
+                else R.string.keyboard_activation_single_tap,
+            ),
+            keepOpen = true,
+            onClick = { model.setKeyboardDoubleTap(!keyboardDoubleTap) },
         )
         CategoryNavRow(
             label = stringResource(R.string.keybar_customize_title),
