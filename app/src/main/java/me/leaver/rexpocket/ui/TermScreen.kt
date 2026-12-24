@@ -91,19 +91,20 @@ import me.leaver.rexpocket.terminal.TerminalSession
 // it, the pane edge to edge on its own paper, and a floating dock under the thumb.
 
 /** Something long-pressed or picked from the menu that needs a rename or a confirmation. */
-internal data class Rename(val kind: Level, val id: String, val current: String)
+internal data class Rename(val kind: Level, val id: String, val current: String, val sessionId: String? = null)
 
 internal sealed interface Confirm {
     val name: String
+    val sessionId: String?
     @get:StringRes val titleRes: Int
     @get:StringRes val bodyRes: Int
 
-    data class Tab(val id: String, override val name: String) : Confirm {
+    data class Tab(val id: String, override val name: String, override val sessionId: String? = null) : Confirm {
         override val titleRes: Int get() = R.string.confirm_close_tab
         override val bodyRes: Int get() = R.string.confirm_close_tab_body
     }
 
-    data class Session(override val name: String) : Confirm {
+    data class Session(override val name: String, override val sessionId: String? = null) : Confirm {
         override val titleRes: Int get() = R.string.confirm_kill_session
         override val bodyRes: Int get() = R.string.confirm_kill_session_body
     }
@@ -124,12 +125,13 @@ private fun SheetScope.RenameCloseItems(
     kind: Level,
     id: String,
     currentLabel: String,
+    sessionId: String? = null,
     allowClose: Boolean = true,
     onRename: (Rename) -> Unit,
     onClose: () -> Unit,
 ) {
     SheetItem(stringResource(kind.renameLabelRes), icon = R.drawable.ic_edit) {
-        onRename(Rename(kind, id, currentLabel))
+        onRename(Rename(kind, id, currentLabel, sessionId))
     }
     if (allowClose) {
         SheetItem(stringResource(kind.closeLabelRes), Colors.danger, icon = kind.closeIconRes, onClick = onClose)
@@ -142,6 +144,7 @@ internal sealed interface Sheet {
 
     data object Sessions : Sheet
     data object Actions : Sheet
+    data class SessionActions(val sessionId: String) : Sheet
     data object Navigator : Sheet
     data object CommandPalette : Sheet {
         override val imeAware: Boolean get() = true
@@ -152,7 +155,7 @@ internal sealed interface Sheet {
     data object QuickCommands : Sheet {
         override val imeAware: Boolean get() = true
     }
-    data class TabActions(val windowId: String) : Sheet
+    data class TabActions(val sessionId: String, val windowId: String) : Sheet
     data class PaneActions(val blockId: String) : Sheet
     data class Link(val link: TerminalLink) : Sheet
     data class RenameTarget(val target: Rename) : Sheet {
@@ -173,6 +176,8 @@ internal class TerminalActions(
     val onFont: (Float) -> Unit,
     val onBack: () -> Unit,
     val onOpenSession: (String) -> Unit,
+    val onOpenTab: (sessionId: String, windowId: String) -> Unit,
+    val onNewTab: (sessionId: String) -> Unit,
     val watchPane: (String) -> Flow<TerminalFeed>,
     val onRetry: () -> Unit,
     val onDismissNotice: (Long) -> Unit,
@@ -221,6 +226,8 @@ internal fun TermScreen(
     val onFont = actions.onFont
     val onBack = actions.onBack
     val onOpenSession = actions.onOpenSession
+    val onOpenTab = actions.onOpenTab
+    val onNewTab = actions.onNewTab
     val watchPane = actions.watchPane
     val onRetry = actions.onRetry
     val onDismissNotice = actions.onDismissNotice
@@ -798,8 +805,11 @@ internal fun TermScreen(
         }
     }
 
+    val tabActionView = (sheet as? Sheet.TabActions)?.let { open ->
+        state.views[open.sessionId] ?: view?.takeIf { it.sessionId == open.sessionId }
+    }
     val tabActionWindow = (sheet as? Sheet.TabActions)?.let { open ->
-        if (view != null) view.windows.firstOrNull { it.id == open.windowId } else null
+        tabActionView?.windows?.firstOrNull { it.id == open.windowId }
     }
     val paneActionBlock = (sheet as? Sheet.PaneActions)?.let { open ->
         if (tab != null) tab.blocks.firstOrNull { it.id == open.blockId } else null
@@ -807,7 +817,10 @@ internal fun TermScreen(
     val modalSheet = when (val open = sheet) {
         null -> null
         Sheet.Navigator -> if (view != null) open else null
-        is Sheet.TabActions -> if (tabActionWindow != null) open else null
+        is Sheet.SessionActions -> if (
+            state.sessions.any { it.id == open.sessionId } || state.views.containsKey(open.sessionId)
+        ) open else null
+        is Sheet.TabActions -> if (tabActionView != null && tabActionWindow != null) open else null
         is Sheet.PaneActions -> if (paneActionBlock != null) open else null
         else -> open
     }
@@ -979,34 +992,82 @@ internal fun TermScreen(
                         hostLabel = hostLabel ?: state.endpointLabel,
                         hostIcon = hostIcon,
                         onDismiss = { sheet = null },
-                        onSelectTab = { windowId ->
+                        onSelectTab = { targetSessionId, windowId ->
                             sheet = null
-                            if (windowId != activeView.activeWindowId) onAct { focusWindow(windowId) }
+                            if (targetSessionId == activeView.sessionId) {
+                                if (windowId != activeView.activeWindowId) onAct { focusWindow(windowId) }
+                            } else {
+                                onOpenTab(targetSessionId, windowId)
+                            }
                         },
-                        onTabActions = { windowId -> sheet = Sheet.TabActions(windowId) },
-                        onNewTab = {
+                        onTabActions = { targetSessionId, windowId ->
+                            sheet = Sheet.TabActions(targetSessionId, windowId)
+                        },
+                        onNewTab = { targetSessionId ->
                             sheet = null
-                            onAct { newWindow() }
+                            if (targetSessionId == activeView.sessionId) {
+                                onAct { newWindow() }
+                            } else {
+                                onNewTab(targetSessionId)
+                            }
                         },
                         onOpenSession = { id ->
+                            sheet = null
                             if (id != state.activeSessionId) onOpenSession(id)
                         },
                         onOpenSessionsList = { sheet = Sheet.Sessions },
-                        onOpenActions = { sheet = Sheet.Actions },
+                        onOpenActions = { targetSessionId -> sheet = Sheet.SessionActions(targetSessionId) },
                     )
                 }
 
+                is Sheet.SessionActions -> {
+                    val targetSid = modalSheet.sessionId
+                    val targetLabel = state.views[targetSid]?.label
+                        ?: state.sessions.firstOrNull { it.id == targetSid }?.label
+                        ?: targetSid
+                    ActionSheet(onDismiss = { sheet = null }, title = targetLabel) {
+                        Group {
+                            SheetItem(stringResource(R.string.menu_new_tab), icon = R.drawable.ic_add) {
+                                if (targetSid == view?.sessionId) {
+                                    onAct { newWindow() }
+                                } else {
+                                    onNewTab(targetSid)
+                                }
+                            }
+                            RenameCloseItems(
+                                kind = Level.Session,
+                                id = targetSid,
+                                currentLabel = targetLabel,
+                                sessionId = targetSid,
+                                onRename = { sheet = Sheet.RenameTarget(it) },
+                                onClose = { sheet = Sheet.ConfirmTarget(Confirm.Session(targetLabel, targetSid)) },
+                            )
+                        }
+                        Group {
+                            SheetItem(stringResource(R.string.settings), icon = R.drawable.ic_settings) {
+                                sheet = Sheet.Settings
+                            }
+                        }
+                    }
+                }
+
                 is Sheet.TabActions -> {
+                    val targetView = checkNotNull(tabActionView)
                     val window = checkNotNull(tabActionWindow)
-                    val title = tabTitle(checkNotNull(view), window, state).text
+                    val title = tabTitle(targetView, window, state).text
                     ActionSheet(onDismiss = { sheet = null }, title = title) {
                         Group {
                             RenameCloseItems(
                                 kind = Level.Tab,
                                 id = window.id,
                                 currentLabel = window.label,
+                                sessionId = modalSheet.sessionId,
                                 onRename = { sheet = Sheet.RenameTarget(it) },
-                                onClose = { sheet = Sheet.ConfirmTarget(Confirm.Tab(window.id, title)) },
+                                onClose = {
+                                    sheet = Sheet.ConfirmTarget(
+                                        Confirm.Tab(window.id, title, sessionId = modalSheet.sessionId),
+                                    )
+                                },
                             )
                         }
                     }
@@ -1063,9 +1124,9 @@ internal fun TermScreen(
                         onSave = { trimmed ->
                             onAct {
                                 when (target.kind) {
-                                    Level.Tab -> renameWindow(trimmed, target.id)
+                                    Level.Tab -> renameWindow(trimmed, target.id, sessionId = target.sessionId)
                                     Level.Pane -> renameBlock(trimmed, target.id)
-                                    Level.Session -> renameSession(trimmed)
+                                    Level.Session -> renameSession(trimmed, sessionId = target.sessionId)
                                 }
                             }
                         },
@@ -1084,8 +1145,8 @@ internal fun TermScreen(
                             sheet = null
                             onAct {
                                 when (target) {
-                                    is Confirm.Tab -> closeWindow(target.id)
-                                    is Confirm.Session -> destroySession()
+                                    is Confirm.Tab -> closeWindow(target.id, sessionId = target.sessionId)
+                                    is Confirm.Session -> destroySession(sessionId = target.sessionId)
                                 }
                             }
                         },

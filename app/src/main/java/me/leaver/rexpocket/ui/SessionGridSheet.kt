@@ -38,6 +38,8 @@ import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
@@ -47,9 +49,12 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -67,26 +72,46 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import kotlinx.coroutines.CoroutineStart
-import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import com.kyant.backdrop.backdrops.layerBackdrop
 import me.leaver.rexpocket.R
+import me.leaver.rexpocket.core.ListedSession
 import me.leaver.rexpocket.core.PocketState
 import me.leaver.rexpocket.core.SessionView
 import me.leaver.rexpocket.core.WindowInfo
 import me.leaver.rexpocket.data.HostIcon
 
+internal fun sessionGridPages(state: PocketState, fallbackView: SessionView): List<ListedSession> =
+    state.sessions.ifEmpty { listOf(ListedSession(fallbackView.sessionId, fallbackView.label)) }
+
+internal fun resolveSessionGridPageIndex(
+    pages: List<ListedSession>,
+    trackedSessionId: String?,
+    fallbackIndex: Int,
+): Int {
+    if (pages.isEmpty()) return 0
+    val trackedIndex = trackedSessionId?.let { id -> pages.indexOfFirst { it.id == id } } ?: -1
+    return if (trackedIndex >= 0) trackedIndex else fallbackIndex.coerceIn(0, pages.lastIndex)
+}
+
+internal fun sessionGridViewFor(
+    state: PocketState,
+    fallbackView: SessionView,
+    sessionId: String,
+): SessionView? = state.views[sessionId] ?: fallbackView.takeIf { it.sessionId == sessionId }
+
 /**
  * Full-screen Liquid Glass multitasking tab switcher inspired by Rex iOS:
- * an adaptive multi-column grid of terminal-themed tab preview cards, with a bottom host/session
- * pill and session page dots for jumping directly between sessions.
+ * a horizontal pager over the current host's sessions, where each page shows an adaptive
+ * multi-column grid of terminal-themed tab preview cards, with a bottom host/session pill
+ * and interactive session page dots.
  */
 @Composable
 internal fun SessionGridSheet(
@@ -95,17 +120,58 @@ internal fun SessionGridSheet(
     hostLabel: String,
     hostIcon: HostIcon = HostIcon.Desktop,
     onDismiss: () -> Unit,
-    onSelectTab: (String) -> Unit,
-    onTabActions: (String) -> Unit,
-    onNewTab: () -> Unit,
-    onOpenSession: (String) -> Unit,
+    onSelectTab: (sessionId: String, windowId: String) -> Unit,
+    onTabActions: (sessionId: String, windowId: String) -> Unit,
+    onNewTab: (sessionId: String) -> Unit,
+    onOpenSession: (sessionId: String) -> Unit,
     onOpenSessionsList: () -> Unit,
-    onOpenActions: () -> Unit,
+    onOpenActions: (sessionId: String) -> Unit,
 ) {
-    val activeTab = view.activeWindow()
-    val activeTitle = activeTab?.let { tabTitle(view, it, state) }
-    val activePath = state.workingDirectory?.displayPath
+    val pages = sessionGridPages(state, view)
+    val pageIds = pages.map { it.id }
+    val initialIndex = remember {
+        resolveSessionGridPageIndex(pages, state.activeSessionId ?: view.sessionId, 0)
+    }
+    val pagerState = rememberPagerState(initialPage = initialIndex, pageCount = { pages.size })
+    val scope = rememberCoroutineScope()
+    val haptics = LocalHapticFeedback.current
+    val isRtl = LocalLayoutDirection.current == LayoutDirection.Rtl
     val themeColors = Colors.activeTerminalPreset.colors(Colors.appIsDark)
+
+    var trackedSessionId by remember { mutableStateOf(pages.getOrNull(initialIndex)?.id ?: view.sessionId) }
+    var hapticSessionId by remember { mutableStateOf(trackedSessionId) }
+    var lastPageIds by remember { mutableStateOf(pageIds) }
+    LaunchedEffect(pagerState.currentPage, pageIds) {
+        if (pageIds != lastPageIds) {
+            lastPageIds = pageIds
+            val target = resolveSessionGridPageIndex(pages, trackedSessionId, pagerState.currentPage)
+            if (target != pagerState.currentPage) {
+                pagerState.scrollToPage(target)
+            }
+            val nextId = pages.getOrNull(target)?.id ?: trackedSessionId
+            trackedSessionId = nextId
+            hapticSessionId = nextId
+        } else {
+            trackedSessionId = pages.getOrNull(pagerState.currentPage)?.id ?: trackedSessionId
+        }
+    }
+
+    LaunchedEffect(pagerState.settledPage, pageIds) {
+        if (pageIds != lastPageIds) return@LaunchedEffect
+        val settledId = pages.getOrNull(pagerState.settledPage)?.id ?: return@LaunchedEffect
+        if (settledId != hapticSessionId) {
+            hapticSessionId = settledId
+            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+        }
+    }
+
+    val currentPageIndex = pagerState.currentPage.coerceIn(0, pages.lastIndex)
+    val currentPageSession = pages[currentPageIndex]
+    val currentPageView = sessionGridViewFor(state, view, currentPageSession.id)
+    val headerTab = currentPageView?.activeWindow()
+    val headerTitle = headerTab?.let { tabTitle(currentPageView, it, state) }
+    val headerPath = headerTab?.focusedBlock()?.id?.let { state.directories[it]?.displayPath }
+    val headerSessionLabel = currentPageView?.label ?: currentPageSession.label
 
     val blurActive = LocalModalWindowBlur.current == true
     val enterScale = remember { Animatable(0.95f) }
@@ -133,7 +199,7 @@ internal fun SessionGridSheet(
         }
         val gridMaxWidth = 1040.dp
         val gridSideInset = if (maxWidth > gridMaxWidth) (maxWidth - gridMaxWidth) / 2 + 16.dp else 16.dp
-        val hasSessionDots = state.sessions.size > 1
+        val hasSessionDots = pages.size > 1
         // Single backdrop capture over the sheet base for floating controls.
         Box(Modifier.fillMaxSize().layerBackdrop(gridBackdrop).background(sheetBase)) {
             Box(
@@ -143,105 +209,57 @@ internal fun SessionGridSheet(
                     .navigationBarsPadding()
                     .displayCutoutPadding(),
             ) {
-                val gridItems = remember(view.windows) { view.windows + listOf<WindowInfo?>(null) }
-                val haptics = LocalHapticFeedback.current
-                val isRtl = LocalLayoutDirection.current == LayoutDirection.Rtl
-                val swipeThresholdPx = with(LocalDensity.current) { 72.dp.toPx() }
-                val maxDragVisualPx = with(LocalDensity.current) { 96.dp.toPx() }
-                val currentSessions by rememberUpdatedState(state.sessions)
-                val currentSessionId by rememberUpdatedState(state.activeSessionId)
-                val currentOpenSession by rememberUpdatedState(onOpenSession)
-                val dragScope = rememberCoroutineScope()
-                val dragOffset = remember { Animatable(0f) }
-                val settleJob = remember { MutableRef<Job?>(null) }
-                LaunchedEffect(hasSessionDots, isRtl, maxDragVisualPx) {
-                    settleJob.value?.cancel()
-                    dragOffset.snapTo(0f)
-                }
-                LazyVerticalGrid(
-                    columns = GridCells.Fixed(gridColumns),
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .then(
-                            if (hasSessionDots) {
-                                Modifier.pointerInput(swipeThresholdPx, maxDragVisualPx, isRtl) {
-                                    var dragTotal = 0f
-                                    fun resetDrag() {
-                                        dragTotal = 0f
-                                        settleJob.value?.cancel()
-                                        settleJob.value = dragScope.launch {
-                                            dragOffset.animateTo(
-                                                0f,
-                                                spring(
-                                                    dampingRatio = Spring.DampingRatioNoBouncy,
-                                                    stiffness = Spring.StiffnessMedium,
-                                                ),
-                                            )
-                                        }
-                                    }
-                                    detectHorizontalDragGestures(
-                                        onDragStart = {
-                                            settleJob.value?.cancel()
-                                            dragTotal = dragOffset.value / 0.45f
-                                        },
-                                        onDragCancel = { resetDrag() },
-                                        onDragEnd = {
-                                            val list = currentSessions
-                                            if (list.size > 1 && kotlin.math.abs(dragTotal) >= swipeThresholdPx) {
-                                                val idx = list.indexOfFirst { it.id == currentSessionId }
-                                                if (idx >= 0) {
-                                                    val effectiveDrag = if (isRtl) -dragTotal else dragTotal
-                                                    val next = if (effectiveDrag < 0f) idx + 1 else idx - 1
-                                                    if (next in list.indices) {
-                                                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                                        currentOpenSession(list[next].id)
-                                                    }
-                                                }
-                                            }
-                                            resetDrag()
-                                        },
-                                        onHorizontalDrag = { change, dragAmount ->
-                                            if (currentSessions.size <= 1) return@detectHorizontalDragGestures
-                                            change.consume()
-                                            dragTotal += dragAmount
-                                            val target = (dragTotal * 0.45f).coerceIn(-maxDragVisualPx, maxDragVisualPx)
-                                            dragScope.launch(start = CoroutineStart.UNDISPATCHED) { dragOffset.snapTo(target) }
-                                        },
+                HorizontalPager(
+                    state = pagerState,
+                    key = { pages[it].id },
+                    modifier = Modifier.fillMaxSize(),
+                ) { page ->
+                    val pageSession = pages[page]
+                    val pageView = sessionGridViewFor(state, view, pageSession.id)
+                    val isCurrentSession = pageSession.id == state.activeSessionId
+                    if (pageView != null) {
+                        val pageActiveTab = pageView.activeWindow()
+                        val gridItems = remember(pageView.windows) { pageView.windows + listOf<WindowInfo?>(null) }
+                        LazyVerticalGrid(
+                            columns = GridCells.Fixed(gridColumns),
+                            modifier = Modifier.fillMaxSize(),
+                            contentPadding = PaddingValues(
+                                start = gridSideInset,
+                                end = gridSideInset,
+                                top = 76.dp,
+                                bottom = if (hasSessionDots) 152.dp else 126.dp,
+                            ),
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(16.dp),
+                        ) {
+                            items(
+                                items = gridItems,
+                                key = { it?.id ?: "__new__" },
+                                contentType = { if (it != null) "tab" else "new" },
+                            ) { item ->
+                                if (item != null) {
+                                    TabPreviewCard(
+                                        view = pageView,
+                                        window = item,
+                                        state = state,
+                                        active = isCurrentSession && item.id == pageActiveTab?.id,
+                                        themeColors = themeColors,
+                                        iconOutline = opaqueGridBase,
+                                        onClick = { onSelectTab(pageSession.id, item.id) },
+                                        onLongClick = { onTabActions(pageSession.id, item.id) },
                                     )
+                                } else {
+                                    NewTabGridCard(onClick = { onNewTab(pageSession.id) })
                                 }
-                            } else {
-                                Modifier
-                            },
-                        )
-                        .graphicsLayer { translationX = dragOffset.value },
-                    contentPadding = PaddingValues(
-                        start = gridSideInset,
-                        end = gridSideInset,
-                        top = 76.dp,
-                        bottom = if (hasSessionDots) 152.dp else 126.dp,
-                    ),
-                    horizontalArrangement = Arrangement.spacedBy(12.dp),
-                    verticalArrangement = Arrangement.spacedBy(16.dp),
-                ) {
-                    items(
-                        items = gridItems,
-                        key = { it?.id ?: "__new__" },
-                        contentType = { if (it != null) "tab" else "new" },
-                    ) { item ->
-                        if (item != null) {
-                            TabPreviewCard(
-                                view = view,
-                                window = item,
-                                state = state,
-                                active = item.id == activeTab?.id,
-                                themeColors = themeColors,
-                                iconOutline = opaqueGridBase,
-                                onClick = { onSelectTab(item.id) },
-                                onLongClick = { onTabActions(item.id) },
-                            )
-                        } else {
-                            NewTabGridCard(onClick = onNewTab)
+                            }
                         }
+                    } else {
+                        SessionUnloadedGridPage(
+                            sessionLabel = pageSession.label,
+                            sideInset = gridSideInset,
+                            bottomInset = if (hasSessionDots) 152.dp else 126.dp,
+                            onOpen = { onOpenSession(pageSession.id) },
+                        )
                     }
                 }
             }
@@ -278,32 +296,43 @@ internal fun SessionGridSheet(
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     TabPaneIcons(
-                        activeTab,
+                        headerTab,
                         state,
                         size = 28.dp,
                         outline = Colors.glassFillSolid,
                     )
                     Spacer(Modifier.width(10.dp))
                     Column(Modifier.weight(1f)) {
-                        TabInlineTitle(
-                            title = activeTitle,
-                            directory = activePath,
-                            primaryWeight = FontWeight.SemiBold,
-                        )
-                        Text(
-                            view.label,
-                            color = Colors.muted,
-                            fontSize = TextStyles.label,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
+                        if (headerTitle != null) {
+                            TabInlineTitle(
+                                title = headerTitle,
+                                directory = headerPath,
+                                primaryWeight = FontWeight.SemiBold,
+                            )
+                            Text(
+                                headerSessionLabel,
+                                color = Colors.muted,
+                                fontSize = TextStyles.label,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        } else {
+                            Text(
+                                headerSessionLabel,
+                                color = Colors.ink,
+                                fontSize = TextStyles.subhead,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
                     }
                 }
                 Spacer(Modifier.width(8.dp))
                 RoundButton(
                     R.drawable.ic_more,
                     stringResource(R.string.action_more),
-                    onOpenActions,
+                    { onOpenActions(currentPageSession.id) },
                     floating = true,
                     size = 50.dp,
                     iconSize = 22.dp,
@@ -350,7 +379,7 @@ internal fun SessionGridSheet(
                 }
                 Spacer(Modifier.height(8.dp))
                 Text(
-                    view.label,
+                    headerSessionLabel,
                     color = Colors.muted,
                     fontSize = TextStyles.label,
                     fontWeight = FontWeight.Medium,
@@ -358,14 +387,37 @@ internal fun SessionGridSheet(
                     overflow = TextOverflow.Ellipsis,
                 )
                 if (hasSessionDots) {
+                    val selectedText = stringResource(R.string.state_selected)
+                    val dotSwipeThresholdPx = with(LocalDensity.current) { 36.dp.toPx() }
+                    val latestPageCount by rememberUpdatedState(pages.size)
+                    val latestCurrentPage by rememberUpdatedState(currentPageIndex)
+                    var dotDragTotal by remember { mutableFloatStateOf(0f) }
                     Row(
                         Modifier
                             .horizontalScroll(rememberScrollState())
+                            .pointerInput(dotSwipeThresholdPx, isRtl) {
+                                detectHorizontalDragGestures(
+                                    onDragStart = { dotDragTotal = 0f },
+                                    onDragCancel = { dotDragTotal = 0f },
+                                    onDragEnd = {
+                                        if (kotlin.math.abs(dotDragTotal) >= dotSwipeThresholdPx) {
+                                            val effective = if (isRtl) -dotDragTotal else dotDragTotal
+                                            val target = (latestCurrentPage + if (effective < 0f) 1 else -1)
+                                                .coerceIn(0, (latestPageCount - 1).coerceAtLeast(0))
+                                            if (target != latestCurrentPage) {
+                                                scope.launch { pagerState.animateScrollToPage(target) }
+                                            }
+                                        }
+                                        dotDragTotal = 0f
+                                    },
+                                    onHorizontalDrag = { _, dragAmount -> dotDragTotal += dragAmount },
+                                )
+                            }
                             .selectableGroup(),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        state.sessions.forEach { session ->
-                            val current = session.id == state.activeSessionId
+                        pages.forEachIndexed { index, session ->
+                            val current = index == currentPageIndex
                             Box(
                                 Modifier
                                     .size(48.dp)
@@ -373,9 +425,16 @@ internal fun SessionGridSheet(
                                     .selectable(
                                         selected = current,
                                         role = Role.Tab,
-                                        onClick = { if (!current) onOpenSession(session.id) },
+                                        onClick = {
+                                            if (!current) {
+                                                scope.launch { pagerState.animateScrollToPage(index) }
+                                            }
+                                        },
                                     )
-                                    .semantics { contentDescription = session.label },
+                                    .semantics {
+                                        contentDescription = session.label
+                                        if (current) stateDescription = selectedText
+                                    },
                                 contentAlignment = Alignment.Center,
                             ) {
                                 Box(
@@ -389,6 +448,55 @@ internal fun SessionGridSheet(
                     }
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun SessionUnloadedGridPage(
+    sessionLabel: String,
+    sideInset: androidx.compose.ui.unit.Dp,
+    bottomInset: androidx.compose.ui.unit.Dp,
+    onOpen: () -> Unit,
+) {
+    val interaction = remember { MutableInteractionSource() }
+    Box(
+        Modifier
+            .fillMaxSize()
+            .padding(start = sideInset, end = sideInset, top = 76.dp, bottom = bottomInset),
+        contentAlignment = Alignment.Center,
+    ) {
+        Column(
+            Modifier
+                .fillMaxWidth()
+                .height(176.dp)
+                .glassPressScale(interaction, pressedScale = 0.97f)
+                .glassCard(surfaceColor = Colors.cardGlass)
+                .clickable(
+                    interactionSource = interaction,
+                    indication = LocalIndication.current,
+                    role = Role.Button,
+                    onClick = onOpen,
+                )
+                .padding(horizontal = 24.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.Center,
+        ) {
+            Text(
+                sessionLabel,
+                color = Colors.ink,
+                fontSize = TextStyles.subhead,
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Spacer(Modifier.height(6.dp))
+            Text(
+                stringResource(R.string.session_open_to_load),
+                color = Colors.accent,
+                fontSize = TextStyles.label,
+                fontWeight = FontWeight.Medium,
+            )
         }
     }
 }
