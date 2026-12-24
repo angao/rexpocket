@@ -103,7 +103,7 @@ internal fun TerminalPane(
      * key with the key row's modifiers. It calls the second argument first, which sends what is
      * still batched, so the key keeps its place among what was typed before it.
      */
-    onTyped: (ByteArray, () -> Unit) -> Boolean,
+    onTyped: (ByteArray, () -> Unit, Boolean) -> Boolean,
     /** A link the user long-pressed in the pane: a hyperlink the program set, or a URL in its text. */
     onLink: (TerminalLink) -> Unit,
     onSession: (TerminalSession?) -> Unit,
@@ -338,11 +338,13 @@ internal fun TerminalPane(
     // itself - it is no text editor, and its input connection would answer with no text type at all.
     SideEffect {
         keyboard.pane = pane
-        keyboard.onModifiedCommit = { text -> currentTyped.value(text.toByteArray(Charsets.UTF_8), input::flush) }
+        keyboard.onModifiedCommit = { text, fromComposing ->
+            currentTyped.value(text.toByteArray(Charsets.UTF_8), input::flush, fromComposing)
+        }
         pane.onTap = if (keyboardDoubleTap) null else ({ keyboard.showIme() })
         pane.onDoubleTap = if (keyboardDoubleTap) ({ keyboard.showIme() }) else null
         pane.onEchoStalled = { scheduleEchoProbe(0L) }
-        pane.onGridRecorded = { terminalBackdrop.notifyGridUpdated() }
+        pane.onGridRecorded = { topPx, bottomPx -> terminalBackdrop.notifyGridUpdated(topPx, bottomPx) }
         terminalBackdrop.terminalView = pane
         // Applied after DisposableEffect detaches any outgoing pane's session so an occlusion
         // transition on switch never emits a spurious resize for the pane we just left.
@@ -573,7 +575,7 @@ private const val DEFAULT_EMPTY_ROWS = 24
 private fun bind(
     session: TerminalSession,
     input: InputBatcher,
-    typed: State<(ByteArray, () -> Unit) -> Boolean>,
+    typed: State<(ByteArray, () -> Unit, Boolean) -> Boolean>,
     resize: State<(Int, Int, Int, Int) -> Unit>,
     rawInput: (ByteArray) -> Unit,
     onLocalInput: (ByteArray) -> Unit,
@@ -584,7 +586,7 @@ private fun bind(
 ) {
     session.transport = object : TerminalSession.Transport {
         override fun sendInput(data: ByteArray) {
-            if (typed.value(data, input::flush)) return
+            if (typed.value(data, input::flush, false)) return
             onLocalInput(data)
             // Synchronous IME edits emit move + backspace + insert + move in one Looper turn;
             // posting with 0ms delay coalesces them atomically without adding a 16ms typing lag.

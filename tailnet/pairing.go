@@ -183,7 +183,6 @@ type relayEntry struct {
 
 type relayListResponse struct {
 	MaxAgeSeconds int          `json:"max_age_seconds"`
-	Message       string       `json:"message"`
 	Relays        []relayEntry `json:"relays"`
 }
 
@@ -294,7 +293,8 @@ func (s *relayStore) isFresh(c *cachedRelayList) bool {
 	if maxAge <= 0 {
 		maxAge = defaultRelayMaxAge
 	}
-	return time.Since(c.FetchedAt) < maxAge
+	age := time.Since(c.FetchedAt)
+	return age >= 0 && age < maxAge
 }
 
 func (s *relayStore) fetch(ctx context.Context) (*cachedRelayList, error) {
@@ -404,6 +404,15 @@ func relayRegion(r relayEntry) *tailcfg.DERPRegion {
 	}
 }
 
+func wrapTailcatLogf(logf logger.Logf) logger.Logf {
+	return func(format string, args ...any) {
+		enableSocketHook()
+		if logf != nil {
+			logf(format, args...)
+		}
+	}
+}
+
 // connectTailcat races tailcat clients across the server's active relays and returns the first
 // client that completes the DERP meow handshake without waiting for slower relays to tear down.
 func connectTailcat(
@@ -413,7 +422,9 @@ func connectTailcat(
 	relays []relayEntry,
 	logf logger.Logf,
 ) (tunnelClient, error) {
+	hookedLogf := wrapTailcatLogf(logf)
 	return raceTailcat(ctx, relays, func(dialCtx context.Context, r relayEntry) (tunnelClient, error) {
+		defer enableSocketHook()
 		ci := tailcat.ConnInfo{
 			ServerPublic:      addr.ServerKey,
 			ServerDiscoPublic: addr.DiscoKey,
@@ -424,7 +435,7 @@ func connectTailcat(
 		c := &tailcat.Client{
 			Server: ci.Addr(),
 			Key:    clientKey,
-			Logf:   logf,
+			Logf:   hookedLogf,
 		}
 		if _, err := c.Ping(dialCtx); err != nil {
 			_ = c.Close()
@@ -564,8 +575,8 @@ func StartPairing(
 	if token == "" {
 		return nil, errors.New("pairing: missing token")
 	}
-	install()
 	registerPlatform(platform)
+	install()
 	if err := useAppDirs(dir); err != nil {
 		return nil, err
 	}
@@ -633,9 +644,9 @@ func (ps *PairSession) runExchange(
 	closeConn func() error,
 	pairURL, rawAddr, clientKeyText, token, deviceName string,
 ) {
-	waiting := false
+	needsDelete := true
 	defer func() {
-		if waiting && ps.ctx.Err() != nil {
+		if needsDelete && ps.ctx.Err() != nil {
 			sendPairDelete(httpClient, pairURL)
 		}
 		httpClient.CloseIdleConnections()
@@ -646,14 +657,17 @@ func (ps *PairSession) runExchange(
 
 	reply, status, err := doPairPost(ps.ctx, httpClient, pairURL, exchangeRequest{Token: token, Name: deviceName})
 	if err != nil {
-		ps.emit(pairingStatePayload{State: "error", Error: err.Error()})
+		if ps.ctx.Err() == nil {
+			needsDelete = false
+			ps.emit(pairingStatePayload{State: "error", Error: err.Error()})
+		}
 		return
 	}
 
 	// Process the initial POST /pair reply, then long-poll GET /pair until a terminal state.
 	for {
 		if status != http.StatusOK || reply.State == "" {
-			waiting = false
+			needsDelete = false
 			msg := reply.Error
 			if msg == "" {
 				msg = fmt.Sprintf("pairing rejected (HTTP %d)", status)
@@ -663,7 +677,7 @@ func (ps *PairSession) runExchange(
 		}
 		switch reply.State {
 		case "allowed":
-			waiting = false
+			needsDelete = false
 			ps.emit(pairingStatePayload{
 				State:     "allowed",
 				ClientKey: clientKeyText,
@@ -671,20 +685,20 @@ func (ps *PairSession) runExchange(
 			})
 			return
 		case "refused":
-			waiting = false
+			needsDelete = false
 			ps.emit(pairingStatePayload{State: "refused", Reason: reply.Reason, Error: reply.Error})
 			return
 		case "none":
-			waiting = false
+			needsDelete = false
 			ps.emit(pairingStatePayload{State: "closed", Reason: reply.Reason, Error: reply.Error})
 			return
 		case "waiting":
-			waiting = true
+			needsDelete = true
 			if reply.Code != "" {
 				ps.emit(pairingStatePayload{State: "waiting", Code: reply.Code})
 			}
 		default:
-			waiting = false
+			needsDelete = false
 			ps.emit(pairingStatePayload{State: "error", Error: fmt.Sprintf("unexpected pairing state %q", reply.State)})
 			return
 		}
@@ -694,7 +708,7 @@ func (ps *PairSession) runExchange(
 			if ps.ctx.Err() != nil {
 				return
 			}
-			waiting = false
+			needsDelete = false
 			ps.emit(pairingStatePayload{State: "error", Error: err.Error()})
 			return
 		}
@@ -812,6 +826,7 @@ type pendingConnect struct {
 type activeTunnel struct {
 	client     tunnelClient
 	stopRelays context.CancelFunc
+	used       bool
 }
 
 func (a *activeTunnel) close() {
@@ -835,6 +850,10 @@ type PairedTunnel struct {
 	addr       rexAddress
 	active     *activeTunnel
 	connecting *pendingConnect
+	relaySeq   uint64
+
+	cbMu       sync.Mutex
+	emittedSeq uint64
 }
 
 // OpenPairedTunnel creates a paired host tunnel backed by a local authenticated SOCKS5 proxy.
@@ -860,8 +879,8 @@ func OpenPairedTunnel(
 	if clientKey.IsZero() {
 		return nil, errors.New("pairing: empty client key")
 	}
-	install()
 	registerPlatform(platform)
+	install()
 	if err := useAppDirs(dir); err != nil {
 		return nil, err
 	}
@@ -907,7 +926,12 @@ func (t *PairedTunnel) socksServer() *socks5.Server {
 		&t.closed,
 		"pairing: tunnel closed",
 		t.ctx,
-		func(ctx context.Context, _, _ string) (net.Conn, error) {
+		func(ctx context.Context, network, _ string) (net.Conn, error) {
+			switch network {
+			case "tcp", "tcp4", "tcp6":
+			default:
+				return nil, fmt.Errorf("pairing: unsupported network %q", network)
+			}
 			tc, err := t.ensureClient(ctx)
 			if err != nil {
 				return nil, err
@@ -926,6 +950,7 @@ func (t *PairedTunnel) ensureClient(ctx context.Context) (tunnelClient, error) {
 		return nil, errors.New("pairing: tunnel closed")
 	}
 	if t.active != nil {
+		t.active.used = true
 		c := t.active.client
 		t.mu.Unlock()
 		return c, nil
@@ -942,6 +967,13 @@ func (t *PairedTunnel) ensureClient(ctx context.Context) (tunnelClient, error) {
 
 	select {
 	case <-pc.done:
+		if pc.client != nil {
+			t.mu.Lock()
+			if t.active != nil && t.active.client == pc.client {
+				t.active.used = true
+			}
+			t.mu.Unlock()
+		}
 		return pc.client, pc.err
 	case <-ctx.Done():
 		return nil, ctx.Err()
@@ -992,17 +1024,24 @@ func (t *PairedTunnel) runConnect(
 	go t.watchRelayUpdates(relayCtx, tc)
 }
 
-func (t *PairedTunnel) dropClient(asyncClose bool) {
+func (t *PairedTunnel) dropClient(cancelConnecting, asyncClose bool) {
 	t.mu.Lock()
-	active := t.active
-	pc := t.connecting
-	t.active = nil
-	t.connecting = nil
+	var active *activeTunnel
+	if cancelConnecting || (t.active != nil && t.active.used) {
+		active = t.active
+		t.active = nil
+	}
+	var pc *pendingConnect
+	if cancelConnecting {
+		pc = t.connecting
+		t.connecting = nil
+	}
 	t.mu.Unlock()
 	if pc != nil {
 		pc.cancel()
 	}
 	if active != nil {
+		active.stopRelays()
 		if asyncClose {
 			go active.close()
 		} else {
@@ -1011,11 +1050,18 @@ func (t *PairedTunnel) dropClient(asyncClose bool) {
 	}
 }
 
+// DropActive detaches a previously used active Tailcat client after a dial failure without
+// aborting an in-flight background bootstrap or discarding a client that just finished connecting
+// after a caller's 5s SOCKS5 timeout expired.
+func (t *PairedTunnel) DropActive() {
+	t.dropClient(false, true)
+}
+
 // Reset drops the current Tailcat client (and cancels any in-flight bootstrap) synchronously
 // under t.mu so immediate redials cannot reuse the pre-reset tunnel or race with a delayed
 // reset, while closing the detached client asynchronously so callers are never blocked.
 func (t *PairedTunnel) Reset() {
-	t.dropClient(true)
+	t.dropClient(true, true)
 }
 
 // Close shuts down the loopback proxy and the underlying Tailcat client.
@@ -1029,7 +1075,7 @@ func (t *PairedTunnel) Close() {
 	if t.proxy != nil {
 		_ = t.proxy.Close()
 	}
-	t.dropClient(false)
+	t.dropClient(true, false)
 }
 
 type relayUpdatePayload struct {
@@ -1093,15 +1139,25 @@ func (t *PairedTunnel) consumeRelayUpdates(ctx context.Context, conn net.Conn) b
 		}
 		gotUpdate = true
 		t.mu.Lock()
-		if ctx.Err() != nil || slices.Equal(t.addr.Relays, clean) {
+		if ctx.Err() != nil || t.closed.Load() || slices.Equal(t.addr.Relays, clean) {
 			t.mu.Unlock()
 			continue
 		}
 		t.addr.Relays = clean
 		encoded, encErr := encodeRexAddress(t.addr)
+		var seq uint64
+		if encErr == nil {
+			t.relaySeq++
+			seq = t.relaySeq
+		}
 		t.mu.Unlock()
-		if encErr == nil && t.cb != nil && ctx.Err() == nil {
-			t.cb.OnRelaysUpdated(encoded)
+		if encErr == nil && t.cb != nil {
+			t.cbMu.Lock()
+			if seq > t.emittedSeq && ctx.Err() == nil && !t.closed.Load() {
+				t.emittedSeq = seq
+				t.cb.OnRelaysUpdated(encoded)
+			}
+			t.cbMu.Unlock()
 		}
 	}
 	return gotUpdate

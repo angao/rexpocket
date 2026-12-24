@@ -43,7 +43,7 @@ class MainActivity : ComponentActivity() {
 
     private fun acceptAlert(intent: Intent) {
         if (currentOwner === this && !isFinishing && !isDestroyed) {
-            Alerts.consume(intent)?.let(model::openAlert)
+            Alerts.consume(this, intent)?.let(model::openAlert)
             val fromHistory = (intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY) != 0
             val data = intent.dataString
             if (!fromHistory && intent.action == Intent.ACTION_VIEW &&

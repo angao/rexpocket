@@ -231,6 +231,42 @@ class StreamDecoderTest {
     }
 
     @Test
+    fun splitRexMessagesSurviveMultipleConsecutiveResumes() {
+        val n1 = 1001uL
+        val n2 = 2002uL
+        val n3 = 3003uL
+        val decoder = StreamDecoder(n1)
+        assertTrue(decoder.feed(snapshot()).single() is TerminalFeed.Snapshot)
+
+        // Partial APC started under n1, then resume #1 to n2.
+        assertTrue(decoder.feed("\u001b_rex1;$n1;{\"type\":\"resi".toByteArray()).isEmpty())
+        decoder.updateNonce(n2)
+
+        // Completion of n1 APC + partial APC started under n2 in the same chunk, then resume #2 to n3.
+        val midFeeds = decoder.feed(
+            ("ze\",\"cols\":80,\"rows\":24}\u001b\\" + "\u001b_rex1;$n2;{\"type\":\"resi").toByteArray(),
+        )
+        assertEquals(listOf(TerminalFeed.Resize(80, 24)), midFeeds)
+        decoder.updateNonce(n3)
+
+        // Completion of n2 APC + complete n3 APC + spoofed n2 APC starting after resume #2.
+        val finalFeeds = decoder.feed(
+            (
+                "ze\",\"cols\":100,\"rows\":35}\u001b\\" +
+                    "\u001b_rex1;$n3;{\"type\":\"resize\",\"cols\":120,\"rows\":40}\u001b\\" +
+                    "\u001b_rex1;$n2;{\"type\":\"resize\",\"cols\":50,\"rows\":10}\u001b\\"
+                ).toByteArray(),
+        )
+        assertEquals(3, finalFeeds.size)
+        assertEquals(TerminalFeed.Resize(100, 35), finalFeeds[0])
+        assertEquals(TerminalFeed.Resize(120, 40), finalFeeds[1])
+        assertEquals(
+            "\u001b_rex1;$n2;{\"type\":\"resize\",\"cols\":50,\"rows\":10}\u001b\\",
+            (finalFeeds[2] as TerminalFeed.Output).bytes.decodeToString(),
+        )
+    }
+
+    @Test
     fun splitTrailingEscFollowedByCsiPassesFollowingChunkThroughWithoutLoss() {
         val decoder = StreamDecoder(42uL)
         assertTrue(decoder.feed(snapshot()).single() is TerminalFeed.Snapshot)

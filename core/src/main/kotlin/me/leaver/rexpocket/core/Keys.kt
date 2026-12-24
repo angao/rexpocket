@@ -93,10 +93,13 @@ internal val SHIFTED = mapOf(
     '-' to '_', '=' to '+', '[' to '{', ']' to '}', '\\' to '|', ';' to ':', '\'' to '"', ',' to '<', '.' to '>', '/' to '?', '`' to '~',
 )
 
+internal val REVERSE_SHIFTED: Map<Char, Char> = SHIFTED.entries
+    .associate { (unshifted, shifted) -> shifted to unshifted }
+
 /**
- * The key that types [text], when it is one key: what the phone keyboard sends while a modifier on
- * the key row is on, so C-r or Alt-b can be made from the keyboard's letters. Anything else -
- * several characters, a symbol that needs shift, an escape sequence - stays text.
+ * The key that types [text], when it is one US-layout key: what the phone keyboard sends while a
+ * modifier on the key row is on, so chords like C-r, Alt-b, C-_ or Alt-? can be typed directly.
+ * Multi-character text, non-ASCII characters and escape sequences stay literal text.
  */
 fun keyPressFor(text: String): KeyPress? {
     if (text.length != 1) return null
@@ -108,6 +111,13 @@ fun keyPressFor(text: String): KeyPress? {
         // Return, Tab and Backspace print nothing; the key alone says what they are.
         '\r', '\t', '\u007f' -> PLAIN_KEYS[c]?.let { KeyPress(it, c.code) }
         else -> PLAIN_KEYS[c]?.let { KeyPress(it, c.code, text = text) }
+            ?: REVERSE_SHIFTED[c]?.let { base ->
+                val unshifted = base.toString()
+                when (base) {
+                    in '0'..'9' -> KeyPress("digit_$base", base.code, shifted = true, text = unshifted)
+                    else -> PLAIN_KEYS[base]?.let { KeyPress(it, base.code, shifted = true, text = unshifted) }
+                }
+            }
     }
 }
 

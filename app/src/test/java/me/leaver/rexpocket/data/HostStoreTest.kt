@@ -139,9 +139,11 @@ class HostStoreTest {
 
         transientOpen = true
         val store = newStore(prefs)
+        assertTrue(store.needsReload())
         assertEquals("", store.list().single().pairingAddress)
         assertEquals("", store.list().single().pairingClientKey)
         assertNull(store.sshKey())
+        assertTrue(store.needsReload())
         assertFalse(store.setSshKey(SavedSshKey("Other", "pk2")))
         assertFalse(store.setSshKey(null))
         assertEquals(keyRaw, prefs.getString("ssh_key", null))
@@ -150,10 +152,15 @@ class HostStoreTest {
         assertTrue(store.upsert(host("2")))
 
         transientOpen = false
+        assertEquals("rxADDR1", store.list().first { it.id == "1" }.pairingAddress)
+        assertEquals(SavedSshKey("Primary", "pk1"), store.sshKey())
+        assertFalse(store.needsReload())
+
         val recovered = newStore(prefs)
         assertEquals("rxADDR1", recovered.list().first { it.id == "1" }.pairingAddress)
         assertEquals("privkey:1", recovered.list().first { it.id == "1" }.pairingClientKey)
         assertEquals(SavedSshKey("Primary", "pk1"), recovered.sshKey())
+        assertFalse(recovered.needsReload())
     }
 
     @Test

@@ -198,6 +198,22 @@ class TerminalCoordinatorTest {
             withTimeout(1_000) { job.join() }
             assertFalse(ran)
             assertTrue(uncaught.isEmpty())
+
+            // A subsequent clean retirement recovers the coordinator so future generations are not bricked.
+            val recovered = coordinator.retire { }
+            withTimeout(1_000) { recovered.join() }
+            assertFalse(recovered.isCancelled)
+
+            val streamRan = CompletableDeferred<Unit>()
+            val streamJob = coordinator.startStream { streamRan.complete(Unit) }
+            withTimeout(1_000) { streamJob.await() }
+            assertTrue(streamRan.isCompleted)
+
+            var postRecoveryActionRan = false
+            val actionJob = coordinator.launchAction { postRecoveryActionRan = true }
+            withTimeout(1_000) { actionJob.join() }
+            assertTrue(postRecoveryActionRan)
+            assertTrue(uncaught.isEmpty())
         } finally {
             scope.cancel()
         }

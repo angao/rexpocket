@@ -105,11 +105,42 @@ internal class TerminalBackdrop(initialBaseColor: Color) : Backdrop {
     var observeTransform: (Density.() -> Unit)? = null
 
     private val inverseScope = BackdropLayerScope()
+    private val sampledPills =
+        java.util.Collections.newSetFromMap(java.util.WeakHashMap<LayoutCoordinates, Boolean>())
 
     override val isCoordinatesDependent: Boolean = true
 
     fun notifyGridUpdated() {
         gridVersion += 1L
+    }
+
+    /** Bumps [gridVersion] only when [dirtyTopPx]..[dirtyBottomPx] intersects a sampled glass control. */
+    fun notifyGridUpdated(dirtyTopPx: Float, dirtyBottomPx: Float) {
+        if (dirtyTopPx > dirtyBottomPx) return
+        val termCoords = terminalCoordinates
+        if (termCoords == null || !termCoords.isAttached || sampledPills.isEmpty()) {
+            gridVersion += 1L
+            return
+        }
+        val iter = sampledPills.iterator()
+        while (iter.hasNext()) {
+            val pill = iter.next()
+            if (!pill.isAttached) {
+                iter.remove()
+                continue
+            }
+            val offset = try {
+                termCoords.localPositionOf(pill, Offset.Zero)
+            } catch (_: IllegalArgumentException) {
+                pill.positionInWindow() - termCoords.positionInWindow()
+            }
+            val pillTop = offset.y - BACKDROP_HALO_PX
+            val pillBottom = offset.y + pill.size.height + BACKDROP_HALO_PX
+            if (dirtyBottomPx >= pillTop && dirtyTopPx <= pillBottom) {
+                gridVersion += 1L
+                return
+            }
+        }
     }
 
     override fun DrawScope.drawBackdrop(
@@ -126,6 +157,7 @@ internal class TerminalBackdrop(initialBaseColor: Color) : Backdrop {
         val termCoords = terminalCoordinates ?: return
         val view = terminalView ?: return
         if (!pillCoords.isAttached || !termCoords.isAttached) return
+        sampledPills.add(pillCoords)
         withTransform({
             if (layerBlock != null) {
                 val pillSize = Size(pillCoords.size.width.toFloat(), pillCoords.size.height.toFloat())
@@ -196,3 +228,6 @@ internal fun rememberTerminalBackdrop(baseColor: Color): TerminalBackdrop {
     SideEffect { backdrop.baseColor = baseColor }
     return backdrop
 }
+
+/** Generous pixel margin covering blur radius + curved lens refraction around floating glass chrome. */
+private const val BACKDROP_HALO_PX = 48f

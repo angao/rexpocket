@@ -108,6 +108,8 @@ class PocketSession(
     private val dialLimiter: Semaphore? = null,
     /** Optional hook to tear down a stale underlying transport (such as an SSH session) on roam. */
     private val onTransportReset: () -> Unit = {},
+    /** Optional hook invoked when a connection attempt fails before reaching [Phase.Live]. */
+    private val onDialFailed: () -> Unit = onTransportReset,
     private val clientFactory: () -> RexClient = { RexClient(httpFactory()) },
 ) {
     private val _state = MutableStateFlow(PocketState(sessions = cachedSessions))
@@ -294,9 +296,9 @@ class PocketSession(
                                 _state.update { it.copy(phase = Phase.Failed) }
                                 break
                             }
-                            // Drop stale transport sessions (e.g. a paired tunnel pinned to a dead relay
-                            // or a wedged SSH session) before retrying so the next dial uses fresh routes.
-                            onTransportReset()
+                            // Drop stale transport sessions before retrying; pre-live dial timeouts
+                            // run onDialFailed so slow background tunnel bootstraps are not aborted.
+                            if (wasLive) onTransportReset() else onDialFailed()
                             if (!online.value) {
                                 online.first { it }
                                 backoff = MIN_BACKOFF_MS

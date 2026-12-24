@@ -7,7 +7,7 @@ import org.junit.Test
 class KeyModifiersTest {
     @Test
     fun unmappedImeCommitsConsumeOnceButPreserveLocks() {
-        for (text in listOf("中文", "ab", "?")) {
+        for (text in listOf("中文", "ab", "§")) {
             val mods = KeyModifiers().tap(Mod.Shift, 1_000)
                 .tap(Mod.Alt, 1_000).tap(Mod.Alt, 1_100)
             assertNull(keyPressFor(text))
@@ -86,9 +86,12 @@ class KeyModifiersTest {
         assertEquals(KeyPress("key_r", 'r'.code, text = "r"), keyPressFor("r"))
         assertEquals(KeyPress("key_r", 'r'.code, shifted = true, text = "R"), keyPressFor("R"))
         assertEquals(KeyPress("digit_4", '4'.code, text = "4"), keyPressFor("4"))
+        assertEquals(KeyPress("digit_4", '4'.code, shifted = true, text = "4"), keyPressFor("$"))
         assertEquals(KeyPress("enter", '\r'.code), keyPressFor("\r"))
         assertEquals(KeyPress("space", ' '.code, text = " "), keyPressFor(" "))
         assertEquals(KeyPress("slash", '/'.code, text = "/"), keyPressFor("/"))
+        assertEquals(KeyPress("slash", '/'.code, shifted = true, text = "/"), keyPressFor("?"))
+        assertEquals(KeyPress("minus", '-'.code, shifted = true, text = "-"), keyPressFor("_"))
         assertEquals(KeyPress("backspace", 0x7f), keyPressFor("\u007f"))
     }
 
@@ -109,8 +112,10 @@ class KeyModifiersTest {
     fun controlAndAltKeepTheUnshiftedCharacter() {
         val ctrl = KeyModifiers().tap(Mod.Ctrl, now = 1)
         assertEquals(KeyEvent("key_r", "ctrl", "", "r", 'r'.code), ctrl.event(keyPressFor("r")!!))
+        assertEquals(KeyEvent("minus", "shift+ctrl", "shift", "_", '-'.code), ctrl.event(keyPressFor("_")!!))
         val alt = KeyModifiers().tap(Mod.Alt, now = 1)
         assertEquals(KeyEvent("key_b", "alt", "", "b", 'b'.code), alt.event(keyPressFor("b")!!))
+        assertEquals(KeyEvent("slash", "shift+alt", "shift", "?", '/'.code), alt.event(keyPressFor("?")!!))
         // A chord from the ctrl grid brings its own ctrl.
         assertEquals(KeyEvent("key_c", "ctrl", "", "c", 'c'.code), KeyModifiers().event(keyPressFor("c")!!, own = setOf(Mod.Ctrl)))
     }
@@ -125,7 +130,7 @@ class KeyModifiersTest {
     @Test
     fun textThatIsNotOneKeyStaysText() {
         assertNull(keyPressFor("ab"))
-        assertNull(keyPressFor("?"))
+        assertNull(keyPressFor("§"))
         assertNull(keyPressFor("中"))
         assertNull(keyPressFor("\u001b[A"))
         assertNull(keyPressFor(""))

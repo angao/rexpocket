@@ -18,7 +18,7 @@ import me.leaver.rexpocket.net.PairedHostTunnel
 
 /** The identity of a connection is the object, not only its saved host ID. */
 internal class HostConnection(
-    val target: SavedHost,
+    var target: SavedHost,
     val prioritized: Boolean = false,
 ) {
     var session: PocketSession? = null

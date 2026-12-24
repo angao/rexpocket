@@ -37,7 +37,7 @@ internal class TerminalImeView(context: Context, private val flushInput: ((Strin
             value?.beforeTerminalGesture = ::finishInput
             if (value?.session != null) syncTerminal()
         }
-    var onModifiedCommit: (String) -> Boolean = { false }
+    var onModifiedCommit: (String, Boolean) -> Boolean = { _, _ -> false }
     private var requestedUntil = 0L
     private var line = TerminalInputLine()
     private var inBatch = false
@@ -158,7 +158,7 @@ internal class TerminalImeView(context: Context, private val flushInput: ((Strin
 
     private fun modifiedKey(text: CharSequence?, fromComposing: Boolean = false): Boolean {
         if (inputType != KEY_INPUT || text.isNullOrEmpty() || pane?.session == null) return false
-        if (!onModifiedCommit(text.toString())) return false
+        if (!onModifiedCommit(text.toString(), fromComposing)) return false
         resetEditor()
         if (fromComposing) {
             // Reset the IME's internal preedit when a locked modifier keeps KEY_INPUT active;

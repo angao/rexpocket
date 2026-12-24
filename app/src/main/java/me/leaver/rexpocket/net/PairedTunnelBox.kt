@@ -64,6 +64,11 @@ class PairedHostTunnel internal constructor(
         runCatching { tunnel.reset() }
     }
 
+    fun dropActive() {
+        if (closed.get()) return
+        runCatching { tunnel.dropActive() }
+    }
+
     override fun close() {
         if (!closed.compareAndSet(false, true)) return
         TailnetProxyAuth.forget(socksPort)

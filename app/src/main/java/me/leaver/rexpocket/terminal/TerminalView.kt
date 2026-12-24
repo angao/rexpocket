@@ -86,7 +86,7 @@ internal class TerminalView(context: Context) : View(context) {
     var onSessionChanged: ((previous: TerminalSession?) -> Unit)? = null
     var beforeTerminalGesture: (() -> Unit)? = null
     /** Called only when the cached GPU grid RenderNode is re-recorded (never on cursor blink). */
-    var onGridRecorded: (() -> Unit)? = null
+    var onGridRecorded: ((dirtyTopPx: Float, dirtyBottomPx: Float) -> Unit)? = null
 
     var theme: TerminalTheme = TerminalTheme(0xFF000000.toInt(), 0xFFFFFFFF.toInt(), 0xFF3366FF.toInt(), 0xFFCCCCCC.toInt())
         set(value) {
@@ -375,10 +375,16 @@ internal class TerminalView(context: Context) : View(context) {
     private var gridNotifyPosted = false
     private var gridBackdropPopulated = false
     private var lastGridNotifyMs = 0L
+    private var pendingDirtyTopPx = Float.POSITIVE_INFINITY
+    private var pendingDirtyBottomPx = Float.NEGATIVE_INFINITY
     private val gridNotifyTick = Runnable {
         gridNotifyPosted = false
         lastGridNotifyMs = SystemClock.uptimeMillis()
-        onGridRecorded?.invoke()
+        val top = pendingDirtyTopPx
+        val bottom = pendingDirtyBottomPx
+        pendingDirtyTopPx = Float.POSITIVE_INFINITY
+        pendingDirtyBottomPx = Float.NEGATIVE_INFINITY
+        if (top <= bottom) onGridRecorded?.invoke(top, bottom)
     }
     private var pendingMetaFrame: TerminalFrame? = null
     private var pendingMetaScale = 1f
@@ -429,8 +435,11 @@ internal class TerminalView(context: Context) : View(context) {
         post(frameMetaTick)
     }
 
-    private fun scheduleGridRecordedNotification() {
-        if (onGridRecorded == null || gridNotifyPosted) return
+    private fun scheduleGridRecordedNotification(dirtyTopPx: Float, dirtyBottomPx: Float) {
+        if (onGridRecorded == null || dirtyTopPx > dirtyBottomPx) return
+        if (dirtyTopPx < pendingDirtyTopPx) pendingDirtyTopPx = dirtyTopPx
+        if (dirtyBottomPx > pendingDirtyBottomPx) pendingDirtyBottomPx = dirtyBottomPx
+        if (gridNotifyPosted) return
         gridNotifyPosted = true
         val elapsed = SystemClock.uptimeMillis() - lastGridNotifyMs
         if (elapsed >= GRID_NOTIFY_MIN_MS) {
@@ -455,7 +464,7 @@ internal class TerminalView(context: Context) : View(context) {
         for (node in rowNodePool) node.discardDisplayList()
         if (notify && (hadDisplayList || gridBackdropPopulated)) {
             gridBackdropPopulated = false
-            scheduleGridRecordedNotification()
+            scheduleGridRecordedNotification(0f, height.toFloat().coerceAtLeast(1f))
         }
     }
 
@@ -927,13 +936,15 @@ internal class TerminalView(context: Context) : View(context) {
         val blinkDirty = frame.hasBlinkingCells && gridCacheBlinkOn != textBlinkOn
         if (canUseGridCache) {
             val node = gridNode
-            if (!frame.hasSameGridAs(gridCacheFrame) ||
+            val prev = gridCacheFrame
+            if (!frame.hasSameGridAs(prev) ||
                 gridCacheWidth != width ||
                 gridCacheHeight != height ||
                 gridCachePaintVersion != paintVersion ||
                 blinkDirty ||
                 !node.hasDisplayList()
             ) {
+                val (dirtyTopPx, dirtyBottomPx) = computeDirtySpanPx(prev, frame, rows, scale, blinkDirty, node.hasDisplayList())
                 node.setPosition(0, 0, width, height)
                 val rec = node.beginRecording(width, height)
                 try {
@@ -947,7 +958,7 @@ internal class TerminalView(context: Context) : View(context) {
                 gridCachePaintVersion = paintVersion
                 gridCacheBlinkOn = textBlinkOn
                 gridBackdropPopulated = true
-                scheduleGridRecordedNotification()
+                scheduleGridRecordedNotification(dirtyTopPx, dirtyBottomPx)
             }
             canvas.drawRenderNode(node)
         } else {
@@ -984,6 +995,41 @@ internal class TerminalView(context: Context) : View(context) {
         }
         if (zooming) canvas.restore()
         drawScrollbar(canvas, frame, nowMs)
+    }
+
+    private fun computeDirtySpanPx(
+        prev: TerminalFrame?,
+        frame: TerminalFrame,
+        rows: Int,
+        scale: Float,
+        blinkDirty: Boolean,
+        hasDisplayList: Boolean,
+    ): Pair<Float, Float> {
+        val fullBottom = height.toFloat().coerceAtLeast(1f)
+        if (prev == null ||
+            !hasDisplayList ||
+            blinkDirty ||
+            gridCacheWidth != width ||
+            gridCacheHeight != height ||
+            gridCachePaintVersion != paintVersion ||
+            prev.columns != frame.columns ||
+            prev.rows != frame.rows ||
+            prev.background != frame.background ||
+            prev.images != frame.images
+        ) {
+            return 0f to fullBottom
+        }
+        var minRow = rows
+        var maxRow = -1
+        for (r in 0 until rows) {
+            if (frame.row(r) !== prev.row(r)) {
+                if (r < minRow) minRow = r
+                maxRow = r
+            }
+        }
+        if (maxRow < minRow) return 1f to 0f
+        val scaledCellH = cellHeight * scale
+        return (minRow * scaledCellH) to min(fullBottom, (maxRow + 1) * scaledCellH)
     }
 
     private fun drawGrid(

@@ -77,6 +77,10 @@ internal class UploadController(
             val staged = try {
                 stageUpload(app, uri)
             } catch (e: CancellationException) {
+                if (currentRef() === ref) {
+                    slot = Slot.Idle
+                    _upload.value = null
+                }
                 throw e
             } catch (e: Exception) {
                 if (isCurrentUpload(ref)) {
@@ -87,10 +91,17 @@ internal class UploadController(
                         error = e.message ?: "Could not read this file",
                         retryable = false,
                     )
+                } else if (currentRef() === ref) {
+                    slot = Slot.Idle
+                    _upload.value = null
                 }
                 return@launch
             }
             if (!isCurrentUpload(ref)) {
+                if (currentRef() === ref) {
+                    slot = Slot.Idle
+                    _upload.value = null
+                }
                 withContext(NonCancellable + Dispatchers.IO) { staged.file.delete() }
                 return@launch
             }
@@ -161,7 +172,14 @@ internal class UploadController(
     }
 
     private suspend fun runUpload(ref: AttemptRef, file: File, halfClosed: AtomicBoolean) {
-        if (!isCurrentUpload(ref)) return
+        if (!isCurrentUpload(ref)) {
+            if (currentRef() === ref) {
+                slot = Slot.Idle
+                _upload.value = null
+                teardown.launch { file.delete() }
+            }
+            return
+        }
         _upload.value = UploadStatus(ref.name, UploadPhase.Preparing)
         try {
             val target = ref.target
@@ -201,6 +219,10 @@ internal class UploadController(
                 if (uncertain && current != null) {
                     _upload.value = current.copy(phase = UploadPhase.Uncertain, retryable = false)
                 }
+            } else if (currentRef() === ref) {
+                slot = Slot.Idle
+                _upload.value = null
+                teardown.launch { file.delete() }
             }
             throw e
         } catch (e: Exception) {

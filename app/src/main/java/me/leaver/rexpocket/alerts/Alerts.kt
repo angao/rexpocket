@@ -9,15 +9,17 @@ import android.app.PendingIntent
 import android.app.Service
 import android.content.Context
 import android.content.Intent
+import android.content.SharedPreferences
 import android.content.pm.ServiceInfo
 import android.net.Uri
 import android.os.IBinder
-import kotlinx.coroutines.flow.MutableStateFlow
+import java.util.UUID
 import java.util.concurrent.atomic.AtomicBoolean
+import kotlinx.coroutines.flow.MutableStateFlow
 import me.leaver.rexpocket.MainActivity
 import me.leaver.rexpocket.R
-import me.leaver.rexpocket.core.AlertTokens
 import me.leaver.rexpocket.data.HostStore
+import org.json.JSONObject
 
 // Background alerts: a quiet notification that keeps the app connected while it is away, and a
 // loud one when a program in a pane needs the person.
@@ -28,6 +30,87 @@ data class AlertTarget(val hostId: String, val sessionId: String, val blockId: S
 /** One alert, already in the person's words. */
 data class Alert(val target: AlertTarget, val title: String, val text: String, val host: String)
 
+/** Persisted bounded one-use token store so notification taps work across >64 alerts and process restarts. */
+internal class AlertTokenStore(
+    private val prefs: SharedPreferences,
+    private val limit: Int = 512,
+) {
+    private var cache: LinkedHashMap<String, AlertTarget>? = null
+
+    private fun loadedLocked(): LinkedHashMap<String, AlertTarget> {
+        cache?.let { return it }
+        val map = LinkedHashMap<String, AlertTarget>()
+        val raw = prefs.getString(KEY_TOKENS, null)
+        if (!raw.isNullOrEmpty()) {
+            runCatching {
+                val obj = JSONObject(raw)
+                val keys = obj.keys()
+                while (keys.hasNext()) {
+                    val token = keys.next()
+                    val entry = obj.optJSONObject(token) ?: continue
+                    val hostId = entry.optString("h")
+                    val sessionId = entry.optString("s")
+                    val blockId = entry.optString("b")
+                    if (hostId.isNotEmpty() && sessionId.isNotEmpty() && blockId.isNotEmpty()) {
+                        map[token] = AlertTarget(hostId, sessionId, blockId)
+                    }
+                }
+            }
+        }
+        cache = map
+        return map
+    }
+
+    private fun persistLocked(map: LinkedHashMap<String, AlertTarget>) {
+        if (map.isEmpty()) {
+            prefs.edit().remove(KEY_TOKENS).apply()
+            return
+        }
+        val obj = JSONObject()
+        for ((token, target) in map) {
+            obj.put(
+                token,
+                JSONObject()
+                    .put("h", target.hostId)
+                    .put("s", target.sessionId)
+                    .put("b", target.blockId),
+            )
+        }
+        prefs.edit().putString(KEY_TOKENS, obj.toString()).apply()
+    }
+
+    @Synchronized
+    fun issue(target: AlertTarget): String {
+        val map = loadedLocked()
+        while (map.size >= limit) map.remove(map.keys.first())
+        val token = UUID.randomUUID().toString()
+        map[token] = target
+        persistLocked(map)
+        return token
+    }
+
+    @Synchronized
+    fun consume(token: String?): AlertTarget? {
+        if (token.isNullOrEmpty()) return null
+        val map = loadedLocked()
+        val removed = map.remove(token) ?: return null
+        persistLocked(map)
+        return removed
+    }
+
+    @Synchronized
+    fun revokeWhere(predicate: (AlertTarget) -> Boolean) {
+        val map = loadedLocked()
+        if (map.entries.removeAll { predicate(it.value) }) {
+            persistLocked(map)
+        }
+    }
+
+    private companion object {
+        const val KEY_TOKENS = "issued_tokens"
+    }
+}
+
 object Alerts {
     /**
      * Whether alerts are on, for the whole process: the watch notification's Stop turns them off
@@ -35,12 +118,23 @@ object Alerts {
      */
     val enabled = MutableStateFlow(false)
 
-    private val tokens = AlertTokens<AlertTarget>()
+    @Volatile internal var watchServiceActive = false
+    @Volatile private var tokenStore: AlertTokenStore? = null
+    private val storeLock = Any()
+
+    private fun tokens(context: Context): AlertTokenStore {
+        tokenStore?.let { return it }
+        return synchronized(storeLock) {
+            tokenStore ?: AlertTokenStore(
+                context.applicationContext.getSharedPreferences(PREFS_ALERTS, Context.MODE_PRIVATE),
+            ).also { tokenStore = it }
+        }
+    }
 
     // All notification changes and intent consumption run on the main dispatcher.
     private val posted = mutableMapOf<String, AlertTarget>()
     @Volatile private var channelsLocaleTag: String? = null
-    private val reconciledStale = AtomicBoolean(false)
+    private val reconciledAllStale = AtomicBoolean(false)
 
     /** Notifications are on for the app and the person has allowed them. */
     fun allowed(context: Context): Boolean {
@@ -65,8 +159,9 @@ object Alerts {
         // Notifications can be turned off in system settings while alerts are on; then there is no one to tell.
         if (!allowed(context)) return
         channels(context)
-        tokens.revokeWhere { it.hostId == alert.target.hostId && it.blockId == alert.target.blockId }
-        val token = tokens.issue(alert.target)
+        val store = tokens(context)
+        store.revokeWhere { it.hostId == alert.target.hostId && it.blockId == alert.target.blockId }
+        val token = store.issue(alert.target)
         val open = Intent(context, MainActivity::class.java)
             .setData(Uri.Builder().scheme(SCHEME).authority("open").appendPath(token).build())
             .addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP)
@@ -95,22 +190,24 @@ object Alerts {
     /** The pane no longer waits, or the person went to it: its alert has said what it had to. */
     fun settle(context: Context, hostId: String, blockId: String) {
         val tag = notificationTag(hostId, blockId)
-        tokens.revokeWhere { it.hostId == hostId && it.blockId == blockId }
-        if (posted.remove(tag) != null) {
-            context.getSystemService(NotificationManager::class.java)?.cancel(tag, ATTENTION_ID)
-        } else {
-            cancelStaleNotificationsOnce(context)
-        }
+        tokens(context).revokeWhere { it.hostId == hostId && it.blockId == blockId }
+        posted.remove(tag)
+        context.getSystemService(NotificationManager::class.java)?.cancel(tag, ATTENTION_ID)
     }
 
-    private fun cancelStaleNotificationsOnce(context: Context) {
-        if (reconciledStale.get()) return
+    private fun cancelStaleNotifications(context: Context, onlyHostId: String? = null) {
+        if (onlyHostId == null && reconciledAllStale.get()) return
         val manager = context.getSystemService(NotificationManager::class.java) ?: return
         val active = runCatching { manager.activeNotifications }.getOrNull() ?: return
-        reconciledStale.set(true)
+        if (onlyHostId == null) reconciledAllStale.set(true)
+        val prefix = onlyHostId?.let { "$it/" }
         for (item in active) {
             val tag = item.tag
-            if (item.id == ATTENTION_ID && tag != null && tag !in posted) {
+            if (item.id == ATTENTION_ID &&
+                tag != null &&
+                tag !in posted &&
+                (prefix == null || tag.startsWith(prefix))
+            ) {
                 manager.cancel(tag, ATTENTION_ID)
             }
         }
@@ -119,24 +216,24 @@ object Alerts {
     fun clearHost(context: Context, hostId: String) {
         val had = posted.values.filter { it.hostId == hostId }
         had.forEach { settle(context, hostId, it.blockId) }
-        if (had.isEmpty()) cancelStaleNotificationsOnce(context)
-        tokens.revokeWhere { it.hostId == hostId }
+        cancelStaleNotifications(context, onlyHostId = hostId)
+        tokens(context).revokeWhere { it.hostId == hostId }
     }
 
     fun clearAll(context: Context) {
         val had = posted.values.toList()
         had.forEach { settle(context, it.hostId, it.blockId) }
-        if (had.isEmpty()) cancelStaleNotificationsOnce(context)
-        tokens.revokeWhere { true }
+        cancelStaleNotifications(context, onlyHostId = null)
+        tokens(context).revokeWhere { true }
     }
 
     private fun notificationTag(hostId: String, blockId: String): String = "$hostId/$blockId"
 
     /** The pane an alert's intent names, once; null for anything this process did not issue. */
-    fun consume(intent: Intent?): AlertTarget? {
+    fun consume(context: Context, intent: Intent?): AlertTarget? {
         val uri = intent?.data ?: return null
         if (uri.scheme != SCHEME || uri.authority != "open" || uri.pathSegments.size != 1) return null
-        return tokens.consume(uri.lastPathSegment)
+        return tokens(context).consume(uri.lastPathSegment)
     }
 
     internal fun channels(context: Context) {
@@ -183,6 +280,7 @@ object Alerts {
     internal const val CHANNEL_ATTENTION = "attention"
     internal const val EXTRA_HOST = "host"
     internal const val ACTION_STOP = "me.leaver.rexpocket.alerts.STOP"
+    private const val PREFS_ALERTS = "rexpocket_alerts"
     private const val ATTENTION_ID = 2
     private const val SCHEME = "rexpocket-alert"
 }
@@ -199,6 +297,7 @@ class WatchService : Service() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (intent?.action == Alerts.ACTION_STOP) {
+            Alerts.watchServiceActive = false
             Alerts.enabled.value = false
             // Persist directly so tapping Stop from the notification survives when MainActivity is gone.
             HostStore.shared(applicationContext).setAlerts(false)
@@ -224,8 +323,14 @@ class WatchService : Service() {
             ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE,
         )
         inForeground = true
+        Alerts.watchServiceActive = true
         // Killed for memory, the connection is gone with the process; the app restarts it, not this.
         return START_NOT_STICKY
+    }
+
+    override fun onDestroy() {
+        Alerts.watchServiceActive = false
+        super.onDestroy()
     }
 
     private fun buildWatchNotification(host: String): Notification {

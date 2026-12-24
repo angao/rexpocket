@@ -158,6 +158,65 @@ class EchoPredictorTest {
         assertEquals(-1, predictor.cursorX)
     }
 
+    @Test
+    fun sameCharBackspaceAndRetypeKeepsOverlayAcrossStaleEchoAndBackspaceFrame() {
+        val predictor = EchoPredictor().apply { setRemoteEcho(true) }
+        val f0 = frameOf(cursorX = 5, cursorY = 0)
+
+        // Type 'a', locally backspace it, then retype the exact same 'a' while all 3 are in flight.
+        assertTrue(predictor.onInput("a".toByteArray(), f0, nowMs = 1_000L, srttMs = 150L))
+        assertTrue(predictor.onInput(byteArrayOf(0x7F), f0, nowMs = 1_010L, srttMs = 150L))
+        assertTrue(predictor.onInput("a".toByteArray(), f0, nowMs = 1_020L, srttMs = 150L))
+        assertEquals(listOf('a'), predictor.cells().map { it.ch })
+        assertEquals(6, predictor.cursorX)
+
+        // 1. Server echoes the FIRST (backspaced) 'a' -> must NOT prematurely retire retyped 'a'.
+        val f1 = frameOf(cursorX = 6, cursorY = 0, cells = mapOf((5 to 0) to 'a'))
+        assertFalse(predictor.reconcile(f1, nowMs = 1_080L, srttMs = 150L))
+        assertEquals(listOf('a'), predictor.cells().map { it.ch })
+        assertEquals(6, predictor.cursorX)
+
+        // 2. Server processes BS -> cell 5 blanks and server cursor drops to 5; overlay stays intact,
+        // and typing 'b' during F2 lands at column 6 rather than drifting to column 5.
+        val f2 = frameOf(cursorX = 5, cursorY = 0)
+        assertFalse(predictor.reconcile(f2, nowMs = 1_090L, srttMs = 150L))
+        assertEquals(listOf('a'), predictor.cells().map { it.ch })
+        assertEquals(6, predictor.cursorX)
+        assertTrue(predictor.onInput("b".toByteArray(), f2, nowMs = 1_095L, srttMs = 150L))
+        assertEquals(listOf(5 to 'a', 6 to 'b'), predictor.cells().map { it.column to it.ch })
+
+        // 3. Server echoes the SECOND 'a' -> retires 'a' and leaves 'b' pending at column 6.
+        val f3 = frameOf(cursorX = 6, cursorY = 0, cells = mapOf((5 to 0) to 'a'))
+        assertTrue(predictor.reconcile(f3, nowMs = 1_150L, srttMs = 150L))
+        assertEquals(listOf(6 to 'b'), predictor.cells().map { it.column to it.ch })
+
+        // 4. Server echoes 'b' -> all predictions confirmed.
+        val f4 = frameOf(cursorX = 7, cursorY = 0, cells = mapOf((5 to 0) to 'a', (6 to 0) to 'b'))
+        assertTrue(predictor.reconcile(f4, nowMs = 1_180L, srttMs = 150L))
+        assertFalse(predictor.hasPredictions)
+    }
+
+    @Test
+    fun sameCharBackspaceAndRetypeCoalescedIntoSingleFrameSettlesWithoutFalseStall() {
+        var stalls = 0
+        val predictor = EchoPredictor().apply {
+            setRemoteEcho(true)
+            onEchoStalled = { stalls++ }
+        }
+        val f0 = frameOf(cursorX = 5, cursorY = 0)
+        assertTrue(predictor.onInput("a".toByteArray(), f0, nowMs = 1_000L, srttMs = 100L))
+        assertTrue(predictor.onInput(byteArrayOf(0x7F), f0, nowMs = 1_005L, srttMs = 100L))
+        assertTrue(predictor.onInput("a".toByteArray(), f0, nowMs = 1_010L, srttMs = 100L))
+
+        // Server coalesced 'a' + BS + 'a' into a single frame with no subsequent frames.
+        val coalesced = frameOf(cursorX = 6, cursorY = 0, cells = mapOf((5 to 0) to 'a'))
+        assertFalse(predictor.reconcile(coalesced, nowMs = 1_080L, srttMs = 100L))
+        assertTrue(predictor.reconcile(coalesced, nowMs = 1_700L, srttMs = 100L))
+        assertFalse(predictor.hasPredictions)
+        assertEquals(0, stalls)
+        assertTrue(predictor.isRemoteEchoEnabled)
+    }
+
     private fun frameOf(
         columns: Int = 20,
         rows: Int = 5,

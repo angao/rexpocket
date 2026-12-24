@@ -299,6 +299,7 @@ internal fun TermScreen(
         } else {
             keyboard?.finishInput()
             keyboard?.pane?.clearEchoPrediction()
+            mods = mods.consume()
             sendFollowed(termSession) { onAct { paste(text) } }
         }
     }
@@ -340,12 +341,13 @@ internal fun TermScreen(
      * A character from the phone keyboard while a modifier is on becomes that key with the modifier,
      * so C-r or Alt-b can be typed with the keyboard's letters. True when it was taken here.
      */
-    fun typed(bytes: ByteArray, flushFirst: () -> Unit): Boolean {
+    fun typed(bytes: ByteArray, flushFirst: () -> Unit, fromComposing: Boolean = false): Boolean {
         if (!mods.any) return false
         val text = String(bytes, Charsets.UTF_8)
         val key = keyPressFor(text) ?: run {
-            // An IME commit is still the next input, even when it is not a single key.
-            mods = mods.afterTextCommit(text)
+            // An uncommitted multi-character IME preedit must not disarm Latch.Once prematurely;
+            // consume one-shot modifiers only once non-key text actually commits.
+            if (!fromComposing) mods = mods.afterTextCommit(text)
             return false
         }
         flushFirst()
@@ -358,6 +360,7 @@ internal fun TermScreen(
         if (payload.isBlank()) return
         composeDraft.clearText()
         keyboard?.pane?.clearEchoPrediction()
+        mods = mods.consume()
         echoProbeTrigger++
         sendFollowed(termSession) {
             onAct {
@@ -374,6 +377,7 @@ internal fun TermScreen(
         }
         if (!fromCompose) keyboard?.finishInput()
         keyboard?.pane?.clearEchoPrediction()
+        mods = mods.consume()
         echoProbeTrigger++
         sendFollowed(termSession) {
             onAct {
@@ -462,6 +466,9 @@ internal fun TermScreen(
     // resize at IME animation start (keeping the view bounds fixed to avoid fit-scaling flashes),
     // so headers and conversation stay pinned while the TUI refits above the keyboard.
     val dock = keyBarShown(hardwareKeys, keyBarWithKeyboard)
+    LaunchedEffect(dock) {
+        if (!dock && mods.any) mods = KeyModifiers()
+    }
     val density = LocalDensity.current
     val imeInsets = WindowInsets.ime
     val imeSourceInsets = WindowInsets.imeAnimationSource
@@ -644,7 +651,7 @@ internal fun TermScreen(
                 cursorSettings = cursorSettings,
                 onFont = onFont,
                 onInput = onInput,
-                onTyped = { bytes, flushFirst -> typed(bytes, flushFirst) },
+                onTyped = { bytes, flushFirst, fromComposing -> typed(bytes, flushFirst, fromComposing) },
                 onLink = paneOnLink,
                 onResize = paneOnResize,
                 onSession = paneOnSession,

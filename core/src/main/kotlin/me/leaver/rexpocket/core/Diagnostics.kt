@@ -20,7 +20,7 @@ class DiagnosticsSession(
     append: Boolean = false,
     private val clock: () -> Long = System::currentTimeMillis,
 ) {
-    private val startedAt = clock()
+    val startedAtMillis: Long = clock()
     private var written = if (append && file.isFile) file.length() else 0L
 
     /** Lines written so far, for the sheet that shows a recording running. */
@@ -34,13 +34,13 @@ class DiagnosticsSession(
 
     val running: Boolean get() = out != null
 
-    fun elapsedMillis(): Long = clock() - startedAt
+    fun elapsedMillis(): Long = clock() - startedAtMillis
 
     /** Appends one line; false once the session is over, so the caller can stop asking. */
     @Synchronized
     fun line(text: String): Boolean {
         val sink = out ?: return false
-        if (clock() - startedAt > limitMillis) return refuse("the session ran its ${limitMillis / 60_000} minutes")
+        if (clock() - startedAtMillis > limitMillis) return refuse("the session ran its ${limitMillis / 60_000} minutes")
         val size = text.utf8Size() + 1L
         if (written + size > limitBytes) return refuse("the session filled ${limitBytes / (1024 * 1024)} MB")
         val writtenOk = runCatching {
@@ -95,10 +95,29 @@ class DiagnosticReport(
     /** Addresses, host names and labels that must not leave the phone. */
     private val secrets: List<String>,
 ) {
-    private val sortedSecrets = secrets.asSequence()
-        .filter { it.length >= MIN_SECRET }
+    private sealed interface SecretRule {
+        class Substring(val value: String) : SecretRule
+        class Token(val regex: Regex) : SecretRule
+    }
+
+    private val secretRules: List<SecretRule> = secrets.asSequence()
+        .map { it.trim() }
+        .filter { secret ->
+            secret.length >= MIN_ASCII_SECRET ||
+                (secret.length == MIN_SHORT_ASCII_SECRET && secret.all { it.code < 0x80 }) ||
+                (secret.isNotEmpty() && secret.any { it.code >= 0x80 })
+        }
         .distinctBy { it.lowercase() }
         .sortedByDescending { it.length }
+        .map { secret ->
+            if (secret.length < MIN_ASCII_SECRET && secret.all { it.code < 0x80 }) {
+                SecretRule.Token(
+                    Regex("""(?<![A-Za-z0-9])${Regex.escape(secret)}(?![A-Za-z0-9])""", RegexOption.IGNORE_CASE),
+                )
+            } else {
+                SecretRule.Substring(secret)
+            }
+        }
         .toList()
 
     /**
@@ -184,8 +203,11 @@ class DiagnosticReport(
         }
         // Longest first: one host's address can be the start of another's. Replace via a private-use
         // sentinel so a secret that is a substring of "<hidden>" cannot rewrite earlier placeholders.
-        for (secret in sortedSecrets) {
-            out = out.replace(secret, PLACEHOLDER, ignoreCase = true)
+        for (rule in secretRules) {
+            out = when (rule) {
+                is SecretRule.Substring -> out.replace(rule.value, PLACEHOLDER, ignoreCase = true)
+                is SecretRule.Token -> rule.regex.replace(out, PLACEHOLDER)
+            }
         }
         return if (PLACEHOLDER in out) out.replace(PLACEHOLDER, HIDDEN) else out
     }
@@ -213,7 +235,8 @@ class DiagnosticReport(
     private companion object {
         const val HIDDEN = "<hidden>"
         const val PLACEHOLDER = "\uE000"
-        const val MIN_SECRET = 3
+        const val MIN_ASCII_SECRET = 3
+        const val MIN_SHORT_ASCII_SECRET = 2
 
         /** Room for the note that says lines were left out. */
         const val NOTE_ROOM = 64

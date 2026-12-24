@@ -47,7 +47,6 @@ internal class TerminalCoordinator(
             old?.job?.join()
             oldActions?.coroutineContext?.job?.join()
             (old?.release ?: fallback)?.invoke()
-            previous?.await()
             Unit
         }
         retirement = barrier

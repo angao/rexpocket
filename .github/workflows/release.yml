@@ -82,11 +82,17 @@ jobs:
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v5
 
-      - name: Cache Ghostty & Zig downloads
+      - name: Cache Ghostty & Zig build
         uses: actions/cache@v6
         with:
-          path: native/.build/cache
-          key: ghostty-cache-${{ runner.os }}-${{ hashFiles('native/ghostty/source.json') }}
+          path: |
+            native/.build/cache
+            native/.build/zig-cache
+            native/.build/prefix-host
+            native/.build/prefix-arm64
+          key: ghostty-build-${{ runner.os }}-${{ hashFiles('native/ghostty/source.json') }}
+          restore-keys: |
+            ghostty-cache-${{ runner.os }}-${{ hashFiles('native/ghostty/source.json') }}
 
       - name: Check the tag against the build
         run: |

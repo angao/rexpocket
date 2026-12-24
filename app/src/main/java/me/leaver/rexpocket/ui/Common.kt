@@ -617,10 +617,6 @@ internal fun shareText(context: Context, text: String) {
     context.startActivity(Intent.createChooser(send, null))
 }
 
-internal fun toast(context: Context, text: String) {
-    Toast.makeText(context, text, Toast.LENGTH_SHORT).show()
-}
-
 internal fun toast(context: Context, @StringRes resId: Int) {
     Toast.makeText(context, resId, Toast.LENGTH_SHORT).show()
 }

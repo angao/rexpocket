@@ -24,7 +24,7 @@ func (f fakePlatform) StateChanged()          {}
 // What Kotlin describes is what netmon sees: names, flags and addresses, IPv4 and IPv6.
 func TestInterfacesComeFromThePlatform(t *testing.T) {
 	registerPlatform(fakePlatform{interfaces: `[
-		{"name":"wlan0","index":30,"mtu":1500,"up":true,"multicast":true,"addrs":["10.38.164.14/24","fe80::1/64"]},
+		{"name":"wlan0","index":30,"mtu":1500,"up":true,"default":true,"multicast":true,"addrs":["10.38.164.14/24","fe80::1/64"]},
 		{"name":"tun0","index":40,"mtu":9000,"up":true,"pointToPoint":true,"addrs":["198.18.0.1/30","not an address"]},
 		{"name":"rmnet_data2","index":12,"mtu":1500,"up":false,"addrs":[]}
 	]`})
@@ -36,6 +36,9 @@ func TestInterfacesComeFromThePlatform(t *testing.T) {
 	}
 	if len(got) != 3 {
 		t.Fatalf("got %d interfaces, want 3", len(got))
+	}
+	if def := lastDefaultRouteIf.Load(); def == nil || *def != "wlan0" {
+		t.Fatalf("default route interface = %v, want wlan0", def)
 	}
 	wlan := got[0]
 	if wlan.Name != "wlan0" || wlan.Index != 30 || wlan.MTU != 1500 {
@@ -141,7 +144,7 @@ func TestStartContactsCustomControlServer(t *testing.T) {
 		t.Setenv(env, os.Getenv(env))
 	}
 
-	node, err := Start(t.TempDir(), "rexpocket-test", "", control.URL, fakePlatform{interfaces: "[]"}, false)
+	node, err := Start(t.TempDir(), "rexpocket-test", control.URL, fakePlatform{interfaces: "[]"}, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -237,5 +240,63 @@ func TestSocksServerRejectsClosedNodeAndHonorsVerbose(t *testing.T) {
 	verboseNode.socksServer().Logf("hello %s", "world")
 	if len(plat.logs) != 1 {
 		t.Fatalf("got %d logs when verbose=true, want 1", len(plat.logs))
+	}
+}
+
+func TestStartRegistersPlatformBeforeEarlyDirFailure(t *testing.T) {
+	platformHook.Store(nil)
+	defer platformHook.Store(nil)
+
+	blocker := filepath.Join(t.TempDir(), "file")
+	if err := os.WriteFile(blocker, []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	plat := &recordingPlatform{}
+	if _, err := Start(filepath.Join(blocker, "nested"), "rexpocket-test", "", plat, false); err == nil {
+		t.Fatal("expected Start to fail when dir parent is a regular file")
+	}
+	if got := activePlatform(); got != plat {
+		t.Fatalf("activePlatform() = %v, want %v", got, plat)
+	}
+}
+
+type dynamicIfPlatform struct {
+	fakePlatform
+	current chan string
+}
+
+func (d *dynamicIfPlatform) Interfaces() string {
+	select {
+	case next := <-d.current:
+		d.fakePlatform.interfaces = next
+	default:
+	}
+	return d.fakePlatform.interfaces
+}
+
+func TestNetworkChangedWaitsForNetMonRefreshBeforeReturning(t *testing.T) {
+	control := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusServiceUnavailable)
+	}))
+	defer control.Close()
+	for _, env := range []string{"TS_LOGS_DIR", "TMPDIR", "HOME"} {
+		t.Setenv(env, os.Getenv(env))
+	}
+
+	plat := &dynamicIfPlatform{
+		fakePlatform: fakePlatform{interfaces: `[{"name":"wlan0","index":10,"mtu":1500,"up":true,"default":true,"addrs":["10.0.0.2/24"]}]`},
+		current:      make(chan string, 1),
+	}
+	node, err := Start(t.TempDir(), "rexpocket-netchange", control.URL, plat, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer node.Close()
+
+	plat.current <- `[{"name":"rmnet0","index":11,"mtu":1400,"up":true,"default":true,"addrs":["100.64.0.2/24"]}]`
+	node.NetworkChanged()
+
+	if def := lastDefaultRouteIf.Load(); def == nil || *def != "rmnet0" {
+		t.Fatalf("default route after NetworkChanged = %v, want rmnet0", def)
 	}
 }

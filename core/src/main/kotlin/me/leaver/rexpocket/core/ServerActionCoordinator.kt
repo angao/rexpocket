@@ -25,12 +25,20 @@ internal class ServerActionCoordinator(
     private class PendingActionFocus(val existingBlocks: Set<String>, val expiresAtNanos: Long? = null)
     private data class KeymapVersion(val hash: String?, val instanceId: String?)
 
+    private sealed interface KeymapRequest {
+        data object None : KeymapRequest
+        data class Pending(val force: Boolean) : KeymapRequest
+    }
+
+    private data class KeymapSync(
+        val workerClient: RexClient? = null,
+        val request: KeymapRequest = KeymapRequest.None,
+        val announcedHash: String? = null,
+        val applied: KeymapVersion? = null,
+    )
+
     private val keymapLock = Any()
-    private var keymapRefreshClient: RexClient? = null
-    private var keymapDirty = false
-    private var keymapForce = false
-    private var announcedKeymapHash: String? = null
-    private var appliedKeymap: KeymapVersion? = null
+    private var keymapSync = KeymapSync()
     private val promptJobs = ConcurrentHashMap<String, Job>()
     private val pendingActionFocus = ConcurrentHashMap<String, PendingActionFocus>()
 
@@ -38,11 +46,7 @@ internal class ServerActionCoordinator(
         clearAllPrompts()
         pendingActionFocus.clear()
         synchronized(keymapLock) {
-            keymapRefreshClient = null
-            announcedKeymapHash = null
-            keymapDirty = false
-            keymapForce = false
-            appliedKeymap = null
+            keymapSync = KeymapSync()
         }
     }
 
@@ -75,21 +79,16 @@ internal class ServerActionCoordinator(
     ) {
         if ((client.welcome?.apiRevision ?: 0) < SERVER_ACTIONS_API_REVISION) return
         val shouldLaunch = synchronized(keymapLock) {
-            if (force) {
-                announcedKeymapHash = null
-                keymapDirty = true
-                keymapForce = true
-            } else {
-                if (hash != null && hash == announcedKeymapHash) return
-                announcedKeymapHash = hash
-                keymapDirty = true
-            }
-            if (keymapRefreshClient === client) {
-                false
-            } else {
-                keymapRefreshClient = client
-                true
-            }
+            val cur = keymapSync
+            if (!force && hash != null && hash == cur.announcedHash) return
+            val wasForced = (cur.request as? KeymapRequest.Pending)?.force == true
+            val alreadyRunning = cur.workerClient === client
+            keymapSync = cur.copy(
+                workerClient = client,
+                request = KeymapRequest.Pending(force = force || wasForced),
+                announcedHash = if (force) null else hash,
+            )
+            !alreadyRunning
         }
         if (shouldLaunch) {
             scope.launch { drainKeymapRefresh(client) }
@@ -102,14 +101,14 @@ internal class ServerActionCoordinator(
                 val requestedHash: String?
                 val forcePass: Boolean
                 synchronized(keymapLock) {
-                    if (!keymapDirty) {
-                        if (keymapRefreshClient === client) keymapRefreshClient = null
+                    val cur = keymapSync
+                    val req = cur.request as? KeymapRequest.Pending ?: run {
+                        if (cur.workerClient === client) keymapSync = cur.copy(workerClient = null)
                         return
                     }
-                    keymapDirty = false
-                    forcePass = keymapForce
-                    keymapForce = false
-                    requestedHash = announcedKeymapHash
+                    forcePass = req.force
+                    requestedHash = cur.announcedHash
+                    keymapSync = cur.copy(request = KeymapRequest.None)
                 }
                 val response = try {
                     client.call("client.keymap", JSONObject().put("server_actions", "all"))
@@ -117,11 +116,12 @@ internal class ServerActionCoordinator(
                     throw e
                 } catch (e: Exception) {
                     val retryNow = synchronized(keymapLock) {
-                        if (keymapDirty) {
+                        val cur = keymapSync
+                        if (cur.request is KeymapRequest.Pending) {
                             true
                         } else {
-                            if (announcedKeymapHash == requestedHash) {
-                                announcedKeymapHash = appliedKeymap?.hash
+                            if (cur.announcedHash == requestedHash) {
+                                keymapSync = cur.copy(announcedHash = cur.applied?.hash)
                             }
                             false
                         }
@@ -138,17 +138,21 @@ internal class ServerActionCoordinator(
                     instanceId = snapshot.instanceId.takeIf { it.isNotEmpty() },
                 )
                 val shouldPublish = synchronized(keymapLock) {
-                    val publish = forcePass || nextVersion.hash == null || nextVersion != appliedKeymap
-                    if (publish) appliedKeymap = nextVersion
+                    val cur = keymapSync
+                    val publish = forcePass || nextVersion.hash == null || nextVersion != cur.applied
+                    if (publish) keymapSync = cur.copy(applied = nextVersion)
                     publish
                 }
                 if (shouldPublish) {
                     state.update { it.copy(serverActions = snapshot.actions) }
                 }
                 val converged = synchronized(keymapLock) {
-                    if (!keymapDirty) {
-                        announcedKeymapHash = nextVersion.hash
-                        if (keymapRefreshClient === client) keymapRefreshClient = null
+                    val cur = keymapSync
+                    if (cur.request is KeymapRequest.None) {
+                        keymapSync = cur.copy(
+                            announcedHash = nextVersion.hash,
+                            workerClient = if (cur.workerClient === client) null else cur.workerClient,
+                        )
                         true
                     } else {
                         false
@@ -158,7 +162,8 @@ internal class ServerActionCoordinator(
             }
         } finally {
             synchronized(keymapLock) {
-                if (keymapRefreshClient === client) keymapRefreshClient = null
+                val cur = keymapSync
+                if (cur.workerClient === client) keymapSync = cur.copy(workerClient = null)
             }
         }
     }

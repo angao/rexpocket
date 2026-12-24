@@ -37,7 +37,12 @@ sealed interface TerminalFeed {
 internal class StreamDecoder(nonce: ULong) {
     private var nonceBytes = nonce.toString().toByteArray(Charsets.US_ASCII)
 
-    private class PreviousNonce(val bytes: ByteArray, var limit: Int)
+    private class NonceSpan(val bytes: ByteArray, var limit: Int)
+
+    private sealed interface RecordPhase {
+        class Header(var have: Int = 0) : RecordPhase
+        class Body(var remaining: Long, val isFinish: Boolean) : RecordPhase
+    }
 
     private sealed interface State {
         class Undecided : State {
@@ -48,16 +53,14 @@ internal class StreamDecoder(nonce: ULong) {
         class Snapshot : State {
             var started = false
             val header = ByteArray(RECORD_HEADER_BYTES)
-            var headerHave = 0
-            var payloadLeft = 0L
-            var inFinishRecord = false
+            var phase: RecordPhase = RecordPhase.Header()
         }
 
         class Output : State {
             var buffer = EMPTY
             var size = 0
-            // Nonce active for buffered prefix bytes held across a WebSocket resume boundary.
-            var previousNonce: PreviousNonce? = null
+            // Nonces active for buffered prefix spans held across one or more WebSocket resumes.
+            val priorNonces = ArrayDeque<NonceSpan>()
         }
     }
 
@@ -67,8 +70,11 @@ internal class StreamDecoder(nonce: ULong) {
     fun updateNonce(nonce: ULong) {
         val next = nonce.toString().toByteArray(Charsets.US_ASCII)
         val outState = state as? State.Output
-        if (outState != null && outState.size > 0 && outState.previousNonce == null && !next.contentEquals(nonceBytes)) {
-            outState.previousNonce = PreviousNonce(nonceBytes, outState.size)
+        if (outState != null && outState.size > 0 && !next.contentEquals(nonceBytes)) {
+            val last = outState.priorNonces.lastOrNull()
+            if (last == null || last.limit < outState.size) {
+                outState.priorNonces.addLast(NonceSpan(nonceBytes, outState.size))
+            }
         }
         nonceBytes = next
     }
@@ -139,33 +145,39 @@ internal class StreamDecoder(nonce: ULong) {
         val out = ArrayList<TerminalFeed>(2)
         var i = if (cur.started) 0 else SNAPSHOT_MAGIC.size
         while (i < chunk.size) {
-            if (cur.payloadLeft > 0L) {
-                val step = minOf(cur.payloadLeft, (chunk.size - i).toLong()).toInt()
-                i += step
-                cur.payloadLeft -= step
-                if (cur.payloadLeft == 0L && cur.inFinishRecord) {
-                    emitSnapshot(cur, chunk, i, end = true, out)
-                    val next = State.Output().also { state = it }
-                    if (i < chunk.size) feedOutput(next, chunk, i, chunk.size, out, canReuse = false)
-                    return out
+            when (val p = cur.phase) {
+                is RecordPhase.Body -> {
+                    val step = minOf(p.remaining, (chunk.size - i).toLong()).toInt()
+                    i += step
+                    p.remaining -= step
+                    if (p.remaining == 0L) {
+                        if (p.isFinish) {
+                            emitSnapshot(cur, chunk, i, end = true, out)
+                            val next = State.Output().also { state = it }
+                            if (i < chunk.size) feedOutput(next, chunk, i, chunk.size, out, canReuse = false)
+                            return out
+                        }
+                        cur.phase = RecordPhase.Header()
+                    }
                 }
-                continue
-            }
-            val need = minOf(RECORD_HEADER_BYTES - cur.headerHave, chunk.size - i)
-            chunk.copyInto(cur.header, cur.headerHave, i, i + need)
-            cur.headerHave += need
-            i += need
-            if (cur.headerHave == RECORD_HEADER_BYTES) {
-                val tag = readU16Le(cur.header, 0)
-                val payload = readU32Le(cur.header, 2)
-                cur.headerHave = 0
-                cur.payloadLeft = payload
-                cur.inFinishRecord = tag == TAG_FINISH
-                if (cur.payloadLeft == 0L && cur.inFinishRecord) {
-                    emitSnapshot(cur, chunk, i, end = true, out)
-                    val next = State.Output().also { state = it }
-                    if (i < chunk.size) feedOutput(next, chunk, i, chunk.size, out, canReuse = false)
-                    return out
+
+                is RecordPhase.Header -> {
+                    val need = minOf(RECORD_HEADER_BYTES - p.have, chunk.size - i)
+                    chunk.copyInto(cur.header, p.have, i, i + need)
+                    p.have += need
+                    i += need
+                    if (p.have == RECORD_HEADER_BYTES) {
+                        val tag = readU16Le(cur.header, 0)
+                        val payload = readU32Le(cur.header, 2)
+                        val isFinish = tag == TAG_FINISH
+                        if (payload == 0L && isFinish) {
+                            emitSnapshot(cur, chunk, i, end = true, out)
+                            val next = State.Output().also { state = it }
+                            if (i < chunk.size) feedOutput(next, chunk, i, chunk.size, out, canReuse = false)
+                            return out
+                        }
+                        cur.phase = if (payload > 0L) RecordPhase.Body(payload, isFinish) else RecordPhase.Header()
+                    }
                 }
             }
         }
@@ -238,7 +250,7 @@ internal class StreamDecoder(nonce: ULong) {
 
     private fun clearBuffer(cur: State.Output) {
         cur.size = 0
-        cur.previousNonce = null
+        cur.priorNonces.clear()
         if (cur.buffer.size > MAX_RETAINED_BUFFER) cur.buffer = EMPTY
     }
 
@@ -250,19 +262,29 @@ internal class StreamDecoder(nonce: ULong) {
             return
         }
         if (src === cur.buffer) {
-            if (from > 0) cur.buffer.copyInto(cur.buffer, 0, from, end)
-            cur.size = len
-            val prev = cur.previousNonce
-            if (prev != null) {
-                val remaining = prev.limit - from
-                if (remaining <= 0) cur.previousNonce = null else prev.limit = remaining
+            if (from > 0) {
+                cur.buffer.copyInto(cur.buffer, 0, from, end)
+                while (cur.priorNonces.isNotEmpty()) {
+                    val first = cur.priorNonces.first()
+                    val remaining = first.limit - from
+                    if (remaining <= 0) {
+                        cur.priorNonces.removeFirst()
+                    } else {
+                        first.limit = remaining
+                        break
+                    }
+                }
+                for (idx in 1 until cur.priorNonces.size) {
+                    cur.priorNonces[idx].limit -= from
+                }
             }
+            cur.size = len
             if (len <= MAX_RETAINED_BUFFER && cur.buffer.size > MAX_RETAINED_BUFFER) {
                 cur.buffer = cur.buffer.copyOf(maxOf(256, len))
             }
             return
         }
-        cur.previousNonce = null
+        cur.priorNonces.clear()
         if (len > cur.buffer.size) {
             cur.buffer = ByteArray(maxOf(256, len))
         }
@@ -360,9 +382,8 @@ internal class StreamDecoder(nonce: ULong) {
             if (src[i] != c) return RexMatch.NotMine
             i++
         }
-        val prev = cur.previousNonce
-        val expectedNonce = if (src === cur.buffer && prev != null && start < prev.limit) {
-            prev.bytes
+        val expectedNonce = if (src === cur.buffer && cur.priorNonces.isNotEmpty()) {
+            cur.priorNonces.firstOrNull { start < it.limit }?.bytes ?: nonceBytes
         } else {
             nonceBytes
         }

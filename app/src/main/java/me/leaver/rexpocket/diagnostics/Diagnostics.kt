@@ -7,6 +7,7 @@ import android.content.res.Configuration
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.util.Log
 import androidx.core.content.FileProvider
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -68,9 +69,10 @@ object Diagnostics {
 
     private val _captureState = MutableStateFlow<Capture?>(null)
     val captureState: StateFlow<Capture?> = _captureState
+    private var lastCaptureEmitMs = 0L
 
     private fun snapshotCapture(s: DiagnosticsSession): Capture =
-        Capture(System.currentTimeMillis() - s.elapsedMillis(), s.lines)
+        Capture(s.startedAtMillis, s.lines)
 
     /** Adds a line for the report: to the journal, and to the recording when one is running. */
     fun event(tag: String, message: String) {
@@ -89,7 +91,11 @@ object Diagnostics {
                             }
                         }
                     } else if (session.get() === current) {
-                        _captureState.value = snapshotCapture(current)
+                        val nowMs = SystemClock.uptimeMillis()
+                        if (current.lines <= 1 || nowMs - lastCaptureEmitMs >= CAPTURE_UI_THROTTLE_MS) {
+                            lastCaptureEmitMs = nowMs
+                            _captureState.value = snapshotCapture(current)
+                        }
                     }
                 }
             }
@@ -354,6 +360,7 @@ object Diagnostics {
 
     private const val KEEP_REPORTS = 3
     private const val MAX_PENDING_TASKS = 2_048
+    private const val CAPTURE_UI_THROTTLE_MS = 500L
 
     /** How much of the last few hours a report carries: enough for a long evening, not a whole day. */
     private const val REPORT_LINES = 4_000

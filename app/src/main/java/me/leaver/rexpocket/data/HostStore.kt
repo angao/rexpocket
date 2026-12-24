@@ -190,6 +190,14 @@ class HostStore internal constructor(
 
     fun list(): List<SavedHost> = synchronized(lock) { readHostsLocked() }
 
+    /** True while either hosts or SSH key secrets have not yet reached a non-transient loaded state. */
+    fun needsReload(): Boolean = synchronized(lock) {
+        hostsState is VaultState.Unloaded ||
+            hostsState is VaultState.Partial ||
+            sshKeyState is VaultState.Unloaded ||
+            sshKeyState is VaultState.Partial
+    }
+
     fun upsert(host: SavedHost): Boolean = synchronized(lock) {
         val priorTransient = (hostsState as? VaultState.Partial)?.transientIds.orEmpty()
         val current = readHostsLocked()

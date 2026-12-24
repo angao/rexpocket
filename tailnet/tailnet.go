@@ -53,17 +53,19 @@ type Platform interface {
 
 // The platform hooks are process-wide in tailscale.com, so they read the registered platform
 // shared by the built-in Tailscale node and pairing tunnels.
-type platformBox struct{ p Platform }
-
-var platformHook atomic.Pointer[platformBox]
+var platformHook atomic.Pointer[Platform]
 
 func registerPlatform(p Platform) {
-	platformHook.Store(&platformBox{p: p})
+	if p == nil {
+		platformHook.Store(nil)
+		return
+	}
+	platformHook.Store(&p)
 }
 
 func activePlatform() Platform {
-	if b := platformHook.Load(); b != nil {
-		return b.p
+	if p := platformHook.Load(); p != nil {
+		return *p
 	}
 	return nil
 }
@@ -90,12 +92,13 @@ type Node struct {
 }
 
 // Start brings the node up with its state in dir - the login lives there, so it survives a
-// restart - and opens the proxy. authKey may be empty: the node then asks for an interactive
-// login, whose URL [Node.State] reports. controlURL may be empty to use Tailscale's control plane.
-func Start(dir, hostname, authKey, controlURL string, platform Platform, verbose bool) (*Node, error) {
+// restart - and opens the proxy. The node asks for an interactive login when needed, whose URL
+// [Node.State] reports. controlURL may be empty to use Tailscale's control plane.
+func Start(dir, hostname, controlURL string, platform Platform, verbose bool) (*Node, error) {
 	if platform == nil {
 		return nil, errors.New("tailnet: no platform")
 	}
+	registerPlatform(platform)
 	install()
 	if err := useAppDirs(dir); err != nil {
 		return nil, err
@@ -120,12 +123,10 @@ func Start(dir, hostname, authKey, controlURL string, platform Platform, verbose
 	n.server = &tsnet.Server{
 		Dir:        dir,
 		Hostname:   hostname,
-		AuthKey:    authKey,
 		ControlURL: controlURL,
 		Logf:       logf,
 		UserLogf:   logf,
 	}
-	registerPlatform(platform)
 	if err := n.server.Start(); err != nil {
 		n.Close()
 		return nil, err
@@ -235,7 +236,7 @@ func sleepCtx(ctx context.Context, d time.Duration) bool {
 	}
 }
 
-// State is the node's state as JSON: {"backendState", "authUrl", "tailnet", "self",
+// State is the node's state as JSON: {"backendState", "authUrl", "tailnet",
 // "peers": [{"dnsName", "hostName", "ips": [...]}]}.
 func (n *Node) State() (string, error) {
 	if n.closed.Load() {
@@ -254,9 +255,6 @@ func (n *Node) State() (string, error) {
 	out := state{BackendState: st.BackendState, AuthURL: st.AuthURL}
 	if st.CurrentTailnet != nil {
 		out.Tailnet = st.CurrentTailnet.Name
-	}
-	if st.Self != nil {
-		out.Self = strings.TrimSuffix(st.Self.DNSName, ".")
 	}
 	if len(st.Peer) > 0 {
 		out.Peers = make([]peer, 0, len(st.Peer))
@@ -312,9 +310,31 @@ func (n *Node) NetworkChanged() {
 		return
 	}
 	if nm, ok := sys.NetMon.GetOK(); ok && nm != nil {
+		done := make(chan struct{}, 1)
+		unreg := nm.RegisterChangeCallback(func(*netmon.ChangeDelta) {
+			select {
+			case done <- struct{}{}:
+			default:
+			}
+		})
 		nm.InjectEvent()
+		timer := time.NewTimer(1500 * time.Millisecond)
+		select {
+		case <-done:
+		case <-timer.C:
+		case <-n.ctx.Done():
+			timer.Stop()
+			unreg()
+			return
+		}
+		timer.Stop()
+		unreg()
 	}
-	// Rebind gives magicsock fresh sockets on the new network; restun finds the new endpoints.
+	if n.closed.Load() {
+		return
+	}
+	// Rebind gives magicsock fresh sockets on the new network and drops DERP TCP streams bound to
+	// vanished interface IPs; ReSTUN finds the new endpoints.
 	if mc, ok := sys.MagicSock.GetOK(); ok && mc != nil {
 		mc.Rebind()
 		mc.ReSTUN("network-changed")
@@ -371,7 +391,6 @@ type state struct {
 	BackendState string `json:"backendState"`
 	AuthURL      string `json:"authUrl"`
 	Tailnet      string `json:"tailnet"`
-	Self         string `json:"self"`
 	Peers        []peer `json:"peers"`
 }
 
@@ -421,6 +440,7 @@ func interfaces() ([]netmon.Interface, error) {
 		Index        int      `json:"index"`
 		MTU          int      `json:"mtu"`
 		Up           bool     `json:"up"`
+		Default      bool     `json:"default"`
 		Loopback     bool     `json:"loopback"`
 		PointToPoint bool     `json:"pointToPoint"`
 		Multicast    bool     `json:"multicast"`
@@ -429,8 +449,12 @@ func interfaces() ([]netmon.Interface, error) {
 	if err := json.Unmarshal([]byte(p.Interfaces()), &described); err != nil {
 		return nil, err
 	}
+	var defaultIf string
 	out := make([]netmon.Interface, 0, len(described))
 	for _, d := range described {
+		if d.Default && defaultIf == "" {
+			defaultIf = d.Name
+		}
 		var flags net.Flags
 		if d.Up {
 			flags |= net.FlagUp | net.FlagRunning
@@ -457,6 +481,7 @@ func interfaces() ([]netmon.Interface, error) {
 			AltAddrs:  alt,
 		})
 	}
+	updateDefaultRouteInterface(defaultIf)
 	return out, nil
 }
 

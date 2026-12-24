@@ -90,6 +90,23 @@ class DiagnosticsTest {
         assertTrue(text.contains("<hidden> at <hidden>"))
     }
 
+    @Test fun shortCjkLabelsAndTwoCharUsernamesAreMaskedWithoutCorruptingEnglishWords() {
+        val text = report(
+            facts = listOf(
+                ReportedFact("host", "家 · ssh pi@192.168.1.5:22 · Live"),
+                ReportedFact("host", "公司 · paired · Live"),
+            ),
+            events = listOf("ping api spin on 家 and 公司 as pi"),
+            secrets = listOf("家", "公司", "pi", "x"),
+        ).text()
+
+        assertFalse(text.contains("家"))
+        assertFalse(text.contains("公司"))
+        assertFalse(text.contains("pi@"))
+        assertTrue(text.contains("<hidden> · ssh <hidden>@192.168.x.x:22 · Live"))
+        assertTrue(text.contains("ping api spin on <hidden> and <hidden> as <hidden>"))
+    }
+
     /** One host's address can be the beginning of another's, so the longer one goes first. */
     @Test fun anAddressInsideAnotherIsHiddenToo() {
         val text = report(

@@ -19,7 +19,6 @@ import json
 import os
 import platform
 import re
-import shutil
 import subprocess
 import tarfile
 from pathlib import Path
@@ -186,102 +185,74 @@ def main():
                 "--host needs a JDK for jni.h: set JAVA_HOME or pass --jdk"
             )
         prefix = BUILD / "prefix-host"
-        run([*zig_build, "--prefix", prefix], cwd=source_root, env=env)
-        out = (
+        target_id = f"{arch}-{host}"
+        zig_cmd = [*zig_build, "--prefix", prefix]
+        target_out = (
             BUILD
             / "host"
             / ("libghostty_jni.dylib" if host == "macos" else "libghostty_jni.so")
         )
-        out.parent.mkdir(exist_ok=True)
         platform_include = include / ("darwin" if host == "macos" else "linux")
-        for source in sources:
-            run(
-                [
-                    "cc",
-                    *common,
-                    "-I",
-                    prefix / "include",
-                    "-I",
-                    include,
-                    "-I",
-                    platform_include,
-                    source,
-                    "-o",
-                    objects / (source.stem + ".o"),
-                ],
-                env=env,
-            )
-        run(
-            [
-                "c++",
-                "-shared",
-                *(objects / (s.stem + ".o") for s in sources),
-                prefix / "lib/libghostty-vt.a",
-                "-o",
-                out,
-            ],
-            env=env,
+        cc = "cc"
+        cxx = "c++"
+        cflags = [*common, "-I", prefix / "include", "-I", include, "-I", platform_include]
+        ldflags = []
+    else:
+        ndk = android_ndk()
+        toolchain = (
+            ndk
+            / "toolchains/llvm/prebuilt"
+            / ("darwin-x86_64" if host == "macos" else "linux-x86_64")
         )
-        print(f"built {out}")
-        return
-
-    ndk = android_ndk()
-    toolchain = (
-        ndk
-        / "toolchains/llvm/prebuilt"
-        / ("darwin-x86_64" if host == "macos" else "linux-x86_64")
-    )
-    api = manifest["android_api"]
-    clang = toolchain / f"bin/aarch64-linux-android{api}-clang"
-    env["ANDROID_NDK_HOME"] = str(ndk)
-    prefix = BUILD / "prefix-arm64"
-    run(
-        [*zig_build, f"-Dtarget=aarch64-linux-android.{api}", "--prefix", prefix],
-        cwd=source_root,
-        env=env,
-    )
-
-    OUTPUT.parent.mkdir(parents=True, exist_ok=True)
-    android_flags = [
-        *common,
-        "-ffunction-sections",
-        "-fdata-sections",
-        "-fvisibility=hidden",
-    ]
-    for source in sources:
-        run(
-            [
-                clang,
-                *android_flags,
-                "-I",
-                prefix / "include",
-                source,
-                "-o",
-                objects / (source.stem + ".o"),
-            ],
-            env=env,
-        )
-    # Linked with the C++ driver because libghostty-vt carries C++ (SIMD) code; the C++ runtime is
-    # linked in statically so the APK needs no libc++_shared.so. 16 KB page alignment: Android 15
-    # devices with 16 KB pages refuse a library whose LOAD segments are aligned to less.
-    run(
-        [
-            f"{clang}++",
-            "-shared",
-            *(objects / (s.stem + ".o") for s in sources),
-            prefix / "lib/libghostty-vt.a",
+        api = manifest["android_api"]
+        clang = toolchain / f"bin/aarch64-linux-android{api}-clang"
+        env["ANDROID_NDK_HOME"] = str(ndk)
+        prefix = BUILD / "prefix-arm64"
+        target_id = f"aarch64-linux-android.{api}"
+        zig_cmd = [*zig_build, f"-Dtarget={target_id}", "--prefix", prefix]
+        target_out = OUTPUT
+        cc = clang
+        cxx = f"{clang}++"
+        cflags = [
+            *common,
+            "-ffunction-sections",
+            "-fdata-sections",
+            "-fvisibility=hidden",
+            "-I",
+            prefix / "include",
+        ]
+        # Linked with the C++ driver because libghostty-vt carries C++ (SIMD) code; the C++ runtime
+        # is linked in statically so the APK needs no libc++_shared.so. 16 KB page alignment:
+        # Android 15 devices with 16 KB pages refuse a library whose LOAD segments align to less.
+        ldflags = [
             "-static-libstdc++",
             "-Wl,-z,max-page-size=16384",
             "-Wl,--gc-sections",
             "-Wl,--icf=safe",
             "-Wl,--exclude-libs,ALL",
             "-Wl,-s",
-            "-o",
-            OUTPUT,
-        ],
-        env=env,
-    )
-    print(f"built {OUTPUT}")
+        ]
+
+    lib_archive = prefix / "lib/libghostty-vt.a"
+    stamp_file = prefix / ".built-revision"
+    stamp = f"{manifest['revision']}:{manifest['source_sha256']}:{release}:{zig['shasum']}:{target_id}\n"
+    if not (
+        lib_archive.is_file()
+        and (prefix / "include").is_dir()
+        and stamp_file.is_file()
+        and stamp_file.read_text() == stamp
+    ):
+        run(zig_cmd, cwd=source_root, env=env)
+        stamp_file.write_text(stamp)
+
+    target_out.parent.mkdir(parents=True, exist_ok=True)
+    obj_files = []
+    for source in sources:
+        obj = objects / f"{source.stem}.o"
+        run([cc, *cflags, source, "-o", obj], env=env)
+        obj_files.append(obj)
+    run([cxx, "-shared", *obj_files, lib_archive, *ldflags, "-o", target_out], env=env)
+    print(f"built {target_out}")
 
 
 if __name__ == "__main__":

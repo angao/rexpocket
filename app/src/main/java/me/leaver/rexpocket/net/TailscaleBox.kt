@@ -28,7 +28,6 @@ import me.leaver.rexpocket.go.tailnet.Platform
 import me.leaver.rexpocket.go.tailnet.Tailnet
 import org.json.JSONArray
 import org.json.JSONObject
-import java.io.File
 import java.net.Authenticator
 import java.net.PasswordAuthentication
 import java.util.concurrent.ConcurrentHashMap
@@ -157,12 +156,16 @@ class TailscaleBox(context: Context) {
     @Volatile private var networkTracker: NetworkTracker? = null
 
     /** Reads the node's state off the Go callback, one read at a time, coalescing a burst. */
+    private sealed interface ResetState {
+        data object Idle : ResetState
+        data class Draining(val done: CompletableDeferred<Unit>, val pendingReason: String?) : ResetState
+    }
+
     private val reader = singleThreadExecutor("tailnet-state")
     private val networkResetter = singleThreadExecutor("tailnet-net")
     private val readPending = AtomicBoolean(false)
     private val resetLock = Any()
-    private var pendingResetReason: String? = null
-    private var activeReset: CompletableDeferred<Unit>? = null
+    private var resetState: ResetState = ResetState.Idle
 
     /**
      * Starts the node for [hostname] and [controlUrl] (empty selects Tailscale's default control
@@ -189,7 +192,6 @@ class TailscaleBox(context: Context) {
             Tailnet.start(
                 stateDirectory.apply { mkdirs() }.absolutePath,
                 sanitizeHostname(hostname).ifBlank { defaultHostname() },
-                "",
                 controlUrl,
                 platform,
                 BuildConfig.DEBUG,
@@ -278,8 +280,15 @@ class TailscaleBox(context: Context) {
     fun scheduleNetworkReset(reason: String) {
         val batch = synchronized(resetLock) {
             if (node == null) return
-            pendingResetReason = reason
-            if (activeReset != null) null else CompletableDeferred<Unit>().also { activeReset = it }
+            when (val cur = resetState) {
+                is ResetState.Draining -> {
+                    resetState = cur.copy(pendingReason = reason)
+                    null
+                }
+                ResetState.Idle -> CompletableDeferred<Unit>().also {
+                    resetState = ResetState.Draining(done = it, pendingReason = reason)
+                }
+            }
         }
         away.resetIfAway(::networkFingerprint)
         if (batch == null) return
@@ -290,20 +299,23 @@ class TailscaleBox(context: Context) {
         try {
             while (true) {
                 val next = synchronized(resetLock) {
-                    val reason = pendingResetReason
-                    if (reason == null) {
-                        if (activeReset === batch) activeReset = null
+                    val cur = resetState as? ResetState.Draining
+                    if (cur == null || cur.done !== batch) {
+                        null
+                    } else if (cur.pendingReason == null) {
+                        resetState = ResetState.Idle
                         null
                     } else {
-                        pendingResetReason = null
-                        reason
+                        resetState = cur.copy(pendingReason = null)
+                        cur.pendingReason
                     }
                 } ?: return
                 performNetworkReset(next)
             }
         } finally {
             synchronized(resetLock) {
-                if (activeReset === batch) activeReset = null
+                val cur = resetState as? ResetState.Draining
+                if (cur != null && cur.done === batch) resetState = ResetState.Idle
             }
             batch.complete(Unit)
         }
@@ -317,7 +329,7 @@ class TailscaleBox(context: Context) {
 
     /** Suspends up to [NETWORK_RESET_TIMEOUT_MS] until any coalesced network reset completes. */
     suspend fun awaitNetworkReset() {
-        val deferred = synchronized(resetLock) { activeReset } ?: return
+        val deferred = synchronized(resetLock) { (resetState as? ResetState.Draining)?.done } ?: return
         withTimeoutOrNull(NETWORK_RESET_TIMEOUT_MS) { deferred.await() }
     }
 
@@ -383,9 +395,8 @@ class TailscaleBox(context: Context) {
         runningHostname = null
         runningControlUrl = null
         synchronized(resetLock) {
-            pendingResetReason = null
-            activeReset?.complete(Unit)
-            activeReset = null
+            (resetState as? ResetState.Draining)?.done?.complete(Unit)
+            resetState = ResetState.Idle
         }
         if (port != 0) TailnetProxyAuth.forget(port)
         port = 0
@@ -474,8 +485,9 @@ class TailscaleBox(context: Context) {
          */
         override fun interfaces(): String {
             val manager = connectivity ?: return "[]"
+            val defaultNet = underlyingNetwork()
             val out = JSONArray()
-            forEachNetwork(manager, includeLinks = true) { _, caps, link ->
+            forEachNetwork(manager, includeLinks = true) { network, caps, link ->
                 if (link == null || caps == null) return@forEachNetwork
                 val name = link.interfaceName ?: return@forEachNetwork
                 val java = runCatching { java.net.NetworkInterface.getByName(name) }.getOrNull() ?: return@forEachNetwork
@@ -485,6 +497,7 @@ class TailscaleBox(context: Context) {
                         .put("index", java.index)
                         .put("mtu", runCatching { java.mtu }.getOrDefault(DEFAULT_MTU))
                         .put("up", caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET))
+                        .put("default", network == defaultNet)
                         .put("loopback", runCatching { java.isLoopback }.getOrDefault(false))
                         .put("pointToPoint", runCatching { java.isPointToPoint }.getOrDefault(false))
                         .put("multicast", runCatching { java.supportsMulticast() }.getOrDefault(false))

@@ -995,3 +995,262 @@ func TestPairSessionNonJSONErrorFailsImmediately(t *testing.T) {
 		t.Fatalf("last state = %+v, want HTTP 502 error", last)
 	}
 }
+
+func TestWrapTailcatLogfReenablesSocketHook(t *testing.T) {
+	before := socketHookEnables.Load()
+	var forwarded string
+	wrapped := wrapTailcatLogf(func(format string, args ...any) {
+		forwarded = format
+	})
+	wrapped("Creating WireGuard device...")
+	if got := socketHookEnables.Load(); got != before+1 {
+		t.Fatalf("socketHookEnables = %d, want %d", got, before+1)
+	}
+	if forwarded != "Creating WireGuard device..." {
+		t.Fatalf("forwarded = %q", forwarded)
+	}
+}
+
+func TestRelayStoreTreatsFutureFetchedAtAsStale(t *testing.T) {
+	var hits atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(relayListResponse{
+			MaxAgeSeconds: 3600,
+			Relays:        []relayEntry{{ID: 1003, Name: "SG", Host: "derp3e.tailscale.com", State: "active"}},
+		})
+	}))
+	defer srv.Close()
+
+	future := &cachedRelayList{
+		FetchedAt: time.Now().Add(24 * time.Hour),
+		List: relayListResponse{
+			MaxAgeSeconds: 3600,
+			Relays:        []relayEntry{{ID: 1003, Name: "Old", Host: "old.example"}},
+		},
+	}
+	future.indexed = indexRelays(future.List.Relays)
+
+	store := &relayStore{url: srv.URL, http: srv.Client(), cached: future}
+	relays, err := store.resolve(context.Background(), []uint16{1003})
+	if err != nil {
+		t.Fatalf("resolve failed: %v", err)
+	}
+	if hits.Load() != 1 || len(relays) != 1 || relays[0].Host != "derp3e.tailscale.com" {
+		t.Fatalf("expected network refresh on backward clock skew, hits=%d relays=%+v", hits.Load(), relays)
+	}
+}
+
+func TestPairedTunnelRejectsNonTCPSocksNetwork(t *testing.T) {
+	var connects atomic.Int32
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	tun := &PairedTunnel{
+		ctx:    ctx,
+		cancel: cancel,
+		connectFn: func(context.Context, rexAddress) (tunnelClient, error) {
+			connects.Add(1)
+			return &fakeTunnelClient{}, nil
+		},
+	}
+	defer tun.Close()
+
+	if _, err := tun.socksServer().Dialer(context.Background(), "udp", "rex.paired:80"); err == nil {
+		t.Fatal("expected error for non-TCP network")
+	}
+	if connects.Load() != 0 {
+		t.Fatalf("connectFn called %d times for rejected UDP dial, want 0", connects.Load())
+	}
+}
+
+func TestPairedTunnelDropActivePreservesBootstrapAndUnusedClient(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	var connects atomic.Int32
+	started := make(chan struct{})
+	releaseFirst := make(chan struct{})
+	first := &fakeTunnelClient{
+		dialFn: func(context.Context, uint16) (net.Conn, error) {
+			return nil, errors.New("port 81 ignored")
+		},
+	}
+	second := &fakeTunnelClient{
+		dialFn: func(context.Context, uint16) (net.Conn, error) {
+			return nil, errors.New("port 81 ignored")
+		},
+	}
+
+	tun := &PairedTunnel{
+		ctx:    ctx,
+		cancel: cancel,
+		connectFn: func(bootCtx context.Context, _ rexAddress) (tunnelClient, error) {
+			if connects.Add(1) == 1 {
+				close(started)
+				select {
+				case <-releaseFirst:
+					return first, nil
+				case <-bootCtx.Done():
+					return nil, bootCtx.Err()
+				}
+			}
+			return second, nil
+		},
+	}
+	defer tun.Close()
+
+	// 1. Short caller times out while bootstrap is still running; DropActive must NOT cancel it.
+	shortCtx, shortCancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
+	defer shortCancel()
+	if _, err := tun.ensureClient(shortCtx); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("short caller err = %v, want DeadlineExceeded", err)
+	}
+	<-started
+	tun.DropActive()
+
+	// 2. Bootstrap finishes just after the caller timed out (active.used == false); a late
+	// DropActive from that timed-out dial must still preserve the unused active client.
+	close(releaseFirst)
+	deadline := time.Now().Add(time.Second)
+	for {
+		tun.mu.Lock()
+		ready := tun.active != nil
+		tun.mu.Unlock()
+		if ready || !time.Now().Before(deadline) {
+			break
+		}
+		time.Sleep(time.Millisecond)
+	}
+	tun.DropActive()
+	if first.closed.Load() != 0 {
+		t.Fatalf("DropActive closed unused newly-bootstrapped client")
+	}
+
+	// 3. Next retry acquires first immediately without a second connectFn call, marking it used.
+	got1, err := tun.ensureClient(context.Background())
+	if err != nil || got1 != first || connects.Load() != 1 {
+		t.Fatalf("retry ensureClient = (%v, %v), connects=%d; want first, 1", got1, err, connects.Load())
+	}
+
+	// 4. Once used, a subsequent dial failure calling DropActive detaches and closes first.
+	tun.DropActive()
+	closeDeadline := time.Now().Add(time.Second)
+	for first.closed.Load() != 1 && time.Now().Before(closeDeadline) {
+		time.Sleep(time.Millisecond)
+	}
+	if first.closed.Load() != 1 {
+		t.Fatalf("DropActive did not close used client (closed=%d)", first.closed.Load())
+	}
+	got2, err := tun.ensureClient(context.Background())
+	if err != nil || got2 != second || connects.Load() != 2 {
+		t.Fatalf("post-DropActive ensureClient = (%v, %v), connects=%d; want second, 2", got2, err, connects.Load())
+	}
+}
+
+func TestPairedTunnelResetStopsStaleRelayWatcherAndEnforcesMonotonicity(t *testing.T) {
+	addr, err := parseRexAddress(sampleRexAddr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	var emitted []uint16
+	var mu sync.Mutex
+	tun := &PairedTunnel{
+		ctx:    ctx,
+		cancel: cancel,
+		addr:   addr,
+		cb: &funcRelayCallback{onUpdate: func(raw string) {
+			parsed, err := parseRexAddress(raw)
+			if err == nil && len(parsed.Relays) == 1 {
+				mu.Lock()
+				emitted = append(emitted, parsed.Relays[0])
+				mu.Unlock()
+			}
+		}},
+	}
+
+	// Pre-advance emittedSeq as if a newer generation already emitted seq=2 (relay 1005),
+	// then verify an older seq=1 emission is suppressed by cbMu/emittedSeq ordering.
+	tun.relaySeq = 1
+	tun.emittedSeq = 2
+	c1, c2 := net.Pipe()
+	go func() {
+		_, _ = c2.Write([]byte("{\"relays\":[1005]}\n"))
+		_ = c2.Close()
+	}()
+	// seq becomes 2 (<= emittedSeq 2), so it is suppressed; next update seq=3 (> 2) is emitted.
+	tun.consumeRelayUpdates(ctx, c1)
+
+	c3, c4 := net.Pipe()
+	go func() {
+		_, _ = c4.Write([]byte("{\"relays\":[1006]}\n"))
+		_ = c4.Close()
+	}()
+	tun.consumeRelayUpdates(ctx, c3)
+
+	mu.Lock()
+	defer mu.Unlock()
+	if !slices.Equal(emitted, []uint16{1006}) {
+		t.Fatalf("emitted = %v, want [1006]", emitted)
+	}
+}
+
+type funcRelayCallback struct {
+	onUpdate func(string)
+}
+
+func (f *funcRelayCallback) OnRelaysUpdated(addr string) { f.onUpdate(addr) }
+func (f *funcRelayCallback) Log(string)                  {}
+
+func TestPairSessionCancelDuringInitialPostSendsDelete(t *testing.T) {
+	postStarted := make(chan struct{})
+	releasePost := make(chan struct{})
+	deleted := make(chan struct{})
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.Method {
+		case http.MethodPost:
+			_, _ = r.Body.Read(make([]byte, 256))
+			close(postStarted)
+			select {
+			case <-releasePost:
+			case <-r.Context().Done():
+			}
+		case http.MethodDelete:
+			close(deleted)
+			close(releasePost)
+			w.WriteHeader(http.StatusNoContent)
+		}
+	}))
+	defer srv.Close()
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	cb := &testPairingCallback{notify: make(chan pairingStatePayload, 4)}
+	ps := &PairSession{ctx: ctx, cancel: cancel, cb: cb}
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		ps.runExchange(srv.Client(), nil, srv.URL+"/pair", sampleRexAddr, "privkey:test", "tok12345678", "Pixel")
+	}()
+
+	select {
+	case <-postStarted:
+	case <-time.After(2 * time.Second):
+		t.Fatal("POST /pair did not start")
+	}
+	ps.Cancel()
+
+	select {
+	case <-deleted:
+	case <-time.After(2 * time.Second):
+		t.Fatal("Cancel during initial POST /pair did not send DELETE /pair")
+	}
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("runExchange did not finish after Cancel")
+	}
+}

@@ -252,10 +252,7 @@ fun lastCodePointText(input: String): String {
  */
 fun shortcutKeyPressForChar(ch: Char): KeyPress? {
     val normalized = if (ch in 'A'..'Z') ch.lowercaseChar() else ch
-    keyPressFor(normalized.toString())?.let { return it }
-    val unshifted = REVERSE_SHIFTED[ch] ?: return null
-    val base = keyPressFor(unshifted.toString()) ?: return null
-    return base.copy(shifted = true)
+    return keyPressFor(normalized.toString())
 }
 
 /** Compact label for a custom shortcut key, e.g. `C-b`, `A-f`, `C-S-c`, `F2`. */
@@ -308,9 +305,6 @@ fun shortcutKeyDisplayName(action: CustomKeyAction.Key): String {
     }
     return KeyModifiers().event(action.toKeyPress()).text.ifEmpty { action.text.ifEmpty { action.code } }
 }
-
-private val REVERSE_SHIFTED: Map<Char, Char> = SHIFTED.entries
-    .associate { (unshifted, shifted) -> shifted to unshifted }
 
 /** JSON serialization/deserialization for [KeyBarItem] lists stored in app preferences. */
 object KeyBarCodec {

@@ -124,6 +124,30 @@ class ReconnectTest {
             scope.cancel()
         }
     }
+
+    /** Pre-live dial timeouts invoke onDialFailed instead of tearing down an in-flight tunnel bootstrap. */
+    @Test
+    fun preLiveDialFailureCallsOnDialFailedWithoutFullTransportReset() = runBlocking {
+        val port = ServerSocket(0).use { it.localPort }
+        val resets = AtomicInteger()
+        val dialFailures = AtomicInteger()
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        val session = PocketSession(
+            endpoint = Endpoint("127.0.0.1", port),
+            onTransportReset = { resets.incrementAndGet() },
+            onDialFailed = { dialFailures.incrementAndGet() },
+        )
+        try {
+            session.start(scope)
+            withTimeout(5_000) { while (dialFailures.get() < 1) delay(20) }
+            assertEquals(0, resets.get())
+            session.reconnectNow()
+            assertEquals(1, resets.get())
+        } finally {
+            session.stop()
+            scope.cancel()
+        }
+    }
 }
 
 /**

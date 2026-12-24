@@ -1103,6 +1103,7 @@ private fun SheetScope.SettingsSshKeysPage(
     model: RexViewModel,
     onImport: () -> Unit,
 ) {
+    LaunchedEffect(model) { model.refreshSecretsIfTransient() }
     val sshKey by model.sshKey.collectAsStateWithLifecycle()
     val hosts by model.hosts.collectAsStateWithLifecycle()
     SshKeysBody(
@@ -1136,8 +1137,6 @@ private fun SheetScope.SettingsAboutPage(
     val context = LocalContext.current
     val update by model.update.collectAsStateWithLifecycle()
     val channel by model.updateChannel.collectAsStateWithLifecycle()
-    val switchedToStable = stringResource(R.string.update_channel_switched_stable)
-    val switchedToPreview = stringResource(R.string.update_channel_switched_preview)
     if (BuildConfig.SELF_UPDATE) {
         Group(stringResource(R.string.settings_group_version)) {
             SheetItem(
@@ -1153,7 +1152,11 @@ private fun SheetScope.SettingsAboutPage(
                     model.setUpdateChannel(next)
                     toast(
                         context,
-                        if (next == UpdateChannel.Preview) switchedToPreview else switchedToStable
+                        if (next == UpdateChannel.Preview) {
+                            R.string.update_channel_switched_preview
+                        } else {
+                            R.string.update_channel_switched_stable
+                        },
                     )
                 },
             )

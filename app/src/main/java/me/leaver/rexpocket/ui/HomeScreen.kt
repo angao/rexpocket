@@ -1279,6 +1279,7 @@ private fun TabCard(
     val rimBrush = glassSheetRimBrush(Colors.isDark)
     val renameLabel = stringResource(R.string.menu_rename_tab)
     val closeLabel = stringResource(R.string.menu_close_tab)
+    val tabTitles = row.tabs.associate { it.id to tabTitle(view, it, state) }
     SwipeableCardGroup(
         groupKey = row.session.id,
         items = row.tabs,
@@ -1300,7 +1301,7 @@ private fun TabCard(
             )
         },
         secondaryAction = { window ->
-            val title = tabTitle(view, window, state)
+            val title = tabTitles[window.id] ?: tabTitle(view, window, state)
             SwipeAction(
                 icon = R.drawable.ic_close,
                 label = closeLabel,
@@ -1309,7 +1310,7 @@ private fun TabCard(
             )
         },
     ) { window ->
-        val title = tabTitle(view, window, state)
+        val title = tabTitles[window.id] ?: tabTitle(view, window, state)
         val activity = window.blocks.firstNotNullOfOrNull { state.activityOf(it) }
         val focusedBlockId = window.focusedBlock()?.id
         val directory = focusedBlockId?.let { state.directories[it]?.displayPath }
