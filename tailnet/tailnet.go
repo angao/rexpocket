@@ -91,8 +91,8 @@ type Node struct {
 
 // Start brings the node up with its state in dir - the login lives there, so it survives a
 // restart - and opens the proxy. authKey may be empty: the node then asks for an interactive
-// login, whose URL [Node.State] reports.
-func Start(dir, hostname, authKey string, platform Platform, verbose bool) (*Node, error) {
+// login, whose URL [Node.State] reports. controlURL may be empty to use Tailscale's control plane.
+func Start(dir, hostname, authKey, controlURL string, platform Platform, verbose bool) (*Node, error) {
 	if platform == nil {
 		return nil, errors.New("tailnet: no platform")
 	}
@@ -118,11 +118,12 @@ func Start(dir, hostname, authKey string, platform Platform, verbose bool) (*Nod
 		logf = func(format string, args ...any) { platform.Log(fmt.Sprintf(format, args...)) }
 	}
 	n.server = &tsnet.Server{
-		Dir:      dir,
-		Hostname: hostname,
-		AuthKey:  authKey,
-		Logf:     logf,
-		UserLogf: logf,
+		Dir:        dir,
+		Hostname:   hostname,
+		AuthKey:    authKey,
+		ControlURL: controlURL,
+		Logf:       logf,
+		UserLogf:   logf,
 	}
 	registerPlatform(platform)
 	if err := n.server.Start(); err != nil {
@@ -173,7 +174,10 @@ func listenerPort(ln net.Listener) int32 {
 	return int32(ln.Addr().(*net.TCPAddr).Port)
 }
 
-var appDirsMu sync.Mutex
+var (
+	appDirsMu      sync.Mutex
+	managedAppDirs = map[string]string{}
+)
 
 // useAppDirs gives the node somewhere to write besides its state file. An Android app process has
 // no $HOME or $TMPDIR and runs in "/", so tailscale.com's own fallbacks for its log state -
@@ -188,7 +192,8 @@ func useAppDirs(dir string) error {
 		}
 	}
 	for env, sub := range map[string]string{"TS_LOGS_DIR": "logs", "TMPDIR": "tmp", "HOME": "home"} {
-		if os.Getenv(env) != "" {
+		cur := os.Getenv(env)
+		if cur != "" && cur != managedAppDirs[env] {
 			continue
 		}
 		path := filepath.Join(dir, sub)
@@ -196,6 +201,7 @@ func useAppDirs(dir string) error {
 			return fmt.Errorf("tailnet: %s: %w", env, err)
 		}
 		os.Setenv(env, path)
+		managedAppDirs[env] = path
 	}
 	return nil
 }

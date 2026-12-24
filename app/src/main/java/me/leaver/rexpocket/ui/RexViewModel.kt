@@ -23,6 +23,7 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
+import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.channelFlow
@@ -38,6 +39,7 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.mapNotNull
+import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
@@ -174,7 +176,15 @@ class RexViewModel(app: Application) : AndroidViewModel(app) {
     private var tailnetAwayJob: Job? = null
     val hosts = MutableStateFlow(store.list())
     val tailscale = MutableStateFlow(store.tailscale())
-    val tailscaleStatus: StateFlow<TailscaleStatus> = tailscaleBox.status
+    /** The settings the running node was started for; null while it is stopped or being replaced. */
+    private val tailnetStarted = MutableStateFlow<TailscaleSettings?>(null)
+
+    /** The node's status while it runs for the current settings, so a replaced node's login link never shows. */
+    val tailscaleStatus: StateFlow<TailscaleStatus> =
+        combine(tailscaleBox.status, tailscale, tailnetStarted) { status, settings, started ->
+            if (settings.mode == TailscaleMode.BuiltIn && settings.enabled && started == settings) status
+            else TailscaleStatus()
+        }.stateIn(viewModelScope, SharingStarted.Eagerly, TailscaleStatus())
 
     private val connections = HostConnectionManager(viewModelScope, teardown)
     val hostStates: StateFlow<Map<String, PocketState>> = connections.states
@@ -488,14 +498,23 @@ class RexViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     /**
-     * Joins the tailnet under [hostname] (blank means the device's own name). The node starts here,
+     * Joins the tailnet under [hostname] (blank means the device's own name) and optional
+     * [controlUrl] (blank selects Tailscale's default control plane). The node starts here,
      * not on the first connect, so the app can hand out the login link while the user is looking
      * at the Tailscale row; a node that is already logged in just comes back up.
      */
-    fun joinTailnet(hostname: String) {
+    fun joinTailnet(hostname: String, controlUrl: String = "") {
+        val normalizedControl = me.leaver.rexpocket.net.normalizeControlUrl(controlUrl) ?: return
         Diagnostics.event(CONN_TAG, "joining the tailnet as ${hostname.trim().ifBlank { "default" }}")
         val previous = tailscale.value
-        store.setTailscale(TailscaleSettings(mode = TailscaleMode.BuiltIn, enabled = true, hostname = hostname.trim()))
+        store.setTailscale(
+            TailscaleSettings(
+                mode = TailscaleMode.BuiltIn,
+                enabled = true,
+                hostname = hostname.trim(),
+                controlUrl = normalizedControl,
+            ),
+        )
         val next = store.tailscale()
         val changed = next != previous
         tailscale.value = next
@@ -515,8 +534,15 @@ class RexViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     private fun disableTailnet(mode: TailscaleMode, reconnect: Boolean) {
-        // The hostname is kept so rejoining later does not ask for it again.
-        store.setTailscale(TailscaleSettings(mode = mode, enabled = false, hostname = tailscale.value.hostname))
+        // The hostname and control URL are kept so rejoining later does not ask for them again.
+        store.setTailscale(
+            TailscaleSettings(
+                mode = mode,
+                enabled = false,
+                hostname = tailscale.value.hostname,
+                controlUrl = tailscale.value.controlUrl,
+            ),
+        )
         tailscale.value = store.tailscale()
         tailnetJob?.cancel()
         _tailnetError.value = null
@@ -527,6 +553,7 @@ class RexViewModel(app: Application) : AndroidViewModel(app) {
     /** Brings the node up for [settings]; the login it already has makes this a plain restart. */
     private fun startTailnet(settings: TailscaleSettings) {
         tailnetJob?.cancel()
+        if (tailnetStarted.value != settings) tailnetStarted.value = null
         _tailnetError.value = null
         tailnetJob = viewModelScope.launch {
             try {
@@ -544,15 +571,18 @@ class RexViewModel(app: Application) : AndroidViewModel(app) {
         if (tailscale.value != settings || settings.mode != TailscaleMode.BuiltIn || !settings.enabled) {
             throw CancellationException("Tailnet settings changed")
         }
+        if (tailnetStarted.value != settings) tailnetStarted.value = null
         val port = withContext(Dispatchers.IO) {
-            tailscaleBox.start(settings.hostname)
+            tailscaleBox.start(settings.hostname, settings.controlUrl)
         }
         if (tailscale.value != settings) throw CancellationException("Tailnet settings changed")
+        tailnetStarted.value = settings
         port
     }
 
     private fun stopTailnet(settings: TailscaleSettings) {
         tailnetJob?.cancel()
+        tailnetStarted.value = null
         val closing = connections.pendingTeardowns()
         tailnetJob = viewModelScope.launch {
             closing.forEach { it.join() }

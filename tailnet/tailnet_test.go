@@ -4,6 +4,8 @@ import (
 	"context"
 	"crypto/rand"
 	"net"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"testing"
@@ -82,6 +84,72 @@ func TestAppDirsFillWhatAndroidLeavesEmpty(t *testing.T) {
 	}
 	if fi, err := os.Stat(filepath.Join(dir, "logs")); err != nil || !fi.IsDir() {
 		t.Errorf("logs directory not made: %v", err)
+	}
+}
+
+func TestAppDirsUpdatesManagedPathsAcrossControlServerSwitch(t *testing.T) {
+	first := t.TempDir()
+	second := t.TempDir()
+	t.Setenv("TS_LOGS_DIR", "")
+	t.Setenv("TMPDIR", "")
+	t.Setenv("HOME", "/kept")
+	appDirsMu.Lock()
+	clear(managedAppDirs)
+	appDirsMu.Unlock()
+	t.Cleanup(func() {
+		appDirsMu.Lock()
+		clear(managedAppDirs)
+		appDirsMu.Unlock()
+	})
+
+	if err := useAppDirs(first); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.RemoveAll(first); err != nil {
+		t.Fatal(err)
+	}
+	if err := useAppDirs(second); err != nil {
+		t.Fatal(err)
+	}
+	for env, want := range map[string]string{
+		"TS_LOGS_DIR": filepath.Join(second, "logs"),
+		"TMPDIR":      filepath.Join(second, "tmp"),
+		"HOME":        "/kept",
+	} {
+		if got := os.Getenv(env); got != want {
+			t.Errorf("%s = %q, want %q", env, got, want)
+		}
+	}
+	if fi, err := os.Stat(filepath.Join(second, "tmp")); err != nil || !fi.IsDir() {
+		t.Errorf("second tmp directory not made: %v", err)
+	}
+}
+
+func TestStartContactsCustomControlServer(t *testing.T) {
+	requestedKey := make(chan struct{}, 1)
+	control := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet && r.URL.Path == "/key" {
+			select {
+			case requestedKey <- struct{}{}:
+			default:
+			}
+		}
+		w.WriteHeader(http.StatusServiceUnavailable)
+	}))
+	defer control.Close()
+	for _, env := range []string{"TS_LOGS_DIR", "TMPDIR", "HOME"} {
+		t.Setenv(env, os.Getenv(env))
+	}
+
+	node, err := Start(t.TempDir(), "rexpocket-test", "", control.URL, fakePlatform{interfaces: "[]"}, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer node.Close()
+	select {
+	case <-requestedKey:
+	case <-time.After(5 * time.Second):
+		t.Fatal("node did not fetch the custom control server's key")
 	}
 }
 

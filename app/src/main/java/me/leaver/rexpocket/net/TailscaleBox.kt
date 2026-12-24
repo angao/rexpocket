@@ -62,6 +62,8 @@ data class TailscaleStatus(
     val text: String = "",
     val authUrl: String = "",
     val networkName: String = "",
+    /** The node printed a login link that is not HTTPS; the app does not open it. */
+    val loginLinkRejected: Boolean = false,
 )
 
 /** Tag shared by the tailnet diagnostics; `adb logcat -s RexPocketTS` shows the node's own log. */
@@ -85,6 +87,7 @@ class TailscaleBox(context: Context) {
 
     @Volatile private var node: Node? = null
     @Volatile private var runningHostname: String? = null
+    @Volatile private var runningControlUrl: String? = null
     @Volatile private var port: Int = 0
 
     private val connectivity = this.context.getSystemService(ConnectivityManager::class.java)
@@ -162,26 +165,32 @@ class TailscaleBox(context: Context) {
     private var activeReset: CompletableDeferred<Unit>? = null
 
     /**
-     * Starts the node for [hostname] and returns the SOCKS5 port, or reuses the running one when
-     * the hostname has not changed. Blocking: call from an IO dispatcher.
+     * Starts the node for [hostname] and [controlUrl] (empty selects Tailscale's default control
+     * plane) and returns the SOCKS5 port, or reuses the running one when neither has changed.
+     * Blocking: call from an IO dispatcher.
      */
     @Synchronized
-    fun start(hostname: String): Int {
-        runningHostname?.let {
-            if (it == hostname && node != null) {
-                Diagnostics.event(LOG_TAG, "reusing the node on port $port (hostname=${hostname.ifBlank { "default" }})")
-                return port
-            }
-            Diagnostics.event(LOG_TAG, "restarting the node: hostname changed (hostname=${hostname.ifBlank { "default" }})")
+    fun start(hostname: String, controlUrl: String = ""): Int {
+        if (runningHostname == hostname && runningControlUrl == controlUrl && node != null) {
+            Diagnostics.event(LOG_TAG, "reusing the node on port $port (hostname=${hostname.ifBlank { "default" }})")
+            return port
+        }
+        if (runningHostname != null || runningControlUrl != null) {
+            Diagnostics.event(LOG_TAG, "restarting the node: settings changed (hostname=${hostname.ifBlank { "default" }})")
         }
         Diagnostics.event(LOG_TAG, "starting the node (hostname=${hostname.ifBlank { "default" }})")
         stopLocked()
         watchAllNetworks()
+        val stateDirectory = tailnetStateDirectory(context.filesDir, controlUrl)
+        if (pruneTailnetStates(context.filesDir, keep = stateDirectory).isNotEmpty()) {
+            Diagnostics.event(LOG_TAG, "could not delete the login state of a previous control server")
+        }
         val started = try {
             Tailnet.start(
-                stateDirectory().apply { mkdirs() }.absolutePath,
+                stateDirectory.apply { mkdirs() }.absolutePath,
                 sanitizeHostname(hostname).ifBlank { defaultHostname() },
                 "",
+                controlUrl,
                 platform,
                 BuildConfig.DEBUG,
             )
@@ -191,6 +200,7 @@ class TailscaleBox(context: Context) {
         }
         node = started
         runningHostname = hostname
+        runningControlUrl = controlUrl
         val proxyPort = started.proxyPort()
         TailnetProxyAuth.register(proxyPort, started.proxyPassword())
         port = proxyPort
@@ -371,6 +381,7 @@ class TailscaleBox(context: Context) {
         val current = node
         node = null
         runningHostname = null
+        runningControlUrl = null
         synchronized(resetLock) {
             pendingResetReason = null
             activeReset?.complete(Unit)
@@ -407,13 +418,16 @@ class TailscaleBox(context: Context) {
                     peer.optString("dnsName").lowercase().takeIf { it.isNotEmpty() }?.let { found[it] = first }
                     peer.optString("hostName").lowercase().takeIf { it.isNotEmpty() }?.let { found[it] = first }
                 }
+                val link = o.optString("authUrl")
+                val authUrl = if (isHttpsLink(link)) link else ""
                 Triple(
                     found,
                     list?.length() ?: 0,
                     TailscaleStatus(
                         backendState = o.optString("backendState"),
-                        authUrl = o.optString("authUrl"),
+                        authUrl = authUrl,
                         networkName = o.optString("tailnet"),
+                        loginLinkRejected = link.isNotBlank() && authUrl.isEmpty(),
                     ),
                 )
             }.getOrElse {
@@ -426,6 +440,7 @@ class TailscaleBox(context: Context) {
                 peers.value = found
                 if (next.copy(authUrl = "") != _status.value.copy(authUrl = "")) {
                     Diagnostics.event(LOG_TAG, "node state ${next.backendState} peers=$peerCount".trim())
+                    if (next.loginLinkRejected) Diagnostics.event(LOG_TAG, "the login link is not HTTPS: not opened")
                 }
                 _status.value = next
             }
@@ -451,8 +466,6 @@ class TailscaleBox(context: Context) {
         networkTracker = null
         runCatching { connectivity?.unregisterNetworkCallback(tracker.callback) }
     }
-
-    private fun stateDirectory(): File = File(context.filesDir, "tailscale")
 
     private val platform = object : Platform {
         /**

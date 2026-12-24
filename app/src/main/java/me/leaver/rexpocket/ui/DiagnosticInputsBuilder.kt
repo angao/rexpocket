@@ -119,6 +119,7 @@ internal fun buildDiagnosticInputs(
             if (it.sshUser.isNotBlank()) add(it.sshUser)
         }
         add(tailscale.hostname)
+        if (tailscale.controlUrl.isNotBlank()) add(tailscale.controlUrl)
     }
     return DiagnosticInputs(facts, secrets)
 }

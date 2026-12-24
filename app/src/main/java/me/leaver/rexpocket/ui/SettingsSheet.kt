@@ -406,7 +406,7 @@ private fun resolveTailscaleDetail(
     val builtIn = tailscale.mode == TailscaleMode.BuiltIn
     return when {
         !builtIn -> stringResource(R.string.tailscale_mode_external)
-        tailnetError != null -> stringResource(R.string.tailscale_state_failed)
+        tailnetError != null || tailscaleStatus.loginLinkRejected -> stringResource(R.string.tailscale_state_failed)
         tailscale.enabled -> tailnetState(tailscaleStatus)
         else -> stringResource(R.string.tailscale_not_joined)
     }
@@ -471,6 +471,7 @@ private fun SheetScope.SettingsSearchResults(
                 resources.getString(R.string.tailscale_title),
                 R.drawable.ic_tailnet,
                 detail = tailscaleDetail,
+                searchTerms = listOf("headscale", "control", "tailnet"),
             ),
             SettingsSearchEntry(
                 SettingsSearchAction.ToggleAlerts,

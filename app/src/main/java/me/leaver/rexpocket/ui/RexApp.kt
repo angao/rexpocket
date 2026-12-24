@@ -315,11 +315,15 @@ fun RexPocketApp(model: RexViewModel) {
 private fun TailscaleAuthUrlEffect(model: RexViewModel) {
     val context = LocalContext.current
     val authUrl by model.tailscaleStatus.collectSelectedAsState { it.authUrl }
+    val loginLinkRejected by model.tailscaleStatus.collectSelectedAsState { it.loginLinkRejected }
     // A node that still needs a login can only say so through the link it prints, so take the
     // user straight to it instead of leaving a URL to copy.
     LaunchedEffect(authUrl) {
         if (authUrl.isBlank()) return@LaunchedEffect
         openLink(context, authUrl, copied = R.string.tailscale_login_copied)
+    }
+    LaunchedEffect(loginLinkRejected) {
+        if (loginLinkRejected) toast(context, R.string.tailscale_login_link_rejected)
     }
 }
 

@@ -28,6 +28,7 @@ import me.leaver.rexpocket.R
 import me.leaver.rexpocket.core.TailscaleMode
 import me.leaver.rexpocket.data.TailscaleSettings
 import me.leaver.rexpocket.net.TailscaleStatus
+import me.leaver.rexpocket.net.normalizeControlUrl
 
 /** Tailscale's backend state in the app's own words; empty while nothing is running. */
 @Composable
@@ -51,8 +52,8 @@ internal fun TailscaleEditorHost(model: RexViewModel, onDismiss: () -> Unit) {
         status = tailscaleStatus,
         error = tailnetError,
         onCancel = onDismiss,
-        onJoin = { name ->
-            model.joinTailnet(name)
+        onJoin = { name, controlUrl ->
+            model.joinTailnet(name, controlUrl)
             onDismiss()
         },
         onUseExternal = {
@@ -72,13 +73,16 @@ private fun TailscaleEditor(
     status: TailscaleStatus,
     error: String?,
     onCancel: () -> Unit,
-    onJoin: (String) -> Unit,
+    onJoin: (String, String) -> Unit,
     onUseExternal: () -> Unit,
     onLeave: () -> Unit,
 ) {
     val context = LocalContext.current
     var mode by remember(initial.mode) { mutableStateOf(initial.mode) }
     var hostname by remember(initial.hostname) { mutableStateOf(initial.hostname) }
+    var controlUrl by remember(initial.controlUrl) { mutableStateOf(initial.controlUrl) }
+    var submitted by remember { mutableStateOf(false) }
+    val normalizedUrl = remember(controlUrl) { normalizeControlUrl(controlUrl) }
     val state = tailnetState(status)
     val builtInJoined = initial.mode == TailscaleMode.BuiltIn && initial.enabled
     val confirmLabel = stringResource(
@@ -88,7 +92,14 @@ private fun TailscaleEditor(
         title = stringResource(R.string.tailscale_title),
         canConfirm = true,
         onCancel = onCancel,
-        onConfirm = { if (mode == TailscaleMode.BuiltIn) onJoin(hostname) else onUseExternal() },
+        onConfirm = {
+            if (mode == TailscaleMode.BuiltIn) {
+                submitted = true
+                normalizedUrl?.let { onJoin(hostname, it) }
+            } else {
+                onUseExternal()
+            }
+        },
         confirmLabel = confirmLabel,
     )
 
@@ -110,10 +121,24 @@ private fun TailscaleEditor(
             value = hostname,
             onChange = { hostname = it },
         )
+        Spacer(Modifier.height(10.dp))
+        Field(
+            hint = stringResource(R.string.tailscale_control_url),
+            value = controlUrl,
+            placeholder = "https://headscale.example.com",
+            onChange = { controlUrl = it },
+        )
         Column(
             Modifier.padding(start = 16.dp, end = 16.dp, top = 10.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
+            if (submitted && normalizedUrl == null) {
+                Text(
+                    stringResource(R.string.tailscale_control_url_invalid),
+                    color = Colors.danger,
+                    fontSize = TextStyles.label,
+                )
+            }
             if (builtInJoined) {
                 Text(
                     listOfNotNull(
@@ -125,6 +150,13 @@ private fun TailscaleEditor(
                 )
             }
             error?.let { Text(it, color = Colors.danger, fontSize = TextStyles.label) }
+            if (status.loginLinkRejected) {
+                Text(
+                    stringResource(R.string.tailscale_login_link_rejected),
+                    color = Colors.danger,
+                    fontSize = TextStyles.label,
+                )
+            }
             if (status.authUrl.isNotBlank()) {
                 Box(
                     Modifier
@@ -161,8 +193,9 @@ private fun TailscaleEditor(
                     lineHeight = labelLeading,
                 )
             }
+            val hint = if (controlUrl.isBlank()) R.string.tailscale_hint else R.string.tailscale_headscale_hint
             Text(
-                stringResource(R.string.tailscale_hint),
+                stringResource(hint),
                 color = Colors.muted,
                 fontSize = TextStyles.label,
                 lineHeight = labelLeading,
