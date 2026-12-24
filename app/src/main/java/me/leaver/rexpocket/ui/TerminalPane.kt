@@ -131,6 +131,8 @@ internal fun TerminalPane(
     echoProbeTrigger: Int,
     /** Kyant0 [TerminalBackdrop] bridged to this pane's GPU grid cache without freezing cursor blink. */
     terminalBackdrop: TerminalBackdrop,
+    /** Called on the emulator worker thread before fulfilling an OSC 52 / 5522 clipboard read. */
+    canReadClipboard: () -> Boolean = { false },
     onError: (Exception) -> Unit,
 ) {
     val context = LocalContext.current
@@ -156,6 +158,7 @@ internal fun TerminalPane(
     val currentRttMs = rememberUpdatedState(rttMs)
     val currentProbeEcho = rememberUpdatedState(onProbeEcho)
     val currentOnSession = rememberUpdatedState(onSession)
+    val currentCanReadClipboard = rememberUpdatedState(canReadClipboard)
     val currentOnError = rememberUpdatedState(onError)
     val paneKey = Triple(epoch, sessionId, blockId)
     val currentPaneKey = rememberUpdatedState(paneKey)
@@ -240,6 +243,7 @@ internal fun TerminalPane(
                         currentResize,
                         sendForPane,
                         onLocalInput = { bytes -> currentHandleLocal.value(bytes, pane) },
+                        currentCanReadClipboard,
                         clipboardManager,
                         mainHandler,
                         context,
@@ -570,6 +574,7 @@ private fun bind(
     resize: State<(Int, Int, Int, Int) -> Unit>,
     rawInput: (ByteArray) -> Unit,
     onLocalInput: (ByteArray) -> Unit,
+    canReadClipboard: State<() -> Boolean>,
     clipboardManager: ClipboardManager?,
     mainHandler: Handler,
     context: Context,
@@ -608,10 +613,13 @@ private fun bind(
             }
         }
 
-        override fun read(): String? = runCatching {
-            val clip = clipboardManager?.primaryClip ?: return@runCatching null
-            if (clip.itemCount <= 0) null else clip.getItemAt(0).coerceToText(context)?.toString()
-        }.getOrNull()
+        override fun read(): String? {
+            if (!canReadClipboard.value()) return null
+            return runCatching {
+                val clip = clipboardManager?.primaryClip ?: return@runCatching null
+                if (clip.itemCount <= 0) null else clip.getItemAt(0).coerceToText(context)?.toString()
+            }.getOrNull()
+        }
     }
 }
 

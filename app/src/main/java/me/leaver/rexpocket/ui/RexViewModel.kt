@@ -79,6 +79,7 @@ import me.leaver.rexpocket.core.Trouble
 import me.leaver.rexpocket.core.UpdateChannel
 import me.leaver.rexpocket.core.tailnetRoute
 import me.leaver.rexpocket.core.toProblem
+import me.leaver.rexpocket.data.ClipboardReadPolicy
 import me.leaver.rexpocket.data.DesignMode
 import me.leaver.rexpocket.data.HostIcon
 import me.leaver.rexpocket.data.HostStore
@@ -96,6 +97,9 @@ import me.leaver.rexpocket.net.PairedTunnelBox
 import me.leaver.rexpocket.net.PairingProgress
 import me.leaver.rexpocket.net.TailscaleBox
 import me.leaver.rexpocket.net.TailscaleStatus
+import me.leaver.rexpocket.terminal.ClipboardReadDecision
+import me.leaver.rexpocket.terminal.ClipboardReadGate
+import me.leaver.rexpocket.terminal.ClipboardReadScope
 import me.leaver.rexpocket.update.UpdateState
 import me.leaver.rexpocket.update.Updater
 import okhttp3.OkHttpClient
@@ -132,6 +136,9 @@ sealed interface Route {
 
 /** Captured from the rendered terminal, not reconstructed from a late callback. */
 data class TerminalTarget(val hostId: String, val sessionId: String, val blockId: String)
+
+/** Pending confirmation shown when a remote program asks to read the device clipboard. */
+data class ClipboardReadPrompt(val scope: ClipboardReadScope, val label: String)
 
 data class TerminalUi(
     val route: Route = Route.Home,
@@ -319,6 +326,41 @@ class RexViewModel(app: Application) : AndroidViewModel(app) {
     /** Opt-in: also raise a background alert when an actively working pane enters done or idle. */
     val alertOnFinished = MutableStateFlow(store.alertOnFinished())
     fun setAlertOnFinished(on: Boolean) = alertOnFinished.updatePref(on, store::setAlertOnFinished)
+
+    val clipboardReadPolicy = MutableStateFlow(store.clipboardReadPolicy())
+    private val clipboardReadGate = ClipboardReadGate()
+    private val _clipboardReadPrompt = MutableStateFlow<ClipboardReadPrompt?>(null)
+    val clipboardReadPrompt: StateFlow<ClipboardReadPrompt?> = _clipboardReadPrompt
+
+    fun setClipboardReadPolicy(policy: ClipboardReadPolicy) {
+        store.setClipboardReadPolicy(policy)
+        clipboardReadPolicy.value = policy
+        clipboardReadGate.clearAll()
+        _clipboardReadPrompt.value = null
+    }
+
+    /** Evaluates an OSC 52 / 5522 clipboard read request; safe to call from the emulator worker thread. */
+    fun requestClipboardRead(hostId: String, sessionId: String, label: String): Boolean {
+        val scope = ClipboardReadScope(hostId, sessionId)
+        return when (clipboardReadGate.evaluate(scope, clipboardReadPolicy.value)) {
+            ClipboardReadDecision.Allow -> true
+            ClipboardReadDecision.Deny -> false
+            ClipboardReadDecision.Prompt -> {
+                _clipboardReadPrompt.value = ClipboardReadPrompt(scope, label)
+                false
+            }
+        }
+    }
+
+    fun allowClipboardReadForSession(scope: ClipboardReadScope) {
+        clipboardReadGate.allowForSession(scope)
+        if (_clipboardReadPrompt.value?.scope == scope) _clipboardReadPrompt.value = null
+    }
+
+    fun denyClipboardReadForSession(scope: ClipboardReadScope) {
+        clipboardReadGate.denyForSession(scope)
+        if (_clipboardReadPrompt.value?.scope == scope) _clipboardReadPrompt.value = null
+    }
 
     private inline fun <T> MutableStateFlow<T>.updatePref(next: T, persist: (T) -> Unit) {
         persist(next)
@@ -1719,6 +1761,8 @@ class RexViewModel(app: Application) : AndroidViewModel(app) {
             invalidateTerminal(nextHostId = null, nextPocket = PocketState())
         } else null
         connections.remove(c, terminalRetired)
+        clipboardReadGate.clearHost(hostId)
+        if (_clipboardReadPrompt.value?.scope?.hostId == hostId) _clipboardReadPrompt.value = null
         if (clearAlerts) Alerts.clearHost(getApplication(), hostId)
     }
 }

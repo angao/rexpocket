@@ -188,6 +188,7 @@ internal class TerminalActions(
     val onDismissUpload: () -> Unit,
     val onRetryUpload: () -> Unit,
     val rttMs: () -> Long,
+    val canReadClipboard: () -> Boolean = { false },
 )
 
 @Composable
@@ -642,6 +643,7 @@ internal fun TermScreen(
                 onProbeEcho = paneOnProbeEcho,
                 echoProbeTrigger = echoProbeTrigger,
                 terminalBackdrop = terminalBackdrop,
+                canReadClipboard = actions.canReadClipboard,
                 onError = paneOnError,
                 epoch = epoch,
                 sessionId = sessionId.orEmpty(),

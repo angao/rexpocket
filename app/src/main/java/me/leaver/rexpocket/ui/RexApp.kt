@@ -87,6 +87,7 @@ import androidx.lifecycle.repeatOnLifecycle
 import me.leaver.rexpocket.R
 import me.leaver.rexpocket.core.Trouble
 import me.leaver.rexpocket.data.AppLocales
+import me.leaver.rexpocket.data.ClipboardReadPolicy
 import me.leaver.rexpocket.data.HostIcon
 import me.leaver.rexpocket.data.SavedHost
 import androidx.compose.ui.res.stringResource
@@ -308,6 +309,7 @@ fun RexPocketApp(model: RexViewModel) {
         PairingSheetHost(model)
         SshHostKeyDialogHost(model)
         ServerPromptHost(model)
+        ClipboardReadPromptHost(model)
     }
 }
 
@@ -434,7 +436,7 @@ private fun TerminalPaneHost(
             paneHint = false
         }
     }
-    val actions = remember(model, terminalHostId, epoch, target) {
+    val actions = remember(model, terminalHostId, epoch, target, hostLabel, termPocket.view?.label) {
         TerminalActions(
             onFont = model::setFontSizeSp,
             onBack = { model.showHome(epoch) },
@@ -451,6 +453,17 @@ private fun TerminalPaneHost(
             onDismissUpload = { model.dismissUpload(epoch, target) },
             onRetryUpload = { model.retryUpload(epoch, target) },
             rttMs = { model.smoothedRttMs(terminalHostId) },
+            canReadClipboard = {
+                if (target == null) {
+                    false
+                } else {
+                    val promptLabel = listOfNotNull(
+                        hostLabel?.takeIf { it.isNotBlank() },
+                        termPocket.view?.label?.takeIf { it.isNotBlank() },
+                    ).joinToString(" · ").ifBlank { target.sessionId }
+                    model.requestClipboardRead(target.hostId, target.sessionId, promptLabel)
+                }
+            },
         )
     }
     val toggleSidebar = remember(model, embedded) { if (embedded) model::toggleSidebar else null }
@@ -775,6 +788,66 @@ private fun ServerPromptHost(model: RexViewModel) {
                 hostLabel = promptHostLabel,
                 onReply = { reply -> model.replyPrompt(promptHostId, prompt.callId, reply) },
             )
+        }
+    }
+}
+
+@Composable
+private fun ClipboardReadPromptHost(model: RexViewModel) {
+    val prompt by model.clipboardReadPrompt.collectAsStateWithLifecycle()
+    val active = prompt ?: return
+    key(active.scope) {
+        var decided by remember { mutableStateOf(false) }
+        val denyOnce = {
+            if (!decided) {
+                decided = true
+                model.denyClipboardReadForSession(active.scope)
+            }
+        }
+        RexModalWindow(onDismissRequest = denyOnce) {
+            ActionSheet(
+                onDismiss = denyOnce,
+                title = stringResource(R.string.clipboard_read_prompt_title),
+            ) {
+                Text(
+                    stringResource(R.string.clipboard_read_prompt_body, active.label),
+                    color = Colors.muted,
+                    fontSize = TextStyles.label,
+                    lineHeight = labelLeading,
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+                )
+                Group(icons = false) {
+                    SheetItem(
+                        stringResource(R.string.clipboard_read_allow_session),
+                        color = Colors.accent,
+                        keepOpen = true,
+                        onClick = {
+                            if (decided) return@SheetItem
+                            decided = true
+                            close { model.allowClipboardReadForSession(active.scope) }
+                        },
+                    )
+                    SheetItem(
+                        stringResource(R.string.clipboard_read_allow_always),
+                        keepOpen = true,
+                        onClick = {
+                            if (decided) return@SheetItem
+                            decided = true
+                            close { model.setClipboardReadPolicy(ClipboardReadPolicy.Always) }
+                        },
+                    )
+                    SheetItem(
+                        stringResource(R.string.clipboard_read_deny),
+                        color = Colors.danger,
+                        keepOpen = true,
+                        onClick = {
+                            if (decided) return@SheetItem
+                            decided = true
+                            close { model.denyClipboardReadForSession(active.scope) }
+                        },
+                    )
+                }
+            }
         }
     }
 }

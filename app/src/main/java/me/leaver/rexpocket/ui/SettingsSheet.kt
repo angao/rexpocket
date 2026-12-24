@@ -79,6 +79,7 @@ import me.leaver.rexpocket.core.UpdateChannel
 import me.leaver.rexpocket.core.removeById
 import me.leaver.rexpocket.core.upsertCustom
 import me.leaver.rexpocket.data.AppLanguage
+import me.leaver.rexpocket.data.ClipboardReadPolicy
 import me.leaver.rexpocket.data.DEFAULT_FONT_SIZE_SP
 import me.leaver.rexpocket.data.DesignMode
 import me.leaver.rexpocket.data.FontCatalog
@@ -440,6 +441,7 @@ private fun SheetScope.SettingsSearchResults(
     val alertOnFinished by model.alertOnFinished.collectAsStateWithLifecycle()
     val designMode by model.designMode.collectAsStateWithLifecycle()
     val terminalThemePreset by model.terminalThemePreset.collectAsStateWithLifecycle()
+    val clipboardReadPolicy by model.clipboardReadPolicy.collectAsStateWithLifecycle()
     val terminalFontSelection by model.terminalFont.collectSelectedAsState { it.selected to it.imported }
     val cursorSettings by model.terminalCursor.collectAsStateWithLifecycle()
     val keyBarItems by model.keyBarItems.collectAsStateWithLifecycle()
@@ -458,6 +460,7 @@ private fun SheetScope.SettingsSearchResults(
         languageLabel,
         designMode,
         terminalThemePreset,
+        clipboardReadPolicy,
         terminalFontSelection,
         cursorSettings.style,
         keyBar,
@@ -541,6 +544,15 @@ private fun SheetScope.SettingsSearchResults(
                         resources.getString(R.string.cursor_blink),
                         resources.getString(R.string.cursor_force_style),
                     ),
+                ),
+            )
+            add(
+                SettingsSearchEntry(
+                    SettingsSearchAction.Navigate(SettingsDest.Terminal),
+                    resources.getString(R.string.clipboard_read_title),
+                    R.drawable.ic_paste,
+                    detail = resources.getString(clipboardReadPolicy.label),
+                    searchTerms = listOf("clipboard", "osc", "osc52", "剪贴板"),
                 ),
             )
             add(
@@ -940,6 +952,7 @@ private fun SheetScope.SettingsTerminalPage(
     val terminalTypeface by model.terminalTypeface.collectAsStateWithLifecycle()
     val fontSizeSp by model.fontSizeSp.collectAsStateWithLifecycle()
     val cursorSettings by model.terminalCursor.collectAsStateWithLifecycle()
+    val clipboardReadPolicy by model.clipboardReadPolicy.collectAsStateWithLifecycle()
     val fontName = resolveFontName(resources, terminalFontSelection.first, terminalFontSelection.second)
     Spacer(Modifier.height(Space.m))
     TerminalPreviewCard(
@@ -971,6 +984,16 @@ private fun SheetScope.SettingsTerminalPage(
             checked = cursorSettings.forceStyle,
             onCheckedChange = { model.setTerminalCursor(cursorSettings.copy(forceStyle = it)) },
         )
+    }
+    Group(stringResource(R.string.clipboard_read_title), icons = false) {
+        for (option in ClipboardReadPolicy.entries) {
+            SheetItem(
+                label = stringResource(option.label),
+                marked = option == clipboardReadPolicy,
+                keepOpen = true,
+                onClick = { model.setClipboardReadPolicy(option) },
+            )
+        }
     }
 }
 
@@ -1623,4 +1646,11 @@ private val TerminalThemePreset.label: Int
         TerminalThemePreset.Auto -> R.string.theme_auto
         TerminalThemePreset.SlateDark -> R.string.theme_slate_dark
         TerminalThemePreset.Dracula -> R.string.theme_dracula
+    }
+
+private val ClipboardReadPolicy.label: Int
+    get() = when (this) {
+        ClipboardReadPolicy.Off -> R.string.clipboard_read_off
+        ClipboardReadPolicy.Ask -> R.string.clipboard_read_ask
+        ClipboardReadPolicy.Always -> R.string.clipboard_read_always
     }

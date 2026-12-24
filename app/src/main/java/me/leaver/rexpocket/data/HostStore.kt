@@ -99,6 +99,9 @@ enum class TerminalThemePreset {
     Dracula,
 }
 
+/** Whether remote programs may read the device clipboard via OSC 52 / OSC 5522. */
+enum class ClipboardReadPolicy { Off, Ask, Always }
+
 enum class TerminalCursorStyle {
     Block,
     Bar,
@@ -360,6 +363,9 @@ class HostStore internal constructor(
     /** Whether background alerts also fire when a working pane finishes and enters done or idle. */
     fun alertOnFinished(): Boolean = prefs.getBoolean(KEY_ALERT_ON_FINISHED, false)
     fun setAlertOnFinished(on: Boolean) = edit { putBoolean(KEY_ALERT_ON_FINISHED, on) }
+
+    fun clipboardReadPolicy(): ClipboardReadPolicy = getEnum(KEY_CLIPBOARD_READ, ClipboardReadPolicy.Ask)
+    fun setClipboardReadPolicy(policy: ClipboardReadPolicy) = edit { putString(KEY_CLIPBOARD_READ, policy.name) }
 
     fun designMode(): DesignMode = getEnum(KEY_DESIGN_MODE, DesignMode.System)
     fun setDesignMode(mode: DesignMode) = edit { putString(KEY_DESIGN_MODE, mode.name) }
@@ -678,6 +684,7 @@ class HostStore internal constructor(
         private const val KEY_QUICK_COMMANDS = "quick_commands"
         private const val KEY_ALERTS = "background_alerts"
         private const val KEY_ALERT_ON_FINISHED = "background_alerts_on_finished"
+        private const val KEY_CLIPBOARD_READ = "clipboard_read_policy"
         private const val KEY_DESIGN_MODE = "design_mode"
         private const val KEY_THEME_PRESET = "terminal_theme_preset"
         private const val KEY_CURSOR_STYLE = "terminal_cursor_style"
