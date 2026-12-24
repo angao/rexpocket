@@ -171,6 +171,16 @@ private val Sheet.clearsOnPaneSwitch: Boolean
     get() = this is Sheet.Link || this is Sheet.RenameTarget ||
         this is Sheet.ConfirmTarget || this is Sheet.ServerActionPrompt
 
+/**
+ * Sends a key or a paste that reaches the program through Rex rather than through the pane's own
+ * terminal: the pane follows it to the newest output first, as typing does, so whoever had scrolled
+ * back sees what it did.
+ */
+internal inline fun sendFollowed(pane: TerminalSession?, send: () -> Unit) {
+    pane?.scrollToBottom()
+    send()
+}
+
 @Immutable
 internal class TerminalActions(
     val onFont: (Float) -> Unit,
@@ -289,7 +299,7 @@ internal fun TermScreen(
         } else {
             keyboard?.finishInput()
             keyboard?.pane?.clearEchoPrediction()
-            onAct { paste(text) }
+            sendFollowed(termSession) { onAct { paste(text) } }
         }
     }
 
@@ -298,7 +308,9 @@ internal fun TermScreen(
         val e = mods.event(key, own)
         keyboard?.pane?.clearEchoPrediction()
         if (e.code == "enter" || e.mods.contains("ctrl")) echoProbeTrigger++
-        onAct { sendKey(e.code, mods = e.mods, text = e.text, codepoint = e.codepoint, consumedMods = e.consumedMods) }
+        sendFollowed(termSession) {
+            onAct { sendKey(e.code, mods = e.mods, text = e.text, codepoint = e.codepoint, consumedMods = e.consumedMods) }
+        }
         mods = mods.consume()
     }
 
@@ -321,7 +333,7 @@ internal fun TermScreen(
             mods = mods.afterTextCommit(text)
         }
         if (text.contains('\r') || text.contains('\n')) echoProbeTrigger++
-        onInput(text.toByteArray(Charsets.UTF_8))
+        sendFollowed(termSession) { onInput(text.toByteArray(Charsets.UTF_8)) }
     }
 
     /**
@@ -347,9 +359,11 @@ internal fun TermScreen(
         composeDraft.clearText()
         keyboard?.pane?.clearEchoPrediction()
         echoProbeTrigger++
-        onAct {
-            paste(payload)
-            sendKey("enter", mods = "", text = "", codepoint = 0, consumedMods = "")
+        sendFollowed(termSession) {
+            onAct {
+                paste(payload)
+                sendKey("enter", mods = "", text = "", codepoint = 0, consumedMods = "")
+            }
         }
     }
 
@@ -361,9 +375,11 @@ internal fun TermScreen(
         if (!fromCompose) keyboard?.finishInput()
         keyboard?.pane?.clearEchoPrediction()
         echoProbeTrigger++
-        onAct {
-            paste(cmd.command)
-            if (cmd.submit) sendKey("enter", mods = "", text = "", codepoint = 0, consumedMods = "")
+        sendFollowed(termSession) {
+            onAct {
+                paste(cmd.command)
+                if (cmd.submit) sendKey("enter", mods = "", text = "", codepoint = 0, consumedMods = "")
+            }
         }
     }
 
