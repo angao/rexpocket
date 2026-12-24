@@ -316,6 +316,10 @@ class RexViewModel(app: Application) : AndroidViewModel(app) {
     /** Background alerts: on, the app stays connected while it is away and says when a program needs you. */
     val alerts: StateFlow<Boolean> = Alerts.enabled.also { it.value = store.alerts() }
 
+    /** Opt-in: also raise a background alert when an actively working pane enters done or idle. */
+    val alertOnFinished = MutableStateFlow(store.alertOnFinished())
+    fun setAlertOnFinished(on: Boolean) = alertOnFinished.updatePref(on, store::setAlertOnFinished)
+
     private inline fun <T> MutableStateFlow<T>.updatePref(next: T, persist: (T) -> Unit) {
         persist(next)
         value = next
@@ -875,11 +879,11 @@ class RexViewModel(app: Application) : AndroidViewModel(app) {
     private suspend fun raiseAlerts(c: HostConnection, s: PocketSession) {
         val app = getApplication<Application>()
         val hostId = c.target.id
-        combine(s.state, _terminalUi, foregroundState) { st, ui, visible ->
+        combine(s.state, _terminalUi, foregroundState, alertOnFinished) { st, ui, visible, onFinished ->
             val showingThisHost = ui.hostId == hostId && ui.route == Route.Term && visible
             val knownBlocks = HashSet<String>().apply { st.views.values.forEach { v -> v.forEachBlock { add(it.id) } } }
-            AlertCheck(st, showingThisHost, visible, knownBlocks)
-        }.distinctUntilChangedBy { (st, showingThisHost, visible, knownBlocks) ->
+            AlertCheck(st, showingThisHost, visible, knownBlocks, onFinished)
+        }.distinctUntilChangedBy { (st, showingThisHost, visible, knownBlocks, onFinished) ->
             AlertKey(
                 live = st.phase == Phase.Live,
                 sessionIds = st.sessions.map { it.id },
@@ -889,8 +893,9 @@ class RexViewModel(app: Application) : AndroidViewModel(app) {
                 blockStatus = st.blockStatus,
                 shownPane = if (showingThisHost) shownPane(st) else null,
                 visible = visible,
+                alertOnFinished = onFinished,
             )
-        }.collect { (st, showingThisHost, visible, known) ->
+        }.collect { (st, showingThisHost, visible, known, onFinished) ->
             if (!connections.isCurrent(c)) return@collect
             if (st.phase != Phase.Live) {
                 // The last notification is not a current status while this host is offline.
@@ -899,7 +904,11 @@ class RexViewModel(app: Application) : AndroidViewModel(app) {
             }
             val completeViews = st.sessions.all { it.id in st.views }
             val absent = st.statusKnown + if (completeViews) c.attention.pendingBlocks() - known else emptySet()
-            val changes = c.attention.observe(st.blockStatus.filterKeys { it in known }, absent)
+            val changes = c.attention.observe(
+                st.blockStatus.filterKeys { it in known },
+                absent,
+                alertOnFinished = onFinished,
+            )
             changes.settled.forEach { Alerts.settle(app, hostId, it) }
             if (showingThisHost) {
                 shownPane(st)?.let { (_, block) -> Alerts.settle(app, hostId, block) }
@@ -1711,6 +1720,7 @@ private data class AlertCheck(
     val showingThisHost: Boolean,
     val visible: Boolean,
     val knownBlocks: Set<String>,
+    val alertOnFinished: Boolean,
 )
 
 private data class AlertKey(
@@ -1722,6 +1732,7 @@ private data class AlertKey(
     val blockStatus: Map<String, ProgramRecord>,
     val shownPane: Pair<String, String>?,
     val visible: Boolean,
+    val alertOnFinished: Boolean,
 )
 
 private fun SavedHost.endpoint(): Endpoint =

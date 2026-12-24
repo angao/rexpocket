@@ -260,6 +260,7 @@
     <string name="alerts_title">后台提醒</string>
     <string name="alerts_on">已开启</string>
     <string name="alerts_off">已关闭</string>
+    <string name="alerts_on_finished_title">完成或空闲时提醒</string>
     <string name="battery_opt_title">电池优化</string>
     <string name="battery_opt_unrestricted">无限制</string>
     <string name="battery_opt_restricted">受限</string>

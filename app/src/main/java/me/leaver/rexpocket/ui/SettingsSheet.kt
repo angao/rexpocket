@@ -385,6 +385,7 @@ internal fun SettingsSheet(
 private sealed interface SettingsSearchAction {
     data class Navigate(val dest: SettingsDest) : SettingsSearchAction
     data object ToggleAlerts : SettingsSearchAction
+    data object ToggleAlertOnFinished : SettingsSearchAction
     data object ToggleKeyBar : SettingsSearchAction
 }
 
@@ -436,6 +437,7 @@ private fun SheetScope.SettingsSearchResults(
     val tailscaleStatus by model.tailscaleStatus.collectAsStateWithLifecycle()
     val tailnetError by model.tailnetError.collectAsStateWithLifecycle()
     val alerts by model.alerts.collectAsStateWithLifecycle()
+    val alertOnFinished by model.alertOnFinished.collectAsStateWithLifecycle()
     val designMode by model.designMode.collectAsStateWithLifecycle()
     val terminalThemePreset by model.terminalThemePreset.collectAsStateWithLifecycle()
     val terminalFontSelection by model.terminalFont.collectSelectedAsState { it.selected to it.imported }
@@ -452,6 +454,7 @@ private fun SheetScope.SettingsSearchResults(
         resources,
         tailscaleDetail,
         alerts,
+        alertOnFinished,
         languageLabel,
         designMode,
         terminalThemePreset,
@@ -465,103 +468,142 @@ private fun SheetScope.SettingsSearchResults(
         sshKeySummary,
     ) {
         val keyBarLabel = resources.getString(R.string.keybar_title)
-        listOf(
-            SettingsSearchEntry(
-                SettingsSearchAction.Navigate(SettingsDest.Tailscale),
-                resources.getString(R.string.tailscale_title),
-                R.drawable.ic_tailnet,
-                detail = tailscaleDetail,
-                searchTerms = listOf("headscale", "control", "tailnet"),
-            ),
-            SettingsSearchEntry(
-                SettingsSearchAction.ToggleAlerts,
-                resources.getString(R.string.alerts_title),
-                R.drawable.ic_notifications,
-                detail = resources.getString(if (alerts) R.string.alerts_on else R.string.alerts_off),
-            ),
-            SettingsSearchEntry(
-                SettingsSearchAction.Navigate(SettingsDest.Language),
-                resources.getString(R.string.settings_language),
-                R.drawable.ic_host_globe,
-                detail = languageLabel,
-                searchTerms = listOf("language", "语言", "語言", "english", "中文"),
-            ),
-            SettingsSearchEntry(
-                SettingsSearchAction.Navigate(SettingsDest.Appearance),
-                resources.getString(R.string.settings_design),
-                R.drawable.ic_contrast,
-                detail = resources.getString(designMode.label),
-            ),
-            SettingsSearchEntry(
-                SettingsSearchAction.Navigate(SettingsDest.Themes),
-                resources.getString(R.string.settings_themes),
-                R.drawable.ic_palette,
-                detail = resources.getString(terminalThemePreset.label),
-            ),
-            SettingsSearchEntry(
-                SettingsSearchAction.Navigate(SettingsDest.Font),
-                resources.getString(R.string.terminal_font_title),
-                R.drawable.ic_settings,
-                detail = resolveFontName(resources, terminalFontSelection.first, terminalFontSelection.second),
-            ),
-            SettingsSearchEntry(
-                SettingsSearchAction.Navigate(SettingsDest.Terminal),
-                resources.getString(R.string.settings_cursor),
-                R.drawable.ic_sessions,
-                detail = resources.getString(cursorSettings.style.label),
-                searchTerms = listOf(
-                    resources.getString(R.string.cursor_style),
-                    resources.getString(R.string.cursor_blink),
-                    resources.getString(R.string.cursor_force_style),
+        buildList {
+            add(
+                SettingsSearchEntry(
+                    SettingsSearchAction.Navigate(SettingsDest.Tailscale),
+                    resources.getString(R.string.tailscale_title),
+                    R.drawable.ic_tailnet,
+                    detail = tailscaleDetail,
+                    searchTerms = listOf("headscale", "control", "tailnet"),
                 ),
-            ),
-            SettingsSearchEntry(
-                SettingsSearchAction.ToggleKeyBar,
-                keyBarLabel,
-                R.drawable.ic_keyboard,
-                detail = resources.getString(if (keyBar) R.string.keybar_always else R.string.keybar_auto),
-            ),
-            SettingsSearchEntry(
-                SettingsSearchAction.Navigate(SettingsDest.KeyBar),
-                resources.getString(R.string.keybar_customize_title),
-                R.drawable.ic_edit,
-                count = keyBarItems.size,
-                searchTerms = listOf(keyBarLabel, "shift", "alt", "ctrl", "custom", "key", "自定义", "自訂"),
-            ),
-            SettingsSearchEntry(
-                SettingsSearchAction.Navigate(SettingsDest.QuickCommands),
-                resources.getString(R.string.quick_commands_title),
-                R.drawable.ic_bolt,
-                count = quickCommands.size.takeIf { it > 0 },
-            ),
-            SettingsSearchEntry(
-                SettingsSearchAction.Navigate(SettingsDest.Diagnostics),
-                resources.getString(R.string.diagnostics),
-                R.drawable.ic_build,
-                detail = resources.getString(if (recording) R.string.diagnostics_state_on else R.string.diagnostics_state_off),
-                searchTerms = listOf(resources.getString(R.string.settings_developer), "developer", "log", "开发者", "開發者"),
-            ),
-            SettingsSearchEntry(
-                SettingsSearchAction.Navigate(SettingsDest.RemoteHosts),
-                resources.getString(R.string.settings_remote_hosts),
-                R.drawable.ic_host,
-                count = hosts.size,
-            ),
-            SettingsSearchEntry(
-                SettingsSearchAction.Navigate(SettingsDest.SshKeys),
-                resources.getString(R.string.ssh_keys_title),
-                R.drawable.ic_key,
-                detail = sshKeySummary,
-                searchTerms = listOf("ssh", "key", "trusted", "密钥", "金鑰", "信任"),
-            ),
-            SettingsSearchEntry(
-                SettingsSearchAction.Navigate(SettingsDest.About),
-                resources.getString(R.string.settings_group_about),
-                R.drawable.ic_info,
-                detail = BuildConfig.VERSION_NAME,
-                searchTerms = listOf("about", "version", "update", "关于", "關於", "版本", "更新"),
-            ),
-        )
+            )
+            add(
+                SettingsSearchEntry(
+                    SettingsSearchAction.ToggleAlerts,
+                    resources.getString(R.string.alerts_title),
+                    R.drawable.ic_notifications,
+                    detail = resources.getString(if (alerts) R.string.alerts_on else R.string.alerts_off),
+                ),
+            )
+            if (alerts) {
+                add(
+                    SettingsSearchEntry(
+                        SettingsSearchAction.ToggleAlertOnFinished,
+                        resources.getString(R.string.alerts_on_finished_title),
+                        R.drawable.ic_notifications,
+                        detail = resources.getString(if (alertOnFinished) R.string.alerts_on else R.string.alerts_off),
+                        searchTerms = listOf("done", "idle", "finish", "完成", "空闲"),
+                    ),
+                )
+            }
+            add(
+                SettingsSearchEntry(
+                    SettingsSearchAction.Navigate(SettingsDest.Language),
+                    resources.getString(R.string.settings_language),
+                    R.drawable.ic_host_globe,
+                    detail = languageLabel,
+                    searchTerms = listOf("language", "语言", "語言", "english", "中文"),
+                ),
+            )
+            add(
+                SettingsSearchEntry(
+                    SettingsSearchAction.Navigate(SettingsDest.Appearance),
+                    resources.getString(R.string.settings_design),
+                    R.drawable.ic_contrast,
+                    detail = resources.getString(designMode.label),
+                ),
+            )
+            add(
+                SettingsSearchEntry(
+                    SettingsSearchAction.Navigate(SettingsDest.Themes),
+                    resources.getString(R.string.settings_themes),
+                    R.drawable.ic_palette,
+                    detail = resources.getString(terminalThemePreset.label),
+                ),
+            )
+            add(
+                SettingsSearchEntry(
+                    SettingsSearchAction.Navigate(SettingsDest.Font),
+                    resources.getString(R.string.terminal_font_title),
+                    R.drawable.ic_settings,
+                    detail = resolveFontName(resources, terminalFontSelection.first, terminalFontSelection.second),
+                ),
+            )
+            add(
+                SettingsSearchEntry(
+                    SettingsSearchAction.Navigate(SettingsDest.Terminal),
+                    resources.getString(R.string.settings_cursor),
+                    R.drawable.ic_sessions,
+                    detail = resources.getString(cursorSettings.style.label),
+                    searchTerms = listOf(
+                        resources.getString(R.string.cursor_style),
+                        resources.getString(R.string.cursor_blink),
+                        resources.getString(R.string.cursor_force_style),
+                    ),
+                ),
+            )
+            add(
+                SettingsSearchEntry(
+                    SettingsSearchAction.ToggleKeyBar,
+                    keyBarLabel,
+                    R.drawable.ic_keyboard,
+                    detail = resources.getString(if (keyBar) R.string.keybar_always else R.string.keybar_auto),
+                ),
+            )
+            add(
+                SettingsSearchEntry(
+                    SettingsSearchAction.Navigate(SettingsDest.KeyBar),
+                    resources.getString(R.string.keybar_customize_title),
+                    R.drawable.ic_edit,
+                    count = keyBarItems.size,
+                    searchTerms = listOf(keyBarLabel, "shift", "alt", "ctrl", "custom", "key", "自定义", "自訂"),
+                ),
+            )
+            add(
+                SettingsSearchEntry(
+                    SettingsSearchAction.Navigate(SettingsDest.QuickCommands),
+                    resources.getString(R.string.quick_commands_title),
+                    R.drawable.ic_bolt,
+                    count = quickCommands.size.takeIf { it > 0 },
+                ),
+            )
+            add(
+                SettingsSearchEntry(
+                    SettingsSearchAction.Navigate(SettingsDest.Diagnostics),
+                    resources.getString(R.string.diagnostics),
+                    R.drawable.ic_build,
+                    detail = resources.getString(if (recording) R.string.diagnostics_state_on else R.string.diagnostics_state_off),
+                    searchTerms = listOf(resources.getString(R.string.settings_developer), "developer", "log", "开发者", "開發者"),
+                ),
+            )
+            add(
+                SettingsSearchEntry(
+                    SettingsSearchAction.Navigate(SettingsDest.RemoteHosts),
+                    resources.getString(R.string.settings_remote_hosts),
+                    R.drawable.ic_host,
+                    count = hosts.size,
+                ),
+            )
+            add(
+                SettingsSearchEntry(
+                    SettingsSearchAction.Navigate(SettingsDest.SshKeys),
+                    resources.getString(R.string.ssh_keys_title),
+                    R.drawable.ic_key,
+                    detail = sshKeySummary,
+                    searchTerms = listOf("ssh", "key", "trusted", "密钥", "金鑰", "信任"),
+                ),
+            )
+            add(
+                SettingsSearchEntry(
+                    SettingsSearchAction.Navigate(SettingsDest.About),
+                    resources.getString(R.string.settings_group_about),
+                    R.drawable.ic_info,
+                    detail = BuildConfig.VERSION_NAME,
+                    searchTerms = listOf("about", "version", "update", "关于", "關於", "版本", "更新"),
+                ),
+            )
+        }
     }
     val matches = remember(entries, query) {
         entries.filter { entry ->
@@ -587,6 +629,13 @@ private fun SheetScope.SettingsSearchResults(
                             detail = detail,
                             keepOpen = true,
                         ) { onToggleAlerts(alerts) }
+
+                        SettingsSearchAction.ToggleAlertOnFinished -> SheetItem(
+                            label,
+                            icon = icon,
+                            detail = detail,
+                            keepOpen = true,
+                        ) { model.setAlertOnFinished(!alertOnFinished) }
 
                         SettingsSearchAction.ToggleKeyBar -> SheetItem(
                             label,
@@ -692,6 +741,7 @@ private fun SheetScope.SettingsGeneralPage(
     onOpenLanguage: () -> Unit,
 ) {
     val alerts by model.alerts.collectAsStateWithLifecycle()
+    val alertOnFinished by model.alertOnFinished.collectAsStateWithLifecycle()
     Group {
         SheetItem(
             label = stringResource(R.string.alerts_title),
@@ -701,6 +751,13 @@ private fun SheetScope.SettingsGeneralPage(
             onClick = { onToggleAlerts(alerts) },
         )
         if (alerts) {
+            SheetItem(
+                label = stringResource(R.string.alerts_on_finished_title),
+                icon = R.drawable.ic_notifications,
+                detail = stringResource(if (alertOnFinished) R.string.alerts_on else R.string.alerts_off),
+                keepOpen = true,
+                onClick = { model.setAlertOnFinished(!alertOnFinished) },
+            )
             val batteryContext = LocalContext.current
             fun isIgnoringBattery(): Boolean =
                 batteryContext.getSystemService(PowerManager::class.java)
