@@ -3,6 +3,10 @@ Agent icon sources
 The following third-party marks identify programs running in RexPocket.
 Their respective owners retain rights to the marks.
 
+Claude / Claude Code
+Anthropic Claude starburst mark
+https://claude.ai/
+
 Antigravity CLI
 Google press kit
 https://antigravity.google/assets/image/brand/antigravity-icon__full-color.svg
