@@ -53,12 +53,14 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.geometry.toRect
 import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.CompositingStrategy
+import androidx.compose.ui.graphics.Paint
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.PointerEventPass
@@ -185,13 +187,6 @@ internal fun KeyBar(
                 Row(
                     Modifier
                         .fillMaxHeight()
-                        .graphicsLayer {
-                            compositingStrategy = if (scroll.canScrollBackward || scroll.canScrollForward) {
-                                CompositingStrategy.Offscreen
-                            } else {
-                                CompositingStrategy.Auto
-                            }
-                        }
                         .drawWithCache {
                             val fadePx = 24.dp.toPx()
                             val leftBrush = Brush.horizontalGradient(
@@ -204,27 +199,39 @@ internal fun KeyBar(
                                 startX = (size.width - fadePx).coerceAtLeast(0f),
                                 endX = size.width,
                             )
+                            val layerPaint = Paint()
                             onDrawWithContent {
-                                drawContent()
                                 val fadeBackward = scroll.canScrollBackward
                                 val fadeForward = scroll.canScrollForward
                                 val rtl = layoutDirection == LayoutDirection.Rtl
                                 val fadeLeft = if (rtl) fadeForward else fadeBackward
                                 val fadeRight = if (rtl) fadeBackward else fadeForward
-                                if (fadeLeft) {
-                                    drawRect(
-                                        brush = leftBrush,
-                                        size = size.copy(width = fadePx),
-                                        blendMode = BlendMode.DstIn,
-                                    )
+                                if (!fadeLeft && !fadeRight) {
+                                    drawContent()
+                                    return@onDrawWithContent
                                 }
-                                if (fadeRight) {
-                                    drawRect(
-                                        brush = rightBrush,
-                                        topLeft = Offset(size.width - fadePx, 0f),
-                                        size = size.copy(width = fadePx),
-                                        blendMode = BlendMode.DstIn,
-                                    )
+                                drawIntoCanvas { canvas ->
+                                    canvas.saveLayer(size.toRect(), layerPaint)
+                                    try {
+                                        drawContent()
+                                        if (fadeLeft) {
+                                            drawRect(
+                                                brush = leftBrush,
+                                                size = size.copy(width = fadePx),
+                                                blendMode = BlendMode.DstIn,
+                                            )
+                                        }
+                                        if (fadeRight) {
+                                            drawRect(
+                                                brush = rightBrush,
+                                                topLeft = Offset(size.width - fadePx, 0f),
+                                                size = size.copy(width = fadePx),
+                                                blendMode = BlendMode.DstIn,
+                                            )
+                                        }
+                                    } finally {
+                                        canvas.restore()
+                                    }
                                 }
                             }
                         }
