@@ -27,10 +27,10 @@ internal class EchoPredictor {
     private val transientChars = HashMap<Long, MutableSet<Int>>()
     /** Unconsumed locally-backspaced code points per cell, paired with retypes of the same character. */
     private val backspacedCounts = HashMap<Long, MutableMap<Int, Int>>()
-    /** Number of prior same-character echoes+backspaces at a cell that may still arrive before the retyped echo. */
-    private val ambiguousRetypes = HashMap<Long, Int>()
-    /** Cells where an ambiguous same-character echo has appeared on screen and awaits either BS blank or confirmation. */
-    private val sawAmbiguousEcho = HashSet<Long>()
+    /** Number of prior same-character echoes+backspaces per (cell, codePoint) still in flight before a retyped echo. */
+    private val ambiguousRetypes = HashMap<Long, MutableMap<Int, Int>>()
+    /** Ambiguous code point currently visible at a cell awaiting either BS blank or confirmation. */
+    private val sawAmbiguousEcho = HashMap<Long, Int>()
     /** Cells that were locally backspaced and have not yet been overwritten by a retyped prediction. */
     private val openBackspaces = HashSet<Long>()
     private var transientUntilMs: Long = 0L
@@ -151,7 +151,8 @@ internal class EchoPredictor {
                 if (prevCount > 0) {
                     if (prevCount == 1) counts!!.remove(v) else counts!![v] = prevCount - 1
                     if (counts.isEmpty()) backspacedCounts.remove(key)
-                    ambiguousRetypes[key] = (ambiguousRetypes[key] ?: 0) + 1
+                    val amb = ambiguousRetypes.getOrPut(key) { HashMap(2) }
+                    amb[v] = (amb[v] ?: 0) + 1
                 }
                 pending.add(Cell(col, row, v.toChar(), nowMs))
                 changed = true
@@ -194,24 +195,32 @@ internal class EchoPredictor {
             val rowData = frame.row(head.row)
             val cp = rowData.singleCodePoint(head.column)
             val key = cellKey(head.column, head.row)
-            if (rowData.isBlank(head.column) && frame.cursorX == head.column && sawAmbiguousEcho.remove(key)) {
-                val rem = (ambiguousRetypes[key] ?: 0) - 1
-                if (rem <= 0) ambiguousRetypes.remove(key) else ambiguousRetypes[key] = rem
+            val headCode = head.ch.code
+            if (rowData.isBlank(head.column) && frame.cursorX == head.column) {
+                val seenCode = sawAmbiguousEcho.remove(key)
+                if (seenCode != null) {
+                    val amb = ambiguousRetypes[key]
+                    if (amb != null) {
+                        val rem = (amb[seenCode] ?: 0) - 1
+                        if (rem <= 0) amb.remove(seenCode) else amb[seenCode] = rem
+                        if (amb.isEmpty()) ambiguousRetypes.remove(key)
+                    }
+                }
             }
             val hasSubsequentProgress = frame.cursorX > head.column + 1 &&
                 !hasVisibleTransientAfter(frame, head.column, head.row)
-            val matched = (cp == head.ch.code || (head.ch == ' ' && rowData.isBlank(head.column))) &&
+            val matched = (cp == headCode || (head.ch == ' ' && rowData.isBlank(head.column))) &&
                 frame.cursorX > head.column &&
                 !(transientChars[key]?.contains(cp) == true && hasVisibleTransientAfter(frame, head.column, head.row))
             if (matched) {
-                if ((ambiguousRetypes[key] ?: 0) > 0 && !hasSubsequentProgress) {
-                    sawAmbiguousEcho.add(key)
+                if ((ambiguousRetypes[key]?.get(headCode) ?: 0) > 0 && !hasSubsequentProgress) {
+                    sawAmbiguousEcho[key] = headCode
                     break
                 }
                 pending.removeAt(0)
                 ambiguousRetypes.remove(key)
                 sawAmbiguousEcho.remove(key)
-                if (transientChars[key]?.contains(head.ch.code) != true) {
+                if (transientChars[key]?.contains(headCode) != true) {
                     transientChars.remove(key)
                     backspacedCounts.remove(key)
                 }
@@ -239,7 +248,7 @@ internal class EchoPredictor {
             val headKey = cellKey(head.column, head.row)
             val rowData = frame.row(head.row)
             val cp = rowData.singleCodePoint(head.column)
-            if (headKey in sawAmbiguousEcho &&
+            if (sawAmbiguousEcho[headKey] == head.ch.code &&
                 (cp == head.ch.code || (head.ch == ' ' && rowData.isBlank(head.column))) &&
                 frame.cursorX > head.column
             ) {

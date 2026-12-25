@@ -199,11 +199,15 @@ internal class TerminalStream(
                         when (frame) {
                             is Frame.Bytes -> {
                                 socket.queue.dequeueBytes(frame.bytes.size)
-                                // A stream that carries bytes is a stream that worked: what failed
-                                // before it must not count against how often this one may start over.
-                                attempt = 0
                                 activeResume.received += frame.bytes.size
-                                for (feed in activeDecoder.feed(frame.bytes.toByteArray())) emit(feed)
+                                val decoded = activeDecoder.feed(frame.bytes.toByteArray())
+                                for (feed in decoded) {
+                                    // Reset retry count only after a snapshot finishes or live
+                                    // output/resize flows so malformed snapshot headers cannot
+                                    // reset attempt to 0 and loop forever.
+                                    if (feed !is TerminalFeed.Snapshot || feed.end) attempt = 0
+                                    emit(feed)
+                                }
                             }
                             is Frame.Closed -> throw frame.cause ?: DroppedStream("The terminal stream ended")
                         }

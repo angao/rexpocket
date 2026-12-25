@@ -1282,7 +1282,12 @@ private fun TabCard(
     val rimBrush = glassSheetRimBrush(Colors.isDark)
     val renameLabel = stringResource(R.string.menu_rename_tab)
     val closeLabel = stringResource(R.string.menu_close_tab)
-    val tabTitles = row.tabs.associate { it.id to tabTitle(view, it, state) }
+    val resources = LocalResources.current
+    val tabTitles = remember(row.tabs, view, state.titles, state.programs, state.directories, resources) {
+        row.tabs.associate { tab ->
+            tab.id to resolveTabTitle(view, tab, state) { index -> resources.getString(R.string.tab_number, index) }
+        }
+    }
     SwipeableCardGroup(
         groupKey = row.session.id,
         items = row.tabs,

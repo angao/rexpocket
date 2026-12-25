@@ -217,6 +217,53 @@ class EchoPredictorTest {
         assertTrue(predictor.isRemoteEchoEnabled)
     }
 
+    @Test
+    fun ambiguousRetypeDoesNotLeakAcrossBackspaceToDifferentChar() {
+        val predictor = EchoPredictor().apply { setRemoteEcho(true) }
+        val f0 = frameOf(cursorX = 0, cursorY = 0)
+
+        // "a" -> BS -> "a" (creates ambiguity for 'a') -> BS -> "b" (never backspaced).
+        assertTrue(predictor.onInput("a".toByteArray(), f0, nowMs = 0L, srttMs = 200L))
+        assertTrue(predictor.onInput(byteArrayOf(0x7F), f0, nowMs = 10L, srttMs = 200L))
+        assertTrue(predictor.onInput("a".toByteArray(), f0, nowMs = 20L, srttMs = 200L))
+        assertTrue(predictor.onInput(byteArrayOf(0x7F), f0, nowMs = 30L, srttMs = 200L))
+        assertTrue(predictor.onInput("b".toByteArray(), f0, nowMs = 40L, srttMs = 200L))
+
+        // Server echoes unambiguous 'b' -> must confirm immediately without waiting for expiry.
+        val f1 = frameOf(cursorX = 1, cursorY = 0, cells = mapOf((0 to 0) to 'b'))
+        assertTrue(predictor.reconcile(f1, nowMs = 150L, srttMs = 200L))
+        assertFalse(predictor.hasPredictions)
+
+        // Pressing backspace now deletes server-confirmed 'b' and must enter cooldown.
+        assertFalse(predictor.onInput(byteArrayOf(0x7F), f1, nowMs = 160L, srttMs = 200L))
+        assertFalse(predictor.onInput("c".toByteArray(), f1, nowMs = 165L, srttMs = 200L))
+        assertFalse(predictor.hasPredictions)
+    }
+
+    @Test
+    fun doubleBackspaceAndRetypeOfSameCharTracksBothPriorInFlightEchoes() {
+        val predictor = EchoPredictor().apply { setRemoteEcho(true) }
+        val f0 = frameOf(cursorX = 0, cursorY = 0)
+
+        // Three 'a's separated by two backspaces -> two stale 'a' echoes may arrive first.
+        assertTrue(predictor.onInput("a".toByteArray(), f0, nowMs = 0L, srttMs = 200L))
+        assertTrue(predictor.onInput(byteArrayOf(0x7F), f0, nowMs = 10L, srttMs = 200L))
+        assertTrue(predictor.onInput("a".toByteArray(), f0, nowMs = 20L, srttMs = 200L))
+        assertTrue(predictor.onInput(byteArrayOf(0x7F), f0, nowMs = 30L, srttMs = 200L))
+        assertTrue(predictor.onInput("a".toByteArray(), f0, nowMs = 40L, srttMs = 200L))
+
+        val echoedA = frameOf(cursorX = 1, cursorY = 0, cells = mapOf((0 to 0) to 'a'))
+        // 1st stale 'a' + 1st BS blank
+        assertFalse(predictor.reconcile(echoedA, nowMs = 100L, srttMs = 200L))
+        assertFalse(predictor.reconcile(f0, nowMs = 110L, srttMs = 200L))
+        // 2nd stale 'a' + 2nd BS blank
+        assertFalse(predictor.reconcile(echoedA, nowMs = 120L, srttMs = 200L))
+        assertFalse(predictor.reconcile(f0, nowMs = 130L, srttMs = 200L))
+        // 3rd (final) 'a' confirms immediately.
+        assertTrue(predictor.reconcile(echoedA, nowMs = 140L, srttMs = 200L))
+        assertFalse(predictor.hasPredictions)
+    }
+
     private fun frameOf(
         columns: Int = 20,
         rows: Int = 5,

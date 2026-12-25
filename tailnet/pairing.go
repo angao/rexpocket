@@ -413,6 +413,29 @@ func wrapTailcatLogf(logf logger.Logf) logger.Logf {
 	}
 }
 
+// acquireTailcatEngineGuard serializes tailcat's local wgengine.NewUserspaceEngine startup so
+// its process-wide netns.SetEnabled(false) cannot race with another relay's magicsock socket
+// creation or with tsnet's Node.Start/NetworkChanged. The lock is released as soon as engine
+// creation logs completion/failure (before DERP network I/O) or when the caller defers release.
+func acquireTailcatEngineGuard(logf logger.Logf) (logger.Logf, func()) {
+	netnsMu.Lock()
+	var once sync.Once
+	release := func() {
+		once.Do(func() {
+			enableSocketHook()
+			netnsMu.Unlock()
+		})
+	}
+	base := wrapTailcatLogf(logf)
+	wrapped := func(format string, args ...any) {
+		base(format, args...)
+		if format == "Engine created." || strings.HasPrefix(format, "wgengine.NewUserspaceEngine(") {
+			release()
+		}
+	}
+	return wrapped, release
+}
+
 // connectTailcat races tailcat clients across the server's active relays and returns the first
 // client that completes the DERP meow handshake without waiting for slower relays to tear down.
 func connectTailcat(
@@ -422,9 +445,12 @@ func connectTailcat(
 	relays []relayEntry,
 	logf logger.Logf,
 ) (tunnelClient, error) {
-	hookedLogf := wrapTailcatLogf(logf)
 	return raceTailcat(ctx, relays, func(dialCtx context.Context, r relayEntry) (tunnelClient, error) {
-		defer enableSocketHook()
+		hookedLogf, releaseGuard := acquireTailcatEngineGuard(logf)
+		defer releaseGuard()
+		if err := dialCtx.Err(); err != nil {
+			return nil, err
+		}
 		ci := tailcat.ConnInfo{
 			ServerPublic:      addr.ServerKey,
 			ServerDiscoPublic: addr.DiscoKey,

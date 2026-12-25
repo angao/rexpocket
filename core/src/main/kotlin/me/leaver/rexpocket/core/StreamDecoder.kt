@@ -169,6 +169,12 @@ internal class StreamDecoder(nonce: ULong) {
                     if (p.have == RECORD_HEADER_BYTES) {
                         val tag = readU16Le(cur.header, 0)
                         val payload = readU32Le(cur.header, 2)
+                        if (payload > MAX_SNAPSHOT_RECORD_BYTES) {
+                            throw DroppedStream(
+                                "Snapshot record too large ($payload bytes)",
+                                restart = true,
+                            )
+                        }
                         val isFinish = tag == TAG_FINISH
                         if (payload == 0L && isFinish) {
                             emitSnapshot(cur, chunk, i, end = true, out)
@@ -436,6 +442,8 @@ internal class StreamDecoder(nonce: ULong) {
         val SNAPSHOT_MAGIC = "GHOSTSNP".toByteArray(Charsets.US_ASCII) + byteArrayOf(1, 0)
         const val RECORD_HEADER_BYTES = 10
         const val TAG_FINISH = 6
+        /** Matches native/ghostty/shim.c's RP_SNAPSHOT_MAX_RECORD so corrupt headers cannot wedge framing. */
+        const val MAX_SNAPSHOT_RECORD_BYTES = 64L * 1024 * 1024
 
         val PREFIX = "rex1;".toByteArray(Charsets.US_ASCII)
         const val ESC = 0x1b.toByte()

@@ -13,6 +13,13 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"tailscale.com/health"
+	"tailscale.com/net/netmon"
+	"tailscale.com/net/tsdial"
+	"tailscale.com/util/eventbus"
+	"tailscale.com/util/usermetric"
+	"tailscale.com/wgengine"
 )
 
 const sampleRexAddr = "rxAQEg4E09oEuWEvxt_7zdgXP_yfUkMAMkxplVOr4NRJF49hsCIPa0sCgAqnfYX4pO_yASf65h8agfdq50kj8s1TTe6iUMAyA_tQ4Im7Aj5AkiDsZK-9EW43lb4ezrU4gQPV7sfcjwcAQEA-sD_A"
@@ -1009,6 +1016,94 @@ func TestWrapTailcatLogfReenablesSocketHook(t *testing.T) {
 	if forwarded != "Creating WireGuard device..." {
 		t.Fatalf("forwarded = %q", forwarded)
 	}
+}
+
+func TestTailcatEngineGuardSerializesNetnsWindow(t *testing.T) {
+	var inEngine atomic.Int32
+	var overlaps atomic.Int32
+	var readerSawDisabled atomic.Int32
+	var netnsDisabled atomic.Bool
+
+	const workers = 6
+	var wg sync.WaitGroup
+	stopReaders := make(chan struct{})
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		for {
+			select {
+			case <-stopReaders:
+				return
+			default:
+				netnsMu.RLock()
+				if netnsDisabled.Load() {
+					readerSawDisabled.Add(1)
+				}
+				netnsMu.RUnlock()
+			}
+		}
+	}()
+
+	var workerWG sync.WaitGroup
+	for range workers {
+		workerWG.Add(1)
+		go func() {
+			defer workerWG.Done()
+			wrapped, release := acquireTailcatEngineGuard(nil)
+			defer release()
+			if inEngine.Add(1) > 1 {
+				overlaps.Add(1)
+			}
+			// Simulate tailcat.go:2075 -> userspace.go:324 -> magicsock -> userspace.go:627.
+			netnsDisabled.Store(true)
+			wrapped("[v1] using fake (no-op) tun device")
+			netnsDisabled.Store(false)
+			time.Sleep(2 * time.Millisecond)
+			inEngine.Add(-1)
+			wrapped("Engine created.")
+		}()
+	}
+	workerWG.Wait()
+	close(stopReaders)
+	wg.Wait()
+
+	if got := overlaps.Load(); got != 0 {
+		t.Fatalf("concurrent engine-init overlaps = %d, want 0", got)
+	}
+	if got := readerSawDisabled.Load(); got != 0 {
+		t.Fatalf("tsnet reader observed disabled netns %d times, want 0", got)
+	}
+}
+
+func TestTailcatEngineGuardReleasesWhenRealUserspaceEngineStarts(t *testing.T) {
+	wrapped, release := acquireTailcatEngineGuard(nil)
+	defer release()
+
+	bus := eventbus.New()
+	defer bus.Close()
+	mon := netmon.NewStatic()
+	defer mon.Close()
+	dialer := &tsdial.Dialer{Logf: wrapped}
+	dialer.SetBus(bus)
+	conf := wgengine.Config{
+		NetMon:        mon,
+		Dialer:        dialer,
+		Metrics:       new(usermetric.Registry),
+		HealthTracker: health.NewTracker(bus),
+		EventBus:      bus,
+	}
+	eng, err := wgengine.NewUserspaceEngine(wrapped, conf)
+	if err != nil {
+		t.Fatalf("NewUserspaceEngine failed: %v", err)
+	}
+	defer eng.Close()
+
+	// NewUserspaceEngine must have triggered release() before returning so DERP I/O
+	// and tsnet operations do not stay blocked behind netnsMu.
+	if !netnsMu.TryRLock() {
+		t.Fatal("netnsMu remained locked after wgengine.NewUserspaceEngine returned; upstream 'Engine created.' log likely changed")
+	}
+	netnsMu.RUnlock()
 }
 
 func TestRelayStoreTreatsFutureFetchedAtAsStale(t *testing.T) {

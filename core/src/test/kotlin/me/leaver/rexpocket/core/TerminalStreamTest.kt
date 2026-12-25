@@ -622,6 +622,54 @@ class TerminalStreamTest {
         }
     }
 
+    @Test
+    fun deterministicOversizedSnapshotTerminatesAfterMaxAttempts() = runBlocking {
+        val welcome = ByteArray(32).apply {
+            this[0] = 0x81.toByte()
+            ByteArray(16) { 9 }.copyInto(this, 1)
+        }.toByteString()
+        val magicPrefix = ("GHOSTSNP".toByteArray() + byteArrayOf(1, 0)).toByteString()
+        // Record header with payload = 0xFFFFFFFF (4 GiB) sent on a second frame.
+        val corruptHeader = byteArrayOf(1, 0, -1, -1, -1, -1, 0, 0, 0, 0).toByteString()
+        val tickets = AtomicInteger(0)
+        val listener = object : WebSocketListener() {
+            override fun onMessage(webSocket: WebSocket, bytes: ByteString) {
+                webSocket.send(welcome)
+                webSocket.send(magicPrefix)
+                webSocket.send(corruptHeader)
+            }
+
+            override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
+                webSocket.close(code, reason)
+            }
+        }
+        MockWebServer().use { server ->
+            repeat(8) {
+                server.enqueue(
+                    MockResponse().withWebSocketUpgrade(listener)
+                        .setHeader("Sec-WebSocket-Protocol", TerminalStream.PROTOCOL),
+                )
+            }
+            val stream = TerminalStream(
+                Endpoint(server.hostName, server.port, plaintext = true),
+                { RexClient.defaultHttp() },
+            ) {
+                tickets.incrementAndGet()
+                Base64.getUrlEncoder().encodeToString(ByteArray(16) { 7 })
+            }
+            try {
+                val error = withTimeout(15_000) {
+                    runCatching { stream.feeds().collect {} }.exceptionOrNull()
+                }
+                assertTrue("expected DroppedStream, got $error", error is DroppedStream)
+                // Initial attempt + MAX_ATTEMPTS (5) retries = 6 total tickets, never an infinite loop.
+                assertEquals(6, tickets.get())
+            } finally {
+                stream.close()
+            }
+        }
+    }
+
     private fun portOpen(host: String, port: Int): Boolean = try {
         Socket().use { it.connect(InetSocketAddress(host, port), 800); true }
     } catch (_: Exception) {

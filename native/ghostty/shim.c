@@ -602,6 +602,35 @@ static int rp_input_flags(RpTerminal *t, uint8_t *flags) {
       (alt.value ? RP_INPUT_ALT_SCROLL : 0);
   return r;
 }
+static int is_valid_utf8(const uint8_t *s, size_t len) {
+  size_t i = 0;
+  while (i < len) {
+    uint8_t b0 = s[i];
+    if (b0 < 0x80) {
+      i += 1;
+    } else if (b0 >= 0xC2 && b0 <= 0xDF) {
+      if (i + 1 >= len || (s[i + 1] & 0xC0) != 0x80)
+        return 0;
+      i += 2;
+    } else if (b0 >= 0xE0 && b0 <= 0xEF) {
+      if (i + 2 >= len || (s[i + 1] & 0xC0) != 0x80 || (s[i + 2] & 0xC0) != 0x80)
+        return 0;
+      if ((b0 == 0xE0 && s[i + 1] < 0xA0) || (b0 == 0xED && s[i + 1] >= 0xA0))
+        return 0;
+      i += 3;
+    } else if (b0 >= 0xF0 && b0 <= 0xF4) {
+      if (i + 3 >= len || (s[i + 1] & 0xC0) != 0x80 ||
+          (s[i + 2] & 0xC0) != 0x80 || (s[i + 3] & 0xC0) != 0x80)
+        return 0;
+      if ((b0 == 0xF0 && s[i + 1] < 0x90) || (b0 == 0xF4 && s[i + 1] >= 0x90))
+        return 0;
+      i += 4;
+    } else {
+      return 0;
+    }
+  }
+  return 1;
+}
 static int rp_mouse(RpTerminal *t, GhosttyMouseButton button, int release,
                     int col, int row, uint32_t cw, uint32_t ch, uint8_t *out,
                     size_t capacity, size_t *len) {
@@ -660,6 +689,12 @@ static int rp_mouse(RpTerminal *t, GhosttyMouseButton button, int release,
                                          out + *len, capacity - *len, &tail);
       if (r == 0)
         *len += tail;
+    }
+    if (r == 0 && !is_valid_utf8(out, *len)) {
+      // Rex's com.superlogical.terminal.write sends UTF-8 JSON strings. Legacy
+      // X10 reports for cols/rows >= 95 emit raw bytes >= 0x80 that UTF-8
+      // decoding would corrupt into U+FFFD + stray PTY bytes; drop them instead.
+      *len = 0;
     }
   }
   return r;

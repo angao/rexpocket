@@ -1254,6 +1254,24 @@ class TerminalSessionTest {
         assertTrue("framePending wedged after disable/re-enable race", finalReady.await(2, java.util.concurrent.TimeUnit.SECONDS))
     }
 
+    @Test fun x10MouseDropsNonUtf8HighColumnsWhileSgrEncodesThem() {
+        val session = requireNotNull(TerminalSession.create(120, 10))
+        sessions += session
+        // Enable legacy X10/normal mouse reporting (without SGR 1006).
+        session.feedOutput("\u001b[?1000h".toByteArray())
+        // Column 94 -> 32 + 94 + 1 = 127 (0x7F, valid UTF-8).
+        val ok94 = session.encodeClick(94, 0, 10, 20)
+        assertEquals("\u001b[M \u007f!\u001b[M#\u007f!", ok94.decodeToString())
+        // Column 95 -> 32 + 95 + 1 = 128 (0x80, invalid UTF-8) must be dropped instead of corrupted to U+FFFD.
+        assertTrue(session.encodeClick(95, 0, 10, 20).isEmpty())
+        assertTrue(session.encodeWheel(down = true, column = 95, row = 0, cellWidthPx = 10, cellHeightPx = 20).isEmpty())
+
+        // Enabling SGR 1006 produces pure-ASCII coordinates at any column.
+        session.feedOutput("\u001b[?1006h".toByteArray())
+        val sgr95 = session.encodeClick(95, 0, 10, 20)
+        assertEquals("\u001b[<0;96;1M\u001b[<0;96;1m", sgr95.decodeToString())
+    }
+
     private companion object {
         const val SNAPSHOT_BYTES = 1260
     }

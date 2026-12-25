@@ -779,7 +779,7 @@ internal data class SwipeAction(
 )
 
 private val SWIPE_ACTION_BUTTON_SIZE = 48.dp
-internal val SWIPE_ACTIONS_WIDTH = SWIPE_ACTION_BUTTON_SIZE * 2 + 10.dp + 12.dp + 2.dp
+private val SWIPE_ACTIONS_WIDTH = SWIPE_ACTION_BUTTON_SIZE * 2 + 10.dp + 12.dp + 2.dp
 private val SWIPE_PILL_RADIUS = 36.dp
 
 /** Coordinates open swipe-reveal rows within a screen or sheet so tapping outside closes them. */

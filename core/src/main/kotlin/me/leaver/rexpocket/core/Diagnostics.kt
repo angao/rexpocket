@@ -34,8 +34,6 @@ class DiagnosticsSession(
 
     val running: Boolean get() = out != null
 
-    fun elapsedMillis(): Long = clock() - startedAtMillis
-
     /** Appends one line; false once the session is over, so the caller can stop asking. */
     @Synchronized
     fun line(text: String): Boolean {

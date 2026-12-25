@@ -72,6 +72,11 @@ func activePlatform() Platform {
 
 var installOnce sync.Once
 
+// netnsMu serializes tailcat's engine-init window (where tailcat calls process-wide
+// netns.SetEnabled(false) before wgengine.NewUserspaceEngine re-enables it) against
+// other tailcat dials and tsnet socket setup/rebind.
+var netnsMu sync.RWMutex
+
 func install() {
 	installOnce.Do(func() {
 		netmon.RegisterInterfaceGetter(interfaces)
@@ -127,7 +132,10 @@ func Start(dir, hostname, controlURL string, platform Platform, verbose bool) (*
 		Logf:       logf,
 		UserLogf:   logf,
 	}
-	if err := n.server.Start(); err != nil {
+	netnsMu.RLock()
+	err = n.server.Start()
+	netnsMu.RUnlock()
+	if err != nil {
 		n.Close()
 		return nil, err
 	}
@@ -336,8 +344,10 @@ func (n *Node) NetworkChanged() {
 	// Rebind gives magicsock fresh sockets on the new network and drops DERP TCP streams bound to
 	// vanished interface IPs; ReSTUN finds the new endpoints.
 	if mc, ok := sys.MagicSock.GetOK(); ok && mc != nil {
+		netnsMu.RLock()
 		mc.Rebind()
 		mc.ReSTUN("network-changed")
+		netnsMu.RUnlock()
 	}
 }
 

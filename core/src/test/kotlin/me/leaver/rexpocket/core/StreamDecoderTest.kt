@@ -134,7 +134,7 @@ class StreamDecoderTest {
             write("GHOSTSNP".toByteArray())
             write(byteArrayOf(1, 0))
             write(byteArrayOf(2, 0))
-            write(le32(100 * 1024 * 1024)) // > 64 MiB payload length
+            write(le32(32 * 1024 * 1024)) // large valid record <= 64 MiB
             write(byteArrayOf(0, 0, 0, 0))
             write("binary-payload-chunk".toByteArray())
         }.toByteArray()
@@ -148,6 +148,23 @@ class StreamDecoderTest {
         assertEquals(1, second.size)
         val snap2 = second.single() as TerminalFeed.Snapshot
         assertTrue(!snap2.start && !snap2.end)
+    }
+
+    @Test
+    fun oversizedSnapshotRecordFailsStreamWithRestartInsteadOfWedging() {
+        for (payloadSize in listOf(64 * 1024 * 1024 + 1, -1 /* 0xFFFFFFFFu = 4 GiB */)) {
+            val header = java.io.ByteArrayOutputStream().apply {
+                write("GHOSTSNP".toByteArray())
+                write(byteArrayOf(1, 0))
+                write(byteArrayOf(1, 0))
+                write(le32(payloadSize))
+                write(byteArrayOf(0, 0, 0, 0))
+                write("after".toByteArray())
+            }.toByteArray()
+            val error = runCatching { StreamDecoder(nonce).feed(header) }.exceptionOrNull()
+            assertTrue("expected DroppedStream for payload=$payloadSize, got $error", error is DroppedStream)
+            assertTrue("oversized record must force fresh snapshot restart", (error as DroppedStream).restart)
+        }
     }
 
     @Test
