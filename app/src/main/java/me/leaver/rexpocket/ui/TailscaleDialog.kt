@@ -28,6 +28,7 @@ import me.leaver.rexpocket.R
 import me.leaver.rexpocket.core.TailscaleMode
 import me.leaver.rexpocket.data.TailscaleSettings
 import me.leaver.rexpocket.net.TailscaleStatus
+import me.leaver.rexpocket.net.defaultHostname
 import me.leaver.rexpocket.net.normalizeControlUrl
 
 /** Tailscale's backend state in the app's own words; empty while nothing is running. */
@@ -78,6 +79,7 @@ private fun TailscaleEditor(
     onLeave: () -> Unit,
 ) {
     val context = LocalContext.current
+    val defaultNodeName = remember(context) { defaultHostname(context) }
     var mode by remember(initial.mode) { mutableStateOf(initial.mode) }
     var hostname by remember(initial.hostname) { mutableStateOf(initial.hostname) }
     var controlUrl by remember(initial.controlUrl) { mutableStateOf(initial.controlUrl) }
@@ -119,6 +121,7 @@ private fun TailscaleEditor(
         Field(
             hint = stringResource(R.string.tailscale_hostname),
             value = hostname,
+            placeholder = defaultNodeName,
             onChange = { hostname = it },
         )
         Spacer(Modifier.height(10.dp))

@@ -8,6 +8,7 @@ import android.net.NetworkCapabilities
 import android.net.NetworkRequest
 import android.os.Build
 import android.os.ParcelFileDescriptor
+import android.provider.Settings
 import android.util.Log
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.currentCoroutineContext
@@ -191,7 +192,7 @@ class TailscaleBox(context: Context) {
         val started = try {
             Tailnet.start(
                 stateDirectory.apply { mkdirs() }.absolutePath,
-                sanitizeHostname(hostname).ifBlank { defaultHostname() },
+                sanitizeHostname(hostname).ifBlank { defaultHostname(context) },
                 controlUrl,
                 platform,
                 BuildConfig.DEBUG,
@@ -606,14 +607,38 @@ class TailscaleBox(context: Context) {
     }
 }
 
+private val NON_HOSTNAME_RUN = Regex("[^a-z0-9]+")
+
 /** Tailscale only accepts lowercase letters, digits and dashes in a node name. */
 fun sanitizeHostname(raw: String): String = raw.lowercase()
-    .map { if (it in 'a'..'z' || it in '0'..'9') it else '-' }
-    .joinToString("")
+    .replace(NON_HOSTNAME_RUN, "-")
     .trim('-')
     .take(63)
+    .trimEnd('-')
 
 /** Node name Tailscale registers when the settings leave the hostname empty. */
-fun defaultHostname(): String = sanitizeHostname(
-    listOf(Build.MANUFACTURER, Build.MODEL).filter { it.isNotBlank() }.joinToString("-"),
-).ifBlank { "rexpocket" }
+fun defaultHostname(context: Context): String {
+    val deviceName = runCatching {
+        Settings.Global.getString(context.contentResolver, Settings.Global.DEVICE_NAME)
+    }.getOrNull()
+    return resolveDefaultHostname(deviceName, Build.MANUFACTURER, Build.MODEL)
+}
+
+internal fun resolveDefaultHostname(
+    deviceName: String?,
+    manufacturer: String?,
+    model: String?,
+): String {
+    val asciiDeviceName = deviceName?.trim()?.takeIf { name ->
+        name.isNotEmpty() && name.none { it.code > 127 && it.isLetter() }
+    }
+    asciiDeviceName?.let(::sanitizeHostname)?.takeIf { it.isNotEmpty() }?.let { return it }
+    val brand = manufacturer.orEmpty().trim()
+    val device = model.orEmpty().trim()
+    val combined = when {
+        device.isEmpty() -> brand
+        brand.isEmpty() || device.startsWith(brand, ignoreCase = true) -> device
+        else -> "$brand-$device"
+    }
+    return sanitizeHostname(combined).ifBlank { "rexpocket" }
+}
