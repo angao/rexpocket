@@ -169,7 +169,6 @@ internal fun SessionGridSheet(
     val currentPageView = sessionGridViewFor(state, view, currentPageSession.id)
     val headerTab = currentPageView?.activeWindow()
     val headerTitle = headerTab?.let { tabTitle(currentPageView, it, state) }
-    val headerPath = headerTab?.focusedBlock()?.id?.let { state.directories[it]?.displayPath }
     val headerSessionLabel = currentPageView?.label ?: currentPageSession.label
 
     val blurActive = LocalModalWindowBlur.current == true
@@ -303,10 +302,11 @@ internal fun SessionGridSheet(
                     Spacer(Modifier.width(10.dp))
                     Column(Modifier.weight(1f)) {
                         if (headerTitle != null) {
-                            TabInlineTitle(
-                                title = headerTitle,
-                                directory = headerPath,
-                                primaryWeight = FontWeight.SemiBold,
+                            SingleLineLabel(
+                                headerTitle.text,
+                                color = Colors.ink,
+                                fontWeight = FontWeight.SemiBold,
+                                keepPathEnd = headerTitle.fromDirectory,
                             )
                             Text(
                                 headerSessionLabel,
@@ -512,8 +512,6 @@ private fun TabPreviewCard(
     onLongClick: () -> Unit,
 ) {
     val title = tabTitle(view, window, state)
-    val focusedBlock = window.focusedBlock()
-    val directory = focusedBlock?.id?.let { state.directories[it]?.displayPath }
     val program = tabProgram(window, state)
     val paneCount = window.blocks.size
     val activity = remember(window, state.blockStatus) {
@@ -615,16 +613,6 @@ private fun TabPreviewCard(
                     Modifier.weight(1f).padding(vertical = 8.dp),
                     verticalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
-                    if (directory != null) {
-                        Text(
-                            directory,
-                            color = themeColors.foreground.copy(alpha = 0.72f),
-                            fontSize = 10.sp,
-                            fontFamily = FontFamily.Monospace,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    }
                     paneLines.forEach { (prog, rec) ->
                         val word = rec?.let { statusWord(it) }
                         Row(verticalAlignment = Alignment.CenterVertically) {

@@ -224,12 +224,11 @@ internal fun SessionTopBar(
             Spacer(Modifier.width(10.dp))
             Column(Modifier.weight(1f)) {
                 // Keep the session row in place while the pane's title is loading.
-                InlineTitleWithPath(
-                    primary = title.orEmpty(),
-                    path = path?.takeIf { it != title },
-                    primaryWeight = FontWeight.SemiBold,
-                    keepPrimaryPathEnd = name == null && path != null,
-                    verticalAlignment = Alignment.Bottom,
+                SingleLineLabel(
+                    title.orEmpty(),
+                    color = Colors.ink,
+                    fontWeight = FontWeight.SemiBold,
+                    keepPathEnd = view != null && name == null && path != null,
                 )
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     val displayPhase = rememberSettledPhase(state.phase)
@@ -791,8 +790,9 @@ private const val OFF_SCREEN_PX = 100_000f
 
 /**
  * A tab's name, as the desktop's sidebar writes it. A tab someone named keeps its name; one left at
- * Rex's generated "Window" label takes the title its focused pane's program set, such as
- * `π - rexpocket`. Shell titles include the full working directory for display and search.
+ * Rex's generated "Window" label takes its focused pane's custom label, program title (such as
+ * `π - rexpocket`), or non-shell program name, falling back to the working directory for plain
+ * shells.
  */
 @Composable
 internal fun tabTitle(view: SessionView, window: WindowInfo, state: PocketState): TabTitle {
@@ -808,31 +808,23 @@ internal fun resolveTabTitle(
 ): TabTitle {
     namedTabTitle(window, state)?.let { return TabTitle(it) }
     val path = window.focusedBlock()?.id?.let { state.directories[it]?.displayPath }
-    if (path != null) {
-        val program = tabProgram(window, state)?.takeIf { it.isNotBlank() }
-        return TabTitle(
-            text = if (program != null) "$program $path" else path,
-            fromDirectory = true,
-            prefix = program,
-            path = if (program != null) path else null,
-        )
-    }
+    if (path != null) return TabTitle(path, fromDirectory = true)
+    val program = tabProgram(window, state)?.takeIf { it.isNotBlank() }
+    if (program != null) return TabTitle(program)
     return TabTitle(numberFallback(view.windows.indexOf(window) + 1))
 }
 
 internal data class TabTitle(
     val text: String,
     val fromDirectory: Boolean = false,
-    /** Shell program name and directory split out when [text] is `"$program $path"`. */
-    val prefix: String? = null,
-    val path: String? = null,
 )
 
-/** A custom title or program name that identifies the tab on its own. */
+/** A custom tab/pane label, program title, or non-shell program name that identifies the tab on its own. */
 private fun namedTabTitle(window: WindowInfo, state: PocketState): String? {
     if (!GENERATED_WINDOW_LABEL.matches(window.label)) return window.label
-    val pane = window.focusedBlock()?.id ?: return null
-    return state.titles[pane] ?: state.programs[pane]?.takeUnless { programMark(it) == ProgramMark.Shell }
+    val focused = window.focusedBlock() ?: return null
+    focused.label.takeIf { it.isNotBlank() && it != "shell" }?.let { return it }
+    return state.titles[focused.id] ?: state.programs[focused.id]?.takeUnless { programMark(it) == ProgramMark.Shell }
 }
 
 /** What a tab's tile shows: the program in its focused pane. */

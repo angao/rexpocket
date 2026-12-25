@@ -1320,12 +1320,9 @@ private fun TabCard(
     ) { window ->
         val title = tabTitles[window.id] ?: tabTitle(view, window, state)
         val activity = window.blocks.firstNotNullOfOrNull { state.activityOf(it) }
-        val focusedBlockId = window.focusedBlock()?.id
-        val directory = focusedBlockId?.let { state.directories[it]?.displayPath }
         val tabOpening = opening?.blocks(Opening.Existing(hostId, row.session.id, window.id)) == true
         TabRow(
             title = title,
-            directory = directory,
             window = window,
             state = state,
             activity = activity,
@@ -1338,13 +1335,12 @@ private fun TabCard(
 
 /**
  * One tab row with Rex iOS's information density: stacked pane tile + live badge on the left,
- * primary title + inline muted working directory on one line, and an optional compact
+ * primary title (falling back to the shell working directory when unnamed), and an optional compact
  * attention/multi-pane subtitle only when relevant.
  */
 @Composable
 private fun TabRow(
     title: TabTitle,
-    directory: String?,
     window: WindowInfo,
     state: PocketState,
     activity: ProgramRecord?,
@@ -1392,10 +1388,11 @@ private fun TabRow(
             }
             Spacer(Modifier.width(KEY_TEXT - KEY_MARK - TILE))
             Column(Modifier.weight(1f).padding(vertical = 10.dp)) {
-                TabInlineTitle(
-                    title = title,
-                    directory = directory,
-                    primaryWeight = FontWeight.Medium,
+                SingleLineLabel(
+                    title.text,
+                    color = Colors.ink,
+                    fontWeight = FontWeight.Medium,
+                    keepPathEnd = title.fromDirectory,
                 )
                 if (secondaryText.isNotEmpty()) {
                     Spacer(Modifier.height(2.dp))

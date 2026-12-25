@@ -706,69 +706,6 @@ internal fun TerminalPreviewSurface(
     )
 }
 
-/** Projects a [TabTitle] and optional working directory into [InlineTitleWithPath]. */
-@Composable
-internal fun TabInlineTitle(
-    title: TabTitle?,
-    directory: String?,
-    primaryWeight: FontWeight,
-) {
-    val primaryText = title?.prefix ?: title?.text.orEmpty()
-    val inlinePath = title?.path ?: directory?.takeIf {
-        title?.fromDirectory != true && title?.text?.contains(it) != true
-    }
-    InlineTitleWithPath(
-        primary = primaryText,
-        path = inlinePath,
-        primaryWeight = primaryWeight,
-        keepPrimaryPathEnd = title?.fromDirectory == true && title.prefix == null,
-    )
-}
-
-/** Inline primary title with optional muted trailing directory path (used in tab rows and headers). */
-@Composable
-internal fun InlineTitleWithPath(
-    primary: String,
-    path: String?,
-    primaryWeight: FontWeight,
-    keepPrimaryPathEnd: Boolean,
-    modifier: Modifier = Modifier,
-    verticalAlignment: Alignment.Vertical = Alignment.CenterVertically,
-) {
-    if (path == null) {
-        SingleLineLabel(
-            primary,
-            color = Colors.ink,
-            fontWeight = primaryWeight,
-            keepPathEnd = keepPrimaryPathEnd,
-            modifier = modifier,
-        )
-    } else {
-        TwoLabelRow(
-            leading = {
-                SingleLineLabel(
-                    primary,
-                    color = Colors.ink,
-                    fontWeight = primaryWeight,
-                    keepPathEnd = keepPrimaryPathEnd,
-                )
-            },
-            trailing = {
-                SingleLineLabel(
-                    path,
-                    color = Colors.muted,
-                    fontSize = TextStyles.subhead,
-                    keepPathEnd = true,
-                )
-            },
-            modifier = modifier,
-            gap = 6.dp,
-            fillWidth = false,
-            verticalAlignment = verticalAlignment,
-        )
-    }
-}
-
 internal val SwipeRevealSpring = spring<Float>(dampingRatio = 0.85f, stiffness = 420f)
 
 internal data class SwipeAction(
