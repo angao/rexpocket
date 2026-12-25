@@ -14,6 +14,7 @@ To move to a newer Ghostty: change `revision`, `source_url` and `source_sha256` 
 """
 
 import argparse
+import fcntl
 import hashlib
 import json
 import os
@@ -115,6 +116,14 @@ def main():
     host = {"Darwin": "macos", "Linux": "linux"}[platform.system()]
     cache = BUILD / "cache"
     cache.mkdir(parents=True, exist_ok=True)
+    # Gradle runs :app:buildGhostty and :app:buildGhosttyHost in parallel; serialize access to the
+    # shared download/extract cache and Zig build directory so concurrent tasks do not race.
+    with open(BUILD / ".lock", "w") as lock_file:
+        fcntl.flock(lock_file, fcntl.LOCK_EX)
+        _build(args, manifest, arch, host, cache)
+
+
+def _build(args, manifest, arch, host, cache):
 
     zig = manifest["zig"][f"{arch}-{host}"]
     zig_archive = cache / Path(zig["tarball"]).name
