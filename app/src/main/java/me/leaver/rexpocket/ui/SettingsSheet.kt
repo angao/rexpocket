@@ -101,7 +101,7 @@ import me.leaver.rexpocket.net.TailscaleStatus
 import me.leaver.rexpocket.update.UpdateState
 
 /** Where the credit for the interface goes; the README carries the long version. */
-private const val SOURCE_URL = "https://github.com/leizhiyuan/rexpocket"
+private const val SOURCE_URL = "https://github.com/angao/rexpocket"
 
 private sealed interface SettingsDest {
     sealed interface Page : SettingsDest
