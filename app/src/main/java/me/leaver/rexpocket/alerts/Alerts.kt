@@ -79,9 +79,11 @@ internal class AlertTokenStore(
         prefs.edit().putString(KEY_TOKENS, obj.toString()).apply()
     }
 
+    /** Issues a token for [target], optionally revoking matching tokens in the same prefs write. */
     @Synchronized
-    fun issue(target: AlertTarget): String {
+    fun issue(target: AlertTarget, revokeWhere: ((AlertTarget) -> Boolean)? = null): String {
         val map = loadedLocked()
+        if (revokeWhere != null) map.entries.removeAll { revokeWhere(it.value) }
         while (map.size >= limit) map.remove(map.keys.first())
         val token = UUID.randomUUID().toString()
         map[token] = target
@@ -160,8 +162,9 @@ object Alerts {
         if (!allowed(context)) return
         channels(context)
         val store = tokens(context)
-        store.revokeWhere { it.hostId == alert.target.hostId && it.blockId == alert.target.blockId }
-        val token = store.issue(alert.target)
+        val token = store.issue(alert.target) {
+            it.hostId == alert.target.hostId && it.blockId == alert.target.blockId
+        }
         val open = Intent(context, MainActivity::class.java)
             .setData(Uri.Builder().scheme(SCHEME).authority("open").appendPath(token).build())
             .addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP)

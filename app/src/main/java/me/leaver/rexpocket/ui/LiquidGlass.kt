@@ -724,6 +724,7 @@ internal fun Modifier.glassOrb(
         .outerGlassShadow(
             shape = shape,
             dark = dark,
+            cached = true,
             radius = shadowRadius,
             offsetY = 5.dp,
             color = shadowColor,

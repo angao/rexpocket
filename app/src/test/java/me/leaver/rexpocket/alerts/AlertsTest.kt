@@ -34,4 +34,20 @@ class AlertsTest {
         assertEquals(targetB, thirdProcess.consume(tokenB))
         assertNull(thirdProcess.consume(tokenB))
     }
+
+    @Test
+    fun issueWithRevokeWhereReplacesMatchingTokensAtomically() {
+        val prefs = FakeSharedPreferences()
+        val store = AlertTokenStore(prefs)
+        val targetA = AlertTarget("host-a", "session-1", "block-1")
+        val targetB = AlertTarget("host-a", "session-1", "block-2")
+
+        val oldToken = store.issue(targetA)
+        val otherToken = store.issue(targetB)
+        val newToken = store.issue(targetA) { it.hostId == "host-a" && it.blockId == "block-1" }
+
+        assertNull(store.consume(oldToken))
+        assertEquals(targetA, store.consume(newToken))
+        assertEquals(targetB, store.consume(otherToken))
+    }
 }

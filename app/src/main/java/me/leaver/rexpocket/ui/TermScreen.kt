@@ -591,6 +591,14 @@ internal fun TermScreen(
         val currentPanes by rememberUpdatedState(panes)
         val currentFocusedId by rememberUpdatedState(focused?.id)
         val currentDismissKeyboard by rememberUpdatedState(::dismissTerminalKeyboard)
+        val currentTyped by rememberUpdatedState<(ByteArray, () -> Unit, Boolean) -> Boolean> { bytes, flushFirst, fromComposing ->
+            typed(bytes, flushFirst, fromComposing)
+        }
+        val paneOnTyped = remember {
+            { bytes: ByteArray, flushFirst: () -> Unit, fromComposing: Boolean ->
+                currentTyped(bytes, flushFirst, fromComposing)
+            }
+        }
         val paneOnLink = remember {
             { link: TerminalLink ->
                 currentDismissKeyboard()
@@ -651,7 +659,7 @@ internal fun TermScreen(
                 cursorSettings = cursorSettings,
                 onFont = onFont,
                 onInput = onInput,
-                onTyped = { bytes, flushFirst, fromComposing -> typed(bytes, flushFirst, fromComposing) },
+                onTyped = paneOnTyped,
                 onLink = paneOnLink,
                 onResize = paneOnResize,
                 onSession = paneOnSession,

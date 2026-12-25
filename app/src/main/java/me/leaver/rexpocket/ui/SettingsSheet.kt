@@ -65,8 +65,11 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleResumeEffect
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.repeatOnLifecycle
 import kotlinx.coroutines.delay
 import me.leaver.rexpocket.BuildConfig
 import me.leaver.rexpocket.R
@@ -1423,13 +1426,16 @@ private fun BlinkingPreviewCursor(
     width: androidx.compose.ui.unit.Dp,
     height: androidx.compose.ui.unit.Dp,
 ) {
+    val lifecycleOwner = LocalLifecycleOwner.current
     var blinkOn by remember { mutableStateOf(true) }
-    LaunchedEffect(cursorSettings.blink, cursorSettings.style) {
+    LaunchedEffect(cursorSettings.blink, cursorSettings.style, lifecycleOwner) {
         blinkOn = true
         if (!cursorSettings.blink) return@LaunchedEffect
-        while (true) {
-            delay(530L)
-            blinkOn = !blinkOn
+        lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            while (true) {
+                delay(530L)
+                blinkOn = !blinkOn
+            }
         }
     }
     Box(

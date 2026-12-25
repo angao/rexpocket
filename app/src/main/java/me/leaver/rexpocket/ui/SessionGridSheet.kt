@@ -562,6 +562,7 @@ private fun TabPreviewCard(
                             .outerGlassShadow(
                                 shape = cardShape,
                                 dark = dark,
+                                cached = true,
                                 radius = 12.dp,
                                 offsetY = 3.dp,
                                 color = Colors.accent.copy(alpha = if (dark) 0.36f else 0.24f),

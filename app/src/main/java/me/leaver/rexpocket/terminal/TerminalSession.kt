@@ -112,6 +112,9 @@ internal class TerminalSession private constructor(
     private var frameInts: IntBuffer? = null
     private var frameScratch: IntArray = EMPTY_INTS
     private val framePending = AtomicBoolean(false)
+    // While attached to an invisible view (e.g. backgrounded during the terminal grace window),
+    // VT bytes still feed the native emulator, but offscreen nativeFrame/parse work is paused.
+    @Volatile private var frameBuildsEnabled = true
     // Packed scroll state: bit 63 = scrollToBottom flag, low 32 bits = saturating signed line delta.
     private val pendingScroll = AtomicLong(0L)
     private var notifiedFrame: TerminalFrame? = null
@@ -195,13 +198,31 @@ internal class TerminalSession private constructor(
     }
 
     /**
+     * Enables or pauses async offscreen frame builds. While [enabled] is false (e.g. backgrounded
+     * during the terminal grace window), VT bytes still feed the native emulator, and re-enabling
+     * immediately builds one fresh frame if the emulator state advanced.
+     */
+    fun setFrameBuildsEnabled(enabled: Boolean) {
+        val wasEnabled = frameBuildsEnabled
+        frameBuildsEnabled = enabled
+        if (enabled && !wasEnabled) {
+            val current = published
+            if (current == null || current.version != version.get() || pendingScroll.get() != 0L) {
+                scheduleFrameBuild()
+            }
+        }
+    }
+
+    /**
      * Lock-free latest published frame for `TerminalView.onDraw`. Never blocks on VT parsing or JNI.
      * Triggers an async build when a newer version is waiting.
      */
     fun latestFrame(): TerminalFrame? {
         if (closed) return null
         val current = published
-        if (current == null || current.version != version.get()) scheduleFrameBuild()
+        if (current == null || current.version != version.get() || pendingScroll.get() != 0L) {
+            scheduleFrameBuild()
+        }
         return current?.frame
     }
 
@@ -209,11 +230,15 @@ internal class TerminalSession private constructor(
     fun frame(): TerminalFrame? = buildFrame(notify = false)
 
     private fun scheduleFrameBuild() {
-        if (closed || !framePending.compareAndSet(false, true)) return
+        if (closed || !frameBuildsEnabled) return
+        if (!framePending.compareAndSet(false, true)) return
         frameExecutor.execute {
             try {
-                while (!closed) {
+                while (true) {
+                    // Always clear framePending before checking frameBuildsEnabled so a concurrent
+                    // disable can never leave framePending permanently stuck at true.
                     framePending.set(false)
+                    if (closed || !frameBuildsEnabled) break
                     val targetVersion = version.get()
                     buildFrame(notify = true)
                     if (version.get() == targetVersion && !framePending.get()) break

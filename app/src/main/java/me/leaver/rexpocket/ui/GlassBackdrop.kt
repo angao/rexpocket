@@ -2,6 +2,7 @@ package me.leaver.rexpocket.ui
 
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.MutableLongState
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
@@ -106,7 +107,7 @@ internal class TerminalBackdrop(initialBaseColor: Color) : Backdrop {
 
     private val inverseScope = BackdropLayerScope()
     private val sampledPills =
-        java.util.Collections.newSetFromMap(java.util.WeakHashMap<LayoutCoordinates, Boolean>())
+        java.util.WeakHashMap<LayoutCoordinates, MutableLongState>()
 
     override val isCoordinatesDependent: Boolean = true
 
@@ -114,7 +115,7 @@ internal class TerminalBackdrop(initialBaseColor: Color) : Backdrop {
         gridVersion += 1L
     }
 
-    /** Bumps [gridVersion] only when [dirtyTopPx]..[dirtyBottomPx] intersects a sampled glass control. */
+    /** Bumps only the sampled glass controls whose vertical bounds intersect [dirtyTopPx]..[dirtyBottomPx]. */
     fun notifyGridUpdated(dirtyTopPx: Float, dirtyBottomPx: Float) {
         if (dirtyTopPx > dirtyBottomPx) return
         val termCoords = terminalCoordinates
@@ -122,13 +123,14 @@ internal class TerminalBackdrop(initialBaseColor: Color) : Backdrop {
             gridVersion += 1L
             return
         }
-        val iter = sampledPills.iterator()
+        val iter = sampledPills.entries.iterator()
         while (iter.hasNext()) {
-            val pill = iter.next()
+            val (pill, pillVersion) = iter.next()
             if (!pill.isAttached) {
                 iter.remove()
                 continue
             }
+            if (pill.size.width <= 0 || pill.size.height <= 0) continue
             val offset = try {
                 termCoords.localPositionOf(pill, Offset.Zero)
             } catch (_: IllegalArgumentException) {
@@ -137,8 +139,7 @@ internal class TerminalBackdrop(initialBaseColor: Color) : Backdrop {
             val pillTop = offset.y - BACKDROP_HALO_PX
             val pillBottom = offset.y + pill.size.height + BACKDROP_HALO_PX
             if (dirtyBottomPx >= pillTop && dirtyTopPx <= pillBottom) {
-                gridVersion += 1L
-                return
+                pillVersion.longValue += 1L
             }
         }
     }
@@ -148,16 +149,22 @@ internal class TerminalBackdrop(initialBaseColor: Color) : Backdrop {
         coordinates: LayoutCoordinates?,
         layerBlock: (GraphicsLayerScope.() -> Unit)?,
     ) {
-        // Subscribe to grid updates, IME lift, and theme paper changes (never 530ms cursor blink).
+        // Subscribe to full updates (IME lift, theme change) plus this pill's own dirty-span version
+        // (never 530ms cursor blink, and never dirty rows that only intersect other pills).
         @Suppress("UNUSED_VARIABLE")
         val version = gridVersion
+        val pillCoords = coordinates
+        if (pillCoords != null && pillCoords.isAttached) {
+            val pillVersion = sampledPills.getOrPut(pillCoords) { mutableLongStateOf(0L) }
+            @Suppress("UNUSED_VARIABLE")
+            val localVersion = pillVersion.longValue
+        }
         observeTransform?.invoke(density)
         drawRect(baseColor)
-        val pillCoords = coordinates ?: return
+        if (pillCoords == null) return
         val termCoords = terminalCoordinates ?: return
         val view = terminalView ?: return
         if (!pillCoords.isAttached || !termCoords.isAttached) return
-        sampledPills.add(pillCoords)
         withTransform({
             if (layerBlock != null) {
                 val pillSize = Size(pillCoords.size.width.toFloat(), pillCoords.size.height.toFloat())

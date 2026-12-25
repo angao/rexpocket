@@ -1200,6 +1200,60 @@ class TerminalSessionTest {
         assertTrue("expected IllegalArgumentException, got $error", error is IllegalArgumentException)
     }
 
+    @Test fun invisibleFrameConsumerDefersOffscreenBuildsUntilVisible() {
+        val session = requireNotNull(TerminalSession.create(40, 6))
+        sessions += session
+        val notifications = java.util.concurrent.atomic.AtomicInteger(0)
+        val firstReady = java.util.concurrent.CountDownLatch(1)
+        session.onChanged = {
+            if (notifications.incrementAndGet() == 1) firstReady.countDown()
+        }
+
+        // While invisible (e.g. backgrounded during grace window), output updates VT state without building frames.
+        session.setFrameBuildsEnabled(false)
+        session.feedOutput("hidden-1\r\nhidden-2".toByteArray())
+        Thread.sleep(80)
+        assertEquals(0, notifications.get())
+
+        // Becoming visible triggers a single build containing the accumulated VT state.
+        session.setFrameBuildsEnabled(true)
+        assertTrue(firstReady.await(2, java.util.concurrent.TimeUnit.SECONDS))
+        assertEquals(1, notifications.get())
+
+        val frame = requireNotNull(session.latestFrame())
+        val text = (0 until frame.rows).joinToString("\n") { frame.rowText(it).trimEnd() }
+        assertTrue(text, text.contains("hidden-1"))
+        assertTrue(text, text.contains("hidden-2"))
+    }
+
+    @Test fun rapidDisableAndReenableDuringQueuedBuildsNeverStallsFramePending() {
+        val session = requireNotNull(TerminalSession.create(40, 6))
+        sessions += session
+        val finalReady = java.util.concurrent.CountDownLatch(1)
+        val expectMarker = java.util.concurrent.atomic.AtomicBoolean(false)
+        session.onChanged = {
+            if (expectMarker.get()) {
+                val frame = session.latestFrame()
+                if (frame != null && (0 until frame.rows).any { frame.rowText(it).contains("FINAL_OK") }) {
+                    finalReady.countDown()
+                }
+            }
+        }
+
+        // Repeatedly queue async builds and immediately disable/re-enable to exercise the race
+        // between scheduleFrameBuild() and frameExecutor dequeuing while disabled.
+        repeat(60) { i ->
+            session.setFrameBuildsEnabled(true)
+            session.feedOutput("tick-$i\r\n".toByteArray())
+            session.setFrameBuildsEnabled(false)
+        }
+
+        expectMarker.set(true)
+        session.setFrameBuildsEnabled(true)
+        session.feedOutput("FINAL_OK".toByteArray())
+        assertTrue("framePending wedged after disable/re-enable race", finalReady.await(2, java.util.concurrent.TimeUnit.SECONDS))
+    }
+
     private companion object {
         const val SNAPSHOT_BYTES = 1260
     }

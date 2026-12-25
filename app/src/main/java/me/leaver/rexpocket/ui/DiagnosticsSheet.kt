@@ -11,7 +11,6 @@ import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -22,6 +21,10 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.repeatOnLifecycle
 import kotlinx.coroutines.delay
 import me.leaver.rexpocket.BuildConfig
 import me.leaver.rexpocket.R
@@ -45,7 +48,8 @@ internal fun SheetScope.DiagnosticsBody(
     onReview: (String) -> Unit,
 ) {
     val context = LocalContext.current
-    val capture by Diagnostics.captureState.collectAsState()
+    val lifecycleOwner = LocalLifecycleOwner.current
+    val capture by Diagnostics.captureState.collectAsStateWithLifecycle()
     var elapsedSec by remember {
         mutableLongStateOf(capture?.let { ((System.currentTimeMillis() - it.startedAt) / 1_000L).coerceAtLeast(0L) } ?: 0L)
     }
@@ -55,11 +59,14 @@ internal fun SheetScope.DiagnosticsBody(
     DisposableEffect(Unit) {
         onDispose { active = false }
     }
-    LaunchedEffect(capture != null) {
-        while (capture != null) {
-            val current = Diagnostics.capture(context) ?: break
-            elapsedSec = ((System.currentTimeMillis() - current.startedAt) / 1_000L).coerceAtLeast(0L)
-            delay(1_000)
+    LaunchedEffect(capture != null, lifecycleOwner) {
+        if (capture == null) return@LaunchedEffect
+        lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            while (capture != null) {
+                val current = Diagnostics.capture(context) ?: break
+                elapsedSec = ((System.currentTimeMillis() - current.startedAt) / 1_000L).coerceAtLeast(0L)
+                delay(1_000)
+            }
         }
     }
     fun stop() {

@@ -878,23 +878,23 @@ internal fun Modifier.dismissSwipeOnTapOutside(
 internal class SwipeDismissHandle(
     private val controller: SwipeDismissController?,
     private val key: Any,
-    private val rowBoundsRef: MutableRef<Rect?>,
-    private val actionsBoundsRef: MutableRef<Rect?>,
+    private val rowCoordsRef: MutableRef<LayoutCoordinates?>,
+    private val actionsCoordsRef: MutableRef<LayoutCoordinates?>,
 ) {
     fun closeOthers() {
         controller?.closeAll(exceptKey = key)
     }
 
     fun updateRowBounds(coords: LayoutCoordinates) {
-        rowBoundsRef.value = coords.boundsInRoot()
+        rowCoordsRef.value = coords
     }
 
     fun updateActionsBounds(coords: LayoutCoordinates) {
-        actionsBoundsRef.value = coords.boundsInRoot()
+        actionsCoordsRef.value = coords
     }
 
     fun clearActionsBounds() {
-        actionsBoundsRef.value = null
+        actionsCoordsRef.value = null
     }
 }
 
@@ -907,27 +907,27 @@ internal fun rememberSwipeDismissHandle(
 ): SwipeDismissHandle {
     val controller = LocalSwipeDismissController.current
     val key = remember { Any() }
-    val rowBoundsRef = remember { MutableRef<Rect?>(null) }
-    val actionsBoundsRef = remember { MutableRef<Rect?>(null) }
+    val rowCoordsRef = remember { MutableRef<LayoutCoordinates?>(null) }
+    val actionsCoordsRef = remember { MutableRef<LayoutCoordinates?>(null) }
     val currentDir by rememberUpdatedState(dir)
     val currentClose by rememberUpdatedState(onClose)
     DisposableEffect(controller, offsetX) {
-        if (controller != null) {
-            controller.register(
-                key = key,
-                offsetX = offsetX,
-                dir = { currentDir },
-                rowBoundsInRoot = { rowBoundsRef.value },
-                actionsBoundsInRoot = { actionsBoundsRef.value },
-                close = { currentClose() },
-            )
-            onDispose { controller.unregister(key) }
-        } else {
-            onDispose {}
+        controller?.register(
+            key = key,
+            offsetX = offsetX,
+            dir = { currentDir },
+            rowBoundsInRoot = { rowCoordsRef.value?.takeIf { it.isAttached }?.boundsInRoot() },
+            actionsBoundsInRoot = { actionsCoordsRef.value?.takeIf { it.isAttached }?.boundsInRoot() },
+            close = { currentClose() },
+        )
+        onDispose {
+            rowCoordsRef.value = null
+            actionsCoordsRef.value = null
+            controller?.unregister(key)
         }
     }
-    return remember(controller, key, rowBoundsRef, actionsBoundsRef) {
-        SwipeDismissHandle(controller, key, rowBoundsRef, actionsBoundsRef)
+    return remember(controller, key, rowCoordsRef, actionsCoordsRef) {
+        SwipeDismissHandle(controller, key, rowCoordsRef, actionsCoordsRef)
     }
 }
 

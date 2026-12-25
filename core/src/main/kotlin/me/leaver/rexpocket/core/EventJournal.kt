@@ -155,6 +155,6 @@ class EventJournal(
     private companion object {
         const val LIMIT_BYTES = 1L * 1024 * 1024
         const val FLUSH_LINES = 16
-        const val FLUSH_INTERVAL_NS = 1_000_000_000L
+        const val FLUSH_INTERVAL_NS = 5_000_000_000L
     }
 }

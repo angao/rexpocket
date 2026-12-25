@@ -55,24 +55,18 @@ class SnapshotStreamTest {
         sessions += session
         assertNull("ready() returns the session only once", decoder.ready())
 
-        var changes = 0
-        session.onChanged = { changes++ }
-
         val screenText = (0 until session.frame()!!.rows).joinToString("\n") { session.frame()!!.rowText(it).trimEnd() }
         assertTrue(screenText, screenText.contains("λ🦀"))
 
         // Feeding the remaining bytes through FINISH enables history restoration.
         assertEquals(SnapshotStream.WHOLE, decoder.feed(snapshot.copyOfRange(readyEnd, snapshot.size)))
-        var batches = 0
         while (true) {
             val rows = decoder.history(maxPages = 1)
             if (rows < 0) {
                 assertEquals(SnapshotStream.HISTORY_DONE, rows)
                 break
             }
-            batches++
         }
-        assertEquals(batches, changes)
         assertEquals(SnapshotStream.HISTORY_DONE, decoder.history())
     }
 

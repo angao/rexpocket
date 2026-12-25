@@ -165,12 +165,66 @@ class ForegroundTest {
             RexClient()
         }
         try {
+            session.setWatching(true)
             session.setActive(false)
             session.start(scope)
             withTimeout(6_000) { while (attempts.get() < 4) delay(20) }
             delay(100)
             session.setActive(true)
             withTimeout(1_000) { while (attempts.get() < 5) delay(20) }
+        } finally {
+            session.stop()
+            scope.cancel()
+        }
+    }
+
+    /** Backgrounded without Background Alerts: unreachable hosts pause retries until foreground or alerts turn on. */
+    @Test
+    fun backgroundWithoutWatchingPausesReconnectsUntilForeground() = runBlocking {
+        val port = ServerSocket(0).use { it.localPort }
+        val attempts = AtomicInteger()
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        val session = PocketSession(Endpoint("127.0.0.1", port)) {
+            attempts.incrementAndGet()
+            RexClient()
+        }
+        try {
+            session.setActive(false)
+            session.setWatching(false)
+            session.start(scope)
+            delay(600)
+            assertEquals("no background dials when alerts are off", 0, attempts.get())
+            session.setActive(true)
+            withTimeout(2_000) { while (attempts.get() < 1) delay(20) }
+            // Stale retry token from setActive(true) must not trigger an immediate 0ms second dial.
+            delay(150)
+            assertEquals("first failure must honor initial backoff", 1, attempts.get())
+        } finally {
+            session.stop()
+            scope.cancel()
+        }
+    }
+
+    /** Turning Background Alerts on while backgrounded resumes paused reconnects without double-dialing. */
+    @Test
+    fun enablingWatchingWakesBackgroundPausedReconnect() = runBlocking {
+        val port = ServerSocket(0).use { it.localPort }
+        val attempts = AtomicInteger()
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        val session = PocketSession(Endpoint("127.0.0.1", port)) {
+            attempts.incrementAndGet()
+            RexClient()
+        }
+        try {
+            session.setActive(false)
+            session.setWatching(false)
+            session.start(scope)
+            delay(600)
+            assertEquals(0, attempts.get())
+            session.setWatching(true)
+            withTimeout(2_000) { while (attempts.get() < 1) delay(20) }
+            delay(150)
+            assertEquals("first failure must honor initial backoff", 1, attempts.get())
         } finally {
             session.stop()
             scope.cancel()

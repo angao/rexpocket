@@ -1396,7 +1396,7 @@ class RexViewModel(app: Application) : AndroidViewModel(app) {
         val wasForeground = foregroundState.value
         val returning = visible && !wasForeground
         val leaving = !visible && wasForeground
-        val builtInTailnet = connections.values.any { usesBuiltInTailscale(it.target) }
+        val builtInTailnet = tailnetStarted.value != null || connections.values.any { usesBuiltInTailscale(it.target) }
         if (leaving && builtInTailnet) enqueueTailnetAway(tailscaleBox::leave)
         if (returning) {
             backgroundReleaseJob?.cancel()

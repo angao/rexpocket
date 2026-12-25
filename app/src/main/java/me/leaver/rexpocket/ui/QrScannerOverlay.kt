@@ -1,5 +1,6 @@
 package me.leaver.rexpocket.ui
 
+import android.os.SystemClock
 import android.util.Log
 import androidx.camera.core.CameraSelector
 import androidx.camera.core.ImageAnalysis
@@ -136,6 +137,7 @@ internal fun QrScannerSheetContent(
                     var boundAnalysis: ImageAnalysis? = null
                     val disposed = AtomicBoolean(false)
                     val decoder = QrFrameDecoder()
+                    var lastAnalyzeMs = 0L
                     val listener = Runnable {
                         if (disposed.get()) return@Runnable
                         try {
@@ -152,6 +154,11 @@ internal fun QrScannerSheetContent(
                             analysis.setAnalyzer(analysisExecutor) { image ->
                                 try {
                                     if (disposed.get() || delivered.get()) return@setAnalyzer
+                                    val nowMs = SystemClock.uptimeMillis()
+                                    if (lastAnalyzeMs != 0L && nowMs - lastAnalyzeMs < QR_ANALYZE_INTERVAL_MS) {
+                                        return@setAnalyzer
+                                    }
+                                    lastAnalyzeMs = nowMs
                                     val raw = decoder.decode(image) ?: return@setAnalyzer
                                     if (disposed.get()) return@setAnalyzer
                                     val parsed = PairingLinkParser.parse(raw)
@@ -308,10 +315,14 @@ private fun FooterPillButton(
 /** Pure-JVM ZXing QR decoder over CameraX YUV_420_888 luminance plane. */
 private class QrFrameDecoder {
     private val reader = QRCodeReader()
-    private val hints = EnumMap<DecodeHintType, Any>(DecodeHintType::class.java).apply {
+    private val fastHints = EnumMap<DecodeHintType, Any>(DecodeHintType::class.java).apply {
+        put(DecodeHintType.POSSIBLE_FORMATS, listOf(BarcodeFormat.QR_CODE))
+    }
+    private val thoroughHints = EnumMap<DecodeHintType, Any>(DecodeHintType::class.java).apply {
         put(DecodeHintType.POSSIBLE_FORMATS, listOf(BarcodeFormat.QR_CODE))
         put(DecodeHintType.TRY_HARDER, true)
     }
+    private var frameCount = 0
     private var yBuffer = ByteArray(0)
     private var rowBuffer = ByteArray(0)
 
@@ -341,12 +352,20 @@ private class QrFrameDecoder {
         }
 
         val source = PlanarYUVLuminanceSource(yBuffer, width, height, 0, 0, width, height, false)
-        return tryDecode(BinaryBitmap(HybridBinarizer(source)))
-            ?: tryDecode(BinaryBitmap(HybridBinarizer(source.invert())))
-            ?: tryDecode(BinaryBitmap(GlobalHistogramBinarizer(source)))
+        // Always try fast normal + inverted passes first so both light and dark-theme terminal QR
+        // codes lock on the first frame; reuse the binarized bitmaps for staggered TRY_HARDER passes.
+        val normalBitmap = BinaryBitmap(HybridBinarizer(source))
+        tryDecode(normalBitmap, fastHints)?.let { return it }
+        val invertedBitmap = BinaryBitmap(HybridBinarizer(source.invert()))
+        tryDecode(invertedBitmap, fastHints)?.let { return it }
+        return when (frameCount++ % 3) {
+            0 -> tryDecode(normalBitmap, thoroughHints)
+            1 -> tryDecode(invertedBitmap, thoroughHints)
+            else -> tryDecode(BinaryBitmap(GlobalHistogramBinarizer(source)), thoroughHints)
+        }
     }
 
-    private fun tryDecode(bitmap: BinaryBitmap): String? = try {
+    private fun tryDecode(bitmap: BinaryBitmap, hints: Map<DecodeHintType, Any>): String? = try {
         reader.decode(bitmap, hints).text
     } catch (_: Exception) {
         null
@@ -354,3 +373,5 @@ private class QrFrameDecoder {
         reader.reset()
     }
 }
+
+private const val QR_ANALYZE_INTERVAL_MS = 150L

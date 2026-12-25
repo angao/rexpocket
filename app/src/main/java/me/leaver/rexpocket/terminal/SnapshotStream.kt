@@ -72,38 +72,29 @@ internal open class SnapshotStream(
     /**
      * Restores up to [maxPages] scrollback pages into the terminal returned by [ready].
      * Returns the number of rows added (>= 0), [HISTORY_DONE], or [HISTORY_FAILED].
+     * Callers trigger frame builds via [TerminalSession.notifyChanged] on their own cadence.
      */
-    fun history(maxPages: Int = PAGES_PER_CALL): Int {
-        var session: TerminalSession? = null
-        val rows = lock.withLock {
-            val handle = decoder
-            if (handle == 0L) return HISTORY_DONE
-            val restored = target
-            when {
-                restored == null -> {
-                    closeDecoderLocked()
-                    HISTORY_FAILED
-                }
+    fun history(maxPages: Int = PAGES_PER_CALL): Int = lock.withLock {
+        val handle = decoder
+        if (handle == 0L) return HISTORY_DONE
+        val restored = target
+        when {
+            restored == null -> {
+                closeDecoderLocked()
+                HISTORY_FAILED
+            }
 
-                restored.isClosedLocked() -> {
-                    closeDecoderLocked()
-                    HISTORY_DONE
-                }
+            restored.isClosedLocked() -> {
+                closeDecoderLocked()
+                HISTORY_DONE
+            }
 
-                else -> {
-                    val result = GhosttyVt.nativeDecoderNext(handle, maxPages)
-                    if (result < 0) {
-                        closeAndDetachLocked()
-                    } else {
-                        restored.markChangedLocked()
-                        session = restored
-                    }
-                    result
-                }
+            else -> {
+                val result = GhosttyVt.nativeDecoderNext(handle, maxPages)
+                if (result < 0) closeAndDetachLocked() else restored.markChangedLocked()
+                result
             }
         }
-        session?.notifyChanged()
-        return rows
     }
 
     override fun close() = lock.withLock {

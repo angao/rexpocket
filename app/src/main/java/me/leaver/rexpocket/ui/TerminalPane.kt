@@ -467,12 +467,22 @@ internal suspend fun collectTerminalFeeds(
     }
 
     suspend fun restoreHistory(decoder: SnapshotStream) {
+        var lastNotifyMs = clockMs()
+        var dirty = false
         while (true) {
             val rows = decoder.history()
             if (rows < 0) {
+                if (dirty) currentSession()?.notifyChanged()
                 val outcome = if (rows == SnapshotStream.HISTORY_DONE) "scrollback restored" else "scrollback failed"
                 onEvent("pane $blockId: $outcome after ${clockMs() - snapshotStartedAt}ms")
                 return
+            }
+            dirty = true
+            val now = clockMs()
+            if (now - lastNotifyMs >= HISTORY_NOTIFY_INTERVAL_MS) {
+                currentSession()?.notifyChanged()
+                lastNotifyMs = now
+                dirty = false
             }
             yield()
         }
@@ -570,6 +580,7 @@ private sealed interface SnapshotPhase {
 
 private const val DEFAULT_EMPTY_COLS = 80
 private const val DEFAULT_EMPTY_ROWS = 24
+private const val HISTORY_NOTIFY_INTERVAL_MS = 100L
 
 /** Sends what the emulator produces, and reports its grid, through the screen's callbacks. */
 private fun bind(
@@ -729,7 +740,7 @@ private class StreamMeter(private val blockId: String) {
     }
 
     private companion object {
-        const val WINDOW_MS = 1_000L
+        const val WINDOW_MS = 5_000L
     }
 }
 

@@ -74,6 +74,7 @@ internal class TerminalView(context: Context) : View(context) {
                 }
                 it.theme = theme
                 it.cursorConfig = cursorConfig
+                it.setFrameBuildsEnabled(isAttachedToWindow && windowVisibility == VISIBLE)
             }
             reportScrollState(false)
             lastReportedAlternateScreen = null
@@ -513,7 +514,18 @@ internal class TerminalView(context: Context) : View(context) {
         }
     }
     private var lastScrollAt = 0L
+    private var scrollbarFadeScheduled = false
+    private val scrollbarFadeTick = Runnable {
+        scrollbarFadeScheduled = false
+        invalidate()
+    }
     private val glyphs = CharArray(512)
+
+    private fun cancelScrollbarFade() {
+        if (!scrollbarFadeScheduled) return
+        removeCallbacks(scrollbarFadeTick)
+        scrollbarFadeScheduled = false
+    }
 
     // Touch
     private val scroller = OverScroller(context)
@@ -804,6 +816,7 @@ internal class TerminalView(context: Context) : View(context) {
     private fun resetTransientState() {
         clearSelection()
         cancelPredictionTick()
+        cancelScrollbarFade()
         resetBlink()
         lastBlinkCursorX = -1
         lastBlinkCursorY = -1
@@ -1657,14 +1670,31 @@ internal class TerminalView(context: Context) : View(context) {
 
     private fun drawScrollbar(canvas: Canvas, frame: TerminalFrame, nowMs: Long) {
         val age = nowMs - lastScrollAt
-        if (age >= SCROLLBAR_MS || frame.scrollTotal <= frame.scrollVisible) return
+        if (age >= SCROLLBAR_MS || frame.scrollTotal <= frame.scrollVisible) {
+            cancelScrollbarFade()
+            return
+        }
         val trackHeight = height.toFloat()
         val barHeight = max(24 * density, trackHeight * frame.scrollVisible / frame.scrollTotal)
         val barTop = (trackHeight - barHeight) * frame.scrollOffset / (frame.scrollTotal - frame.scrollVisible)
-        fill.color = (theme.foreground and 0xFFFFFF) or ((120 * (1f - age / SCROLLBAR_MS.toFloat())).toInt() shl 24)
+        val alphaFrac = if (age < SCROLLBAR_HOLD_MS) {
+            1f
+        } else {
+            1f - (age - SCROLLBAR_HOLD_MS) / (SCROLLBAR_MS - SCROLLBAR_HOLD_MS).toFloat()
+        }
+        fill.color = (theme.foreground and 0xFFFFFF) or ((120 * alphaFrac).toInt().coerceIn(0, 255) shl 24)
         scrollbarRect.set(width - 4 * density, barTop, width - 1 * density, barTop + barHeight)
         canvas.drawRoundRect(scrollbarRect, 2 * density, 2 * density, fill)
-        postInvalidateOnAnimation()
+        if (age < SCROLLBAR_HOLD_MS) {
+            // Stay solid without ticking 60–120 Hz VSync frames during the hold phase.
+            if (!scrollbarFadeScheduled) {
+                scrollbarFadeScheduled = true
+                postDelayed(scrollbarFadeTick, SCROLLBAR_HOLD_MS - age)
+            }
+        } else {
+            cancelScrollbarFade()
+            postInvalidateOnAnimation()
+        }
     }
 
     // ---- Scrolling -------------------------------------------------------------------------
@@ -2043,7 +2073,9 @@ internal class TerminalView(context: Context) : View(context) {
     }
 
     override fun onDetachedFromWindow() {
+        session?.setFrameBuildsEnabled(false)
         cancelPredictionTick()
+        cancelScrollbarFade()
         removeCallbacks(gridNotifyTick)
         gridNotifyPosted = false
         clearFrameMeta()
@@ -2071,14 +2103,18 @@ internal class TerminalView(context: Context) : View(context) {
         super.onAttachedToWindow()
         terminalFocused = hasWindowFocus()
         resetBlink()
+        session?.setFrameBuildsEnabled(windowVisibility == VISIBLE)
         // A desk keyboard types here, and the pane is the only view that can take the keys for it.
         if (hardwareKeys) requestFocus()
     }
 
     override fun onWindowVisibilityChanged(visibility: Int) {
         super.onWindowVisibilityChanged(visibility)
+        val visible = visibility == VISIBLE
         resetBlink()
-        if (visibility == VISIBLE) invalidate()
+        if (!visible) cancelScrollbarFade()
+        session?.setFrameBuildsEnabled(isAttachedToWindow && visible)
+        if (visible) invalidate()
     }
 
     // ---- Keys and text ---------------------------------------------------------------------
@@ -2153,6 +2189,7 @@ internal class TerminalView(context: Context) : View(context) {
         const val PREDICTION_ALPHA = 185
         const val PREDICTION_UNDERLINE_ALPHA = 110
         const val CURSOR_BLINK_MS = 530L
+        const val SCROLLBAR_HOLD_MS = 600L
         const val SCROLLBAR_MS = 900L
         const val COMBINING_ACCENT = Int.MIN_VALUE
         const val DELETE = 0x7f

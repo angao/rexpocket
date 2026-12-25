@@ -270,11 +270,17 @@ class PocketSession(
                 runnerLock.withLock {
                     var backoff = MIN_BACKOFF_MS
                     while (isActive) {
-                        if (!online.value) {
-                            online.first { it }
+                        // Pause reconnects while offline, or while backgrounded with Background Alerts off.
+                        if (!online.value || (!active.value && !watching.value)) {
+                            combine(online, active, watching) { net, visible, watched ->
+                                net && (visible || watched)
+                            }.first { it }
                             backoff = MIN_BACKOFF_MS
                             continue
                         }
+                        // Discard any wake token emitted while suspended or before this dial started
+                        // so an immediate failure honors backoff instead of double-dialing at 0ms.
+                        retry.tryReceive()
                         var wasLive = false
                         try {
                             runConnection { wasLive = true }
@@ -299,15 +305,13 @@ class PocketSession(
                             // Drop stale transport sessions before retrying; pre-live dial timeouts
                             // run onDialFailed so slow background tunnel bootstraps are not aborted.
                             if (wasLive) onTransportReset() else onDialFailed()
-                            if (!online.value) {
-                                online.first { it }
-                                backoff = MIN_BACKOFF_MS
-                                continue
-                            }
+                            if (!online.value || (!active.value && !watching.value)) continue
+                            val maxBackoff = if (active.value) MAX_BACKOFF_MS else MAX_BACKGROUND_BACKOFF_MS
+                            val waitMs = backoff.coerceAtMost(maxBackoff)
                             val jitter = if (dialLimiter == null) 0L
-                                else kotlin.random.Random.nextLong(0, maxOf(1L, backoff / 4))
-                            val woken = withTimeoutOrNull((backoff + jitter).milliseconds) { retry.receive() } != null
-                            backoff = if (woken) MIN_BACKOFF_MS else (backoff * 2).coerceAtMost(MAX_BACKOFF_MS)
+                                else kotlin.random.Random.nextLong(0, maxOf(1L, waitMs / 4))
+                            val woken = withTimeoutOrNull((waitMs + jitter).milliseconds) { retry.receive() } != null
+                            backoff = if (woken) MIN_BACKOFF_MS else (waitMs * 2).coerceAtMost(maxBackoff)
                         }
                     }
                 }
@@ -1738,6 +1742,7 @@ class PocketSession(
 private const val MIN_BACKOFF_MS = 400L
 
 private const val MAX_BACKOFF_MS = 8_000L
+private const val MAX_BACKGROUND_BACKOFF_MS = 30_000L
 private const val VIEW_FETCH_CONCURRENCY = 4
 
 /** Wait before the screen tries its pane again, after the connection or the stream let go. */

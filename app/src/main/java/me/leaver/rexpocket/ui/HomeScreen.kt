@@ -5,12 +5,7 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.SizeTransform
 import androidx.compose.animation.core.Animatable
-import androidx.compose.animation.core.LinearEasing
-import androidx.compose.animation.core.RepeatMode
-import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
@@ -65,6 +60,7 @@ import androidx.compose.runtime.State
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -90,6 +86,9 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.Role
@@ -1082,22 +1081,26 @@ private fun HostHeader(
     }
 }
 
-/** 8-spoke iOS-style radial activity spinner drawn in the draw phase without per-frame recomposition. */
+/**
+ * 8-spoke iOS-style radial activity spinner stepped at 10 Hz (instead of 60–120 Hz VSync) and
+ * paused when backgrounded, avoiding redundant full-screen `LayerBackdrop` double-draws while
+ * staying live in split-screen / desktop multi-window layouts.
+ */
 @Composable
 private fun HostConnectingSpinner(modifier: Modifier = Modifier) {
-    val transition = rememberInfiniteTransition(label = "hostConnecting")
-    val progress = transition.animateFloat(
-        initialValue = 0f,
-        targetValue = 8f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 800, easing = LinearEasing),
-            repeatMode = RepeatMode.Restart,
-        ),
-        label = "hostConnectingStep",
-    )
+    val lifecycleOwner = LocalLifecycleOwner.current
+    val stepState = remember { mutableIntStateOf(0) }
+    LaunchedEffect(lifecycleOwner) {
+        lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            while (true) {
+                delay(100L)
+                stepState.intValue = (stepState.intValue + 1) and 7
+            }
+        }
+    }
     val color = Colors.muted
     Canvas(modifier = modifier) {
-        val step = progress.value.toInt() % 8
+        val step = stepState.intValue
         val cx = size.width * 0.5f
         val cy = size.height * 0.5f
         val rInner = size.minDimension * 0.22f

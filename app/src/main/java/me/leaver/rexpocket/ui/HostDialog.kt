@@ -44,7 +44,10 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.repeatOnLifecycle
 import kotlinx.coroutines.delay
 import me.leaver.rexpocket.R
 import me.leaver.rexpocket.core.HostAddress
@@ -410,10 +413,13 @@ private fun AddressInputField(
 ) {
     var exampleIndex by remember { mutableIntStateOf(0) }
     if (isNew && address.isEmpty()) {
-        LaunchedEffect(Unit) {
-            while (true) {
-                delay(2_600)
-                exampleIndex = (exampleIndex + 1) % ADDRESS_EXAMPLES.size
+        val lifecycleOwner = LocalLifecycleOwner.current
+        LaunchedEffect(lifecycleOwner) {
+            lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+                while (true) {
+                    delay(2_600)
+                    exampleIndex = (exampleIndex + 1) % ADDRESS_EXAMPLES.size
+                }
             }
         }
     }
