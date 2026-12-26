@@ -7,19 +7,16 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
@@ -46,7 +43,6 @@ internal fun CommandPaletteSheet(
     commands: List<PaletteCommand>,
     onDismiss: () -> Unit,
 ) {
-    val focus = remember { FocusRequester() }
     val keyboard = LocalSoftwareKeyboardController.current
     var query by remember { mutableStateOf("") }
 
@@ -54,11 +50,6 @@ internal fun CommandPaletteSheet(
         keyboard?.hide()
         onDismiss()
         action()
-    }
-
-    LaunchedEffect(Unit) {
-        focus.requestFocus()
-        keyboard?.show()
     }
 
     val needle = query.trim().lowercase()
@@ -83,6 +74,7 @@ internal fun CommandPaletteSheet(
             onDismiss()
         },
         imeAware = true,
+        maxHeightFraction = SHEET_THREE_QUARTER_HEIGHT,
     ) {
         Column(
             Modifier
@@ -93,7 +85,6 @@ internal fun CommandPaletteSheet(
                 value = query,
                 onValueChange = { query = it },
                 placeholder = stringResource(R.string.command_palette_search),
-                focusRequester = focus,
             )
 
             Spacer(Modifier.height(8.dp))
@@ -113,7 +104,7 @@ internal fun CommandPaletteSheet(
                 LazyColumn(
                     Modifier
                         .fillMaxWidth()
-                        .heightIn(max = 420.dp),
+                        .weight(1f, fill = false),
                 ) {
                     items(
                         items = grouped,

@@ -776,7 +776,10 @@ internal fun TermScreen(
                         busy = status?.isActive == true,
                         imeUp = keyBarImeUp,
                         composeOpen = composeOpen,
-                        onCommandPalette = { sheet = Sheet.CommandPalette },
+                        onCommandPalette = {
+                            dismissTerminalKeyboard()
+                            sheet = Sheet.CommandPalette
+                        },
                         onComposeToggle = { toggleCompose() },
                         onMod = {
                             keyboard?.finishInput()

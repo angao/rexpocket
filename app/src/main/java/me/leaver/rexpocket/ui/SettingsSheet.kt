@@ -163,7 +163,12 @@ internal fun SettingsSheet(
 
     val goBack: (() -> Unit)? = if (stack.size > 1) (::pop) else null
 
-    ActionSheet(onDismiss = onDismiss, imeAware = true, scrollKey = current) {
+    ActionSheet(
+        onDismiss = onDismiss,
+        imeAware = true,
+        maxHeightFraction = if (current == SettingsDest.KeyBar) SHEET_THREE_QUARTER_HEIGHT else 1f,
+        scrollKey = current,
+    ) {
         BackHandler(enabled = goBack != null) { goBack?.invoke() }
         AnimatedContent(
             targetState = stack,

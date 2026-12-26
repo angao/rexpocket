@@ -88,6 +88,7 @@ import androidx.compose.ui.node.ModifierNodeElement
 import androidx.compose.ui.node.invalidateDraw
 import androidx.compose.ui.platform.InspectorInfo
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
@@ -213,10 +214,26 @@ internal class SheetScope(val close: (() -> Unit) -> Unit)
  */
 internal val LocalSheetDismiss = staticCompositionLocalOf<(() -> Unit)?> { null }
 
+internal const val SHEET_THREE_QUARTER_HEIGHT = 0.75f
+
+@Composable
+private fun sheetMaxHeight(maxHeightFraction: Float): Dp {
+    if (maxHeightFraction < 1f) {
+        val windowHeightPx = LocalWindowInfo.current.containerSize.height
+        if (windowHeightPx > 0) {
+            return with(LocalDensity.current) {
+                (windowHeightPx * maxHeightFraction).roundToInt().coerceAtLeast(0).toDp()
+            }
+        }
+    }
+    return Dp.Unspecified
+}
+
 @Composable
 internal fun RexModalSheet(
     onDismissRequest: () -> Unit,
     imeAware: Boolean = false,
+    maxHeightFraction: Float = 1f,
     content: @Composable () -> Unit,
 ) {
     val sheetShape = RoundedCornerShape(Radius.sheet)
@@ -300,6 +317,7 @@ internal fun RexModalSheet(
 
         val navInsets = WindowInsets.navigationBars
         val imeInsets = WindowInsets.ime
+        val maxHeight = sheetMaxHeight(maxHeightFraction)
         val scrimColor = Colors.scrim
         Box(Modifier.fillMaxSize().blockPointersWhen(dismissing)) {
             Box(
@@ -347,6 +365,7 @@ internal fun RexModalSheet(
                             }
                         }
                         .widthIn(max = COLUMN_MAX)
+                        .heightIn(max = maxHeight)
                         .fillMaxWidth()
                         .graphicsLayer {
                             val v = visibility.value
@@ -443,6 +462,7 @@ internal fun ActionSheet(
     onDismiss: () -> Unit,
     title: String? = null,
     imeAware: Boolean = false,
+    maxHeightFraction: Float = 1f,
     scrollKey: Any? = Unit,
     content: @Composable SheetScope.() -> Unit,
 ) {
@@ -453,9 +473,12 @@ internal fun ActionSheet(
             action()
         }
     }
+    // Apply maxHeightFraction inside smoothSheetHeight so per-page cap changes animate instead
+    // of changing the viewport constraint that SmoothSheetHeightNode snaps on.
     RexModalSheet(onDismissRequest = onDismiss, imeAware = imeAware) {
         val scrollState = rememberScrollState()
         val swipeController = remember { SwipeDismissController() }
+        val maxHeight = sheetMaxHeight(maxHeightFraction)
         LaunchedEffect(scrollKey) {
             if (scrollState.value != 0) scrollState.scrollTo(0)
         }
@@ -465,6 +488,7 @@ internal fun ActionSheet(
                     .fillMaxWidth()
                     .dismissSwipeOnTapOutside(swipeController)
                     .smoothSheetHeight()
+                    .heightIn(max = maxHeight)
                     .graphicsLayer()
                     .verticalScroll(scrollState)
                     .padding(14.dp),
