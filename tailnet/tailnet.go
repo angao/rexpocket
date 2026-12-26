@@ -23,7 +23,6 @@ import (
 
 	"golang.org/x/sys/unix"
 	"tailscale.com/ipn"
-	"tailscale.com/ipn/ipnstate"
 	"tailscale.com/net/netmon"
 	"tailscale.com/net/socks5"
 	"tailscale.com/tailcfg"
@@ -84,6 +83,15 @@ func install() {
 	})
 }
 
+func initRuntime(dir string, platform Platform, errPrefix string) error {
+	if platform == nil {
+		return errors.New(errPrefix + ": no platform")
+	}
+	registerPlatform(platform)
+	install()
+	return useAppDirs(dir)
+}
+
 // Node is one running Tailscale node and its local SOCKS5 proxy.
 type Node struct {
 	platform      Platform
@@ -100,12 +108,7 @@ type Node struct {
 // restart - and opens the proxy. The node asks for an interactive login when needed, whose URL
 // [Node.State] reports. controlURL may be empty to use Tailscale's control plane.
 func Start(dir, hostname, controlURL string, platform Platform, verbose bool) (*Node, error) {
-	if platform == nil {
-		return nil, errors.New("tailnet: no platform")
-	}
-	registerPlatform(platform)
-	install()
-	if err := useAppDirs(dir); err != nil {
+	if err := initRuntime(dir, platform, "tailnet"); err != nil {
 		return nil, err
 	}
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
@@ -267,10 +270,14 @@ func (n *Node) State() (string, error) {
 	if len(st.Peer) > 0 {
 		out.Peers = make([]peer, 0, len(st.Peer))
 		for _, p := range st.Peer {
+			ips := make([]string, len(p.TailscaleIPs))
+			for i, a := range p.TailscaleIPs {
+				ips[i] = a.String()
+			}
 			out.Peers = append(out.Peers, peer{
 				DNSName:  strings.TrimSuffix(p.DNSName, "."),
 				HostName: p.HostName,
-				IPs:      addrs(p.TailscaleIPs),
+				IPs:      ips,
 			})
 		}
 	}
@@ -302,7 +309,14 @@ func (n *Node) Ping(ip string, timeoutMillis int32) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	b, err := json.Marshal(pingResult(res))
+	b, err := json.Marshal(ping{
+		LatencyMs:      res.LatencySeconds * 1000,
+		Endpoint:       res.Endpoint,
+		PeerRelay:      res.PeerRelay,
+		DERPRegionID:   int64(res.DERPRegionID),
+		DERPRegionCode: res.DERPRegionCode,
+		Error:          res.Err,
+	})
 	return string(b), err
 }
 
@@ -331,14 +345,11 @@ func (n *Node) NetworkChanged() {
 		case <-done:
 		case <-timer.C:
 		case <-n.ctx.Done():
-			timer.Stop()
-			unreg()
-			return
 		}
 		timer.Stop()
 		unreg()
 	}
-	if n.closed.Load() {
+	if n.closed.Load() || n.ctx.Err() != nil {
 		return
 	}
 	// Rebind gives magicsock fresh sockets on the new network and drops DERP TCP streams bound to
@@ -417,25 +428,6 @@ type ping struct {
 	DERPRegionID   int64   `json:"derpRegionId"`
 	DERPRegionCode string  `json:"derpRegionCode"`
 	Error          string  `json:"error"`
-}
-
-func pingResult(r *ipnstate.PingResult) ping {
-	return ping{
-		LatencyMs:      r.LatencySeconds * 1000,
-		Endpoint:       r.Endpoint,
-		PeerRelay:      r.PeerRelay,
-		DERPRegionID:   int64(r.DERPRegionID),
-		DERPRegionCode: r.DERPRegionCode,
-		Error:          r.Err,
-	}
-}
-
-func addrs(list []netip.Addr) []string {
-	out := make([]string, 0, len(list))
-	for _, a := range list {
-		out = append(out, a.String())
-	}
-	return out
 }
 
 // interfaces is netmon's interface getter: the platform's description, turned into what Go's

@@ -74,7 +74,7 @@ func parseRexAddress(raw string) (rexAddress, error) {
 	}
 
 	var addr rexAddress
-	var seen [5]bool
+	var seen [tagRelays + 1]bool
 	pos := 1
 	for pos < len(payload) {
 		tag := payload[pos]
@@ -132,14 +132,18 @@ func parseRexAddress(raw string) (rexAddress, error) {
 		}
 	}
 
-	if addr.ServerKey.IsZero() || addr.DiscoKey.IsZero() || addr.PresharedKey.IsZero() || len(addr.Relays) == 0 {
+	if !addr.valid() {
 		return zero, errors.New("pairing: address is missing required fields")
 	}
 	return addr, nil
 }
 
+func (a rexAddress) valid() bool {
+	return !a.ServerKey.IsZero() && !a.DiscoKey.IsZero() && !a.PresharedKey.IsZero() && len(a.Relays) > 0
+}
+
 func encodeRexAddress(addr rexAddress) (string, error) {
-	if addr.ServerKey.IsZero() || addr.DiscoKey.IsZero() || addr.PresharedKey.IsZero() || len(addr.Relays) == 0 {
+	if !addr.valid() {
 		return "", errors.New("pairing: cannot encode incomplete address")
 	}
 	serverBytes, err := addr.ServerKey.MarshalBinary()
@@ -192,6 +196,15 @@ type cachedRelayList struct {
 	indexed   map[uint16]relayEntry // read-only lookup table built on load/fetch
 }
 
+func (c *cachedRelayList) isFresh() bool {
+	maxAge := time.Duration(c.List.MaxAgeSeconds) * time.Second
+	if maxAge <= 0 {
+		maxAge = defaultRelayMaxAge
+	}
+	age := time.Since(c.FetchedAt)
+	return age >= 0 && age < maxAge
+}
+
 type relayStore struct {
 	url    string
 	dir    string
@@ -235,7 +248,7 @@ func (s *relayStore) resolve(ctx context.Context, ids []uint16) ([]relayEntry, e
 	cached := s.cached
 	s.mu.Unlock()
 
-	if cached != nil && s.isFresh(cached) {
+	if cached != nil && cached.isFresh() {
 		if resolved := pickRelays(cached.indexed, ids); len(resolved) == len(ids) {
 			return resolved, nil
 		}
@@ -286,15 +299,6 @@ func (s *relayStore) refresh(ctx context.Context, stale *cachedRelayList) (map[u
 	case <-ctx.Done():
 		return nil, ctx.Err()
 	}
-}
-
-func (s *relayStore) isFresh(c *cachedRelayList) bool {
-	maxAge := time.Duration(c.List.MaxAgeSeconds) * time.Second
-	if maxAge <= 0 {
-		maxAge = defaultRelayMaxAge
-	}
-	age := time.Since(c.FetchedAt)
-	return age >= 0 && age < maxAge
 }
 
 func (s *relayStore) fetch(ctx context.Context) (*cachedRelayList, error) {
@@ -575,6 +579,20 @@ func skipPairLog(s string) bool {
 		strings.HasPrefix(s, "NetworkMap:")
 }
 
+func resolveAndConnectTailcat(
+	ctx context.Context,
+	store *relayStore,
+	addr rexAddress,
+	clientKey key.NodePrivate,
+	logf logger.Logf,
+) (tunnelClient, error) {
+	relays, err := store.resolve(ctx, addr.Relays)
+	if err != nil {
+		return nil, err
+	}
+	return connectTailcat(ctx, addr, clientKey, relays, logf)
+}
+
 // StartPairing connects to a Rex server through its pairing link address, submits the one-time
 // token, reports the 6-digit verification code via [PairingCallback.OnState], and waits until
 // the server owner confirms or rejects the request.
@@ -584,26 +602,19 @@ func StartPairing(
 	cb PairingCallback,
 	verbose bool,
 ) (*PairSession, error) {
-	if platform == nil {
-		return nil, errors.New("pairing: no platform")
-	}
 	if cb == nil {
 		return nil, errors.New("pairing: no callback")
 	}
-
 	rexAddr = strings.TrimSpace(rexAddr)
 	addr, err := parseRexAddress(rexAddr)
 	if err != nil {
 		return nil, err
 	}
-
 	token = strings.TrimSpace(token)
 	if token == "" {
 		return nil, errors.New("pairing: missing token")
 	}
-	registerPlatform(platform)
-	install()
-	if err := useAppDirs(dir); err != nil {
+	if err := initRuntime(dir, platform, "pairing"); err != nil {
 		return nil, err
 	}
 
@@ -649,13 +660,7 @@ func (ps *PairSession) run(
 	}
 
 	connectCtx, connectCancel := context.WithTimeout(ps.ctx, pairedConnectTimeout)
-	relays, err := getRelayStore(dir).resolve(connectCtx, addr.Relays)
-	if err != nil {
-		connectCancel()
-		ps.emit(pairingStatePayload{State: "error", Error: err.Error()})
-		return
-	}
-	tc, err := connectTailcat(connectCtx, addr, clientKey, relays, logf)
+	tc, err := resolveAndConnectTailcat(connectCtx, getRelayStore(dir), addr, clientKey, logf)
 	connectCancel()
 	if err != nil {
 		ps.emit(pairingStatePayload{State: "error", Error: err.Error()})
@@ -670,21 +675,18 @@ func (ps *PairSession) runExchange(
 	closeConn func() error,
 	pairURL, rawAddr, clientKeyText, token, deviceName string,
 ) {
-	needsDelete := true
 	defer func() {
-		if needsDelete && ps.ctx.Err() != nil {
-			sendPairDelete(httpClient, pairURL)
-		}
 		httpClient.CloseIdleConnections()
 		if closeConn != nil {
 			_ = closeConn()
 		}
 	}()
 
-	reply, status, err := doPairPost(ps.ctx, httpClient, pairURL, exchangeRequest{Token: token, Name: deviceName})
+	reply, status, err := doPairRequest(ps.ctx, httpClient, http.MethodPost, pairURL, &exchangeRequest{Token: token, Name: deviceName})
 	if err != nil {
-		if ps.ctx.Err() == nil {
-			needsDelete = false
+		if ps.ctx.Err() != nil {
+			sendPairDelete(httpClient, pairURL)
+		} else {
 			ps.emit(pairingStatePayload{State: "error", Error: err.Error()})
 		}
 		return
@@ -693,7 +695,6 @@ func (ps *PairSession) runExchange(
 	// Process the initial POST /pair reply, then long-poll GET /pair until a terminal state.
 	for {
 		if status != http.StatusOK || reply.State == "" {
-			needsDelete = false
 			msg := reply.Error
 			if msg == "" {
 				msg = fmt.Sprintf("pairing rejected (HTTP %d)", status)
@@ -703,7 +704,6 @@ func (ps *PairSession) runExchange(
 		}
 		switch reply.State {
 		case "allowed":
-			needsDelete = false
 			ps.emit(pairingStatePayload{
 				State:     "allowed",
 				ClientKey: clientKeyText,
@@ -711,20 +711,16 @@ func (ps *PairSession) runExchange(
 			})
 			return
 		case "refused":
-			needsDelete = false
 			ps.emit(pairingStatePayload{State: "refused", Reason: reply.Reason, Error: reply.Error})
 			return
 		case "none":
-			needsDelete = false
 			ps.emit(pairingStatePayload{State: "closed", Reason: reply.Reason, Error: reply.Error})
 			return
 		case "waiting":
-			needsDelete = true
 			if reply.Code != "" {
 				ps.emit(pairingStatePayload{State: "waiting", Code: reply.Code})
 			}
 		default:
-			needsDelete = false
 			ps.emit(pairingStatePayload{State: "error", Error: fmt.Sprintf("unexpected pairing state %q", reply.State)})
 			return
 		}
@@ -732,10 +728,10 @@ func (ps *PairSession) runExchange(
 		reply, status, err = pollPairGet(ps.ctx, httpClient, pairURL)
 		if err != nil {
 			if ps.ctx.Err() != nil {
-				return
+				sendPairDelete(httpClient, pairURL)
+			} else {
+				ps.emit(pairingStatePayload{State: "error", Error: err.Error()})
 			}
-			needsDelete = false
-			ps.emit(pairingStatePayload{State: "error", Error: err.Error()})
 			return
 		}
 	}
@@ -746,7 +742,7 @@ func pollPairGet(ctx context.Context, httpClient *http.Client, pairURL string) (
 		if err := ctx.Err(); err != nil {
 			return exchangeReply{}, 0, err
 		}
-		reply, status, err := doPairGet(ctx, httpClient, pairURL)
+		reply, status, err := doPairRequest(ctx, httpClient, http.MethodGet, pairURL, nil)
 		if err == nil {
 			return reply, status, nil
 		}
@@ -788,28 +784,22 @@ func pairingHTTPClient(tc tunnelClient, timeout time.Duration) *http.Client {
 	}
 }
 
-func doPairPost(ctx context.Context, client *http.Client, pairURL string, body exchangeRequest) (exchangeReply, int, error) {
-	raw, err := json.Marshal(body)
+func doPairRequest(ctx context.Context, client *http.Client, method, pairURL string, body *exchangeRequest) (exchangeReply, int, error) {
+	var bodyReader io.Reader
+	if body != nil {
+		raw, err := json.Marshal(body)
+		if err != nil {
+			return exchangeReply{}, 0, err
+		}
+		bodyReader = bytes.NewReader(raw)
+	}
+	req, err := http.NewRequestWithContext(ctx, method, pairURL, bodyReader)
 	if err != nil {
 		return exchangeReply{}, 0, err
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, pairURL, bytes.NewReader(raw))
-	if err != nil {
-		return exchangeReply{}, 0, err
+	if body != nil {
+		req.Header.Set("Content-Type", "application/json")
 	}
-	req.Header.Set("Content-Type", "application/json")
-	return readExchangeReply(client, req)
-}
-
-func doPairGet(ctx context.Context, client *http.Client, pairURL string) (exchangeReply, int, error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, pairURL, nil)
-	if err != nil {
-		return exchangeReply{}, 0, err
-	}
-	return readExchangeReply(client, req)
-}
-
-func readExchangeReply(client *http.Client, req *http.Request) (exchangeReply, int, error) {
 	resp, err := client.Do(req)
 	if err != nil {
 		return exchangeReply{}, 0, err
@@ -855,11 +845,6 @@ type activeTunnel struct {
 	used       bool
 }
 
-func (a *activeTunnel) close() {
-	a.stopRelays()
-	_ = a.client.Close()
-}
-
 // PairedTunnel maintains a persistent Tailcat WireGuard+PSK tunnel to one paired Rex server and
 // exposes an authenticated loopback SOCKS5 proxy whose Dialer forwards every stream to the
 // server's port 80.
@@ -891,9 +876,6 @@ func OpenPairedTunnel(
 	cb PairedTunnelCallback,
 	verbose bool,
 ) (*PairedTunnel, error) {
-	if platform == nil {
-		return nil, errors.New("pairing: no platform")
-	}
 	addr, err := parseRexAddress(rexAddr)
 	if err != nil {
 		return nil, err
@@ -905,9 +887,7 @@ func OpenPairedTunnel(
 	if clientKey.IsZero() {
 		return nil, errors.New("pairing: empty client key")
 	}
-	registerPlatform(platform)
-	install()
-	if err := useAppDirs(dir); err != nil {
+	if err := initRuntime(dir, platform, "pairing"); err != nil {
 		return nil, err
 	}
 
@@ -930,11 +910,7 @@ func OpenPairedTunnel(
 		cancel:        cancel,
 		addr:          addr,
 		connectFn: func(ctx context.Context, addr rexAddress) (tunnelClient, error) {
-			relays, err := store.resolve(ctx, addr.Relays)
-			if err != nil {
-				return nil, err
-			}
-			return connectTailcat(ctx, addr, clientKey, relays, logf)
+			return resolveAndConnectTailcat(ctx, store, addr, clientKey, logf)
 		},
 	}
 	go t.socksServer().Serve(ln)
@@ -987,7 +963,7 @@ func (t *PairedTunnel) ensureClient(ctx context.Context) (tunnelClient, error) {
 		addr := t.addr
 		pc = &pendingConnect{done: make(chan struct{}), cancel: bootCancel}
 		t.connecting = pc
-		go t.runConnect(bootCtx, bootCancel, pc, addr)
+		go t.runConnect(bootCtx, pc, addr)
 	}
 	t.mu.Unlock()
 
@@ -1006,14 +982,9 @@ func (t *PairedTunnel) ensureClient(ctx context.Context) (tunnelClient, error) {
 	}
 }
 
-func (t *PairedTunnel) runConnect(
-	bootCtx context.Context,
-	bootCancel context.CancelFunc,
-	pc *pendingConnect,
-	addr rexAddress,
-) {
+func (t *PairedTunnel) runConnect(bootCtx context.Context, pc *pendingConnect, addr rexAddress) {
 	defer func() {
-		bootCancel()
+		pc.cancel()
 		close(pc.done)
 	}()
 
@@ -1069,9 +1040,9 @@ func (t *PairedTunnel) dropClient(cancelConnecting, asyncClose bool) {
 	if active != nil {
 		active.stopRelays()
 		if asyncClose {
-			go active.close()
+			go active.client.Close()
 		} else {
-			active.close()
+			_ = active.client.Close()
 		}
 	}
 }
@@ -1170,14 +1141,17 @@ func (t *PairedTunnel) consumeRelayUpdates(ctx context.Context, conn net.Conn) b
 			continue
 		}
 		t.addr.Relays = clean
-		encoded, encErr := encodeRexAddress(t.addr)
+		var encoded string
 		var seq uint64
-		if encErr == nil {
-			t.relaySeq++
-			seq = t.relaySeq
+		if t.cb != nil {
+			if addrStr, err := encodeRexAddress(t.addr); err == nil {
+				encoded = addrStr
+				t.relaySeq++
+				seq = t.relaySeq
+			}
 		}
 		t.mu.Unlock()
-		if encErr == nil && t.cb != nil {
+		if encoded != "" {
 			t.cbMu.Lock()
 			if seq > t.emittedSeq && ctx.Err() == nil && !t.closed.Load() {
 				t.emittedSeq = seq
