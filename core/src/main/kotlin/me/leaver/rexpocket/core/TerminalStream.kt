@@ -59,8 +59,6 @@ internal class TerminalStream(
     /** Wakes a wait between attempts, and cuts an attempt short; see [retryNow]. */
     private val wake = Channel<Unit>(Channel.CONFLATED)
 
-    private fun isStopped(): Boolean = closed
-
     /**
      * Starts the next attempt now. An attempt still trying to open is abandoned: it was started
      * when the network may have been cut, and a dial that went nowhere waits out its whole timeout.
@@ -122,7 +120,7 @@ internal class TerminalStream(
         var attempt = 0
         var decoder: StreamDecoder? = null
         var resume: ResumeState? = null
-        while (!isStopped()) {
+        while (!closed) {
             val openedAt = clockNs()
             // Anything left from an earlier wake belongs to an attempt that has ended.
             wake.tryReceive()
@@ -153,7 +151,7 @@ internal class TerminalStream(
             } catch (e: Throwable) {
                 opened.getAndSet(null)?.let { orphan ->
                     orphan.queue.cancel()
-                    releaseSocket(orphan.webSocket, graceful = isStopped() || (e is CancellationException && e !is Retried))
+                    releaseSocket(orphan.webSocket, graceful = closed || (e is CancellationException && e !is Retried))
                 }
                 when (e) {
                     is StreamClosed -> return@flow
@@ -172,7 +170,7 @@ internal class TerminalStream(
                             else -> "${e.javaClass.simpleName}: ${e.message}" to false
                         }
                         trace("stream open failed after ${elapsed(openedAt)}ms: $detail")
-                        if (isStopped()) return@flow
+                        if (closed) return@flow
                         if (fatal || ++attempt > MAX_ATTEMPTS) throw e
                         pause(backoff(attempt))
                         continue
@@ -224,27 +222,20 @@ internal class TerminalStream(
                 // The screen stopped collecting: not a failure, and not worth reconnecting.
                 cancelled = true
                 throw e
-            } catch (e: DroppedStream) {
+            } catch (e: Exception) {
                 val requested = consumeReconnectRequest(socket.webSocket)
-                trace("stream dropped after ${elapsed(openedAt)}ms at ${activeResume.received} bytes: ${e.message}")
-                if (isStopped()) return@flow
-                if (e.restart) {
+                val dropped = e as? DroppedStream
+                val detail = if (dropped != null) "dropped" else "failed"
+                val reason = if (dropped != null) e.message else "${e.javaClass.simpleName}: ${e.message}"
+                trace("stream $detail after ${elapsed(openedAt)}ms at ${activeResume.received} bytes: $reason")
+                if (closed) return@flow
+                if (dropped?.restart == true) {
                     resume = null
                 } else if (!requested && activeResume.disconnectedAtNs == 0L && activeResume.received > 0L) {
                     activeResume.disconnectedAtNs = clockNs()
                 }
-                if (e.fatal) throw e
+                if (dropped?.fatal == true) throw e
                 if (requested) continue
-                if (++attempt > MAX_ATTEMPTS) throw e
-                pause(backoff(attempt))
-            } catch (e: Exception) {
-                val requested = consumeReconnectRequest(socket.webSocket)
-                trace("stream failed after ${elapsed(openedAt)}ms at ${activeResume.received} bytes: ${e.javaClass.simpleName}: ${e.message}")
-                if (isStopped()) return@flow
-                if (requested) continue
-                if (activeResume.disconnectedAtNs == 0L && activeResume.received > 0L) {
-                    activeResume.disconnectedAtNs = clockNs()
-                }
                 if (++attempt > MAX_ATTEMPTS) throw e
                 pause(backoff(attempt))
             } finally {
@@ -252,7 +243,7 @@ internal class TerminalStream(
                 socket.queue.cancel()
                 // A deliberate stop or collector cancellation ends the stream cleanly; a drop keeps
                 // Rex's buffer waiting for a resume.
-                releaseSocket(socket.webSocket, graceful = isStopped() || cancelled)
+                releaseSocket(socket.webSocket, graceful = closed || cancelled)
             }
         }
     }.flowOn(Dispatchers.Default)
@@ -260,6 +251,7 @@ internal class TerminalStream(
     fun close() {
         val ws = synchronized(socketLock) {
             closed = true
+            reconnectingSocket = null
             activeSocket.also { activeSocket = null }
         }
         ws?.close(CLOSE_NORMAL, "bye")
@@ -279,13 +271,13 @@ internal class TerminalStream(
 
     /** Opens one connection and waits for its WELCOME. */
     private suspend fun open(resume: ResumeState?): Connected {
-        if (isStopped()) throw StreamClosed()
+        if (closed) throw StreamClosed()
         val hello = if (resume != null) {
             resumeHandshake(resume.token, resume.received)
         } else {
             helloHandshake(Base64.getUrlDecoder().decode(ticket()))
         }
-        if (isStopped()) throw StreamClosed()
+        if (closed) throw StreamClosed()
         val welcome = CompletableDeferred<Connected>()
         val queue = FrameQueue()
         val request = Request.Builder()
@@ -303,7 +295,7 @@ internal class TerminalStream(
         }
         if (!registered) {
             queue.cancel()
-            if (isStopped()) {
+            if (closed) {
                 ws.close(CLOSE_NORMAL, "bye")
                 throw StreamClosed()
             }
@@ -315,11 +307,11 @@ internal class TerminalStream(
                 ?: throw RexTimeoutException("No answer from Rex within ${HANDSHAKE_MS / 1000}s")
         } catch (e: CancellationException) {
             queue.cancel()
-            releaseSocket(ws, graceful = isStopped() || e !is Retried)
+            releaseSocket(ws, graceful = closed || e !is Retried)
             throw e
         } catch (e: Exception) {
             queue.cancel()
-            releaseSocket(ws, graceful = isStopped())
+            releaseSocket(ws, graceful = closed)
             throw e
         }
     }
@@ -411,8 +403,6 @@ internal class TerminalStream(
                 val nextFrames = queuedFrames.incrementAndGet()
                 if (nextBytes > MAX_QUEUED_BYTES || nextFrames > maxQueuedFrames) {
                     if (overflowed.compareAndSet(false, true)) {
-                        queuedBytes.addAndGet(-frame.bytes.size.toLong())
-                        queuedFrames.decrementAndGet()
                         frames.cancel()
                         cancelSocket(webSocket)
                     }
@@ -455,17 +445,17 @@ internal class TerminalStream(
 
         private const val OP_HELLO = 0x01
         private const val OP_RESUME = 0x02
-        private const val OP_WELCOME = 0x81
+        internal const val OP_WELCOME = 0x81
         private const val OP_REJECT = 0x82
 
-        private const val TOKEN_BYTES = 16
+        internal const val TOKEN_BYTES = 16
         private const val HELLO_BYTES = 17
         private const val RESUME_BYTES = 25
-        private const val WELCOME_BYTES = 32
+        internal const val WELCOME_BYTES = 32
 
         /** Rex closes with 4000 when the block is gone; no reconnect helps there. */
         private const val CLOSE_BLOCK_CLOSED = 4000
-        private const val CLOSE_NORMAL = 1000
+        internal const val CLOSE_NORMAL = 1000
 
         private const val REJECT_UNKNOWN = 0x00.toByte()
         /** Another connection to the same pane exists, which a RESUME replaces. */
@@ -475,7 +465,7 @@ internal class TerminalStream(
         private const val REJECT_CLOSED = 0x03.toByte()
 
         private const val MAX_ATTEMPTS = 5
-        private const val HANDSHAKE_MS = 15_000L
+        internal const val HANDSHAKE_MS = 15_000L
         private const val MAX_QUEUED_FRAMES = 4_096
         private const val MAX_QUEUED_BYTES = 16L * 1024 * 1024
         /** After a long gap, jumping straight to a fresh GHOSTSNP avoids draining stale scrollback. */

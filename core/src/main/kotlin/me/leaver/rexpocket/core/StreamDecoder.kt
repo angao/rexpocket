@@ -84,20 +84,10 @@ internal class StreamDecoder(nonce: ULong) {
         if (bytes.isEmpty()) return emptyList()
         return when (val cur = state) {
             is State.Output -> {
-                if (cur.size == 0) {
-                    val hit = firstPotentialRex(bytes, 0, bytes.size)
-                    if (hit < 0) {
-                        listOf(TerminalFeed.Output(bytes))
-                    } else {
-                        val out = ArrayList<TerminalFeed>(2)
-                        val heldStart = stripRexMessages(cur, bytes, 0, bytes.size, hit, out, canReuse = true)
-                        if (heldStart < bytes.size) holdRange(cur, bytes, heldStart, bytes.size)
-                        out
-                    }
+                if (cur.size == 0 && firstPotentialRex(bytes, 0, bytes.size) < 0) {
+                    listOf(TerminalFeed.Output(bytes))
                 } else {
-                    val out = ArrayList<TerminalFeed>(2)
-                    feedOutput(cur, bytes, 0, bytes.size, out, canReuse = true)
-                    out
+                    ArrayList<TerminalFeed>(2).also { feedOutput(cur, bytes, 0, bytes.size, it, canReuse = true) }
                 }
             }
 
@@ -143,6 +133,12 @@ internal class StreamDecoder(nonce: ULong) {
 
     private fun feedSnapshot(cur: State.Snapshot, chunk: ByteArray): List<TerminalFeed> {
         val out = ArrayList<TerminalFeed>(2)
+        fun finishSnapshot(endOffset: Int): List<TerminalFeed> {
+            emitSnapshot(cur, chunk, endOffset, end = true, out)
+            val next = State.Output().also { state = it }
+            if (endOffset < chunk.size) feedOutput(next, chunk, endOffset, chunk.size, out, canReuse = false)
+            return out
+        }
         var i = if (cur.started) 0 else SNAPSHOT_MAGIC.size
         while (i < chunk.size) {
             when (val p = cur.phase) {
@@ -151,12 +147,7 @@ internal class StreamDecoder(nonce: ULong) {
                     i += step
                     p.remaining -= step
                     if (p.remaining == 0L) {
-                        if (p.isFinish) {
-                            emitSnapshot(cur, chunk, i, end = true, out)
-                            val next = State.Output().also { state = it }
-                            if (i < chunk.size) feedOutput(next, chunk, i, chunk.size, out, canReuse = false)
-                            return out
-                        }
+                        if (p.isFinish) return finishSnapshot(i)
                         cur.phase = RecordPhase.Header()
                     }
                 }
@@ -176,12 +167,7 @@ internal class StreamDecoder(nonce: ULong) {
                             )
                         }
                         val isFinish = tag == TAG_FINISH
-                        if (payload == 0L && isFinish) {
-                            emitSnapshot(cur, chunk, i, end = true, out)
-                            val next = State.Output().also { state = it }
-                            if (i < chunk.size) feedOutput(next, chunk, i, chunk.size, out, canReuse = false)
-                            return out
-                        }
+                        if (payload == 0L && isFinish) return finishSnapshot(i)
                         cur.phase = if (payload > 0L) RecordPhase.Body(payload, isFinish) else RecordPhase.Header()
                     }
                 }

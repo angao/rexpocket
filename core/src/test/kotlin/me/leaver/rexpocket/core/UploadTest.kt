@@ -165,7 +165,6 @@ class UploadTest {
                 val session = PocketSession(
                     endpoint = rex.endpoint,
                     httpFactory = { RexClient.defaultHttp() },
-                    uploadClientFactory = { RexClient(apiRevision = FileUpload.API_REVISION) },
                 )
                 val observed = mutableListOf<UploadPhase>()
                 session.upload(file, "big.bin", "session:test", "block:test").collect { progress ->

@@ -303,7 +303,9 @@ fun shortcutKeyDisplayName(action: CustomKeyAction.Key): String {
     if (action.code.startsWith("digit_") && action.code.length == 7 && !action.shifted) {
         return action.code.substring(6)
     }
-    return KeyModifiers().event(action.toKeyPress()).text.ifEmpty { action.text.ifEmpty { action.code } }
+    val base = action.text.lowercase()
+    val display = if (base.isEmpty()) "" else if (action.shifted) shiftPrintable(base) else base
+    return display.ifEmpty { action.text.ifEmpty { action.code } }
 }
 
 /** JSON serialization/deserialization for [KeyBarItem] lists stored in app preferences. */

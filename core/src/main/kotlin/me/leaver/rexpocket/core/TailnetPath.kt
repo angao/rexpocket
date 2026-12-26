@@ -72,22 +72,17 @@ internal fun isIpv6Literal(name: String): Boolean {
  * relay inside the tailnet, or a DERP server run by Tailscale - and every packet takes that detour.
  */
 sealed interface TailnetPath {
-    /** A round trip in milliseconds, for every path that answered. */
-    val latencyMs: Double?
-
     /** Straight to the peer over UDP: the fast case, as on the same Wi-Fi. */
-    data class Direct(val endpoint: String, override val latencyMs: Double) : TailnetPath
+    data class Direct(val endpoint: String, val latencyMs: Double) : TailnetPath
 
     /** Through another node of this tailnet that offered to relay. */
-    data class PeerRelay(val relay: String, override val latencyMs: Double) : TailnetPath
+    data class PeerRelay(val relay: String, val latencyMs: Double) : TailnetPath
 
     /** Through a DERP server: a relay over TCP and TLS, often far away, and slow from behind a proxy. */
-    data class Derp(val regionId: Int, val regionCode: String, override val latencyMs: Double) : TailnetPath
+    data class Derp(val regionId: Int, val regionCode: String, val latencyMs: Double) : TailnetPath
 
     /** The ping did not come back. */
-    data class Unreachable(val reason: String) : TailnetPath {
-        override val latencyMs: Double? get() = null
-    }
+    data class Unreachable(val reason: String) : TailnetPath
 
     companion object {
         /**

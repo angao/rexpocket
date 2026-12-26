@@ -53,9 +53,7 @@ import me.leaver.rexpocket.R
 import me.leaver.rexpocket.alerts.Alert
 import me.leaver.rexpocket.alerts.AlertTarget
 import me.leaver.rexpocket.alerts.Alerts
-import me.leaver.rexpocket.core.ClientInfo
 import me.leaver.rexpocket.core.Endpoint
-import me.leaver.rexpocket.core.FileUpload
 import me.leaver.rexpocket.core.KeyBarItem
 import me.leaver.rexpocket.core.ListedSession
 import me.leaver.rexpocket.core.NotReadyException
@@ -68,7 +66,6 @@ import me.leaver.rexpocket.core.Problem
 import me.leaver.rexpocket.core.ProgramRecord
 import me.leaver.rexpocket.core.PromptReply
 import me.leaver.rexpocket.core.RexClient
-import me.leaver.rexpocket.core.SERVER_ACTIONS_API_REVISION
 import me.leaver.rexpocket.core.SshCredentials
 import me.leaver.rexpocket.core.SshSettings
 import me.leaver.rexpocket.core.SshTunnel
@@ -225,7 +222,6 @@ class RexViewModel(app: Application) : AndroidViewModel(app) {
     private val terminalStreamActive = MutableStateFlow(true)
     private var backgroundReleaseJob: Job? = null
     private var openingJob: Job? = null
-    private var displayedPane: Pair<String, String>? = null
     private var restored = false
     private var tornDown = false
     private var watchLabel: String? = null
@@ -259,14 +255,15 @@ class RexViewModel(app: Application) : AndroidViewModel(app) {
         if (!connections.publish(c, state)) return
         if (selectedHostId == id) {
             val pane = shownPane(state)
+            var nextPane = _terminalUi.value.pane
             var bumpEpoch = false
             // Treat a new concrete pane on the same host as a new interaction generation.
             // A temporarily missing view during reconnect is not a navigation event, and events
             // arriving while an explicit session switch (openingJob) is in flight must not
             // bump the epoch or abort the switch.
-            if (currentRoute == Route.Term && openingJob == null && pane != null && displayedPane != pane) {
+            if (currentRoute == Route.Term && openingJob == null && pane != null && nextPane != pane) {
                 bumpEpoch = true
-                displayedPane = pane
+                nextPane = pane
                 queueTerminalCleanup()
                 uploadController.clear()
             }
@@ -274,7 +271,7 @@ class RexViewModel(app: Application) : AndroidViewModel(app) {
                 ui.copy(
                     epoch = if (bumpEpoch) ui.epoch + 1 else ui.epoch,
                     pocket = state,
-                    pane = displayedPane,
+                    pane = nextPane,
                 )
             }
         }
@@ -341,7 +338,6 @@ class RexViewModel(app: Application) : AndroidViewModel(app) {
         terminalUi = _terminalUi,
         isCurrentTarget = ::isCurrentTarget,
         currentSession = { session },
-        currentDisplayedPane = { displayedPane },
     )
     val upload: StateFlow<UploadStatus?> = uploadController.upload
 
@@ -439,7 +435,7 @@ class RexViewModel(app: Application) : AndroidViewModel(app) {
             }
         },
         onLinkChanged = { tailscaleBox.scheduleNetworkReset("link addresses changed") },
-    ) { _ ->
+    ) {
         // Schedule the embedded tailnet reset synchronously on the connectivity callback so
         // awaitNetworkReset() below cannot return before TailscaleBox schedules its reset.
         tailscaleBox.scheduleNetworkReset("default network changed")
@@ -766,18 +762,20 @@ class RexViewModel(app: Application) : AndroidViewModel(app) {
         val cached = store.cachedSessions(target.id)
         val c = connections.add(target, prioritized = prioritized)
         val previousSession = store.lastSession(target.id)
-        val settings = store.tailscale()
+        val settings = tailscale.value
         val endpoint = target.endpoint()
-        if (target.viaPairing && !target.hasPairingCredentials && !store.needsReload()) {
+        fun failMissingPairingCredentials(completeReady: Boolean) {
+            val msg = getApplication<Application>().getString(R.string.pairing_credentials_missing)
             publish(
                 c, PocketState(
                     phase = Phase.Failed, endpointLabel = endpoint.label(), sessions = cached,
-                    problem = Problem(
-                        Trouble.Other,
-                        getApplication<Application>().getString(R.string.pairing_credentials_missing),
-                    ),
+                    problem = Problem(Trouble.Other, msg),
                 )
             )
+            if (completeReady) c.ready.completeExceptionally(IllegalStateException(msg))
+        }
+        if (target.viaPairing && !target.hasPairingCredentials && !store.needsReload()) {
+            failMissingPairingCredentials(completeReady = false)
             return c
         }
         val tailnet = if (target.viaPairing) TailnetRoute.Direct else tailnetRoute(target.viaTailscale, settings.mode, settings.enabled)
@@ -800,14 +798,7 @@ class RexViewModel(app: Application) : AndroidViewModel(app) {
             val activeTarget = hostById(target.id) ?: target
             c.target = activeTarget
             if (activeTarget.viaPairing && !activeTarget.hasPairingCredentials) {
-                val msg = getApplication<Application>().getString(R.string.pairing_credentials_missing)
-                publish(
-                    c, PocketState(
-                        phase = Phase.Failed, endpointLabel = endpoint.label(), sessions = cached,
-                        problem = Problem(Trouble.Other, msg),
-                    )
-                )
-                c.ready.completeExceptionally(IllegalStateException(msg))
+                failMissingPairingCredentials(completeReady = true)
                 return@launch
             }
             fun failTailnet(e: Exception) {
@@ -895,17 +886,16 @@ class RexViewModel(app: Application) : AndroidViewModel(app) {
             val directHttp = if (ssh == null) RexClient.defaultHttp(socksPort, base = sharedHttp) else null
             val httpFactory: () -> OkHttpClient = { ssh?.http() ?: directHttp!! }
             // What `rex client ls` shows for this phone: the build's own version, never a constant.
-            val clientInfo = ClientInfo(version = BuildConfig.VERSION_NAME)
-            fun makeClient(apiRevision: Int = SERVER_ACTIONS_API_REVISION): RexClient =
-                if (ssh != null) RexClient.forSsh(ssh, apiRevision = apiRevision, client = clientInfo)
-                else RexClient(httpFactory(), apiRevision = apiRevision, client = clientInfo)
+            val clientVersion = BuildConfig.VERSION_NAME
+            val clientFactory: () -> RexClient = {
+                if (ssh != null) RexClient.forSsh(ssh, clientVersion = clientVersion)
+                else RexClient(httpFactory(), clientVersion = clientVersion)
+            }
             val s = PocketSession(
                 endpoint,
                 httpFactory = httpFactory,
                 // The SSH client also carries the transport's own reason for a failure OkHttp hides.
-                clientFactory = { makeClient() },
-                // Uploads reserve a file on their own revision-11 connection, over the same route.
-                uploadClientFactory = { makeClient(FileUpload.API_REVISION) },
+                clientFactory = clientFactory,
                 cachedSessions = cached,
                 trace = trace,
                 dialLimiter = if (prioritized) null else connections.dialLimiter,
@@ -1073,7 +1063,6 @@ class RexViewModel(app: Application) : AndroidViewModel(app) {
         openingJob = null
         _opening.value = null
         returnedAt = 0L
-        displayedPane = null
         val cleanup = queueTerminalCleanup(opening)
         uploadController.clear()
         updateTerminalUi { ui ->
@@ -1201,18 +1190,18 @@ class RexViewModel(app: Application) : AndroidViewModel(app) {
                 if (selectedConnection === c && activeEpoch == terminalEpoch) {
                     openingJob = null
                     _opening.value = null
-                    displayedPane = shownPane(s.state.value)
-                    if (shouldLeaveTerminal(s.state.value)) {
+                    val nextState = s.state.value
+                    val nextPane = shownPane(nextState)
+                    if (shouldLeaveTerminal(nextState)) {
                         showHome()
                     } else {
                         opened = true
-                        val nextState = s.state.value
                         connections.publish(c, nextState)
                         store.setLastHost(selectedHostId, terminalOpen = true)
                         updateTerminalUi { ui ->
                             val nextEpoch = if (keepTerminal) ui.epoch + 1 else ui.epoch
                             activeEpoch = nextEpoch
-                            ui.copy(route = Route.Term, epoch = nextEpoch, pocket = nextState, pane = displayedPane)
+                            ui.copy(route = Route.Term, epoch = nextEpoch, pocket = nextState, pane = nextPane)
                         }
                     }
                 }
@@ -1230,7 +1219,6 @@ class RexViewModel(app: Application) : AndroidViewModel(app) {
                         val latest = c.session?.state?.value ?: currentPocket
                         val fallbackPane = shownPane(latest)
                         if (fallbackPane != null && !shouldLeaveTerminal(latest)) {
-                            displayedPane = fallbackPane
                             store.setLastHost(selectedHostId, terminalOpen = true)
                             updateTerminalUi { ui -> ui.copy(pocket = latest, pane = fallbackPane) }
                         } else {

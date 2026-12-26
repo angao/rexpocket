@@ -17,13 +17,12 @@ class EventJournal(
     private val file: File,
     private val limitBytes: Long = LIMIT_BYTES,
 ) {
-    private class OpenSink(val writer: BufferedWriter) {
+    private class OpenSink(val writer: BufferedWriter, var written: Long) {
         var pendingFlushLines = 0
         var lastFlushNs: Long? = null
     }
 
     private var sink: OpenSink? = null
-    private var written = -1L
 
     /** Appends one line, rotating first when the file is full. */
     @Synchronized
@@ -42,7 +41,7 @@ class EventJournal(
         }
         val size = contentSize + 1L
         var open = openSink() ?: return
-        if (written + size > limitBytes) {
+        if (open.written + size > limitBytes) {
             rotate()
             open = openSink() ?: return
         }
@@ -57,7 +56,7 @@ class EventJournal(
                 open.pendingFlushLines = 0
                 open.lastFlushNs = now
             }
-        }.onSuccess { written += size }.onFailure { close() }
+        }.onSuccess { open.written += size }.onFailure { close() }
     }
 
     /** Flushes any buffered lines to disk. */
@@ -113,8 +112,8 @@ class EventJournal(
         sink?.let { return it }
         val opened = runCatching {
             file.parentFile?.mkdirs()
-            if (written < 0L) written = file.length()
-            OpenSink(FileOutputStream(file, true).bufferedWriter())
+            val length = file.length()
+            OpenSink(FileOutputStream(file, true).bufferedWriter(), length)
         }.getOrNull() ?: return null
         sink = opened
         return opened
@@ -148,7 +147,6 @@ class EventJournal(
     private fun close() {
         val open = sink ?: return
         sink = null
-        written = -1L
         runCatching { open.writer.close() }
     }
 

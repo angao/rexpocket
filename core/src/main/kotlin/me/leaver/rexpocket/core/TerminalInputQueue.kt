@@ -15,53 +15,67 @@ import org.json.JSONObject
  */
 internal class TerminalInputQueue {
     private sealed class InputCall(val connection: RexClient) {
-        val done = CompletableDeferred<Unit>()
+        abstract val done: CompletableDeferred<Unit>?
 
         class Rpc(
             connection: RexClient,
             val method: String,
             val payload: JSONObject,
-        ) : InputCall(connection)
+        ) : InputCall(connection) {
+            override val done = CompletableDeferred<Unit>()
+        }
 
         class Paste(
             connection: RexClient,
             val sessionId: String,
             val blockId: String,
             val text: String,
-        ) : InputCall(connection)
+        ) : InputCall(connection) {
+            override val done = CompletableDeferred<Unit>()
+        }
 
         class Write(
             connection: RexClient,
             val sessionId: String,
             val blockId: String,
             val data: String,
+            override val done: CompletableDeferred<Unit>?,
         ) : InputCall(connection)
     }
 
     private val channel = Channel<InputCall>(Channel.UNLIMITED)
 
     fun enqueue(client: RexClient, method: String, payload: JSONObject): CompletableDeferred<Unit> =
-        submit(InputCall.Rpc(client, method, payload))
+        InputCall.Rpc(client, method, payload).also(::submit).done
 
     fun enqueuePaste(client: RexClient, sessionId: String, blockId: String, text: String): CompletableDeferred<Unit> =
-        submit(InputCall.Paste(client, sessionId, blockId, text))
+        InputCall.Paste(client, sessionId, blockId, text).also(::submit).done
 
-    fun enqueueWrite(client: RexClient, sessionId: String, blockId: String, text: String): CompletableDeferred<Unit> =
-        submit(InputCall.Write(client, sessionId, blockId, text))
+    fun enqueueWrite(client: RexClient, sessionId: String, blockId: String, text: String) {
+        submit(InputCall.Write(client, sessionId, blockId, text, done = null))
+    }
 
-    private fun submit(call: InputCall): CompletableDeferred<Unit> {
+    internal fun enqueueWriteAwaitable(
+        client: RexClient,
+        sessionId: String,
+        blockId: String,
+        text: String,
+    ): CompletableDeferred<Unit> = CompletableDeferred<Unit>().also { done ->
+        submit(InputCall.Write(client, sessionId, blockId, text, done = done))
+    }
+
+    private fun submit(call: InputCall) {
         if (!call.connection.isClosed()) channel.trySend(call)
         if (call.connection.isClosed()) {
-            call.done.completeExceptionally(ConnectionDroppedException("Connection closed", null))
+            call.done?.completeExceptionally(ConnectionDroppedException("Connection closed", null))
         }
-        return call.done
     }
 
     /** Fails every input still sitting in the queue when a control connection drops. */
     fun failPending(cause: Throwable) {
         while (true) {
             val left = channel.tryReceive().getOrNull() ?: break
-            left.done.completeExceptionally(cause)
+            left.done?.completeExceptionally(cause)
         }
     }
 
@@ -81,13 +95,13 @@ internal class TerminalInputQueue {
         while (true) {
             val first = held ?: channel.receive()
             held = null
-            if (first.done.isCompleted) continue
+            if (first.done?.isCompleted == true) continue
             var coalesced: ArrayList<InputCall.Write>? = null
             if (first is InputCall.Write) {
                 var length = first.data.length.toLong()
                 while (length < limit) {
                     val next = channel.tryReceive().getOrNull() ?: break
-                    if (next.done.isCompleted) continue
+                    if (next.done?.isCompleted == true) continue
                     if (next is InputCall.Write && next.connection === first.connection &&
                         next.sessionId == first.sessionId && next.blockId == first.blockId) {
                         val list = coalesced ?: ArrayList<InputCall.Write>(4).also {
@@ -102,6 +116,13 @@ internal class TerminalInputQueue {
                         break
                     }
                 }
+            }
+            fun finish(error: Throwable? = null) {
+                fun complete(done: CompletableDeferred<Unit>?) {
+                    if (done == null) return
+                    if (error == null) done.complete(Unit) else done.completeExceptionally(error)
+                }
+                if (coalesced == null) complete(first.done) else coalesced.forEach { complete(it.done) }
             }
             try {
                 fun current() = first.connection === client && !client.isClosed() && isLive(client)
@@ -122,25 +143,13 @@ internal class TerminalInputQueue {
                     is InputCall.Rpc -> client.call(first.method, first.payload)
                     is InputCall.Paste -> sendPipelinedPaste(client, first.sessionId, first.blockId, first.text, ::current)
                 }
-                if (coalesced == null) {
-                    first.done.complete(Unit)
-                } else {
-                    coalesced.forEach { it.done.complete(Unit) }
-                }
+                finish()
             } catch (e: CancellationException) {
-                if (coalesced == null) {
-                    first.done.completeExceptionally(e)
-                } else {
-                    coalesced.forEach { it.done.completeExceptionally(e) }
-                }
+                finish(e)
                 held?.done?.completeExceptionally(e)
                 throw e
             } catch (e: Exception) {
-                if (coalesced == null) {
-                    first.done.completeExceptionally(e)
-                } else {
-                    coalesced.forEach { it.done.completeExceptionally(e) }
-                }
+                finish(e)
             }
         }
     }

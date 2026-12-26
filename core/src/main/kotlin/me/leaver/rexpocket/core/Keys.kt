@@ -61,7 +61,7 @@ data class KeyModifiers(
         val shift = Mod.Shift in active
         val mods = formatModsWire(active)
         val base = press.text.lowercase()
-        val text = if (base.isEmpty()) "" else if (shift) shifted(base) else base
+        val text = if (base.isEmpty()) "" else if (shift) shiftPrintable(base) else base
         val consumed = if (shift && text.isNotEmpty()) Mod.Shift.wire else ""
         return KeyEvent(press.code, mods, consumed, text, press.codepoint)
     }
@@ -82,18 +82,18 @@ data class KeyPress(val code: String, val codepoint: Int, val shifted: Boolean =
 data class KeyEvent(val code: String, val mods: String, val consumedMods: String, val text: String, val codepoint: Int)
 
 /** What shift makes of [base] on a US layout. */
-private fun shifted(base: String): String {
+internal fun shiftPrintable(base: String): String {
     if (base.length != 1) return base
     val c = base[0]
     return if (c in 'a'..'z') c.uppercase() else SHIFTED[c]?.toString() ?: base
 }
 
-internal val SHIFTED = mapOf(
+private val SHIFTED = mapOf(
     '1' to '!', '2' to '@', '3' to '#', '4' to '$', '5' to '%', '6' to '^', '7' to '&', '8' to '*', '9' to '(', '0' to ')',
     '-' to '_', '=' to '+', '[' to '{', ']' to '}', '\\' to '|', ';' to ':', '\'' to '"', ',' to '<', '.' to '>', '/' to '?', '`' to '~',
 )
 
-internal val REVERSE_SHIFTED: Map<Char, Char> = SHIFTED.entries
+private val REVERSE_SHIFTED: Map<Char, Char> = SHIFTED.entries
     .associate { (unshifted, shifted) -> shifted to unshifted }
 
 /**

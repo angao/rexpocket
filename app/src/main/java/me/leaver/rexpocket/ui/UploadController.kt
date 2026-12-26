@@ -30,7 +30,6 @@ internal class UploadController(
     private val terminalUi: StateFlow<TerminalUi>,
     private val isCurrentTarget: (Long, TerminalTarget?) -> Boolean,
     private val currentSession: () -> PocketSession?,
-    private val currentDisplayedPane: () -> Pair<String, String>?,
 ) {
     private val _upload = MutableStateFlow<UploadStatus?>(null)
     val upload: StateFlow<UploadStatus?> = _upload
@@ -56,6 +55,11 @@ internal class UploadController(
 
     private var slot: Slot = Slot.Idle
 
+    private fun setState(next: Slot, status: UploadStatus?) {
+        slot = next
+        _upload.value = status
+    }
+
     private fun currentRef(): AttemptRef? = when (val s = slot) {
         Slot.Idle -> null
         is Slot.Staging -> s.ref
@@ -71,46 +75,43 @@ internal class UploadController(
         clear()
         val name = uri.lastPathSegment?.substringAfterLast('/')?.takeIf { it.isNotBlank() } ?: "file"
         val ref = AttemptRef(epoch, s, target, name)
-        _upload.value = UploadStatus(name, UploadPhase.Preparing)
         lateinit var job: Job
         job = scope.launch(start = CoroutineStart.LAZY) {
             val staged = try {
                 stageUpload(app, uri)
             } catch (e: CancellationException) {
-                if (currentRef() === ref) {
-                    slot = Slot.Idle
-                    _upload.value = null
-                }
+                if (currentRef() === ref) setState(Slot.Idle, null)
                 throw e
             } catch (e: Exception) {
                 if (isCurrentUpload(ref)) {
-                    slot = Slot.Settled(ref, file = null)
-                    _upload.value = UploadStatus(
-                        ref.name,
-                        UploadPhase.Failed,
-                        error = e.message ?: "Could not read this file",
-                        retryable = false,
+                    setState(
+                        Slot.Settled(ref, file = null),
+                        UploadStatus(
+                            ref.name,
+                            UploadPhase.Failed,
+                            error = e.message ?: "Could not read this file",
+                            retryable = false,
+                        ),
                     )
                 } else if (currentRef() === ref) {
-                    slot = Slot.Idle
-                    _upload.value = null
+                    setState(Slot.Idle, null)
                 }
                 return@launch
             }
             if (!isCurrentUpload(ref)) {
-                if (currentRef() === ref) {
-                    slot = Slot.Idle
-                    _upload.value = null
-                }
+                if (currentRef() === ref) setState(Slot.Idle, null)
                 withContext(NonCancellable + Dispatchers.IO) { staged.file.delete() }
                 return@launch
             }
             val readyRef = AttemptRef(epoch, s, target, staged.name)
             val halfClosed = AtomicBoolean(false)
-            slot = Slot.Running(readyRef, staged.file, job, halfClosed)
+            setState(
+                Slot.Running(readyRef, staged.file, job, halfClosed),
+                UploadStatus(readyRef.name, UploadPhase.Preparing),
+            )
             runUpload(readyRef, staged.file, halfClosed)
         }
-        slot = Slot.Staging(ref, job)
+        setState(Slot.Staging(ref, job), UploadStatus(name, UploadPhase.Preparing))
         job.start()
     }
 
@@ -126,7 +127,7 @@ internal class UploadController(
         val ui = terminalUi.value
         return currentRef() === ref && currentSession() === ref.session &&
             ui.epoch == ref.epoch && ui.route == Route.Term && ui.hostId == ref.target.hostId &&
-            currentDisplayedPane() == (ref.target.sessionId to ref.target.blockId)
+            ui.pane == (ref.target.sessionId to ref.target.blockId)
     }
 
     /** Sends again only to the original pane, and never after an uncertain half-close. */
@@ -140,9 +141,11 @@ internal class UploadController(
             _upload.value?.phase != UploadPhase.Failed || _upload.value?.retryable != true) return
         val nextRef = AttemptRef(epoch, old.session, old.target, old.name)
         val halfClosed = AtomicBoolean(false)
-        _upload.value = UploadStatus(nextRef.name, UploadPhase.Preparing)
         val job = scope.launch(start = CoroutineStart.LAZY) { runUpload(nextRef, file, halfClosed) }
-        slot = Slot.Running(nextRef, file, job, halfClosed)
+        setState(
+            Slot.Running(nextRef, file, job, halfClosed),
+            UploadStatus(nextRef.name, UploadPhase.Preparing),
+        )
         job.start()
     }
 
@@ -154,12 +157,19 @@ internal class UploadController(
     fun cancel(epoch: Long, target: TerminalTarget?) {
         if (!canControlUpload(epoch, target)) return
         val current = _upload.value ?: return
+        val old = slot
+        val ref = currentRef()
         val wasHalfClosed = current.phase == UploadPhase.Finishing ||
-            (slot as? Slot.Running)?.halfClosed?.get() == true
-        clear()
-        if (wasHalfClosed) {
-            _upload.value = current.copy(phase = UploadPhase.Uncertain, retryable = false)
+            (old as? Slot.Running)?.halfClosed?.get() == true
+        if (wasHalfClosed && ref != null) {
+            setState(
+                Slot.Settled(ref, file = null),
+                current.copy(phase = UploadPhase.Uncertain, retryable = false),
+            )
+        } else {
+            setState(Slot.Idle, null)
         }
+        teardownSlot(old)
     }
 
     fun dismiss(epoch: Long, target: TerminalTarget?) {
@@ -174,13 +184,11 @@ internal class UploadController(
     private suspend fun runUpload(ref: AttemptRef, file: File, halfClosed: AtomicBoolean) {
         if (!isCurrentUpload(ref)) {
             if (currentRef() === ref) {
-                slot = Slot.Idle
-                _upload.value = null
+                setState(Slot.Idle, null)
                 teardown.launch { file.delete() }
             }
             return
         }
-        _upload.value = UploadStatus(ref.name, UploadPhase.Preparing)
         try {
             val target = ref.target
             var finished = false
@@ -212,29 +220,33 @@ internal class UploadController(
                 if (isCurrentUpload(ref) && _upload.value?.phase == UploadPhase.Done) clear()
             }
         } catch (e: CancellationException) {
-            if (isCurrentUpload(ref)) {
+            if ((slot as? Slot.Running)?.ref === ref) {
                 val current = _upload.value
-                val uncertain = current?.phase == UploadPhase.Finishing || halfClosed.get()
-                clear()
-                if (uncertain && current != null) {
-                    _upload.value = current.copy(phase = UploadPhase.Uncertain, retryable = false)
+                if (isCurrentUpload(ref) && current != null &&
+                    (current.phase == UploadPhase.Finishing || halfClosed.get())
+                ) {
+                    setState(
+                        Slot.Settled(ref, file = null),
+                        current.copy(phase = UploadPhase.Uncertain, retryable = false),
+                    )
+                } else {
+                    setState(Slot.Idle, null)
                 }
-            } else if (currentRef() === ref) {
-                slot = Slot.Idle
-                _upload.value = null
                 teardown.launch { file.delete() }
             }
             throw e
         } catch (e: Exception) {
             if (isCurrentUpload(ref)) {
-                slot = Slot.Settled(ref, file = null)
                 teardown.launch { file.delete() }
                 // An unexpected transport exception does not prove the server rejected the upload.
-                _upload.value = UploadStatus(
-                    ref.name,
-                    UploadPhase.Uncertain,
-                    error = e.message ?: "Upload outcome unknown",
-                    retryable = false,
+                setState(
+                    Slot.Settled(ref, file = null),
+                    UploadStatus(
+                        ref.name,
+                        UploadPhase.Uncertain,
+                        error = e.message ?: "Upload outcome unknown",
+                        retryable = false,
+                    ),
                 )
             }
         }
@@ -242,8 +254,11 @@ internal class UploadController(
 
     fun clear() {
         val old = slot
-        slot = Slot.Idle
-        _upload.value = null
+        setState(Slot.Idle, null)
+        teardownSlot(old)
+    }
+
+    private fun teardownSlot(old: Slot) {
         when (old) {
             Slot.Idle -> Unit
             is Slot.Staging -> old.job.cancel()

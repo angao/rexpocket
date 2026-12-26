@@ -900,7 +900,7 @@ internal suspend fun PocketSession.awaitReady() {
 
 internal fun PocketSession.writeBytesAwaitable(data: ByteArray): CompletableDeferred<Unit> {
     val (sid, block) = requireBlock()
-    return inputQueue.enqueueWrite(liveClient(), sid, block, String(data, Charsets.UTF_8))
+    return inputQueue.enqueueWriteAwaitable(liveClient(), sid, block, String(data, Charsets.UTF_8))
 }
 
 internal suspend fun PocketSession.sendText(text: String) {

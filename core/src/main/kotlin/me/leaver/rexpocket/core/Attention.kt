@@ -1,7 +1,5 @@
 package me.leaver.rexpocket.core
 
-import java.util.UUID
-
 // Which panes need the person: the news an alert is made of.
 
 /** What changed since the last look: panes that started waiting, and panes that stopped. */
@@ -71,34 +69,5 @@ class AttentionLedger {
 
     private companion object {
         const val FINISHED_STAMP = "finished"
-    }
-}
-
-/**
- * One-use tokens for what an alert opens. The activity an alert starts is exported, so it accepts
- * only a token this process issued, not a pane named by whoever sent the intent: opening a pane
- * takes it, and that resizes it on the desktop.
- */
-class AlertTokens<T>(private val limit: Int = 64) {
-    init {
-        require(limit > 0) { "AlertTokens limit must be positive: $limit" }
-    }
-
-    private val issued = LinkedHashMap<String, T>()
-
-    @Synchronized
-    fun issue(target: T): String {
-        while (issued.size >= limit) issued.remove(issued.keys.first())
-        val token = UUID.randomUUID().toString()
-        issued[token] = target
-        return token
-    }
-
-    @Synchronized
-    fun consume(token: String?): T? = token?.let { issued.remove(it) }
-
-    @Synchronized
-    fun revokeWhere(predicate: (T) -> Boolean) {
-        issued.entries.removeAll { predicate(it.value) }
     }
 }

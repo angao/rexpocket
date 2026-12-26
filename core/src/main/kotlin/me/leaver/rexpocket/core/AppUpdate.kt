@@ -10,8 +10,8 @@ import org.json.JSONObject
  * (`alpha1` < `alpha2` < `alpha10`).
  */
 class AppVersion private constructor(
-    val numbers: List<Int>,
-    val preRelease: List<String>,
+    private val numbers: List<Int>,
+    private val preRelease: List<String>,
 ) : Comparable<AppVersion> {
 
     /** A build that is still an alpha, a beta or a release candidate: it accepts pre-releases. */

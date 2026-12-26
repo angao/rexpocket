@@ -91,7 +91,7 @@ class DiagnosticReport(
     private val facts: List<ReportedFact>,
     private val sections: List<ReportSection>,
     /** Addresses, host names and labels that must not leave the phone. */
-    private val secrets: List<String>,
+    secrets: List<String>,
 ) {
     private sealed interface SecretRule {
         class Substring(val value: String) : SecretRule

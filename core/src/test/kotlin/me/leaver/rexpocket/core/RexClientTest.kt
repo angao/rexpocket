@@ -68,7 +68,7 @@ class RexClientTest {
             server.start()
             val client = RexClient(
                 connectTimeoutMs = 5_000,
-                client = ClientInfo(version = "0.2.2"),
+                clientVersion = "0.2.2",
             )
             // No welcome comes back, so the connect keeps waiting while its hello is read.
             val connecting = launch {

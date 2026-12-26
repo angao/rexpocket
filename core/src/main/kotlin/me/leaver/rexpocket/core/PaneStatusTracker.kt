@@ -31,7 +31,7 @@ internal class PaneStatusTracker(
     private val blockPayload: (sid: String, blockId: String, args: JSONObject) -> JSONObject,
     private val rpc: suspend (method: String, payload: JSONObject) -> JSONObject,
     private val loadSessionViews: suspend (List<String>) -> Unit,
-    private val isViewRefreshed: (String) -> Boolean = { it in state.value.views },
+    private val isViewRefreshed: (String) -> Boolean,
 ) {
     private class PaneStatusEntry(
         var records: Map<String, ProgramRecord> = emptyMap(),
@@ -61,6 +61,7 @@ internal class PaneStatusTracker(
     private val statusRead: MutableSet<String> = ConcurrentHashMap.newKeySet()
     private val reportedDuringRead = mutableMapOf<String, StatusReadUpdates>()
     private val statusWake = Channel<Unit>(Channel.CONFLATED)
+    private val fetchLimiter = Semaphore(STATUS_FETCH_CONCURRENCY)
 
     /** Runs [block] while holding [statusLock] and marks all panes unread for a new connection. */
     fun resetAndLock(block: () -> Unit) {
@@ -167,12 +168,11 @@ internal class PaneStatusTracker(
                     }
                 }
                 if (toRead.isNotEmpty()) {
-                    val limiter = Semaphore(STATUS_FETCH_CONCURRENCY)
                     val anyRead = AtomicBoolean(read)
                     coroutineScope {
                         for ((sid, bid) in toRead) {
                             launch {
-                                limiter.withPermit {
+                                fetchLimiter.withPermit {
                                     if (readStatus(sid, bid)) anyRead.set(true)
                                 }
                             }
@@ -335,7 +335,7 @@ internal class PaneStatusTracker(
                     } else if ("process_changed" !in reported.events) {
                         entry.processHome = null
                         entry.foreground = null
-                        if (!reported.processCwdChanged) entry.processCwd = null
+                        entry.processCwd = null
                     }
                     if ("title_changed" !in reported.events) {
                         entry.title = titleReply?.let(::programTitle)

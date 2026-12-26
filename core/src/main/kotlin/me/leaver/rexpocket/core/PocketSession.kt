@@ -102,8 +102,6 @@ class PocketSession(
     private val trace: (String) -> Unit = {},
     /** Every Rex connection of this host: direct, through the tailnet, or through SSH. */
     private val httpFactory: () -> OkHttpClient = { RexClient.defaultHttp() },
-    /** Uploads speak API revision 11 on their own connection, so the live one keeps its contract. */
-    private val uploadClientFactory: () -> RexClient = { RexClient(httpFactory(), apiRevision = FileUpload.API_REVISION) },
     /** Optional shared cap on simultaneous control handshakes across monitored hosts. */
     private val dialLimiter: Semaphore? = null,
     /** Optional hook to tear down a stale underlying transport (such as an SSH session) on roam. */
@@ -699,7 +697,7 @@ class PocketSession(
         val uploader = FileUpload(
             endpoint,
             httpFactory,
-            uploadClientFactory,
+            clientFactory,
             trace,
         )
         uploader.upload(sessionId, blockId, file, name, onHalfClosed = onHalfClosed) { trySend(it) }
@@ -734,13 +732,6 @@ class PocketSession(
                     .put("action", "press"),
             ),
         ).await()
-    }
-
-    private suspend fun inputLoop(client: RexClient) {
-        inputQueue.run(
-            client = client,
-            isLive = { liveClientFlow.value === it },
-        )
     }
 
     private suspend fun runConnection(onLive: () -> Unit) {
@@ -828,7 +819,9 @@ class PocketSession(
                 bootstrapped.complete(snapshotSequence)
                 streams.forEach { it.retryNow() }
                 // Framing a long transcript includes JSON escaping and UTF-8 sizing.
-                launch(Dispatchers.Default) { inputLoop(client) }
+                launch(Dispatchers.Default) {
+                    inputQueue.run(client = client, isLive = { liveClientFlow.value === it })
+                }
                 serverActions.scheduleKeymapRefresh(client, connScope, force = true)
                 launch { statusTracker.runLoop(active, watching) }
                 val cause = client.awaitClosed()
@@ -1072,10 +1065,6 @@ class PocketSession(
         trackedClaim.update { if (it?.sessionId == id) null else it }
         places.remove(id)
         windowPlaces.remove(id)
-        for (block in removed) {
-            releasedBlocks -= block
-            paneOwners.forget(block)
-        }
         serverActions.removeSession(id)
         statusTracker.forgetRemovedBlocks(removed)
     }
@@ -1461,10 +1450,15 @@ class PocketSession(
             requireCurrent(client)
             val me = client.welcome?.clientId
             val owner = reply.optJSONArray("blocks")?.let { blocks ->
-                (0 until blocks.length())
-                    .mapNotNull { blocks.optJSONObject(it) }
-                    .firstOrNull { it.optNullableString("block_id") == block }
-                    ?.optNullableString("owner")
+                var found: String? = null
+                for (i in 0 until blocks.length()) {
+                    val item = blocks.optJSONObject(i) ?: continue
+                    if (item.optNullableString("block_id") == block) {
+                        found = item.optNullableString("owner")
+                        break
+                    }
+                }
+                found
             }
             // Rex names the owner after the take, so its answer says whether the pane was this
             // phone's. A server that leaves the list out is taken at its word, as it was before.
@@ -1533,7 +1527,6 @@ class PocketSession(
         val (sid, block) = requireBlock()
         trace("pane $block: take over asked")
         ownership.withLock {
-            paneOwners.openClaim(block)
             releasedBlocks.remove(block)
             takePaneLocked(sid, block)
         }

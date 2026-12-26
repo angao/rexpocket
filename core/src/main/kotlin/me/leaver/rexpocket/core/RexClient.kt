@@ -74,13 +74,6 @@ private fun terminalChunkEnd(text: String, start: Int, budget: Int): Int {
 }
 
 /**
- * What Rex records for this app, as `rex client ls` shows it: the app's name, and the build it
- * came from. The version is the app's own `BuildConfig.VERSION_NAME`, passed in because this
- * module is a plain JVM library that cannot see the Android build.
- */
-data class ClientInfo(val version: String = "")
-
-/**
  * One Rex control connection: WebSocket `GET /api/control`, subprotocol `rex.control.v1`.
  * Every message is one JSON object. See the server's `/llms.txt`.
  */
@@ -97,8 +90,8 @@ class RexClient(
     private val apiRevision: Int = SERVER_ACTIONS_API_REVISION,
     /** Why the transport itself failed, when OkHttp reduced it to "exhausted all routes". */
     private val transportFailure: () -> Throwable? = { null },
-    /** Who Rex shows this connection as; the app passes its own build version. */
-    private val client: ClientInfo = ClientInfo(),
+    /** The app's build version reported to Rex (`rex client ls`). */
+    private val clientVersion: String = "",
 ) {
     private val ids = AtomicLong(0)
     private val pending = ConcurrentHashMap<String, CompletableDeferred<JSONObject>>()
@@ -117,7 +110,7 @@ class RexClient(
     )
     val events: SharedFlow<ControlEvent> = _events
 
-    suspend fun awaitClosed(): Throwable? = finished.await()
+    internal suspend fun awaitClosed(): Throwable? = finished.await()
 
     @Volatile var welcome: Welcome? = null
         private set
@@ -333,7 +326,7 @@ class RexClient(
                         .put("kind", "app")
                         .put("platform", "android")
                         .put("name", "RexPocket")
-                        .put("version", client.version),
+                        .put("version", clientVersion),
                 )
             if (!reconnectToken.isNullOrBlank()) hello.put("reconnect_token", reconnectToken)
             helloSentAtNs = System.nanoTime()
@@ -432,13 +425,13 @@ class RexClient(
         fun forSsh(
             tunnel: SshTunnel,
             apiRevision: Int = SERVER_ACTIONS_API_REVISION,
-            client: ClientInfo = ClientInfo(),
+            clientVersion: String = "",
         ): RexClient =
             RexClient(
                 tunnel.http(),
                 apiRevision = apiRevision,
                 transportFailure = { tunnel.lastFailure() },
-                client = client,
+                clientVersion = clientVersion,
             )
     }
 }

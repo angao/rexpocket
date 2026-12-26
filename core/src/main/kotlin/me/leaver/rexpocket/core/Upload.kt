@@ -89,6 +89,7 @@ class FileUpload(
             return report(onProgress, UploadProgress(UploadPhase.Failed, 0, size, "Choose a file smaller than 100 MiB"))
         }
         var phase = UploadPhase.Preparing
+        var halfClosed = false
         var control: RexClient? = null
         var data: WebSocket? = null
 
@@ -134,7 +135,7 @@ class FileUpload(
                 ?: throw IllegalStateException("Rex did not issue an upload ticket")
             val ticketBytes = runCatching { Base64.getUrlDecoder().decode(ticket) }
                 .getOrElse { throw IllegalStateException("Rex issued an invalid upload ticket") }
-            if (ticketBytes.size != TICKET_BYTES) throw IllegalStateException("Rex issued an invalid upload ticket")
+            if (ticketBytes.size != TerminalStream.TOKEN_BYTES) throw IllegalStateException("Rex issued an invalid upload ticket")
 
             val stream = openData(ticketBytes).also { data = it.webSocket }
             progress(UploadPhase.Sending)
@@ -146,22 +147,17 @@ class FileUpload(
             // Wait for OkHttp's send queue to drain before queuing the empty half-close frame,
             // so cancellation still aborts unsent bytes and CONFIRM_MS measures server confirmation
             // rather than draining up to 4 MiB over a slow uplink.
-            var drainWaitMs = 5L
-            while (stream.webSocket.queueSize() > 0L) {
-                currentCoroutineContext().ensureActive()
-                if (stream.closed.isCompleted) throw IllegalStateException("The upload connection closed")
-                delay(drainWaitMs)
-                drainWaitMs = (drainWaitMs + 5L).coerceAtMost(25L)
-            }
+            awaitQueueBelow(stream, maxQueuedBytes = 0L)
 
             // Past this point Rex may insert the path even if the answer never arrives.
             currentCoroutineContext().ensureActive()
             if (!stream.webSocket.send(ByteString.EMPTY)) throw IllegalStateException("The upload connection closed")
+            halfClosed = true
             onHalfClosed?.invoke()
             progress(UploadPhase.Finishing, sent)
             val close = withTimeoutOrNull(CONFIRM_MS) { stream.closed.await() }
                 ?: throw IllegalStateException("Rex did not confirm the upload in time")
-            return if (close.code == CLOSE_NORMAL) {
+            return if (close.code == TerminalStream.CLOSE_NORMAL) {
                 progress(UploadPhase.Done, sent)
             } else {
                 // The bytes and the half-close went out; a refusal here may still have inserted.
@@ -172,7 +168,7 @@ class FileUpload(
                 )
             }
         } catch (e: CancellationException) {
-            if (phase == UploadPhase.Finishing) {
+            if (halfClosed) {
                 progress(UploadPhase.Uncertain, size, UNCERTAIN)
             } else {
                 progress(UploadPhase.Canceled)
@@ -180,7 +176,7 @@ class FileUpload(
             throw e
         } catch (e: Exception) {
             trace("upload $phase failed: ${e.javaClass.simpleName}: ${e.message}")
-            return if (phase == UploadPhase.Finishing) {
+            return if (halfClosed) {
                 progress(UploadPhase.Uncertain, size, UNCERTAIN)
             } else {
                 progress(UploadPhase.Failed, 0, e.message ?: "Upload failed")
@@ -188,9 +184,8 @@ class FileUpload(
         } finally {
             // Before half-close, cancel() aborts the socket immediately without draining up to 4 MiB
             // of queued frames over the wire; after half-close, close normally so confirmation finishes.
-            val halfClosed = phase == UploadPhase.Finishing || phase == UploadPhase.Done || phase == UploadPhase.Uncertain
             runCatching {
-                if (halfClosed) data?.close(CLOSE_NORMAL, "done") else data?.cancel()
+                if (halfClosed) data?.close(TerminalStream.CLOSE_NORMAL, "done") else data?.cancel()
             }
             runCatching { control?.close() }
         }
@@ -213,7 +208,7 @@ class FileUpload(
 
                 override fun onMessage(webSocket: WebSocket, bytes: ByteString) {
                     if (welcome.isCompleted) return
-                    if (bytes.size >= WELCOME_BYTES && bytes[0] == OP_WELCOME) {
+                    if (bytes.size >= TerminalStream.WELCOME_BYTES && bytes[0] == TerminalStream.OP_WELCOME.toByte()) {
                         welcome.complete(Unit)
                     } else {
                         welcome.completeExceptionally(IllegalStateException("Rex refused the upload stream"))
@@ -242,13 +237,24 @@ class FileUpload(
             },
         )
         try {
-            withTimeoutOrNull(HANDSHAKE_MS) { welcome.await() }
+            withTimeoutOrNull(TerminalStream.HANDSHAKE_MS) { welcome.await() }
                 ?: throw IllegalStateException("Rex did not answer the upload stream")
         } catch (e: Exception) {
             socket.cancel()
             throw e
         }
         return Stream(socket, closed)
+    }
+
+    private suspend fun awaitQueueBelow(stream: Stream, maxQueuedBytes: Long) {
+        var waitMs = 5L
+        while (stream.webSocket.queueSize() > maxQueuedBytes) {
+            currentCoroutineContext().ensureActive()
+            // A dead socket never drains its queue; OkHttp's pings finish the deferred.
+            if (stream.closed.isCompleted) throw IllegalStateException("The upload connection closed")
+            delay(waitMs)
+            waitMs = (waitMs + 5L).coerceAtMost(25L)
+        }
     }
 
     /** Raw bytes in bounded chunks, waiting while too much sits in the socket's send queue. */
@@ -264,13 +270,7 @@ class FileUpload(
                 if (count < 0) break
                 if (count == 0) continue
                 if (sent + count > size) throw IllegalStateException("The file changed during the upload")
-                var waitMs = 5L
-                while (stream.webSocket.queueSize() > IN_FLIGHT) {
-                    // A dead socket never drains its queue; OkHttp's pings finish the deferred.
-                    if (stream.closed.isCompleted) throw IllegalStateException("The upload connection closed")
-                    delay(waitMs)
-                    waitMs = (waitMs + 5L).coerceAtMost(25L)
-                }
+                awaitQueueBelow(stream, maxQueuedBytes = IN_FLIGHT)
                 if (!stream.webSocket.send(buffer.toByteString(0, count))) {
                     throw IllegalStateException("The upload connection closed")
                 }
@@ -297,24 +297,18 @@ class FileUpload(
         /** The subprotocol Rex uses for raw upload bytes. */
         const val PROTOCOL = "rex.data.bytes.v1"
 
-        /** Uploads arrived in Rex's API revision 11; the live terminal connection stays on its own. */
+        /** Uploads arrived in Rex's API revision 11. */
         const val API_REVISION = 11
 
-        const val UPLOAD_BEGIN = "com.superlogical.terminal.upload_begin"
+        internal const val UPLOAD_BEGIN = "com.superlogical.terminal.upload_begin"
 
         const val MAX_BYTES = 100L * 1024 * 1024
-
-        private const val OP_WELCOME = 0x81.toByte()
-        private const val TICKET_BYTES = 16
-        private const val WELCOME_BYTES = 32
-        private const val CLOSE_NORMAL = 1000
 
         private const val CHUNK = 16 * 1024
         /** How much may wait in OkHttp's queue before the reader is paused. */
         private const val IN_FLIGHT = 4L * 1024 * 1024
         private const val PROGRESS_STEP = 64L * 1024
 
-        private const val HANDSHAKE_MS = 15_000L
         private const val CONFIRM_MS = 30_000L
 
         private const val UPDATE_REX = "Update the Rex server to enable uploads (API revision 11 or newer)."

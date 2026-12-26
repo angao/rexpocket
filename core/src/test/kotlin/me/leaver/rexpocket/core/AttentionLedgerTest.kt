@@ -103,37 +103,6 @@ class AttentionLedgerTest {
         assertEquals(emptyList<String>(), ledger.observe(mapOf("a" to record("blocked")), setOf("a")).raised)
         assertEquals(listOf("a"), ledger.observe(emptyMap(), setOf("a")).settled)
     }
-
-    @Test
-    fun revocationOnlyInvalidatesTheAffectedHost() {
-        val tokens = AlertTokens<Pair<String, String>>()
-        val a = tokens.issue("a" to "same-block")
-        val b = tokens.issue("b" to "same-block")
-        tokens.revokeWhere { it.first == "a" }
-        assertEquals(null, tokens.consume(a))
-        assertEquals("b" to "same-block", tokens.consume(b))
-    }
-
-    @Test
-    fun anAlertTokenOpensItsTargetOnce() {
-        val tokens = AlertTokens<String>(limit = 2)
-        val first = tokens.issue("pane a")
-        assertEquals("pane a", tokens.consume(first))
-        assertEquals(null, tokens.consume(first))
-        assertEquals(null, tokens.consume("made-up"))
-        assertEquals(null, tokens.consume(null))
-    }
-
-    @Test
-    fun theOldestTokensGoFirst() {
-        val tokens = AlertTokens<String>(limit = 2)
-        val a = tokens.issue("a")
-        val b = tokens.issue("b")
-        val c = tokens.issue("c")
-        assertEquals(null, tokens.consume(a))
-        assertEquals("b", tokens.consume(b))
-        assertEquals("c", tokens.consume(c))
-    }
 }
 
 internal fun AttentionLedger.observe(

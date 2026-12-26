@@ -9,8 +9,8 @@ import kotlinx.coroutines.withTimeoutOrNull
 /**
  * Tracks the phone's terminal grid dimensions and pushes resize RPCs for a single ownership span.
  */
-internal class PaneSizeSync(initial: TermSize? = null) {
-    private val target = MutableStateFlow(initial)
+internal class PaneSizeSync {
+    private val target = MutableStateFlow<TermSize?>(null)
 
     fun update(cols: Int, rows: Int, cellWidthPx: Int, cellHeightPx: Int) {
         target.value = TermSize(

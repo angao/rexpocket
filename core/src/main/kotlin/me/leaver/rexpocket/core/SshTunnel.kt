@@ -110,9 +110,10 @@ class SshTunnel(
     private var lastFailure: SshException? = null
     @Volatile private var client: OkHttpClient? = null
 
-    private fun httpClient(): OkHttpClient {
+    /** The client every Rex connection over this SSH host uses. */
+    fun http(): OkHttpClient {
         if (closed.get()) throw SshException("The SSH connection is closed")
-        return client ?: synchronized(this) {
+        return client ?: synchronized(lock) {
             if (closed.get()) throw SshException("The SSH connection is closed")
             client ?: (baseHttp?.newBuilder() ?: OkHttpClient.Builder())
                 .socketFactory(ChannelSocketFactory())
@@ -134,9 +135,6 @@ class SshTunnel(
                 .also { client = it }
         }
     }
-
-    /** The client every Rex connection over this SSH host uses. */
-    fun http(): OkHttpClient = httpClient()
 
     /** The last transport failure, when OkHttp reduced it to "exhausted all routes" and lost the
      * reason. A missing `rex`, a refused key or a changed host key still reaches the screen.
@@ -394,7 +392,7 @@ class SshTunnel(
         detachSessions("The SSH tunnel was closed")?.let { (established, pending) ->
             closeDetached(established, pending)
         }
-        val existing = synchronized(this) {
+        val existing = synchronized(lock) {
             client.also { client = null }
         }
         existing?.connectionPool?.evictAll()
@@ -404,7 +402,7 @@ class SshTunnel(
     }
 
     private inner class ChannelSocketFactory : javax.net.SocketFactory() {
-        override fun createSocket(): Socket = ChannelSocket(this@SshTunnel)
+        override fun createSocket(): Socket = ChannelSocket()
 
         override fun createSocket(host: String, port: Int): Socket =
             createSocket().apply { connect(InetSocketAddress(host, port), CONNECT_TIMEOUT_MS) }
@@ -490,8 +488,8 @@ class SshTunnel(
 
     /** The command a phone runs over SSH to reach the server on that machine. */
     companion object {
-        const val CONNECT_TIMEOUT_MS = 20_000
-        const val CHANNEL_OPEN_TIMEOUT_MS = 5_000
+        private const val CONNECT_TIMEOUT_MS = 20_000
+        private const val CHANNEL_OPEN_TIMEOUT_MS = 5_000
         private const val SERVER_ALIVE_INTERVAL_MS = 30_000
         private const val SERVER_ALIVE_COUNT_MAX = 2
 
@@ -513,16 +511,16 @@ class SshTunnel(
     private class OpenChannel(val channel: ChannelExec, val input: InputStream, val output: OutputStream)
 
     /** A socket whose bytes are one exec channel, enough of [Socket] for OkHttp. */
-    private inner class ChannelSocket(private val tunnel: SshTunnel) : Socket() {
+    private inner class ChannelSocket : Socket() {
         @Volatile private var open: OpenChannel? = null
         @Volatile private var closed = false
         private val stderr = Stderr { text ->
-            tunnel.setLastFailure(SshCommandException(text))
+            setLastFailure(SshCommandException(text))
         }
 
         override fun connect(endpoint: SocketAddress?, timeout: Int) {
             if (closed) throw SocketException("The socket is closed")
-            val ch = tunnel.openChannel(if (timeout > 0) timeout else CONNECT_TIMEOUT_MS, stderr)
+            val ch = openChannel(if (timeout > 0) timeout else CONNECT_TIMEOUT_MS, stderr)
             // OkHttp 5's WebSocketWriter and Http1ExchangeCodec flush after each frame/request,
             // so passing JSch's channel output stream directly lets Okio's 8 KB segments coalesce
             // up to JSch's channel packet size instead of encrypting every write separately.
@@ -583,9 +581,9 @@ class SshTunnel(
         override fun getLocalAddress(): InetAddress = InetAddress.getLoopbackAddress()
         override fun getLocalPort(): Int = 0
         override fun getRemoteSocketAddress(): SocketAddress =
-            InetSocketAddress.createUnresolved(tunnel.settings.host.trim('[', ']'), tunnel.settings.port)
+            InetSocketAddress.createUnresolved(settings.host.trim('[', ']'), settings.port)
         override fun getLocalSocketAddress(): SocketAddress = InetSocketAddress(InetAddress.getLoopbackAddress(), 0)
-        override fun toString(): String = "ssh:${tunnel.settings.user}@${tunnel.settings.host}:${tunnel.settings.port}"
+        override fun toString(): String = "ssh:${settings.user}@${settings.host}:${settings.port}"
 
         /**
          * Rex's own words when the remote command stopped. A channel that ends with nothing to say
@@ -597,7 +595,7 @@ class SshTunnel(
             trace("ssh: remote command said: $text")
             val lower = text.lowercase()
             if (looksLikeMissingRex(lower)) {
-                return SshCommandException(text).also(tunnel::setLastFailure)
+                return SshCommandException(text).also(::setLastFailure)
             }
             return IOException(text)
         }
@@ -608,7 +606,7 @@ class SshTunnel(
             private fun markHealthy() {
                 if (!seenBytes) {
                     seenBytes = true
-                    tunnel.clearLastFailure()
+                    clearLastFailure()
                 }
             }
 
