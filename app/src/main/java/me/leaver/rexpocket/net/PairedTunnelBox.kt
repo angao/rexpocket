@@ -36,12 +36,8 @@ class ActivePairing internal constructor(
     private val session: PairSession,
     val progress: StateFlow<PairingProgress>,
 ) {
-    private val cancelled = AtomicBoolean(false)
-
     fun cancel() {
-        if (cancelled.compareAndSet(false, true)) {
-            runCatching { session.cancel() }
-        }
+        runCatching { session.cancel() }
     }
 }
 
@@ -83,7 +79,7 @@ class PairedTunnelBox(
 ) {
     private val context: Context = context.applicationContext
 
-    private fun stateDir(): File = File(context.filesDir, "pairing").apply { mkdirs() }
+    private fun stateDir(): File = File(context.filesDir, "pairing")
 
     fun startPairing(link: PairingLink, deviceName: String = defaultPairingDeviceName()): ActivePairing {
         val state = MutableStateFlow<PairingProgress>(PairingProgress.Connecting)
@@ -137,16 +133,8 @@ class PairedTunnelBox(
     }
 
     companion object {
-        fun defaultPairingDeviceName(): String {
-            val brand = Build.MANUFACTURER.orEmpty().trim()
-            val model = Build.MODEL.orEmpty().trim()
-            val combined = when {
-                model.isBlank() -> brand
-                brand.isBlank() || model.startsWith(brand, ignoreCase = true) -> model
-                else -> "$brand $model"
-            }
-            return combined.ifBlank { "RexPocket" }.take(64)
-        }
+        fun defaultPairingDeviceName(): String =
+            deviceModelLabel(Build.MANUFACTURER, Build.MODEL).ifBlank { "RexPocket" }.take(64)
 
         internal fun parsePairingState(json: String): PairingProgress? = runCatching {
             val o = JSONObject(json)

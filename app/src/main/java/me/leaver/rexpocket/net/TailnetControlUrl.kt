@@ -24,7 +24,7 @@ internal fun tailnetStateDirectory(filesDir: File, controlUrl: String): File {
     val root = File(filesDir, "tailscale")
     if (controlUrl.isEmpty()) return root
     val hash = MessageDigest.getInstance("SHA-256").digest(controlUrl.toByteArray(Charsets.UTF_8))
-    val directory = hash.joinToString("") { "%02x".format(it) }
+    val directory = hash.toHexString()
     return File(root, "control/$directory")
 }
 

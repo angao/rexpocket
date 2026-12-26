@@ -18,7 +18,7 @@ class NetworkWatcher(
     context: Context,
     private val onLost: () -> Unit = {},
     private val onLinkChanged: () -> Unit = {},
-    private val onChange: (Network) -> Unit,
+    private val onChange: () -> Unit,
 ) {
     private val connectivity = context.getSystemService(ConnectivityManager::class.java)
     private val lock = Any()
@@ -41,7 +41,7 @@ class NetworkWatcher(
                 started = true
             }
             Diagnostics.event(TAG, "network available (was $hadPrevious)")
-            if (shouldNotify) onChange(network)
+            if (shouldNotify) onChange()
         }
 
         override fun onLinkPropertiesChanged(network: Network, linkProperties: LinkProperties) {

@@ -40,7 +40,7 @@ internal fun tailnetState(status: TailscaleStatus): String = when (status.backen
     "NeedsLogin" -> stringResource(R.string.tailscale_state_needs_login)
     "NeedsMachineAuth" -> stringResource(R.string.tailscale_state_needs_approval)
     "Stopped", "NoState" -> stringResource(R.string.tailscale_state_stopped)
-    else -> status.text.ifBlank { status.backendState }
+    else -> status.backendState
 }
 
 @Composable
@@ -83,20 +83,19 @@ private fun TailscaleEditor(
     var mode by remember(initial.mode) { mutableStateOf(initial.mode) }
     var hostname by remember(initial.hostname) { mutableStateOf(initial.hostname) }
     var controlUrl by remember(initial.controlUrl) { mutableStateOf(initial.controlUrl) }
-    var submitted by remember { mutableStateOf(false) }
     val normalizedUrl = remember(controlUrl) { normalizeControlUrl(controlUrl) }
     val state = tailnetState(status)
     val builtInJoined = initial.mode == TailscaleMode.BuiltIn && initial.enabled
+    val canConfirm = mode != TailscaleMode.BuiltIn || normalizedUrl != null
     val confirmLabel = stringResource(
         if (mode == TailscaleMode.BuiltIn && !builtInJoined) R.string.tailscale_join else R.string.action_save,
     )
     SheetActionHeader(
         title = stringResource(R.string.tailscale_title),
-        canConfirm = true,
+        canConfirm = canConfirm,
         onCancel = onCancel,
         onConfirm = {
             if (mode == TailscaleMode.BuiltIn) {
-                submitted = true
                 normalizedUrl?.let { onJoin(hostname, it) }
             } else {
                 onUseExternal()
@@ -135,7 +134,7 @@ private fun TailscaleEditor(
             Modifier.padding(start = 16.dp, end = 16.dp, top = 10.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            if (submitted && normalizedUrl == null) {
+            if (controlUrl.isNotBlank() && normalizedUrl == null) {
                 Text(
                     stringResource(R.string.tailscale_control_url_invalid),
                     color = Colors.danger,

@@ -14,7 +14,6 @@ import android.content.pm.ServiceInfo
 import android.net.Uri
 import android.os.IBinder
 import java.util.UUID
-import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.flow.MutableStateFlow
 import me.leaver.rexpocket.MainActivity
 import me.leaver.rexpocket.R
@@ -134,9 +133,8 @@ object Alerts {
     }
 
     // All notification changes and intent consumption run on the main dispatcher.
-    private val posted = mutableMapOf<String, AlertTarget>()
+    private val postedTags = mutableSetOf<String>()
     @Volatile private var channelsLocaleTag: String? = null
-    private val reconciledAllStale = AtomicBoolean(false)
 
     /** Notifications are on for the app and the person has allowed them. */
     fun allowed(context: Context): Boolean {
@@ -187,46 +185,45 @@ object Alerts {
             .build()
         val tag = notificationTag(alert.target.hostId, alert.target.blockId)
         context.getSystemService(NotificationManager::class.java)?.notify(tag, ATTENTION_ID, notification)
-        posted[tag] = alert.target
+        postedTags += tag
     }
 
     /** The pane no longer waits, or the person went to it: its alert has said what it had to. */
     fun settle(context: Context, hostId: String, blockId: String) {
         val tag = notificationTag(hostId, blockId)
         tokens(context).revokeWhere { it.hostId == hostId && it.blockId == blockId }
-        posted.remove(tag)
+        postedTags.remove(tag)
         context.getSystemService(NotificationManager::class.java)?.cancel(tag, ATTENTION_ID)
     }
 
-    private fun cancelStaleNotifications(context: Context, onlyHostId: String? = null) {
-        if (onlyHostId == null && reconciledAllStale.get()) return
-        val manager = context.getSystemService(NotificationManager::class.java) ?: return
-        val active = runCatching { manager.activeNotifications }.getOrNull() ?: return
-        if (onlyHostId == null) reconciledAllStale.set(true)
+    private fun cancelNotifications(context: Context, onlyHostId: String?) {
         val prefix = onlyHostId?.let { "$it/" }
-        for (item in active) {
-            val tag = item.tag
-            if (item.id == ATTENTION_ID &&
-                tag != null &&
-                tag !in posted &&
-                (prefix == null || tag.startsWith(prefix))
-            ) {
-                manager.cancel(tag, ATTENTION_ID)
+        val tags = HashSet<String>()
+        val iter = postedTags.iterator()
+        while (iter.hasNext()) {
+            val tag = iter.next()
+            if (prefix == null || tag.startsWith(prefix)) {
+                tags += tag
+                iter.remove()
             }
         }
+        val manager = context.getSystemService(NotificationManager::class.java) ?: return
+        runCatching { manager.activeNotifications }.getOrNull()?.forEach { item ->
+            val tag = item.tag
+            if (item.id == ATTENTION_ID && tag != null && (prefix == null || tag.startsWith(prefix))) {
+                tags += tag
+            }
+        }
+        tags.forEach { manager.cancel(it, ATTENTION_ID) }
     }
 
     fun clearHost(context: Context, hostId: String) {
-        val had = posted.values.filter { it.hostId == hostId }
-        had.forEach { settle(context, hostId, it.blockId) }
-        cancelStaleNotifications(context, onlyHostId = hostId)
+        cancelNotifications(context, onlyHostId = hostId)
         tokens(context).revokeWhere { it.hostId == hostId }
     }
 
     fun clearAll(context: Context) {
-        val had = posted.values.toList()
-        had.forEach { settle(context, it.hostId, it.blockId) }
-        cancelStaleNotifications(context, onlyHostId = null)
+        cancelNotifications(context, onlyHostId = null)
         tokens(context).revokeWhere { true }
     }
 

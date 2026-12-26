@@ -194,12 +194,10 @@ class HostStore internal constructor(
     fun needsReload(): Boolean = synchronized(lock) {
         hostsState is VaultState.Unloaded ||
             hostsState is VaultState.Partial ||
-            sshKeyState is VaultState.Unloaded ||
-            sshKeyState is VaultState.Partial
+            sshKeyState is VaultState.Unloaded
     }
 
     fun upsert(host: SavedHost): Boolean = synchronized(lock) {
-        val priorTransient = (hostsState as? VaultState.Partial)?.transientIds.orEmpty()
         val current = readHostsLocked()
         if (hostsState is VaultState.Corrupt) return false
         val existing = current.firstOrNull { it.id == host.id }
@@ -226,13 +224,9 @@ class HostStore internal constructor(
         } else {
             current + merged
         }
-        val preserve = if (merged.id in priorTransient &&
-            (merged.pairingAddress.isEmpty() || merged.pairingClientKey.isEmpty())
-        ) setOf(merged.id) else emptySet()
         writeHostsLocked(
             hosts = next,
             priorById = current.associateBy { it.id },
-            preserveTransientIds = preserve,
         )
     }
 
@@ -301,13 +295,13 @@ class HostStore internal constructor(
 
     /** All saved hosts are monitored by default. A manual disconnect survives restarts. */
     fun monitoringEnabled(id: String): Boolean = synchronized(lock) {
-        id !in prefs.getStringSet("monitoring_disabled", emptySet()).orEmpty()
+        id !in prefs.getStringSet(KEY_MONITORING_DISABLED, emptySet()).orEmpty()
     }
 
     fun setMonitoringEnabled(id: String, enabled: Boolean) = synchronized(lock) {
-        val disabled = prefs.getStringSet("monitoring_disabled", emptySet()).orEmpty().toMutableSet()
+        val disabled = prefs.getStringSet(KEY_MONITORING_DISABLED, emptySet()).orEmpty().toMutableSet()
         val changed = if (enabled) disabled.remove(id) else disabled.add(id)
-        if (changed) edit { putStringSet("monitoring_disabled", disabled) }
+        if (changed) edit { putStringSet(KEY_MONITORING_DISABLED, disabled) }
     }
 
     /** The pane the phone last showed in [sessionId], so reopening the session goes back to it. */
@@ -428,9 +422,9 @@ class HostStore internal constructor(
 
     fun setFontSizeSp(sp: Float) = edit { putFloat(KEY_FONT_SIZE_SP, clampFontSizeSp(sp)) }
 
-    fun terminalFont(): String = prefs.getString("terminal_font", null) ?: SYSTEM_FONT
+    fun terminalFont(): String = prefs.getString(KEY_TERMINAL_FONT, null) ?: SYSTEM_FONT
 
-    fun setTerminalFont(id: String) = edit { putString("terminal_font", id) }
+    fun setTerminalFont(id: String) = edit { putString(KEY_TERMINAL_FONT, id) }
 
     fun quickCommands(): List<QuickCommand> {
         val arr = readJsonArray(KEY_QUICK_COMMANDS) ?: return emptyList()
@@ -612,7 +606,6 @@ class HostStore internal constructor(
     private fun writeHostsLocked(
         hosts: List<SavedHost>,
         priorById: Map<String, SavedHost>,
-        preserveTransientIds: Set<String> = emptySet(),
     ): Boolean {
         if (hostsState is VaultState.Corrupt) {
             Log.e(TAG, "Refusing to overwrite corrupt $KEY_HOSTS store")
@@ -640,7 +633,6 @@ class HostStore internal constructor(
                     value.isEmpty() -> {
                         val keepTransient = oldSealed.isNotEmpty() && (
                             h.id in knownTransient ||
-                                h.id in preserveTransientIds ||
                                 openSecret(oldSealed) == SecretBox.OpenResult.Transient
                             )
                         if (keepTransient) {
@@ -692,6 +684,8 @@ class HostStore internal constructor(
         private const val KEY_LAST_HOST = "last_host"
         private const val KEY_TERMINAL_OPEN = "terminal_open"
         private const val KEY_FONT_SIZE_SP = "terminal_font_size_sp"
+        private const val KEY_TERMINAL_FONT = "terminal_font"
+        private const val KEY_MONITORING_DISABLED = "monitoring_disabled"
         private const val KEY_QUICK_COMMANDS = "quick_commands"
         private const val KEY_ALERTS = "background_alerts"
         private const val KEY_ALERT_ON_FINISHED = "background_alerts_on_finished"

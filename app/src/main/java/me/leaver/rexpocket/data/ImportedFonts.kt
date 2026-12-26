@@ -9,7 +9,6 @@ import java.io.File
 import java.io.IOException
 import java.io.InputStream
 import java.nio.file.Files
-import java.security.MessageDigest
 import kotlin.math.abs
 
 internal const val IMPORTED_FONT_PREFIX = "custom-"
@@ -97,24 +96,18 @@ internal class ImportedFonts(private val root: File) {
 
     private fun copyFont(openSource: () -> InputStream?, target: File, checkActive: () -> Unit): String {
         val source = openSource() ?: throw FontImportException(TerminalFontError.Unreadable)
-        val digest = MessageDigest.getInstance("SHA-256")
-        source.use { input ->
+        return source.use { input ->
             target.outputStream().use { output ->
-                val buffer = ByteArray(8192)
-                var bytes = 0L
-                while (true) {
-                    checkActive()
-                    val count = input.read(buffer)
-                    if (count < 0) break
-                    bytes += count
-                    if (bytes > MAX_BYTES) throw FontImportException(TerminalFontError.TooLarge)
-                    output.write(buffer, 0, count)
-                    digest.update(buffer, 0, count)
-                }
-                if (bytes == 0L) throw FontImportException(TerminalFontError.Unreadable)
+                copyAndSha256(
+                    input = input,
+                    output = output,
+                    maxBytes = MAX_BYTES,
+                    checkActive = checkActive,
+                    onTooLarge = { throw FontImportException(TerminalFontError.TooLarge) },
+                    onEmpty = { throw FontImportException(TerminalFontError.Unreadable) },
+                )
             }
         }
-        return digest.digest().toHexString()
     }
 
     private fun readTypeface(file: File): Typeface = Typeface.Builder(file).build()

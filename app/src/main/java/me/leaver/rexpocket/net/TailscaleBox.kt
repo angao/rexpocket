@@ -59,7 +59,6 @@ internal object TailnetProxyAuth : Authenticator() {
 /** What the node reports about itself: Tailscale's own state machine. */
 data class TailscaleStatus(
     val backendState: String = "",
-    val text: String = "",
     val authUrl: String = "",
     val networkName: String = "",
     /** The node printed a login link that is not HTTPS; the app does not open it. */
@@ -85,10 +84,14 @@ class TailscaleBox(context: Context) {
     /** Live node state, so the home screen can say whether it still needs a login. */
     val status: StateFlow<TailscaleStatus> = _status
 
-    @Volatile private var node: Node? = null
-    @Volatile private var runningHostname: String? = null
-    @Volatile private var runningControlUrl: String? = null
-    @Volatile private var port: Int = 0
+    private class RunningNode(
+        val node: Node,
+        val hostname: String,
+        val controlUrl: String,
+        val port: Int,
+    )
+
+    @Volatile private var running: RunningNode? = null
 
     private val connectivity = this.context.getSystemService(ConnectivityManager::class.java)
 
@@ -175,11 +178,12 @@ class TailscaleBox(context: Context) {
      */
     @Synchronized
     fun start(hostname: String, controlUrl: String = ""): Int {
-        if (runningHostname == hostname && runningControlUrl == controlUrl && node != null) {
-            Diagnostics.event(LOG_TAG, "reusing the node on port $port (hostname=${hostname.ifBlank { "default" }})")
-            return port
+        val current = running
+        if (current != null && current.hostname == hostname && current.controlUrl == controlUrl) {
+            Diagnostics.event(LOG_TAG, "reusing the node on port ${current.port} (hostname=${hostname.ifBlank { "default" }})")
+            return current.port
         }
-        if (runningHostname != null || runningControlUrl != null) {
+        if (current != null) {
             Diagnostics.event(LOG_TAG, "restarting the node: settings changed (hostname=${hostname.ifBlank { "default" }})")
         }
         Diagnostics.event(LOG_TAG, "starting the node (hostname=${hostname.ifBlank { "default" }})")
@@ -201,15 +205,12 @@ class TailscaleBox(context: Context) {
             unwatchAllNetworks()
             throw IllegalStateException(e.message.orEmpty().ifBlank { "Tailscale could not start" }, e)
         }
-        node = started
-        runningHostname = hostname
-        runningControlUrl = controlUrl
         val proxyPort = started.proxyPort()
         TailnetProxyAuth.register(proxyPort, started.proxyPassword())
-        port = proxyPort
+        running = RunningNode(started, hostname, controlUrl, proxyPort)
         _status.value = TailscaleStatus(backendState = "Starting")
         readState()
-        return port
+        return proxyPort
     }
 
     /** Each peer's MagicDNS name, and its short host name, to its first tailnet address. */
@@ -232,14 +233,14 @@ class TailscaleBox(context: Context) {
      * knows; a `100.x` address is pinged as it is. Blocking: call from an IO dispatcher.
      */
     suspend fun probePath(host: String): TailnetPath {
-        val current = node ?: return TailnetPath.Unreachable("the node is not running")
+        val current = running?.node ?: return TailnetPath.Unreachable("the node is not running")
         val ip = peerFor(host, peers.value) ?: return TailnetPath.Unreachable("$host is not a peer of this tailnet")
         // The first ping often still goes through DERP while the direct path is being set up;
         // the last one says where the traffic settled.
         var last: TailnetPath = TailnetPath.Unreachable("no answer")
         repeat(PROBE_PINGS) {
             currentCoroutineContext().ensureActive()
-            if (node !== current) return TailnetPath.Unreachable("the node is not running")
+            if (running?.node !== current) return TailnetPath.Unreachable("the node is not running")
             last = runCatching { pathOf(current.ping(ip, PROBE_WAIT_MS)) }
                 .getOrElse { TailnetPath.Unreachable(it.message ?: "ping failed") }
             if (last is TailnetPath.Direct) return last
@@ -269,7 +270,7 @@ class TailscaleBox(context: Context) {
      * changed; [reason] says which one it was, for the report.
      */
     private fun performNetworkReset(reason: String) {
-        val current = node ?: return
+        val current = running?.node ?: return
         Diagnostics.event(LOG_TAG, "resetting the node's paths: $reason")
         runCatching { current.networkChanged() }.onFailure { Diagnostics.event(LOG_TAG, "network reset failed: ${it.message}") }
     }
@@ -280,7 +281,7 @@ class TailscaleBox(context: Context) {
      */
     fun scheduleNetworkReset(reason: String) {
         val batch = synchronized(resetLock) {
-            if (node == null) return
+            if (running == null) return
             when (val cur = resetState) {
                 is ResetState.Draining -> {
                     resetState = cur.copy(pendingReason = reason)
@@ -338,7 +339,7 @@ class TailscaleBox(context: Context) {
 
     /** The app left the screen: remember the network the node's paths were found on. */
     fun leave() {
-        if (node == null) return
+        if (running == null) return
         val network = networkFingerprint()
         away.leave(network)
         Diagnostics.event(LOG_TAG, "app left the screen on ${networkLabel()}")
@@ -349,7 +350,7 @@ class TailscaleBox(context: Context) {
      * while the app was away; only then are they found again.
      */
     fun returned() {
-        if (node == null) return
+        if (running == null) return
         val network = networkFingerprint()
         when (away.returned(network)) {
             AwayCheck.Verdict.Unchanged -> Diagnostics.event(LOG_TAG, "app back on the same network: the node's paths stay")
@@ -385,25 +386,22 @@ class TailscaleBox(context: Context) {
 
     @Synchronized
     fun stop() {
-        if (node != null) Diagnostics.event(LOG_TAG, "stopping the node on port $port")
+        running?.let { Diagnostics.event(LOG_TAG, "stopping the node on port ${it.port}") }
         runCatching { stopLocked() }.onFailure { Diagnostics.event(LOG_TAG, "stop failed: ${it.message}") }
     }
 
     private fun stopLocked() {
         unwatchAllNetworks()
-        val current = node
-        node = null
-        runningHostname = null
-        runningControlUrl = null
+        val current = running
+        running = null
         synchronized(resetLock) {
             (resetState as? ResetState.Draining)?.done?.complete(Unit)
             resetState = ResetState.Idle
         }
-        if (port != 0) TailnetProxyAuth.forget(port)
-        port = 0
+        if (current != null && current.port != 0) TailnetProxyAuth.forget(current.port)
         peers.value = emptyMap()
         _status.value = TailscaleStatus()
-        runCatching { current?.close() }
+        runCatching { current?.node?.close() }
     }
 
     /** Reads the node's state into [status] and the peer map, once per burst of changes. */
@@ -411,16 +409,12 @@ class TailscaleBox(context: Context) {
         if (!readPending.compareAndSet(false, true)) return
         reader.execute {
             readPending.set(false)
-            val current = node ?: return@execute
+            val current = running?.node ?: return@execute
             val json = runCatching { current.state() }.getOrElse {
-                synchronized(this@TailscaleBox) {
-                    if (node === current) {
-                        _status.value = _status.value.copy(text = it.message.orEmpty())
-                    }
-                }
+                Diagnostics.event(LOG_TAG, "failed to read node state: ${it.message}")
                 return@execute
             }
-            if (node !== current) return@execute
+            if (running?.node !== current) return@execute
             val parsed = runCatching {
                 val o = JSONObject(json)
                 val found = HashMap<String, String>()
@@ -448,7 +442,7 @@ class TailscaleBox(context: Context) {
             }
             val (found, peerCount, next) = parsed
             synchronized(this@TailscaleBox) {
-                if (node !== current) return@execute
+                if (running?.node !== current) return@execute
                 peers.value = found
                 if (next.copy(authUrl = "") != _status.value.copy(authUrl = "")) {
                     Diagnostics.event(LOG_TAG, "node state ${next.backendState} peers=$peerCount".trim())
@@ -554,7 +548,7 @@ class TailscaleBox(context: Context) {
                 val link = if (includeLinks) {
                     state.link ?: runCatching { manager.getLinkProperties(network) }.getOrNull()
                 } else {
-                    state.link
+                    null
                 }
                 block(network, caps, link)
             }
@@ -616,6 +610,16 @@ fun sanitizeHostname(raw: String): String = raw.lowercase()
     .take(63)
     .trimEnd('-')
 
+internal fun deviceModelLabel(manufacturer: String?, model: String?, separator: String = " "): String {
+    val brand = manufacturer.orEmpty().trim()
+    val device = model.orEmpty().trim()
+    return when {
+        device.isEmpty() -> brand
+        brand.isEmpty() || device.startsWith(brand, ignoreCase = true) -> device
+        else -> "$brand$separator$device"
+    }
+}
+
 /** Node name Tailscale registers when the settings leave the hostname empty. */
 fun defaultHostname(context: Context): String {
     val deviceName = runCatching {
@@ -633,12 +637,5 @@ internal fun resolveDefaultHostname(
         name.isNotEmpty() && name.none { it.code > 127 && it.isLetter() }
     }
     asciiDeviceName?.let(::sanitizeHostname)?.takeIf { it.isNotEmpty() }?.let { return it }
-    val brand = manufacturer.orEmpty().trim()
-    val device = model.orEmpty().trim()
-    val combined = when {
-        device.isEmpty() -> brand
-        brand.isEmpty() || device.startsWith(brand, ignoreCase = true) -> device
-        else -> "$brand-$device"
-    }
-    return sanitizeHostname(combined).ifBlank { "rexpocket" }
+    return sanitizeHostname(deviceModelLabel(manufacturer, model, separator = "-")).ifBlank { "rexpocket" }
 }

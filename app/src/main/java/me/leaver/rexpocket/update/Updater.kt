@@ -39,11 +39,11 @@ sealed interface UpdateState {
     data object UpToDate : UpdateState
 
     /** A newer release is published; nothing has been downloaded yet. */
-    data class Available(val tag: String) : UpdateState
+    data class Available(val tag: String, internal val apk: UpdateApk) : UpdateState
 
     data class Downloading(val tag: String, val percent: Int) : UpdateState
 
-    data class Ready(val tag: String, val file: File) : UpdateState
+    data class Ready(val tag: String, internal val file: File) : UpdateState
     data object Failed : UpdateState
 }
 
@@ -73,8 +73,6 @@ class Updater(
             .build()
     }
 
-    /** The release the last check offered, kept so that downloading it needs no second look. */
-    private var offered: AppRelease? = null
     private val opMutex = Mutex()
     private val stateLock = Any()
 
@@ -83,6 +81,14 @@ class Updater(
 
     private val _channel = MutableStateFlow(storedChannel())
     val channel: StateFlow<UpdateChannel> = _channel.asStateFlow()
+
+    private suspend inline fun commitIfActive(block: () -> Unit) {
+        val ctx = currentCoroutineContext()
+        synchronized(stateLock) {
+            ctx.ensureActive()
+            block()
+        }
+    }
 
     /**
      * Takes the other channel from now on. What the last check offered was looked for on the channel
@@ -94,7 +100,6 @@ class Updater(
             if (_channel.value == next) return
             prefs.edit().putString(KEY_CHANNEL, next.name).remove(KEY_CHECKED_AT).apply()
             _channel.value = next
-            offered = null
             _state.value = UpdateState.Idle
         }
         Diagnostics.event(TAG, "channel ${next.name}")
@@ -107,7 +112,7 @@ class Updater(
     suspend fun check(force: Boolean = false) = withContext(Dispatchers.IO) {
         if (!BuildConfig.SELF_UPDATE) return@withContext
         opMutex.withLock {
-            val selectedChannel = synchronized(stateLock) { _channel.value }
+            val (selectedChannel, currentState) = synchronized(stateLock) { _channel.value to _state.value }
             val running = current
             if (running == null) {
                 Diagnostics.event(TAG, "running version is not a version: ${BuildConfig.VERSION_NAME}")
@@ -115,49 +120,34 @@ class Updater(
                 return@withLock
             }
             // Something is already offered or on its way: the tap on it is next, not another check.
-            when (_state.value) {
+            when (currentState) {
                 is UpdateState.Available, is UpdateState.Downloading, is UpdateState.Ready -> return@withLock
                 else -> Unit
             }
             if (!force && checkedToday()) return@withLock
 
-            val ctx = currentCoroutineContext()
             val release = try {
-                synchronized(stateLock) {
-                    ctx.ensureActive()
-                    _state.value = UpdateState.Checking
-                }
+                commitIfActive { _state.value = UpdateState.Checking }
                 try {
                     val found = withGet(FEED) { feed ->
                         if (!feed.isSuccessful) throw IOException("releases answered HTTP ${feed.code}")
                         AppRelease.parseFeed(feed.body.string()).newestFor(running, selectedChannel)
                     }
                     val apk = found?.apk
-                    synchronized(stateLock) {
-                        ctx.ensureActive()
+                    commitIfActive {
                         remember()
-                        if (found == null || apk == null) {
-                            _state.value = UpdateState.UpToDate
+                        _state.value = if (found != null && apk != null) {
+                            UpdateState.Available(found.tag, apk)
                         } else {
-                            offered = found
-                            _state.value = UpdateState.Available(found.tag)
+                            UpdateState.UpToDate
                         }
                     }
                     found
-                } catch (e: IOException) {
-                    // Offline or GitHub is down: nothing to say while it is only the app starting up.
-                    Diagnostics.event(TAG, "check failed: ${e.message}")
-                    synchronized(stateLock) {
-                        ctx.ensureActive()
-                        _state.value = UpdateState.Failed
-                    }
-                    return@withLock
-                } catch (e: JSONException) {
-                    Diagnostics.event(TAG, "check failed (invalid feed): ${e.message}")
-                    synchronized(stateLock) {
-                        ctx.ensureActive()
-                        _state.value = UpdateState.Failed
-                    }
+                } catch (e: Exception) {
+                    if (e !is IOException && e !is JSONException) throw e
+                    val kind = if (e is JSONException) " (invalid feed)" else ""
+                    Diagnostics.event(TAG, "check failed$kind: ${e.message}")
+                    commitIfActive { _state.value = UpdateState.Failed }
                     return@withLock
                 }
             } catch (e: CancellationException) {
@@ -178,10 +168,8 @@ class Updater(
     /** Downloads the release the last check offered; the settings row and the prompt both call it. */
     suspend fun download() = withContext(Dispatchers.IO) {
         opMutex.withLock {
-            val release = synchronized(stateLock) { offered } ?: return@withLock
-            if (_state.value is UpdateState.Downloading || _state.value is UpdateState.Ready) return@withLock
-            val apk = release.apk ?: return@withLock
-            download(release, apk)
+            val available = synchronized(stateLock) { _state.value as? UpdateState.Available } ?: return@withLock
+            download(available.tag, available.apk)
         }
     }
 
@@ -224,7 +212,7 @@ class Updater(
         return false
     }
 
-    private suspend fun download(release: AppRelease, apk: UpdateApk) {
+    private suspend fun download(tag: String, apk: UpdateApk) {
         val ctx = currentCoroutineContext()
         dir.mkdirs()
         dir.listFiles()?.forEach { it.delete() }
@@ -234,10 +222,7 @@ class Updater(
         var received = 0L
         var lastPercent = -1
         try {
-            synchronized(stateLock) {
-                ctx.ensureActive()
-                _state.value = UpdateState.Downloading(release.tag, 0)
-            }
+            commitIfActive { _state.value = UpdateState.Downloading(tag, 0) }
             try {
                 withGet(apk.url) { response ->
                     if (!response.isSuccessful) throw IOException("download answered HTTP ${response.code}")
@@ -259,10 +244,7 @@ class Updater(
                                 val percent = if (total <= 0L) 0 else ((received * 100L) / total).toInt().coerceIn(0, 100)
                                 if (percent != lastPercent) {
                                     lastPercent = percent
-                                    synchronized(stateLock) {
-                                        ctx.ensureActive()
-                                        _state.value = UpdateState.Downloading(release.tag, percent)
-                                    }
+                                    commitIfActive { _state.value = UpdateState.Downloading(tag, percent) }
                                 }
                             }
                         }
@@ -278,29 +260,23 @@ class Updater(
                 val file = File(dir, safeName)
                 if (!part.renameTo(file)) throw IOException("cannot keep the download")
                 try {
-                    synchronized(stateLock) {
-                        ctx.ensureActive()
-                        _state.value = UpdateState.Ready(release.tag, file)
-                    }
+                    commitIfActive { _state.value = UpdateState.Ready(tag, file) }
                 } catch (e: CancellationException) {
                     file.delete()
                     throw e
                 }
-                Diagnostics.event(TAG, "downloaded ${release.tag} to ${file.name}")
+                Diagnostics.event(TAG, "downloaded $tag to ${file.name}")
             } catch (e: IOException) {
                 part.delete()
                 Diagnostics.event(TAG, "download failed: ${e.message}")
-                synchronized(stateLock) {
-                    ctx.ensureActive()
-                    _state.value = UpdateState.Failed
-                }
+                commitIfActive { _state.value = UpdateState.Failed }
             }
         } catch (e: CancellationException) {
             // The channel was switched away from this build, or the app is going: nothing is kept.
             part.delete()
-            Diagnostics.event(TAG, "download of ${release.tag} cancelled")
+            Diagnostics.event(TAG, "download of $tag cancelled")
             synchronized(stateLock) {
-                if ((_state.value as? UpdateState.Downloading)?.tag == release.tag) {
+                if ((_state.value as? UpdateState.Downloading)?.tag == tag) {
                     _state.value = UpdateState.Idle
                 }
             }

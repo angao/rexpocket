@@ -1,6 +1,8 @@
 package me.leaver.rexpocket.data
 
 import java.io.File
+import java.io.InputStream
+import java.io.OutputStream
 import java.security.MessageDigest
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.currentCoroutineContext
@@ -30,11 +32,10 @@ internal class FontFiles(
             .followSslRedirects(false)
             .build()
     }
-    private val assets = font.assets
     private val staging = File(root, "${font.cacheKey}.partial")
     val directory = File(root, font.cacheKey)
 
-    fun available(): Boolean = assets.all {
+    fun available(): Boolean = font.assets.all {
         val file = File(directory, it.name)
         file.isFile && file.length() in 1..MAX_BYTES
     }
@@ -54,7 +55,7 @@ internal class FontFiles(
         staging.deleteRecursively()
         check(staging.mkdirs())
         try {
-            assets.forEachIndexed { index, asset ->
+            font.assets.forEachIndexed { index, asset ->
                 currentCoroutineContext().ensureActive()
                 val target = File(staging, asset.name)
                 val digest = if (fetch == null) {
@@ -64,7 +65,7 @@ internal class FontFiles(
                     hashFile(target)
                 }
                 check(digest == asset.sha256) { "Font checksum mismatch" }
-                progress((index + 1f) / assets.size)
+                progress((index + 1f) / font.assets.size)
             }
             directory.deleteRecursively()
             check(staging.renameTo(directory)) { "Could not save fonts" }
@@ -72,6 +73,18 @@ internal class FontFiles(
         } finally {
             staging.deleteRecursively()
         }
+    }
+
+    private suspend fun copyAndHash(input: InputStream, output: OutputStream?): String {
+        val ctx = currentCoroutineContext()
+        return copyAndSha256(
+            input = input,
+            output = output,
+            maxBytes = MAX_BYTES,
+            checkActive = { ctx.ensureActive() },
+            onTooLarge = { error("Font download too large") },
+            onEmpty = { error("Font download empty") },
+        )
     }
 
     private suspend fun hashFile(file: File): String {
@@ -91,24 +104,31 @@ internal class FontFiles(
         }
     }
 
-    private suspend fun copyAndHash(input: java.io.InputStream, output: java.io.OutputStream?): String {
-        val digest = MessageDigest.getInstance("SHA-256")
-        val buffer = ByteArray(16_384)
-        var total = 0L
-        while (true) {
-            currentCoroutineContext().ensureActive()
-            val count = input.read(buffer)
-            if (count < 0) break
-            total += count
-            check(total <= MAX_BYTES) { "Font download too large" }
-            digest.update(buffer, 0, count)
-            output?.write(buffer, 0, count)
-        }
-        check(total > 0L) { "Font download empty" }
-        return digest.digest().toHexString()
-    }
-
     companion object {
         private const val MAX_BYTES = 16_777_216L
     }
+}
+
+internal inline fun copyAndSha256(
+    input: InputStream,
+    output: OutputStream?,
+    maxBytes: Long,
+    checkActive: () -> Unit,
+    onTooLarge: () -> Nothing,
+    onEmpty: () -> Nothing,
+): String {
+    val digest = MessageDigest.getInstance("SHA-256")
+    val buffer = ByteArray(16_384)
+    var total = 0L
+    while (true) {
+        checkActive()
+        val count = input.read(buffer)
+        if (count < 0) break
+        total += count
+        if (total > maxBytes) onTooLarge()
+        digest.update(buffer, 0, count)
+        output?.write(buffer, 0, count)
+    }
+    if (total == 0L) onEmpty()
+    return digest.digest().toHexString()
 }

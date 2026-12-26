@@ -8,6 +8,7 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.viewModels
 import me.leaver.rexpocket.alerts.Alerts
+import me.leaver.rexpocket.core.PairingLinkParser
 import me.leaver.rexpocket.diagnostics.Diagnostics
 import me.leaver.rexpocket.terminal.TerminalFrameCache
 import me.leaver.rexpocket.ui.RexPocketApp
@@ -47,7 +48,7 @@ class MainActivity : ComponentActivity() {
             val fromHistory = (intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY) != 0
             val data = intent.dataString
             if (!fromHistory && intent.action == Intent.ACTION_VIEW &&
-                data != null && data.startsWith("rex://pair", ignoreCase = true)
+                data != null && PairingLinkParser.looksLikePairingLink(data)
             ) {
                 intent.data = null
                 model.openExternalPairingUri(data)
