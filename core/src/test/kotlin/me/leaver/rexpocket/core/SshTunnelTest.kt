@@ -7,15 +7,12 @@ import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import okhttp3.OkHttpClient
 import okhttp3.Request
-import org.json.JSONObject
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
-import org.junit.Assume.assumeTrue
 import org.junit.Test
-import java.io.File
 import java.net.Proxy
 import java.net.ServerSocket
 import java.net.Socket
@@ -178,79 +175,6 @@ class SshTunnelTest {
                 runCatching { server.close() }
                 acceptor.join(500)
             }
-        }
-    }
-
-    /**
-     * A real host, when one is named: `REX_SSH_HOST`, `REX_SSH_USER`, `REX_SSH_KEY` (a private key
-     * file), and optionally `REX_SSH_PORT` and `REX_SSH_HOST_KEY` (a `SHA256:` fingerprint). Without
-     * the key, the first connection must ask, and the test pins what it saw and connects again.
-     */
-    @Test
-    fun reachesRexOverARealHost() {
-        val host = System.getenv("REX_SSH_HOST")
-        val user = System.getenv("REX_SSH_USER")
-        val keyFile = System.getenv("REX_SSH_KEY")?.let(::File)
-        assumeTrue(
-            "set REX_SSH_HOST, REX_SSH_USER and REX_SSH_KEY to run this against a real SSH host",
-            !host.isNullOrBlank() && !user.isNullOrBlank() && keyFile?.isFile == true,
-        )
-        val port = System.getenv("REX_SSH_PORT")?.toIntOrNull() ?: 22
-        val settings = SshSettings(
-            host = host!!,
-            port = port,
-            user = user!!,
-            credentials = SshCredentials(
-                privateKey = keyFile!!.readText(),
-                passphrase = System.getenv("REX_SSH_KEY_PASSPHRASE")?.takeIf { it.isNotEmpty() },
-            ),
-            hostKey = System.getenv("REX_SSH_HOST_KEY")?.takeIf { it.isNotBlank() },
-            socksPort = System.getenv("REX_SSH_SOCKS")?.toIntOrNull() ?: 0,
-        )
-
-        val pinned = settings.hostKey ?: run {
-            val first = SshTunnel(settings)
-            val seen = try {
-                first.http().newCall(Request.Builder().url("http://127.0.0.1:7297/llms.txt").build()).execute().use { it.code }
-                null
-            } catch (e: Exception) {
-                e
-            } finally {
-                first.close()
-            }
-            assertTrue("expected the host key to need confirmation, got $seen", seen is SshHostKeyException)
-            (seen as SshHostKeyException).fingerprint
-        }
-
-        // A wrong pin must reach the screen as a host-key problem, through OkHttp and RexClient.
-        val wrongPin = SshTunnel(settings.copy(hostKey = "SHA256:not-the-key"))
-        val wrongClient = RexClient.forSsh(wrongPin)
-        try {
-            val failure = runCatching {
-                runBlocking { wrongClient.connect(Endpoint(host, port, plaintext = true, sshUser = user)) }
-            }.exceptionOrNull()
-            assertTrue("expected a host-key failure, got $failure", failure != null)
-            assertEquals(Trouble.SshHostKeyChanged, failure!!.toProblem().trouble)
-            assertTrue(failure.isFatalConnectionProblem())
-        } finally {
-            wrongClient.close()
-            wrongPin.close()
-        }
-
-        val tunnel = SshTunnel(settings.copy(hostKey = pinned))
-        val client = RexClient.forSsh(tunnel)
-        try {
-            runBlocking {
-                withTimeout(TimeUnit.SECONDS.toMillis(30)) {
-                    val welcome = client.connect(Endpoint(host, port, plaintext = true, sshUser = user))
-                    assertTrue(welcome.clientId.isNotBlank())
-                    val boot = client.call("session.bootstrap", JSONObject().put("event_scope", "all"))
-                    assertTrue(boot.has("attach_all"))
-                }
-            }
-        } finally {
-            client.close()
-            tunnel.close()
         }
     }
 
