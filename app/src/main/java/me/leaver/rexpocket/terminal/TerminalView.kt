@@ -1,5 +1,6 @@
 package me.leaver.rexpocket.terminal
 
+import android.annotation.SuppressLint
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
@@ -24,6 +25,8 @@ import android.view.ScaleGestureDetector
 import android.view.View
 import android.view.ViewConfiguration
 import android.widget.OverScroller
+import androidx.core.graphics.withClip
+import androidx.core.graphics.withTranslation
 import java.util.concurrent.atomic.AtomicBoolean
 import me.leaver.rexpocket.R
 import me.leaver.rexpocket.singleThreadExecutor
@@ -86,10 +89,12 @@ internal class TerminalView(context: Context) : View(context) {
 
     var onSessionChanged: ((previous: TerminalSession?) -> Unit)? = null
     var beforeTerminalGesture: (() -> Unit)? = null
+
     /** Called only when the cached GPU grid RenderNode is re-recorded (never on cursor blink). */
     var onGridRecorded: ((dirtyTopPx: Float, dirtyBottomPx: Float) -> Unit)? = null
 
-    var theme: TerminalTheme = TerminalTheme(0xFF000000.toInt(), 0xFFFFFFFF.toInt(), 0xFF3366FF.toInt(), 0xFFCCCCCC.toInt())
+    var theme: TerminalTheme =
+        TerminalTheme(0xFF000000.toInt(), 0xFFFFFFFF.toInt(), 0xFF3366FF.toInt(), 0xFFCCCCCC.toInt())
         set(value) {
             if (field == value) return
             field = value
@@ -155,7 +160,8 @@ internal class TerminalView(context: Context) : View(context) {
     var onSwipe: ((forward: Boolean) -> Unit)? = null
 
     /** Reported when the lowest visible row with content or the cell height changes. */
-    var onContentBoundsChanged: ((contentBottomRow: Int, cellHeightPx: Float, unscaledCellHeightPx: Float) -> Unit)? = null
+    var onContentBoundsChanged: ((contentBottomRow: Int, cellHeightPx: Float, unscaledCellHeightPx: Float) -> Unit)? =
+        null
 
     /** Reported when the user scrolls up into history or returns to the bottom. */
     var onScrollStateChanged: ((scrolledBack: Boolean) -> Unit)? = null
@@ -286,7 +292,8 @@ internal class TerminalView(context: Context) : View(context) {
     private val cjkBold = Paint(regular)
     private val cjkItalic = Paint(regular)
     private val cjkBoldItalic = Paint(regular)
-    private val allTextPaints = arrayOf(regular, bold, italic, boldItalic, cjkRegular, cjkBold, cjkItalic, cjkBoldItalic)
+    private val allTextPaints =
+        arrayOf(regular, bold, italic, boldItalic, cjkRegular, cjkBold, cjkItalic, cjkBoldItalic)
     private val fill = Paint()
     private val imagePaint = Paint(Paint.FILTER_BITMAP_FLAG)
     private val imageSource = Rect()
@@ -321,11 +328,14 @@ internal class TerminalView(context: Context) : View(context) {
     private var lastReportedCellHeight = -1f
     private var lastReportedUnscaledCellHeight = -1f
     private var lastReportedScrolledBack = false
-    @Volatile private var lastReportedAlternateScreen: Boolean? = null
+    @Volatile
+    private var lastReportedAlternateScreen: Boolean? = null
+
     // Open-addressed primitive table (keys > 0; 0L = empty) avoiding Long/Float boxing on every glyph.
     private val glyphCacheKeys = LongArray(GLYPH_CACHE_SLOTS)
     private val glyphCacheVals = FloatArray(GLYPH_CACHE_SLOTS)
     private var glyphCacheCount = 0
+
     private class GraphemeKey(
         var styleAndCjk: Int = 0,
         var chars: CharArray = CharArray(0),
@@ -465,6 +475,7 @@ internal class TerminalView(context: Context) : View(context) {
     private var composing = ""
     private var selection: TerminalSelection? = null
     private var selectionMode: ActionMode? = null
+
     /** Which end of the selection a finger holds: its anchor, or the end that moves. */
     private var grabbedAnchor = false
     private var selectionDrag = false
@@ -576,8 +587,7 @@ internal class TerminalView(context: Context) : View(context) {
                     beforeTerminalGesture?.invoke()
                     active.sendRaw(active.encodeClick(column, row, cellWidth.roundToInt(), cellHeight.roundToInt()))
                 }
-                onTap?.invoke()
-                return true
+                return performClick()
             }
 
             override fun onDoubleTap(e: MotionEvent): Boolean {
@@ -891,8 +901,8 @@ internal class TerminalView(context: Context) : View(context) {
         val srttMs = if (hasLiveCursor) rttMsProvider() else 0L
         if (hasLiveCursor) echoPredictor.reconcile(frame, nowMs, srttMs)
         val usePredicted = hasLiveCursor && echoPredictor.hasPredictions &&
-            echoPredictor.cursorX in 0 until frame.columns &&
-            echoPredictor.cursorY in 0 until frame.rows
+                echoPredictor.cursorX in 0 until frame.columns &&
+                echoPredictor.cursorY in 0 until frame.rows
         val cursorX = when {
             !hasLiveCursor -> -1
             usePredicted -> echoPredictor.cursorX
@@ -906,7 +916,7 @@ internal class TerminalView(context: Context) : View(context) {
         }
         val cursorVisible = cursorX >= 0
         val needBlink = ((cursorVisible && cursorShouldBlink) || frame.hasBlinkingCells) &&
-            isAttachedToWindow && windowVisibility == VISIBLE && terminalFocused
+                isAttachedToWindow && windowVisibility == VISIBLE && terminalFocused
         if (!needBlink) {
             resetBlink()
         } else if (cursorVisible && (cursorX != lastBlinkCursorX || cursorY != lastBlinkCursorY)) {
@@ -923,7 +933,7 @@ internal class TerminalView(context: Context) : View(context) {
         // blinks, selection drags, scrollbar fades, and local echo replay on the GPU and floating
         // Liquid Glass pills keep live refraction.
         val canUseGridCache = canvas.isHardwareAccelerated &&
-            width > 0 && height > 0
+                width > 0 && height > 0
         val blinkDirty = frame.hasBlinkingCells && gridCacheBlinkOn != textBlinkOn
         if (canUseGridCache) {
             val node = gridNode
@@ -934,7 +944,14 @@ internal class TerminalView(context: Context) : View(context) {
                 blinkDirty ||
                 !node.hasDisplayList()
             ) {
-                val (dirtyTopPx, dirtyBottomPx) = computeDirtySpanPx(prev, frame, rows, scale, blinkDirty, node.hasDisplayList())
+                val (dirtyTopPx, dirtyBottomPx) = computeDirtySpanPx(
+                    prev,
+                    frame,
+                    rows,
+                    scale,
+                    blinkDirty,
+                    node.hasDisplayList()
+                )
                 node.setPosition(0, 0, width, height)
                 val rec = node.beginRecording(width, height)
                 try {
@@ -1054,8 +1071,8 @@ internal class TerminalView(context: Context) : View(context) {
                     } else {
                         val cached = rowNodeMap.remove(rowData)
                         val validCached = cached != null &&
-                            !(blinkChanged && rowData.hasBlinkingCells) &&
-                            cached.hasDisplayList()
+                                !(blinkChanged && rowData.hasBlinkingCells) &&
+                                cached.hasDisplayList()
                         if (validCached) {
                             nextRowNodeMap[rowData] = cached
                             cached
@@ -1075,10 +1092,9 @@ internal class TerminalView(context: Context) : View(context) {
                             target
                         }
                     }
-                    canvas.save()
-                    canvas.translate(0f, top)
-                    canvas.drawRenderNode(node)
-                    canvas.restore()
+                    canvas.withTranslation(0f, top) {
+                        drawRenderNode(node)
+                    }
                 }
                 val maxPool = min(rows + 8, MAX_ROW_NODE_POOL)
                 for (unused in rowNodeMap.values) {
@@ -1280,11 +1296,10 @@ internal class TerminalView(context: Context) : View(context) {
         draw: () -> Unit,
     ) {
         if (advance > allowed * 1.02f) {
-            canvas.save()
-            canvas.clipRect(left, row * cellHeight, left + allowed, (row + 1) * cellHeight)
-            canvas.scale(allowed / advance, 1f, left, y)
-            draw()
-            canvas.restore()
+            canvas.withClip(left, row * cellHeight, left + allowed, (row + 1) * cellHeight) {
+                scale(allowed / advance, 1f, left, y)
+                draw()
+            }
         } else {
             draw()
         }
@@ -1310,10 +1325,12 @@ internal class TerminalView(context: Context) : View(context) {
                     hasColor = true
                     nextColor = fgArr[column]
                 }
+
                 f and TerminalFrame.FLAG_BG_DEFAULT != 0 -> {
                     hasColor = false
                     nextColor = 0
                 }
+
                 else -> {
                     hasColor = true
                     nextColor = bgArr[column]
@@ -1372,7 +1389,7 @@ internal class TerminalView(context: Context) : View(context) {
             val isSpace = blank && width == 1
             val isAscii = !invisible && !blank && width == 1 && point in ' '.code + 1..'~'.code
             val continues = runLength in 1 until glyphs.size &&
-                key == runKey && color == runColor && column == runStart + runLength
+                    key == runKey && color == runColor && column == runStart + runLength
             if (isAscii || (isSpace && continues)) {
                 if (!continues) {
                     if (runLength > 0) {
@@ -1444,7 +1461,8 @@ internal class TerminalView(context: Context) : View(context) {
             if (width == 0) continue
             val flags = flagsArr[column]
             val hidden = isCellHidden(flags)
-            val baseColor = overrideColor ?: if (flags and TerminalFrame.FLAG_INVERSE != 0) bgArr[column] else fgArr[column]
+            val baseColor =
+                overrideColor ?: if (flags and TerminalFrame.FLAG_INVERSE != 0) bgArr[column] else fgArr[column]
             val color = if (overrideColor == null && flags and TerminalFrame.FLAG_FAINT != 0) {
                 withFaintAlpha(baseColor)
             } else {
@@ -1466,6 +1484,7 @@ internal class TerminalView(context: Context) : View(context) {
                         ul
                     }
                 }
+
                 nextUlStyle != TerminalFrame.UNDERLINE_NONE -> (color and 0x00FFFFFF) or (LINK_UNDERLINE_ALPHA shl 24)
                 else -> 0
             }
@@ -1517,7 +1536,7 @@ internal class TerminalView(context: Context) : View(context) {
 
     private fun isCellHidden(flags: Int): Boolean =
         flags and TerminalFrame.FLAG_INVISIBLE != 0 ||
-            (flags and TerminalFrame.FLAG_BLINK != 0 && !textBlinkOn)
+                (flags and TerminalFrame.FLAG_BLINK != 0 && !textBlinkOn)
 
     private fun withFaintAlpha(color: Int): Int =
         (color and 0x00FFFFFF) or (FAINT_ALPHA shl 24)
@@ -1566,7 +1585,8 @@ internal class TerminalView(context: Context) : View(context) {
         graphemeProbe.length = charLen
         graphemeProbe.hash = h
         val advance = graphemeWidthCache.get(graphemeProbe)
-            ?: paint.measureText(graphemeProbe.chars, 0, charLen).also { graphemeWidthCache.put(graphemeProbe.copy(), it) }
+            ?: paint.measureText(graphemeProbe.chars, 0, charLen)
+                .also { graphemeWidthCache.put(graphemeProbe.copy(), it) }
         drawClippedIfWide(canvas, left, row, y, allowed, advance) {
             canvas.drawText(graphemeProbe.chars, 0, charLen, left, y, paint)
         }
@@ -1594,6 +1614,7 @@ internal class TerminalView(context: Context) : View(context) {
                     canvas.drawRect(left + 0.5f, top + 0.5f, right - 0.5f, bottom - 0.5f, stroke)
                     stroke.style = Paint.Style.FILL
                 }
+
                 else -> {
                     canvas.drawRect(left, top, right, bottom, fill)
                     if (!rowData.isBlank(cx) && rowData.flags[cx] and TerminalFrame.FLAG_INVISIBLE == 0) {
@@ -1692,7 +1713,15 @@ internal class TerminalView(context: Context) : View(context) {
             f.mouseTracking -> {
                 beforeTerminalGesture?.invoke()
                 repeat(steps) {
-                    active.sendRaw(active.encodeWheel(down, column, row, cellWidth.roundToInt(), cellHeight.roundToInt()))
+                    active.sendRaw(
+                        active.encodeWheel(
+                            down,
+                            column,
+                            row,
+                            cellWidth.roundToInt(),
+                            cellHeight.roundToInt()
+                        )
+                    )
                 }
             }
             // The alternate screen has no history; the program takes the wheel as the arrow keys.
@@ -1701,6 +1730,7 @@ internal class TerminalView(context: Context) : View(context) {
                 val key = if (down) KeyEvent.KEYCODE_DPAD_DOWN else KeyEvent.KEYCODE_DPAD_UP
                 repeat(steps) { active.encodeKey(key, false, 0, null)?.let(active::sendRaw) }
             }
+
             else -> {
                 if (active.scroll(lines)) lastScrollAt = SystemClock.uptimeMillis()
             }
@@ -1747,6 +1777,14 @@ internal class TerminalView(context: Context) : View(context) {
         }
     }
 
+    override fun performClick(): Boolean {
+        super.performClick()
+        onTap?.invoke()
+        return true
+    }
+
+    // Single-tap clicks delegate to performClick() from GestureDetector.onSingleTapUp.
+    @SuppressLint("ClickableViewAccessibility")
     override fun onTouchEvent(event: MotionEvent): Boolean {
         val action = event.actionMasked
         val isStreamEnd = action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL
@@ -1764,16 +1802,19 @@ internal class TerminalView(context: Context) : View(context) {
                     tapCount = 0
                 }
             }
+
             MotionEvent.ACTION_POINTER_DOWN, MotionEvent.ACTION_CANCEL -> {
                 tapCandidate = false
                 tapCount = 0
             }
+
             MotionEvent.ACTION_MOVE -> {
                 if (tapCandidate && hypot(event.x - downX, event.y - downY) > touchSlop) {
                     tapCandidate = false
                     tapCount = 0
                 }
             }
+
             MotionEvent.ACTION_UP -> if (tapCandidate) {
                 tapCandidate = false
                 val now = event.eventTime
@@ -1810,16 +1851,19 @@ internal class TerminalView(context: Context) : View(context) {
                 if (isStreamEnd) touchOwner = TouchOwner.Idle
                 true
             }
+
             TouchOwner.Selection -> {
                 val handledEvent = selectionEvent(event)
                 if (isStreamEnd) touchOwner = TouchOwner.Idle
                 handledEvent
             }
+
             TouchOwner.Pinch -> {
                 pinch.onTouchEvent(event)
                 if (isStreamEnd) touchOwner = TouchOwner.Idle
                 true
             }
+
             TouchOwner.Gesture -> {
                 if (action == MotionEvent.ACTION_DOWN) {
                     // The pane owns the gesture: a parent that scrolls would take it from a drag along the history.
@@ -1853,7 +1897,8 @@ internal class TerminalView(context: Context) : View(context) {
         val (column, row) = cellAt(e.x, e.y, frame)
         // An agent prints links and document paths it wants opened: offer them rather than word selection.
         // Only cross JNI / TerminalSession.lock for OSC 8 hyperlinks when the cell actually carries one.
-        val url = (if (frame.row(row).hasLink(column)) active.hyperlinkAt(column, row)?.let(TerminalLinks::hyperlinkTarget) else null)
+        val url = (if (frame.row(row).hasLink(column)) active.hyperlinkAt(column, row)
+            ?.let(TerminalLinks::hyperlinkTarget) else null)
             ?: TerminalLinks.targetAt(frame, column, row)
         performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
         if (url != null) {
@@ -1898,8 +1943,8 @@ internal class TerminalView(context: Context) : View(context) {
                 parent?.requestDisallowInterceptTouchEvent(true)
                 selectionTouchX = event.x
                 val isTripleTap = tapCount == 2 &&
-                    event.eventTime - lastTapAt <= doubleTapTimeout &&
-                    hypot(event.x - lastTapX, event.y - lastTapY) <= doubleTapSlop
+                        event.eventTime - lastTapAt <= doubleTapTimeout &&
+                        hypot(event.x - lastTapX, event.y - lastTapY) <= doubleTapSlop
                 if (isTripleTap) {
                     // Hold the existing selection intact so ACTION_UP expands it cleanly without
                     // flashing ActionMode or dragging a handle on tap-3 jitter.
@@ -1913,7 +1958,10 @@ internal class TerminalView(context: Context) : View(context) {
                     hypot(event.x - x(current.first.column) * scale, event.y - (startRow + 1) * cellHeight * scale)
                 } else Float.POSITIVE_INFINITY
                 val toEnd = if (endRow in 0 until frame.rows) {
-                    hypot(event.x - x(current.endColumn(current.last, frame)) * scale, event.y - (endRow + 1) * cellHeight * scale)
+                    hypot(
+                        event.x - x(current.endColumn(current.last, frame)) * scale,
+                        event.y - (endRow + 1) * cellHeight * scale
+                    )
                 } else Float.POSITIVE_INFINITY
                 if (min(toStart, toEnd) <= HANDLE_REACH_DP * density) {
                     selectionDrag = true
@@ -1927,6 +1975,7 @@ internal class TerminalView(context: Context) : View(context) {
                 tapCandidate = false
                 tapCount = 0
             }
+
             MotionEvent.ACTION_MOVE -> if (selectionDrag && event.pointerCount == 1) {
                 selectionTouchX = event.x
                 val (column, row) = cellAt(event.x, event.y, frame)
@@ -1937,6 +1986,7 @@ internal class TerminalView(context: Context) : View(context) {
                     invalidate()
                 }
             }
+
             MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
                 selectionDrag = false
                 stopEdgeScroll()
@@ -1966,9 +2016,12 @@ internal class TerminalView(context: Context) : View(context) {
         selectionMode = startActionMode(
             object : ActionMode.Callback2() {
                 override fun onCreateActionMode(mode: ActionMode, menu: Menu): Boolean {
-                    menu.add(0, android.R.id.copy, 0, android.R.string.copy).setShowAsAction(MenuItem.SHOW_AS_ACTION_ALWAYS)
-                    menu.add(0, MENU_SELECT_BLOCK, 1, R.string.selection_block).setShowAsAction(MenuItem.SHOW_AS_ACTION_ALWAYS)
-                    menu.add(0, android.R.id.selectAll, 2, android.R.string.selectAll).setShowAsAction(MenuItem.SHOW_AS_ACTION_IF_ROOM)
+                    menu.add(0, android.R.id.copy, 0, android.R.string.copy)
+                        .setShowAsAction(MenuItem.SHOW_AS_ACTION_ALWAYS)
+                    menu.add(0, MENU_SELECT_BLOCK, 1, R.string.selection_block)
+                        .setShowAsAction(MenuItem.SHOW_AS_ACTION_ALWAYS)
+                    menu.add(0, android.R.id.selectAll, 2, android.R.string.selectAll)
+                        .setShowAsAction(MenuItem.SHOW_AS_ACTION_IF_ROOM)
                     return true
                 }
 
@@ -1982,16 +2035,19 @@ internal class TerminalView(context: Context) : View(context) {
                         mode.finish()
                         true
                     }
+
                     MENU_SELECT_BLOCK -> {
                         selectBlock()
                         true
                     }
+
                     android.R.id.selectAll -> {
                         currentFrame()?.let { selection?.all(it) }
                         invalidate()
                         mode.invalidateContentRect()
                         true
                     }
+
                     else -> false
                 }
 
@@ -2115,7 +2171,8 @@ internal class TerminalView(context: Context) : View(context) {
         val chord = KeyEvent.META_CTRL_MASK or KeyEvent.META_ALT_MASK or KeyEvent.META_META_MASK
         val point = event.getUnicodeChar(event.metaState and chord.inv())
         // Only printable text: Enter, Tab and Escape are named by their keys, not by their control characters.
-        val text = if (point >= ' '.code && point != DELETE && point and COMBINING_ACCENT == 0) String(Character.toChars(point)) else null
+        val text =
+            if (point >= ' '.code && point != DELETE && point and COMBINING_ACCENT == 0) String(Character.toChars(point)) else null
         val encoded = active.encodeKey(keyCode, event.repeatCount > 0, event.metaState, text)
         if (encoded != null) {
             wakeCursor()

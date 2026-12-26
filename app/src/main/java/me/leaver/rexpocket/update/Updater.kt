@@ -2,9 +2,10 @@ package me.leaver.rexpocket.update
 
 import android.content.Context
 import android.content.Intent
-import android.net.Uri
 import android.provider.Settings
 import androidx.core.content.FileProvider
+import androidx.core.content.edit
+import androidx.core.net.toUri
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
@@ -98,7 +99,7 @@ class Updater(
     fun setChannel(next: UpdateChannel) {
         synchronized(stateLock) {
             if (_channel.value == next) return
-            prefs.edit().putString(KEY_CHANNEL, next.name).remove(KEY_CHECKED_AT).apply()
+            prefs.edit { putString(KEY_CHANNEL, next.name).remove(KEY_CHECKED_AT) }
             _channel.value = next
             _state.value = UpdateState.Idle
         }
@@ -190,7 +191,7 @@ class Updater(
         }
         if (!app.packageManager.canRequestPackageInstalls()) {
             return try {
-                val setting = Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:${app.packageName}"))
+                val setting = Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, "package:${app.packageName}".toUri())
                     .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                 app.startActivity(setting)
                 true
@@ -299,7 +300,7 @@ class Updater(
     }
 
     private fun remember() {
-        prefs.edit().putLong(KEY_CHECKED_AT, System.currentTimeMillis()).apply()
+        prefs.edit { putLong(KEY_CHECKED_AT, System.currentTimeMillis()) }
     }
 
     private companion object {

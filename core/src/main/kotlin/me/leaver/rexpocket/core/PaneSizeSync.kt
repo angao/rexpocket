@@ -4,6 +4,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
+import kotlin.time.Duration.Companion.milliseconds
 import kotlinx.coroutines.withTimeoutOrNull
 
 /**
@@ -48,7 +49,7 @@ internal class PaneSizeSync {
                 } else {
                     val waited = retryDelayMs
                     retryDelayMs = (retryDelayMs * 2L).coerceAtMost(MAX_RETRY_MS)
-                    if (withTimeoutOrNull(waited) { target.first { it != null && it != size } } != null) {
+                    if (withTimeoutOrNull(waited.milliseconds) { target.first { it != null && it != size } } != null) {
                         retryDelayMs = RESIZE_RETRY_MS
                     }
                 }

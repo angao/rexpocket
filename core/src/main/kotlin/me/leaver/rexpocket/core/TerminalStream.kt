@@ -12,6 +12,7 @@ import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlin.time.Duration.Companion.milliseconds
 import kotlinx.coroutines.withTimeoutOrNull
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -260,7 +261,7 @@ internal class TerminalStream(
 
     /** Waits [ms] between attempts, or until [retryNow]. */
     private suspend fun pause(ms: Long) {
-        withTimeoutOrNull(ms) { wake.receive() }
+        withTimeoutOrNull(ms.milliseconds) { wake.receive() }
     }
 
     /** An attempt given up for a fresh one, not a failure of the stream. */
@@ -303,7 +304,7 @@ internal class TerminalStream(
             throw DroppedStream("Terminal stream replaced")
         }
         try {
-            return withTimeoutOrNull(HANDSHAKE_MS) { welcome.await() }
+            return withTimeoutOrNull(HANDSHAKE_MS.milliseconds) { welcome.await() }
                 ?: throw RexTimeoutException("No answer from Rex within ${HANDSHAKE_MS / 1000}s")
         } catch (e: CancellationException) {
             queue.cancel()

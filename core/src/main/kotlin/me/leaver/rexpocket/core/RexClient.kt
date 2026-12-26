@@ -6,6 +6,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.SharedFlow
+import kotlin.time.Duration.Companion.milliseconds
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlin.coroutines.EmptyCoroutineContext
 import okhttp3.Dispatcher
@@ -157,7 +158,7 @@ class RexClient(
         // withTimeout throws a CancellationException, which callers rightly pass through; a host
         // that never says hello is a failure to retry, not a cancellation.
         return try {
-            withTimeoutOrNull(connectTimeoutMs) { opened.await() }
+            withTimeoutOrNull(connectTimeoutMs.milliseconds) { opened.await() }
                 ?: run {
                     abort()
                     throw RexTimeoutException("No answer from Rex within ${connectTimeoutMs / 1000}s")
@@ -244,7 +245,7 @@ class RexClient(
         // Rex closes a connection whose first message is not the hello, so nothing else goes out
         // before its welcome. A connection that never opens fails this call the way it failed.
         if (!opened.isCompleted) {
-            withTimeoutOrNull(timeoutMs) { opened.await() }
+            withTimeoutOrNull(timeoutMs.milliseconds) { opened.await() }
                 ?: throw RexTimeoutException("$method got no answer within ${timeoutMs / 1000}s")
         }
         val waiter = CompletableDeferred<JSONObject>()
@@ -257,7 +258,7 @@ class RexClient(
             throw closedError("The connection went away before the request was sent", null)
         }
         try {
-            val response = withTimeoutOrNull(timeoutMs) { waiter.await() }
+            val response = withTimeoutOrNull(timeoutMs.milliseconds) { waiter.await() }
                 ?: throw RexTimeoutException("$method got no answer within ${timeoutMs / 1000}s")
             recordRttSample(sentAtNs)
             if (response.has("error") && !response.isNull("error")) {

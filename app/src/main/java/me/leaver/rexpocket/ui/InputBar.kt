@@ -96,6 +96,7 @@ import androidx.compose.ui.window.PopupProperties
 import kotlin.math.abs
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.coroutineScope
+import kotlin.time.Duration.Companion.milliseconds
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
@@ -588,10 +589,10 @@ private fun ArrowStick(modifier: Modifier, dismissKey: Any, onArrow: (String) ->
                                 val atRim = stickRepeats(delta, deadZone)
                                 if (atRim && repeating == null) {
                                     repeating = launch {
-                                        delay(STICK_REPEAT_DELAY_MS)
+                                        delay(STICK_REPEAT_DELAY_MS.milliseconds)
                                         while (isActive) {
                                             arrow(current)
-                                            delay(STICK_REPEAT_MS)
+                                            delay(STICK_REPEAT_MS.milliseconds)
                                         }
                                     }
                                 } else if (!atRim && repeating != null) {
@@ -694,10 +695,10 @@ private fun PadKey(key: BuiltinKey, onArrow: (String) -> Unit) {
                         haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                         arrow(code)
                         val repeating = launch {
-                            delay(STICK_REPEAT_DELAY_MS)
+                            delay(STICK_REPEAT_DELAY_MS.milliseconds)
                             while (isActive) {
                                 arrow(code)
-                                delay(STICK_REPEAT_MS)
+                                delay(STICK_REPEAT_MS.milliseconds)
                             }
                         }
                         try {

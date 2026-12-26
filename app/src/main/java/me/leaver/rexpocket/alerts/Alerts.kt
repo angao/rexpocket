@@ -13,6 +13,7 @@ import android.content.SharedPreferences
 import android.content.pm.ServiceInfo
 import android.net.Uri
 import android.os.IBinder
+import androidx.core.content.edit
 import java.util.UUID
 import kotlinx.coroutines.flow.MutableStateFlow
 import me.leaver.rexpocket.MainActivity
@@ -62,7 +63,7 @@ internal class AlertTokenStore(
 
     private fun persistLocked(map: LinkedHashMap<String, AlertTarget>) {
         if (map.isEmpty()) {
-            prefs.edit().remove(KEY_TOKENS).apply()
+            prefs.edit { remove(KEY_TOKENS) }
             return
         }
         val obj = JSONObject()
@@ -75,7 +76,7 @@ internal class AlertTokenStore(
                     .put("b", target.blockId),
             )
         }
-        prefs.edit().putString(KEY_TOKENS, obj.toString()).apply()
+        prefs.edit { putString(KEY_TOKENS, obj.toString()) }
     }
 
     /** Issues a token for [target], optionally revoking matching tokens in the same prefs write. */

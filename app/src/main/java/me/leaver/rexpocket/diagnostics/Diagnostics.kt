@@ -10,6 +10,7 @@ import android.os.Looper
 import android.os.SystemClock
 import android.util.Log
 import androidx.core.content.FileProvider
+import androidx.core.content.edit
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import me.leaver.rexpocket.BuildConfig
@@ -332,8 +333,9 @@ object Diagnostics {
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getBoolean(KEY_RECORDING, false)
 
     private fun setRecording(context: Context, on: Boolean, sync: Boolean = false) {
-        val editor = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putBoolean(KEY_RECORDING, on)
-        if (sync) editor.commit() else editor.apply()
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit(commit = sync) {
+            putBoolean(KEY_RECORDING, on)
+        }
     }
 
     /** The phone the report comes from: what the app runs on, and how it is set up to draw. */

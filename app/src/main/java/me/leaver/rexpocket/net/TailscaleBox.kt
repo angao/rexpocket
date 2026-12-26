@@ -16,6 +16,7 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.first
+import kotlin.time.Duration.Companion.milliseconds
 import kotlinx.coroutines.withTimeoutOrNull
 import me.leaver.rexpocket.BuildConfig
 import me.leaver.rexpocket.singleThreadExecutor
@@ -222,7 +223,7 @@ class TailscaleBox(context: Context) {
         // A subnet-routed corporate FQDN (e.g. dev.corp.internal) is never listed as a Tailscale
         // peer; once the initial netmap populates `peers`, dial immediately instead of timing out.
         val subnetFqdn = '.' in clean && !clean.endsWith(".ts.net")
-        return withTimeoutOrNull(timeoutMs) {
+        return withTimeoutOrNull(timeoutMs.milliseconds) {
             peers.first { peerFor(host, it) != null || (subnetFqdn && it.isNotEmpty()) }
         } != null
     }
@@ -332,7 +333,7 @@ class TailscaleBox(context: Context) {
     /** Suspends up to [NETWORK_RESET_TIMEOUT_MS] until any coalesced network reset completes. */
     suspend fun awaitNetworkReset() {
         val deferred = synchronized(resetLock) { (resetState as? ResetState.Draining)?.done } ?: return
-        withTimeoutOrNull(NETWORK_RESET_TIMEOUT_MS) { deferred.await() }
+        withTimeoutOrNull(NETWORK_RESET_TIMEOUT_MS.milliseconds) { deferred.await() }
     }
 
     private val away = AwayCheck()

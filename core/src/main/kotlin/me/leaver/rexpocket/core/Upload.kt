@@ -3,6 +3,7 @@ package me.leaver.rexpocket.core
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.currentCoroutineContext
+import kotlin.time.Duration.Companion.milliseconds
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withTimeoutOrNull
@@ -155,7 +156,7 @@ class FileUpload(
             halfClosed = true
             onHalfClosed?.invoke()
             progress(UploadPhase.Finishing, sent)
-            val close = withTimeoutOrNull(CONFIRM_MS) { stream.closed.await() }
+            val close = withTimeoutOrNull(CONFIRM_MS.milliseconds) { stream.closed.await() }
                 ?: throw IllegalStateException("Rex did not confirm the upload in time")
             return if (close.code == TerminalStream.CLOSE_NORMAL) {
                 progress(UploadPhase.Done, sent)
@@ -237,7 +238,7 @@ class FileUpload(
             },
         )
         try {
-            withTimeoutOrNull(TerminalStream.HANDSHAKE_MS) { welcome.await() }
+            withTimeoutOrNull(TerminalStream.HANDSHAKE_MS.milliseconds) { welcome.await() }
                 ?: throw IllegalStateException("Rex did not answer the upload stream")
         } catch (e: Exception) {
             socket.cancel()
@@ -252,7 +253,7 @@ class FileUpload(
             currentCoroutineContext().ensureActive()
             // A dead socket never drains its queue; OkHttp's pings finish the deferred.
             if (stream.closed.isCompleted) throw IllegalStateException("The upload connection closed")
-            delay(waitMs)
+            delay(waitMs.milliseconds)
             waitMs = (waitMs + 5L).coerceAtMost(25L)
         }
     }

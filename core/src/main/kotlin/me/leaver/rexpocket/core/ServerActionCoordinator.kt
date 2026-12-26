@@ -5,6 +5,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
+import kotlin.time.Duration.Companion.milliseconds
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.update
@@ -196,7 +197,7 @@ internal class ServerActionCoordinator(
                 // Register the timeout before starting so an immediate reply or replacement never races it.
                 var timeoutJob: Job? = null
                 timeoutJob = connScope.launch(start = CoroutineStart.LAZY) {
-                    delay(prompt.timeoutMs)
+                    delay(prompt.timeoutMs.milliseconds)
                     val mine = timeoutJob
                     if (mine != null && promptJobs.remove(prompt.callId, mine)) {
                         removePromptState(prompt.callId)
