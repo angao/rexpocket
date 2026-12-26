@@ -479,54 +479,74 @@ internal fun ComposeInputBar(
  * The stick's face shows above the bar while it is held, so the finger does not hide which way it
  * points. The gesture is the stick's own, so the bar and the pane never take it for a scroll.
  */
+private sealed interface StickGesture {
+    data object Idle : StickGesture
+    data object Pressed : StickGesture
+    data class Steering(val direction: String?, val knob: Offset) : StickGesture
+}
+
+private val ARROW_KEYS = listOf(
+    BuiltinKey.ArrowLeft,
+    BuiltinKey.ArrowUp,
+    BuiltinKey.ArrowDown,
+    BuiltinKey.ArrowRight,
+)
+
+private fun aboveAnchorPositionProvider(
+    edgePx: Int,
+    gap: (IntRect) -> Int,
+    flipBelow: Boolean = false,
+    onPlaced: ((IntRect) -> Unit)? = null,
+): PopupPositionProvider = object : PopupPositionProvider {
+    override fun calculatePosition(
+        anchorBounds: IntRect,
+        windowSize: IntSize,
+        layoutDirection: LayoutDirection,
+        popupContentSize: IntSize,
+    ): IntOffset {
+        val x = (anchorBounds.center.x - popupContentSize.width / 2)
+            .coerceIn(edgePx, maxOf(edgePx, windowSize.width - popupContentSize.width - edgePx))
+        val above = anchorBounds.top - popupContentSize.height - gap(anchorBounds)
+        val y = if (flipBelow) {
+            (if (above >= edgePx) above else anchorBounds.bottom + edgePx)
+                .coerceIn(edgePx, maxOf(edgePx, windowSize.height - popupContentSize.height - edgePx))
+        } else {
+            above.coerceAtLeast(0)
+        }
+        return IntOffset(x, y).also { onPlaced?.invoke(IntRect(it, popupContentSize)) }
+    }
+}
+
 @Composable
 private fun ArrowStick(modifier: Modifier, dismissKey: Any, onArrow: (String) -> Unit) {
-    var held by remember { mutableStateOf(false) }
-    var steering by remember { mutableStateOf(false) }
+    var gesture by remember { mutableStateOf<StickGesture>(StickGesture.Idle) }
     var pinned by remember { mutableStateOf(false) }
     LaunchedEffect(dismissKey) {
         pinned = false
     }
-    var direction by remember { mutableStateOf<String?>(null) }
-    var knob by remember { mutableStateOf(Offset.Zero) }
     val arrow by rememberUpdatedState(onArrow)
     val haptics = LocalHapticFeedback.current
     val config = LocalViewConfiguration.current
     val deadZone = with(LocalDensity.current) { STICK_DEAD_ZONE.toPx() }.coerceAtLeast(config.touchSlop)
     val label = stringResource(R.string.key_arrows)
     val pinnedState = stringResource(if (pinned) R.string.arrows_pinned else R.string.mod_off)
-    val names = listOf(
-        BuiltinKey.ArrowLeft.shortLabel to "arrow_left",
-        BuiltinKey.ArrowUp.shortLabel to "arrow_up",
-        BuiltinKey.ArrowDown.shortLabel to "arrow_down",
-        BuiltinKey.ArrowRight.shortLabel to "arrow_right",
-    )
     val edge = with(LocalDensity.current) { POPUP_EDGE.roundToPx() }
     val above = remember(edge) {
-        object : PopupPositionProvider {
-            override fun calculatePosition(
-                anchorBounds: IntRect,
-                windowSize: IntSize,
-                layoutDirection: LayoutDirection,
-                popupContentSize: IntSize
-            ): IntOffset {
-                // Kept off the screen's edge, where the system's back gesture lives.
-                val x = (anchorBounds.center.x - popupContentSize.width / 2)
-                    .coerceIn(edge, maxOf(edge, windowSize.width - popupContentSize.width - edge))
-                val y = (anchorBounds.top - popupContentSize.height - anchorBounds.height / 3).coerceAtLeast(0)
-                return IntOffset(x, y)
-            }
-        }
+        // Kept off the screen's edge, where the system's back gesture lives.
+        aboveAnchorPositionProvider(edgePx = edge, gap = { it.height / 3 })
     }
+    val active = gesture != StickGesture.Idle || pinned
     Box(
         modifier.clip(CircleShape)
-            .background(if (held || pinned) Colors.keyOn else Colors.clear)
+            .background(if (active) Colors.keyOn else Colors.clear)
             .semantics {
                 contentDescription = label
                 stateDescription = pinnedState
                 role = Role.Button
                 onClick { pinned = !pinned; true }
-                customActions = names.map { (name, code) -> CustomAccessibilityAction(name) { arrow(code); true } }
+                customActions = ARROW_KEYS.map { key ->
+                    CustomAccessibilityAction(key.shortLabel) { arrow(key.press!!.code); true }
+                }
             }
             .pointerInput(deadZone) {
                 coroutineScope {
@@ -534,10 +554,7 @@ private fun ArrowStick(modifier: Modifier, dismissKey: Any, onArrow: (String) ->
                         // Taken before the parents see it, so a slide is the stick's, not a scroll.
                         val down = awaitFirstDown(pass = PointerEventPass.Initial)
                         down.consume()
-                        held = true
-                        steering = false
-                        direction = null
-                        knob = Offset.Zero
+                        gesture = StickGesture.Pressed
                         var repeating: Job? = null
                         var tapped = false
                         try {
@@ -551,23 +568,23 @@ private fun ArrowStick(modifier: Modifier, dismissKey: Any, onArrow: (String) ->
                                     // or puts it away.
                                     val inside = change.position.x in 0f..size.width.toFloat() &&
                                             change.position.y in 0f..size.height.toFloat()
-                                    tapped = !steering && inside
+                                    tapped = gesture !is StickGesture.Steering && inside
                                     break
                                 }
                                 val delta = change.position - down.position
-                                if (!steering && delta.getDistance() < config.touchSlop) continue
-                                steering = true
-                                knob = delta
-                                val next = stickDirection(delta, deadZone, direction)
-                                if (next != direction) {
+                                val prevSteering = gesture as? StickGesture.Steering
+                                if (prevSteering == null && delta.getDistance() < config.touchSlop) continue
+                                val prevDir = prevSteering?.direction
+                                val next = stickDirection(delta, deadZone, prevDir)
+                                gesture = StickGesture.Steering(next, delta)
+                                if (next != prevDir) {
                                     repeating?.cancel()
                                     repeating = null
-                                    direction = next
                                     if (next == null) continue
                                     haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                     arrow(next)
                                 }
-                                val current = direction ?: continue
+                                val current = next ?: continue
                                 val atRim = stickRepeats(delta, deadZone)
                                 if (atRim && repeating == null) {
                                     repeating = launch {
@@ -584,10 +601,7 @@ private fun ArrowStick(modifier: Modifier, dismissKey: Any, onArrow: (String) ->
                             }
                         } finally {
                             repeating?.cancel()
-                            held = false
-                            steering = false
-                            direction = null
-                            knob = Offset.Zero
+                            gesture = StickGesture.Idle
                         }
                         if (tapped) pinned = !pinned
                     }
@@ -595,8 +609,8 @@ private fun ArrowStick(modifier: Modifier, dismissKey: Any, onArrow: (String) ->
             },
         contentAlignment = Alignment.Center,
     ) {
-        Glyph(R.drawable.ic_joystick, if (held || pinned) Colors.accent else Colors.ink, size = 22.dp)
-        if (steering) {
+        Glyph(R.drawable.ic_joystick, if (active) Colors.accent else Colors.ink, size = 22.dp)
+        if (gesture is StickGesture.Steering) {
             Popup(
                 popupPositionProvider = above,
                 properties = PopupProperties(focusable = false, clippingEnabled = false)
@@ -604,8 +618,8 @@ private fun ArrowStick(modifier: Modifier, dismissKey: Any, onArrow: (String) ->
                 CompositionLocalProvider(LocalGlassBackdrop provides null) {
                     Box(Modifier.padding(10.dp)) {
                         StickFace(
-                            direction = { direction },
-                            knob = { knob },
+                            direction = { (gesture as? StickGesture.Steering)?.direction },
+                            knob = { (gesture as? StickGesture.Steering)?.knob ?: Offset.Zero },
                             deadZone = deadZone,
                         )
                     }
@@ -635,11 +649,11 @@ private fun ArrowPad(onArrow: (String) -> Unit) {
         verticalArrangement = Arrangement.spacedBy(PAD_GAP),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
-        PadKey("arrow_up", R.drawable.ic_arrow_up, BuiltinKey.ArrowUp.shortLabel, onArrow)
+        PadKey(BuiltinKey.ArrowUp, onArrow)
         Row(horizontalArrangement = Arrangement.spacedBy(PAD_GAP)) {
-            PadKey("arrow_left", R.drawable.ic_arrow_left, BuiltinKey.ArrowLeft.shortLabel, onArrow)
-            PadKey("arrow_down", R.drawable.ic_arrow_down, BuiltinKey.ArrowDown.shortLabel, onArrow)
-            PadKey("arrow_right", R.drawable.ic_arrow_right, BuiltinKey.ArrowRight.shortLabel, onArrow)
+            PadKey(BuiltinKey.ArrowLeft, onArrow)
+            PadKey(BuiltinKey.ArrowDown, onArrow)
+            PadKey(BuiltinKey.ArrowRight, onArrow)
         }
     }
 }
@@ -649,7 +663,10 @@ private fun ArrowPad(onArrow: (String) -> Unit) {
  * the repeat delay, until it lifts. Holding is deliberate here, so repeating is what it asks for.
  */
 @Composable
-private fun PadKey(code: String, icon: Int, label: String, onArrow: (String) -> Unit) {
+private fun PadKey(key: BuiltinKey, onArrow: (String) -> Unit) {
+    val code = key.press!!.code
+    val icon = builtinKeyIcon(key)!!
+    val label = key.shortLabel
     var pressed by remember { mutableStateOf(false) }
     val arrow by rememberUpdatedState(onArrow)
     val haptics = LocalHapticFeedback.current
@@ -881,22 +898,13 @@ private fun CtrlKey(latch: Latch, modifier: Modifier, onTap: () -> Unit, onChord
     }
 
     val placement = remember(pad) {
-        object : PopupPositionProvider {
-            override fun calculatePosition(
-                anchorBounds: IntRect,
-                windowSize: IntSize,
-                layoutDirection: LayoutDirection,
-                popupContentSize: IntSize
-            ): IntOffset {
-                val edge = pad.toInt()
-                val x = (anchorBounds.center.x - popupContentSize.width / 2)
-                    .coerceIn(edge, maxOf(edge, windowSize.width - popupContentSize.width - edge))
-                val above = anchorBounds.top - popupContentSize.height - edge
-                val y = (if (above >= edge) above else anchorBounds.bottom + edge)
-                    .coerceIn(edge, maxOf(edge, windowSize.height - popupContentSize.height - edge))
-                return IntOffset(x, y).also { bounds.popup = IntRect(it, popupContentSize) }
-            }
-        }
+        val edge = pad.toInt()
+        aboveAnchorPositionProvider(
+            edgePx = edge,
+            gap = { edge },
+            flipBelow = true,
+            onPlaced = { bounds.popup = it },
+        )
     }
 
     val pressScale = animateFloatAsState(
@@ -1048,7 +1056,7 @@ private val CHORD_GRID_WIDTH = 232.dp
  * since that is how a terminal user reads it.
  */
 @Composable
-internal fun Key(
+private fun Key(
     label: String,
     modifier: Modifier = Modifier,
     color: Color = Colors.ink,

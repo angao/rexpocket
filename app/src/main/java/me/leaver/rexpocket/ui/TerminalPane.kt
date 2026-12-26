@@ -135,6 +135,8 @@ internal fun TerminalPane(
     canReadClipboard: () -> Boolean = { false },
     /** When true, requires a double tap (instead of a single tap) to raise the soft keyboard. */
     keyboardDoubleTap: Boolean = false,
+    /** Pre-fetched cached preview frame for [blockId]. */
+    previewFrame: TerminalFrame?,
     onError: (Exception) -> Unit,
 ) {
     val context = LocalContext.current
@@ -162,12 +164,14 @@ internal fun TerminalPane(
     val currentOnSession = rememberUpdatedState(onSession)
     val currentCanReadClipboard = rememberUpdatedState(canReadClipboard)
     val currentOnError = rememberUpdatedState(onError)
+    val currentBackdrop = rememberUpdatedState(terminalBackdrop)
     val paneKey = Triple(epoch, sessionId, blockId)
     val currentPaneKey = rememberUpdatedState(paneKey)
     val sendForPane = remember(epoch, sessionId, blockId) { onInput }
     val input = remember(epoch, sessionId, blockId) { InputBatcher(mainHandler, sendForPane) }
     val currentBatcher = rememberUpdatedState(input)
     val echoProbeRequests = remember(epoch, sessionId, blockId) { Channel<Long>(Channel.CONFLATED) }
+    val currentEchoProbeRequests = rememberUpdatedState(echoProbeRequests)
     val lastTypingAtMs = remember(epoch, sessionId, blockId) { AtomicLong(0L) }
     val lastProbeAtMs = remember(epoch, sessionId, blockId) { AtomicLong(0L) }
     fun scheduleEchoProbe(delayMs: Long) {
@@ -186,10 +190,8 @@ internal fun TerminalPane(
     val currentHandleLocal = rememberUpdatedState<(ByteArray, TerminalView) -> Unit> { bytes, paneView ->
         handleLocalInput(bytes, paneView)
     }
-    val previewFrame = remember(epoch, sessionId, blockId) { TerminalFrameCache.get(blockId) }
     val pane = remember(context) {
         TerminalView(context).also { view ->
-            view.previewFrame = previewFrame
             view.onFontSizeChanged = { currentFont.value(it) }
             // A long press on a link offers it instead of selecting its text: agents print the pull
             // requests and sign-in pages they want you to open.
@@ -204,6 +206,8 @@ internal fun TerminalPane(
             view.onAlternateScreenChanged = { currentAlternateScreen.value(it) }
             view.visualTranslationYProvider = { currentVisualTranslationY.value() }
             view.rttMsProvider = { currentRttMs.value() }
+            view.onEchoStalled = { currentEchoProbeRequests.value.trySend(0L) }
+            view.onGridRecorded = { topPx, bottomPx -> currentBackdrop.value.notifyGridUpdated(topPx, bottomPx) }
         }
     }
     LaunchedEffect(epoch, sessionId, blockId, echoProbeTrigger) {
@@ -312,8 +316,14 @@ internal fun TerminalPane(
                 currentBatcher.value.postImmediate(bytes)
             }
             currentBatcher.value.flush()
+        }.also { imeView ->
+            imeView.pane = pane
+            imeView.onModifiedCommit = { text, fromComposing ->
+                currentTyped.value(text.toByteArray(Charsets.UTF_8), currentBatcher.value::flush, fromComposing)
+            }
         }
     }
+    val showIme = remember(keyboard) { { keyboard.showIme() } }
     // With a keyboard on the desk the pane holds the focus itself, so its keys reach the program
     // without the screen keyboard having to be raised first. The screen keyboard's turn comes from
     // a tap on the pane, which still moves the focus to its own view.
@@ -337,14 +347,8 @@ internal fun TerminalPane(
     // A tap on the pane is a tap on its text: it raises the keyboard, which the pane never asks for
     // itself - it is no text editor, and its input connection would answer with no text type at all.
     SideEffect {
-        keyboard.pane = pane
-        keyboard.onModifiedCommit = { text, fromComposing ->
-            currentTyped.value(text.toByteArray(Charsets.UTF_8), input::flush, fromComposing)
-        }
-        pane.onTap = if (keyboardDoubleTap) null else ({ keyboard.showIme() })
-        pane.onDoubleTap = if (keyboardDoubleTap) ({ keyboard.showIme() }) else null
-        pane.onEchoStalled = { scheduleEchoProbe(0L) }
-        pane.onGridRecorded = { topPx, bottomPx -> terminalBackdrop.notifyGridUpdated(topPx, bottomPx) }
+        pane.onTap = if (keyboardDoubleTap) null else showIme
+        pane.onDoubleTap = if (keyboardDoubleTap) showIme else null
         terminalBackdrop.terminalView = pane
         // Applied after DisposableEffect detaches any outgoing pane's session so an occlusion
         // transition on switch never emits a spurious resize for the pane we just left.
@@ -394,17 +398,14 @@ internal fun TerminalPane(
             val frame = pane.snapshotFrame()
             if (frame != null && blockId.isNotEmpty()) TerminalFrameCache.put(blockId, frame)
             input.flush()
-            val hadSession = pane.session != null
             sessionState.value?.let { s ->
                 s.detach()
                 Dispatchers.Default.dispatch(EmptyCoroutineContext) { s.close() }
             }
             sessionState.value = null
             currentOnSession.value(null)
-            // resetForPaneSwitch() clears pane.session, which invokes onSessionChanged ->
-            // keyboard.resetEditor() whenever a session was attached.
             pane.resetForPaneSwitch()
-            if (!hadSession) keyboard.resetForPaneSwitch()
+            keyboard.resetForPaneSwitch()
         }
     }
 

@@ -122,7 +122,7 @@ internal fun buildTerminalPaletteCommands(
             if (tab != null) {
                 val activeTabTitle = tabTitles[tab.id].orEmpty()
                 cmdRes(tabsGroup, R.string.menu_rename_tab, R.drawable.ic_edit, "rename tab") {
-                    onOpenSheet(Sheet.RenameTarget(Rename(Level.Tab, tab.id, tab.label)))
+                    onOpenSheet(Sheet.RenameTarget(Rename.Tab(tab.id, tab.label)))
                 }
                 cmdRes(tabsGroup, R.string.menu_close_tab, R.drawable.ic_close, "close tab", danger = true) {
                     onOpenSheet(Sheet.ConfirmTarget(Confirm.Tab(tab.id, activeTabTitle)))
@@ -137,7 +137,7 @@ internal fun buildTerminalPaletteCommands(
         }
         if (focused != null) {
             cmdRes(panesGroup, R.string.menu_rename_pane, R.drawable.ic_edit, "rename pane") {
-                onOpenSheet(Sheet.RenameTarget(Rename(Level.Pane, focused.id, focused.label)))
+                onOpenSheet(Sheet.RenameTarget(Rename.Pane(focused.id, focused.label)))
             }
         }
         if (focused != null && panesCount > 1) {
@@ -178,7 +178,7 @@ internal fun buildTerminalPaletteCommands(
         }
         if (view != null) {
             cmdRes(sessionGroup, R.string.menu_rename_session, R.drawable.ic_edit, "rename session") {
-                onOpenSheet(Sheet.RenameTarget(Rename(Level.Session, view.sessionId, view.label)))
+                onOpenSheet(Sheet.RenameTarget(Rename.Session(view.label)))
             }
             cmdRes(sessionGroup, R.string.menu_kill_session, R.drawable.ic_delete, "close end kill session", danger = true) {
                 onOpenSheet(Sheet.ConfirmTarget(Confirm.Session(view.label)))

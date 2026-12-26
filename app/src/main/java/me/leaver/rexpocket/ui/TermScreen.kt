@@ -1,6 +1,8 @@
 package me.leaver.rexpocket.ui
 
 import android.os.SystemClock
+import android.view.View
+import android.view.WindowInsets as AndroidWindowInsets
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -91,7 +93,30 @@ import me.leaver.rexpocket.terminal.TerminalSession
 // it, the pane edge to edge on its own paper, and a floating dock under the thumb.
 
 /** Something long-pressed or picked from the menu that needs a rename or a confirmation. */
-internal data class Rename(val kind: Level, val id: String, val current: String, val sessionId: String? = null)
+internal sealed interface Rename {
+    val current: String
+    @get:StringRes val titleRes: Int
+    @get:StringRes val closeLabelRes: Int
+    @get:DrawableRes val closeIconRes: Int get() = R.drawable.ic_close
+    val allowBlank: Boolean get() = true
+
+    data class Session(override val current: String, val sessionId: String? = null) : Rename {
+        override val titleRes: Int get() = R.string.menu_rename_session
+        override val closeLabelRes: Int get() = R.string.menu_kill_session
+        override val closeIconRes: Int get() = R.drawable.ic_delete
+        override val allowBlank: Boolean get() = false
+    }
+
+    data class Tab(val id: String, override val current: String, val sessionId: String? = null) : Rename {
+        override val titleRes: Int get() = R.string.menu_rename_tab
+        override val closeLabelRes: Int get() = R.string.menu_close_tab
+    }
+
+    data class Pane(val id: String, override val current: String) : Rename {
+        override val titleRes: Int get() = R.string.menu_rename_pane
+        override val closeLabelRes: Int get() = R.string.menu_close_pane
+    }
+}
 
 internal sealed interface Confirm {
     val name: String
@@ -110,31 +135,16 @@ internal sealed interface Confirm {
     }
 }
 
-internal enum class Level(
-    @StringRes val renameLabelRes: Int,
-    @StringRes val closeLabelRes: Int,
-    @DrawableRes val closeIconRes: Int,
-) {
-    Session(R.string.menu_rename_session, R.string.menu_kill_session, R.drawable.ic_delete),
-    Tab(R.string.menu_rename_tab, R.string.menu_close_tab, R.drawable.ic_close),
-    Pane(R.string.menu_rename_pane, R.string.menu_close_pane, R.drawable.ic_close),
-}
-
 @Composable
 private fun SheetScope.RenameCloseItems(
-    kind: Level,
-    id: String,
-    currentLabel: String,
-    sessionId: String? = null,
+    rename: Rename,
     allowClose: Boolean = true,
     onRename: (Rename) -> Unit,
     onClose: () -> Unit,
 ) {
-    SheetItem(stringResource(kind.renameLabelRes), icon = R.drawable.ic_edit) {
-        onRename(Rename(kind, id, currentLabel, sessionId))
-    }
+    SheetItem(stringResource(rename.titleRes), icon = R.drawable.ic_edit) { onRename(rename) }
     if (allowClose) {
-        SheetItem(stringResource(kind.closeLabelRes), Colors.danger, icon = kind.closeIconRes, onClick = onClose)
+        SheetItem(stringResource(rename.closeLabelRes), Colors.danger, icon = rename.closeIconRes, onClick = onClose)
     }
 }
 
@@ -212,7 +222,6 @@ internal fun TermScreen(
     quickCommandsSheet: @Composable (onDismiss: () -> Unit) -> Unit,
     actions: TerminalActions,
     upload: StateFlow<UploadStatus?>,
-    uploadRunning: Boolean,
     /** True when the key bar is kept even with a keyboard on the desk. */
     keyBarWithKeyboard: Boolean,
     keyBarItems: List<KeyBarItem>,
@@ -257,6 +266,7 @@ internal fun TermScreen(
     val filePicker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
         if (uri != null) onAttach(uri)
     }
+    val launchFilePicker: () -> Unit = remember(filePicker) { { filePicker.launch("*/*") } }
     var sheet by remember { mutableStateOf<Sheet?>(null) }
     val activeKeyBarMods = remember(keyBarItems) { keyBarItems.activeModifiers() }
     var mods by remember(activeKeyBarMods) { mutableStateOf(KeyModifiers()) }
@@ -396,7 +406,7 @@ internal fun TermScreen(
         composeOpen = false
         if (hardwareKeys) {
             keyboard?.pane?.requestFocus()
-        } else if (hostView.rootWindowInsets?.isVisible(android.view.WindowInsets.Type.ime()) == true) {
+        } else if (hostView.isImeVisibleCompat()) {
             keyboard?.requestFocus()
         }
     }
@@ -415,17 +425,16 @@ internal fun TermScreen(
     fun dismissTerminalKeyboard() {
         if (composeOpen) {
             focusManager.clearFocus(force = true)
+            ime?.hide()
         } else {
-            keyboard?.clearFocus()
+            keyboard?.hideIme() ?: ime?.hide()
         }
-        ime?.hide()
     }
 
     // Typing goes straight to the terminal, or through the optional Compose Input box when toggled.
     fun toggleKeyboard() {
         if (composeOpen) {
-            val showing = hostView.rootWindowInsets?.isVisible(android.view.WindowInsets.Type.ime()) == true
-            if (showing) {
+            if (hostView.isImeVisibleCompat()) {
                 ime?.hide()
             } else {
                 composeFocus.requestFocus()
@@ -436,8 +445,7 @@ internal fun TermScreen(
         val target = keyboard ?: return
         // Whether the keyboard is up, not whether the pane has focus: the IME can be showing while
         // focus sits in its own window, and then the same key must put it away.
-        val showing = target.rootWindowInsets?.isVisible(android.view.WindowInsets.Type.ime()) == true
-        if (showing) {
+        if (target.isImeVisibleCompat()) {
             target.hideIme()
         } else {
             target.showIme()
@@ -453,8 +461,7 @@ internal fun TermScreen(
     // session list does not come back with a keyboard over it.
     DisposableEffect(Unit) {
         onDispose {
-            keyboard?.clearFocus()
-            ime?.hide()
+            keyboard?.hideIme() ?: ime?.hide()
         }
     }
 
@@ -495,7 +502,7 @@ internal fun TermScreen(
 
     var panePx by remember { mutableIntStateOf(0) }
     val cachedPreview = remember(epoch, sessionId, shown) { shown?.let(TerminalFrameCache::get) }
-    var contentBottomRow by remember(epoch, sessionId, shown) { mutableStateOf(cachedPreview?.cachedContentBottomRow) }
+    var contentBottomRow by remember(epoch, sessionId, shown) { mutableStateOf(cachedPreview?.contentBottomRow()) }
     var cellHeightPx by remember(epoch, sessionId, shown) { mutableFloatStateOf(0f) }
     var unscaledCellHeightPx by remember(epoch, sessionId, shown) { mutableFloatStateOf(0f) }
     var alternateScreen by remember(epoch, sessionId, shown) { mutableStateOf(cachedPreview?.alternateScreen == true) }
@@ -678,6 +685,7 @@ internal fun TermScreen(
                 terminalBackdrop = terminalBackdrop,
                 canReadClipboard = actions.canReadClipboard,
                 keyboardDoubleTap = keyboardDoubleTap,
+                previewFrame = cachedPreview,
                 onError = paneOnError,
                 epoch = epoch,
                 sessionId = sessionId.orEmpty(),
@@ -738,8 +746,7 @@ internal fun TermScreen(
             // re-measuring the terminal or the dock on every IME frame.
             val composeTarget =
                 if (view != null && tab != null) tabTitle(view, tab, state).text else stringResource(R.string.app_name)
-            val onAttachFile: (() -> Unit)? = if (uploadRunning) null else ({ filePicker.launch("*/*") })
-            val keyBarContent: @Composable (Boolean) -> Unit = { keyBarImeUp ->
+            val keyBarContent: @Composable (Boolean, (() -> Unit)?) -> Unit = { keyBarImeUp, onAttachFile ->
                 // The dock is one hand's reach wide, whatever the window is: a tablet or a desk
                 // window keeps the keys together in the middle instead of spreading them across
                 // the bottom edge.
@@ -821,7 +828,7 @@ internal fun TermScreen(
                     dock = dock,
                     keyBarWithKeyboard = keyBarWithKeyboard,
                     upload = upload,
-                    onAttach = onAttachFile,
+                    onAttach = launchFilePicker,
                     onCancelUpload = onCancelUpload,
                     onDismissUpload = onDismissUpload,
                     onRetryUpload = onRetryUpload,
@@ -884,94 +891,93 @@ internal fun TermScreen(
                     onCreate = { onAct { createShell() } },
                 )
 
-                Sheet.Actions -> ActionSheet(onDismiss = { sheet = null }) {
-                    // Rex for iOS's menu: the pane's actions, the tab's, Settings, the session's - four cards
-                    // in that order, no caption over any of them. One row per action a phone cannot reach
-                    // elsewhere; what the key bar already carries is not repeated while it is on screen.
-                    Group {
-                        SheetItem(stringResource(R.string.menu_split_right), icon = R.drawable.ic_split_right) {
-                            onAct { split(vertical = false) }
-                        }
-                        SheetItem(stringResource(R.string.menu_split_below), icon = R.drawable.ic_split_below) {
-                            onAct { split(vertical = true) }
-                        }
-                        if (focused != null) {
-                            RenameCloseItems(
-                                kind = Level.Pane,
-                                id = focused.id,
-                                currentLabel = focused.label,
-                                allowClose = panes.size > 1,
-                                onRename = { sheet = Sheet.RenameTarget(it) },
-                                onClose = { onAct { closeBlock(focused.id) } },
-                            )
-                        }
-                    }
-                    if (view != null && tab != null) {
+                Sheet.Actions -> {
+                    val uploadRunning by upload.collectSelectedAsState { it?.running == true }
+                    ActionSheet(onDismiss = { sheet = null }) {
+                        // Rex for iOS's menu: the pane's actions, the tab's, Settings, the session's - four cards
+                        // in that order, no caption over any of them. One row per action a phone cannot reach
+                        // elsewhere; what the key bar already carries is not repeated while it is on screen.
                         Group {
-                            SheetItem(stringResource(R.string.menu_new_tab), icon = R.drawable.ic_add) {
-                                onAct { newWindow() }
+                            SheetItem(stringResource(R.string.menu_split_right), icon = R.drawable.ic_split_right) {
+                                onAct { split(vertical = false) }
                             }
-                            val tabDisplayName = tabTitle(view, tab, state).text
-                            RenameCloseItems(
-                                kind = Level.Tab,
-                                id = tab.id,
-                                currentLabel = tab.label,
-                                onRename = { sheet = Sheet.RenameTarget(it) },
-                                onClose = { sheet = Sheet.ConfirmTarget(Confirm.Tab(tab.id, tabDisplayName)) },
-                            )
+                            SheetItem(stringResource(R.string.menu_split_below), icon = R.drawable.ic_split_below) {
+                                onAct { split(vertical = true) }
+                            }
+                            if (focused != null) {
+                                RenameCloseItems(
+                                    rename = Rename.Pane(focused.id, focused.label),
+                                    allowClose = panes.size > 1,
+                                    onRename = { sheet = Sheet.RenameTarget(it) },
+                                    onClose = { onAct { closeBlock(focused.id) } },
+                                )
+                            }
                         }
-                    }
-                    Group {
-                        SheetItem(stringResource(R.string.settings), icon = R.drawable.ic_settings) {
-                            sheet = Sheet.Settings
-                        }
-                    }
-                    if (view != null) {
-                        Group {
-                            RenameCloseItems(
-                                kind = Level.Session,
-                                id = view.sessionId,
-                                currentLabel = view.label,
-                                onRename = { sheet = Sheet.RenameTarget(it) },
-                                onClose = { sheet = Sheet.ConfirmTarget(Confirm.Session(view.label)) },
-                            )
-                        }
-                    }
-                    Group {
-                        SheetItem(stringResource(R.string.quick_commands_title), icon = R.drawable.ic_bolt) {
-                            sheet = Sheet.QuickCommands
-                        }
-                    }
-                    // The bar's keys are the only way to these while it is there; a hardware keyboard
-                    // or a customized bar that hides Paste/Attach surfaces them here instead.
-                    val showPaletteAction = !dock
-                    val showPasteAction = !dock || !keyBarItems.hasBuiltin(BuiltinKey.Paste)
-                    val showAttachAction =
-                        (!dock || !keyBarItems.hasBuiltin(BuiltinKey.Attach)) && !uploadRunning
-                    if (showPaletteAction || showPasteAction || showAttachAction) {
-                        Group {
-                            if (showPaletteAction) {
-                                SheetItem(stringResource(R.string.command_palette), icon = R.drawable.ic_bolt) {
-                                    sheet = Sheet.CommandPalette
+                        if (view != null && tab != null) {
+                            Group {
+                                SheetItem(stringResource(R.string.menu_new_tab), icon = R.drawable.ic_add) {
+                                    onAct { newWindow() }
                                 }
+                                val tabDisplayName = tabTitle(view, tab, state).text
+                                RenameCloseItems(
+                                    rename = Rename.Tab(tab.id, tab.label),
+                                    onRename = { sheet = Sheet.RenameTarget(it) },
+                                    onClose = { sheet = Sheet.ConfirmTarget(Confirm.Tab(tab.id, tabDisplayName)) },
+                                )
                             }
-                            if (showPasteAction) {
-                                SheetItem(
-                                    stringResource(R.string.key_paste),
-                                    icon = R.drawable.ic_paste
-                                ) { pasteClipboard() }
+                        }
+                        Group {
+                            SheetItem(stringResource(R.string.settings), icon = R.drawable.ic_settings) {
+                                sheet = Sheet.Settings
                             }
-                            if (showAttachAction) {
-                                SheetItem(
-                                    stringResource(R.string.upload_attach),
-                                    icon = R.drawable.ic_attach_file
-                                ) { filePicker.launch("*/*") }
+                        }
+                        if (view != null) {
+                            Group {
+                                RenameCloseItems(
+                                    rename = Rename.Session(view.label),
+                                    onRename = { sheet = Sheet.RenameTarget(it) },
+                                    onClose = { sheet = Sheet.ConfirmTarget(Confirm.Session(view.label)) },
+                                )
+                            }
+                        }
+                        Group {
+                            SheetItem(stringResource(R.string.quick_commands_title), icon = R.drawable.ic_bolt) {
+                                sheet = Sheet.QuickCommands
+                            }
+                        }
+                        // The bar's keys are the only way to these while it is there; a hardware keyboard
+                        // or a customized bar that hides Paste/Attach surfaces them here instead.
+                        val showPaletteAction = !dock
+                        val showPasteAction = !dock || !keyBarItems.hasBuiltin(BuiltinKey.Paste)
+                        val showAttachAction =
+                            (!dock || !keyBarItems.hasBuiltin(BuiltinKey.Attach)) && !uploadRunning
+                        if (showPaletteAction || showPasteAction || showAttachAction) {
+                            Group {
+                                if (showPaletteAction) {
+                                    SheetItem(stringResource(R.string.command_palette), icon = R.drawable.ic_bolt) {
+                                        sheet = Sheet.CommandPalette
+                                    }
+                                }
+                                if (showPasteAction) {
+                                    SheetItem(
+                                        stringResource(R.string.key_paste),
+                                        icon = R.drawable.ic_paste
+                                    ) { pasteClipboard() }
+                                }
+                                if (showAttachAction) {
+                                    SheetItem(
+                                        stringResource(R.string.upload_attach),
+                                        icon = R.drawable.ic_attach_file,
+                                        onClick = launchFilePicker,
+                                    )
+                                }
                             }
                         }
                     }
                 }
 
                 Sheet.CommandPalette -> {
+                    val uploadRunning by upload.collectSelectedAsState { it?.running == true }
                     val tabTitles = view?.windows?.associate { it.id to tabTitle(view, it, state).text }.orEmpty()
                     val commands = remember(
                         context,
@@ -990,6 +996,7 @@ internal fun TermScreen(
                         state.serverActions,
                         tabTitles,
                         uploadRunning,
+                        launchFilePicker,
                         hardwareKeys,
                         hostView,
                     ) {
@@ -1006,7 +1013,7 @@ internal fun TermScreen(
                             onOpenSheet = { sheet = it },
                             onToggleCompose = ::toggleCompose,
                             onPaste = ::pasteClipboard,
-                            onAttach = if (uploadRunning) null else ({ filePicker.launch("*/*") }),
+                            onAttach = if (uploadRunning) null else launchFilePicker,
                             currentTermSession = { termSession },
                         )
                     }
@@ -1071,10 +1078,7 @@ internal fun TermScreen(
                                 }
                             }
                             RenameCloseItems(
-                                kind = Level.Session,
-                                id = targetSid,
-                                currentLabel = targetLabel,
-                                sessionId = targetSid,
+                                rename = Rename.Session(targetLabel, sessionId = targetSid),
                                 onRename = { sheet = Sheet.RenameTarget(it) },
                                 onClose = { sheet = Sheet.ConfirmTarget(Confirm.Session(targetLabel, targetSid)) },
                             )
@@ -1094,10 +1098,7 @@ internal fun TermScreen(
                     ActionSheet(onDismiss = { sheet = null }, title = title) {
                         Group {
                             RenameCloseItems(
-                                kind = Level.Tab,
-                                id = window.id,
-                                currentLabel = window.label,
-                                sessionId = modalSheet.sessionId,
+                                rename = Rename.Tab(window.id, window.label, sessionId = modalSheet.sessionId),
                                 onRename = { sheet = Sheet.RenameTarget(it) },
                                 onClose = {
                                     sheet = Sheet.ConfirmTarget(
@@ -1116,9 +1117,7 @@ internal fun TermScreen(
                     ActionSheet(onDismiss = { sheet = null }, title = "$number  $title") {
                         Group {
                             RenameCloseItems(
-                                kind = Level.Pane,
-                                id = block.id,
-                                currentLabel = block.label,
+                                rename = Rename.Pane(block.id, block.label),
                                 allowClose = panes.size > 1,
                                 onRename = { sheet = Sheet.RenameTarget(it) },
                                 onClose = { onAct { closeBlock(block.id) } },
@@ -1152,17 +1151,17 @@ internal fun TermScreen(
                 is Sheet.RenameTarget -> {
                     val target = modalSheet.target
                     RenameDialog(
-                        title = stringResource(target.kind.renameLabelRes),
+                        title = stringResource(target.titleRes),
                         currentLabel = target.current,
                         key = target,
-                        allowBlank = target.kind != Level.Session,
+                        allowBlank = target.allowBlank,
                         onDismiss = { sheet = null },
                         onSave = { trimmed ->
                             onAct {
-                                when (target.kind) {
-                                    Level.Tab -> renameWindow(trimmed, target.id, sessionId = target.sessionId)
-                                    Level.Pane -> renameBlock(trimmed, target.id)
-                                    Level.Session -> renameSession(trimmed, sessionId = target.sessionId)
+                                when (target) {
+                                    is Rename.Tab -> renameWindow(trimmed, target.id, sessionId = target.sessionId)
+                                    is Rename.Pane -> renameBlock(trimmed, target.id)
+                                    is Rename.Session -> renameSession(trimmed, sessionId = target.sessionId)
                                 }
                             }
                         },
@@ -1225,3 +1224,6 @@ internal fun TermScreen(
         }
     }
 }
+
+internal fun View.isImeVisibleCompat(): Boolean =
+    rootWindowInsets?.isVisible(AndroidWindowInsets.Type.ime()) == true

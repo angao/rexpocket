@@ -391,7 +391,6 @@ private fun TerminalPaneHost(
     val terminalCjkTypeface by model.terminalCjkTypeface.collectAsStateWithLifecycle()
     val terminalCursor by model.terminalCursor.collectAsStateWithLifecycle()
     val quickCommands by model.quickCommands.collectAsStateWithLifecycle()
-    val uploadRunning by model.upload.collectSelectedAsState { it?.running == true }
 
     val lastActiveTerminal = remember { MutableRef(terminal) }
     if (terminal.route == Route.Term) lastActiveTerminal.value = terminal
@@ -416,6 +415,8 @@ private fun TerminalPaneHost(
     }
     val hostLabel = activeHost?.first
     val hostIcon = activeHost?.second ?: HostIcon.Desktop
+    val currentHostLabel = rememberUpdatedState(hostLabel)
+    val currentSessionLabel = rememberUpdatedState(termPocket.view?.label)
     // A pane switch inside a split shows where the pane sits for a moment.
     var paneHint by remember { mutableStateOf(false) }
     val lastTarget = remember { MutableRef<TerminalTarget?>(null) }
@@ -437,7 +438,7 @@ private fun TerminalPaneHost(
             paneHint = false
         }
     }
-    val actions = remember(model, terminalHostId, epoch, target, hostLabel, termPocket.view?.label) {
+    val actions = remember(model, terminalHostId, epoch, target) {
         TerminalActions(
             onFont = model::setFontSizeSp,
             onBack = { model.showHome(epoch) },
@@ -459,8 +460,8 @@ private fun TerminalPaneHost(
                     false
                 } else {
                     val promptLabel = listOfNotNull(
-                        hostLabel?.takeIf { it.isNotBlank() },
-                        termPocket.view?.label?.takeIf { it.isNotBlank() },
+                        currentHostLabel.value?.takeIf { it.isNotBlank() },
+                        currentSessionLabel.value?.takeIf { it.isNotBlank() },
                     ).joinToString(" · ").ifBlank { target.sessionId }
                     model.requestClipboardRead(target.hostId, target.sessionId, promptLabel)
                 }
@@ -497,7 +498,6 @@ private fun TerminalPaneHost(
             },
             actions = actions,
             upload = model.upload,
-            uploadRunning = uploadRunning,
             settingsSheet = settingsSheet,
         )
     }
@@ -620,13 +620,13 @@ private fun ListDetailLayout(
                 dragging = dragging,
                 enabled = showSidebar,
                 alpha = { sidebarFraction.value.coerceIn(0f, 1f) },
-                windowWidth = windowWidth,
-                currentWidth = { currentListWidth() },
                 onDragStart = {
                     dragging = true
                     liveWidth = currentListWidth()
                 },
-                onDrag = { next -> liveWidth = next },
+                onDragDelta = { deltaDp ->
+                    liveWidth = resolvedSidebarWidth(windowWidth, (liveWidth ?: currentListWidth()) + deltaDp)
+                },
                 onDragEnd = {
                     dragging = false
                     val target = liveWidth
@@ -799,56 +799,41 @@ private fun ClipboardReadPromptHost(model: RexViewModel) {
     val prompt by model.clipboardReadPrompt.collectAsStateWithLifecycle()
     val active = prompt ?: return
     key(active.scope) {
-        var decided by remember { mutableStateOf(false) }
-        val denyOnce = {
-            if (!decided) {
-                decided = true
-                model.denyClipboardReadForSession(active.scope)
-            }
+        val decided = remember { MutableRef(false) }
+        fun decideOnce(action: () -> Unit) {
+            if (decided.value) return
+            decided.value = true
+            action()
         }
-        RexModalWindow(onDismissRequest = denyOnce) {
-            ActionSheet(
-                onDismiss = denyOnce,
-                title = stringResource(R.string.clipboard_read_prompt_title),
-            ) {
-                Text(
-                    stringResource(R.string.clipboard_read_prompt_body, active.label),
-                    color = Colors.muted,
-                    fontSize = TextStyles.label,
-                    lineHeight = labelLeading,
-                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+        ActionSheet(
+            onDismiss = { decideOnce { model.denyClipboardReadForSession(active.scope) } },
+            title = stringResource(R.string.clipboard_read_prompt_title),
+        ) {
+            Text(
+                stringResource(R.string.clipboard_read_prompt_body, active.label),
+                color = Colors.muted,
+                fontSize = TextStyles.label,
+                lineHeight = labelLeading,
+                modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+            )
+            Group(icons = false) {
+                SheetItem(
+                    stringResource(R.string.clipboard_read_allow_session),
+                    color = Colors.accent,
+                    keepOpen = true,
+                    onClick = { decideOnce { close { model.allowClipboardReadForSession(active.scope) } } },
                 )
-                Group(icons = false) {
-                    SheetItem(
-                        stringResource(R.string.clipboard_read_allow_session),
-                        color = Colors.accent,
-                        keepOpen = true,
-                        onClick = {
-                            if (decided) return@SheetItem
-                            decided = true
-                            close { model.allowClipboardReadForSession(active.scope) }
-                        },
-                    )
-                    SheetItem(
-                        stringResource(R.string.clipboard_read_allow_always),
-                        keepOpen = true,
-                        onClick = {
-                            if (decided) return@SheetItem
-                            decided = true
-                            close { model.setClipboardReadPolicy(ClipboardReadPolicy.Always) }
-                        },
-                    )
-                    SheetItem(
-                        stringResource(R.string.clipboard_read_deny),
-                        color = Colors.danger,
-                        keepOpen = true,
-                        onClick = {
-                            if (decided) return@SheetItem
-                            decided = true
-                            close { model.denyClipboardReadForSession(active.scope) }
-                        },
-                    )
-                }
+                SheetItem(
+                    stringResource(R.string.clipboard_read_allow_always),
+                    keepOpen = true,
+                    onClick = { decideOnce { close { model.setClipboardReadPolicy(ClipboardReadPolicy.Always) } } },
+                )
+                SheetItem(
+                    stringResource(R.string.clipboard_read_deny),
+                    color = Colors.danger,
+                    keepOpen = true,
+                    onClick = { decideOnce { close { model.denyClipboardReadForSession(active.scope) } } },
+                )
             }
         }
     }
@@ -866,10 +851,8 @@ private fun SidebarResizeHandle(
     dragging: Boolean,
     enabled: Boolean,
     alpha: () -> Float,
-    windowWidth: Dp,
-    currentWidth: () -> Dp,
     onDragStart: () -> Unit,
-    onDrag: (Dp) -> Unit,
+    onDragDelta: (Dp) -> Unit,
     onDragEnd: () -> Unit,
     onDragCancel: () -> Unit,
     onReset: () -> Unit,
@@ -878,10 +861,8 @@ private fun SidebarResizeHandle(
     val context = LocalContext.current
     val density = LocalDensity.current
     val layoutDirection = LocalLayoutDirection.current
-    val currentWidthState = rememberUpdatedState(currentWidth)
-    val windowWidthState = rememberUpdatedState(windowWidth)
     val onDragStartState = rememberUpdatedState(onDragStart)
-    val onDragState = rememberUpdatedState(onDrag)
+    val onDragDeltaState = rememberUpdatedState(onDragDelta)
     val onDragEndState = rememberUpdatedState(onDragEnd)
     val onDragCancelState = rememberUpdatedState(onDragCancel)
     val onResetState = rememberUpdatedState(onReset)
@@ -904,13 +885,11 @@ private fun SidebarResizeHandle(
                     Modifier
                         .pointerHoverIcon(resizeIcon)
                         .pointerInput(density, layoutDirection) {
-                            var trackedWidth = 0.dp
                             var active = false
                             try {
                                 detectHorizontalDragGestures(
                                     onDragStart = {
                                         active = true
-                                        trackedWidth = currentWidthState.value()
                                         onDragStartState.value()
                                     },
                                     onDragEnd = {
@@ -925,10 +904,7 @@ private fun SidebarResizeHandle(
                                         change.consume()
                                         val signedPx =
                                             if (layoutDirection == LayoutDirection.Rtl) -dragAmount else dragAmount
-                                        val deltaDp = (signedPx / density.density).dp
-                                        trackedWidth =
-                                            resolvedSidebarWidth(windowWidthState.value, trackedWidth + deltaDp)
-                                        onDragState.value(trackedWidth)
+                                        onDragDeltaState.value((signedPx / density.density).dp)
                                     },
                                 )
                             } finally {

@@ -151,13 +151,11 @@ internal fun SessionTopBar(
     val view = state.view
     val tab = view?.activeWindow()
     val status = view?.focusedBlock()?.let { state.blockStatus[it.id] }
-    val program = tab?.let { tabProgram(it, state) }
-    val path = state.workingDirectory?.displayPath
-    val name = tab?.let { namedTabTitle(it, state) }
+    val tabTitle = if (view != null && tab != null) resolveTabTitle(view, tab, state) { "" } else null
     val title = if (view == null) {
         state.endpointLabel.ifBlank { stringResource(R.string.app_name) }
     } else {
-        name ?: path ?: program
+        tabTitle?.text.orEmpty()
     }
     Row(
         modifier.fillMaxWidth().height(64.dp).padding(horizontal = 10.dp),
@@ -225,10 +223,10 @@ internal fun SessionTopBar(
             Column(Modifier.weight(1f)) {
                 // Keep the session row in place while the pane's title is loading.
                 SingleLineLabel(
-                    title.orEmpty(),
+                    title,
                     color = Colors.ink,
                     fontWeight = FontWeight.SemiBold,
-                    keepPathEnd = view != null && name == null && path != null,
+                    keepPathEnd = tabTitle?.fromDirectory == true,
                 )
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     val displayPhase = rememberSettledPhase(state.phase)
@@ -493,6 +491,7 @@ private fun UploadPill(
     val done = status.phase == UploadPhase.Done
     val failed =
         status.phase == UploadPhase.Failed || status.phase == UploadPhase.Uncertain || status.phase == UploadPhase.Unsupported
+    val canceled = status.phase == UploadPhase.Canceled
     val tint = when {
         done -> Colors.ok
         failed -> Colors.danger
@@ -527,7 +526,7 @@ private fun UploadPill(
             }
         }
         when {
-            failed -> GlassTextButton(onClick = onDismiss) {
+            failed || canceled -> GlassTextButton(onClick = onDismiss) {
                 Text(stringResource(R.string.action_dismiss), color = Colors.muted, fontSize = TextStyles.label)
             }
             !done -> GlassTextButton(onClick = onCancel) {
@@ -589,7 +588,7 @@ internal fun TerminalBottomDock(
     dock: Boolean,
     keyBarWithKeyboard: Boolean,
     upload: StateFlow<UploadStatus?>,
-    onAttach: (() -> Unit)?,
+    onAttach: () -> Unit,
     onCancelUpload: () -> Unit,
     onDismissUpload: () -> Unit,
     onRetryUpload: () -> Unit,
@@ -599,8 +598,10 @@ internal fun TerminalBottomDock(
     onKeyboard: () -> Unit,
     onDockHeightChanged: (Int) -> Unit,
     onDockVisualHeightProvider: ((Density.() -> Float)?) -> Unit,
-    keyBarContent: @Composable (Boolean) -> Unit,
+    keyBarContent: @Composable (imeUp: Boolean, onAttach: (() -> Unit)?) -> Unit,
 ) {
+    val uploadRunning by upload.collectSelectedAsState { it?.running == true }
+    val attachAction: (() -> Unit)? = if (uploadRunning) null else onAttach
     val density = LocalDensity.current
     val view = LocalView.current
     val imeInsets = WindowInsets.ime
@@ -618,7 +619,7 @@ internal fun TerminalBottomDock(
         return imeInsets.getBottom(d) <= nav &&
             imeSourceInsets.getBottom(d) <= nav &&
             imeTargetInsets.getBottom(d) <= nav &&
-            view.rootWindowInsets?.isVisible(android.view.WindowInsets.Type.ime()) == true
+            view.isImeVisibleCompat()
     }
 
     fun currentImeProgress(d: Density): Float = imeTravelProgress(
@@ -682,7 +683,7 @@ internal fun TerminalBottomDock(
                     ComposeInputBar(
                         targetName = composeTarget,
                         draft = composeDraft,
-                        onAttach = onAttach,
+                        onAttach = attachAction,
                         onSend = onComposeSend,
                         focusRequester = composeFocusRequester,
                         quickCommands = quickCommands,
@@ -737,7 +738,7 @@ internal fun TerminalBottomDock(
                 }
             }
             when {
-                keyBarPinned -> keyBarContent(imeUpForIcon)
+                keyBarPinned -> keyBarContent(imeUpForIcon, attachAction)
                 !dock -> if (phase == Phase.Live) restingButtons()
                 else -> Box(Modifier.fillMaxWidth().height(64.dp), contentAlignment = Alignment.BottomCenter) {
                     Box(
@@ -763,11 +764,11 @@ internal fun TerminalBottomDock(
                                 scaleY = s
                                 translationY = if (a <= 0.001f) OFF_SCREEN_PX else 0f
                             },
-                    ) { keyBarContent(imeUpForIcon) }
+                    ) { keyBarContent(imeUpForIcon, attachAction) }
                 }
             }
         } else if (keyBarPinned) {
-            keyBarContent(imeUpForIcon)
+            keyBarContent(imeUpForIcon, attachAction)
         } else if (splitCollapsibleKeyBar) {
             Box(
                 Modifier
@@ -780,7 +781,7 @@ internal fun TerminalBottomDock(
                         translationY = if (a <= 0.001f) OFF_SCREEN_PX else keyBarHeightPx * (1f - p)
                     },
             ) {
-                keyBarContent(imeUpForIcon)
+                keyBarContent(imeUpForIcon, attachAction)
             }
         }
     }
