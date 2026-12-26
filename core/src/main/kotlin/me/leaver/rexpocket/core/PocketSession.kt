@@ -9,7 +9,6 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
-import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.Dispatchers
@@ -232,9 +231,15 @@ class PocketSession(
     /** EWMA smoothed control-plane RTT in milliseconds; 0 until the first reply arrives. */
     val smoothedRttMs: Long get() = clientRef.get()?.smoothedRttMs ?: 0L
 
-    /** Wakes the wait between connection attempts. */
-    private val retry = Channel<Unit>(Channel.CONFLATED)
+    /** Monotonic token for wake requests so a wake that unpaused a dial cannot also skip its first backoff. */
+    private val wakeGen = java.util.concurrent.atomic.AtomicLong()
+    /** Wakes the wait between connection attempts once a newer wake generation arrives. */
+    private val retryWakeGen = MutableStateFlow(0L)
     private val noticeIds = java.util.concurrent.atomic.AtomicLong()
+
+    private fun wakeRetry(gen: Long = wakeGen.incrementAndGet()) {
+        retryWakeGen.update { maxOf(it, gen) }
+    }
 
     /** False while nobody can see the screen; the polls wait instead of reading it. */
     private val active = MutableStateFlow(true)
@@ -250,8 +255,9 @@ class PocketSession(
     /** Pauses reconnect attempts while the device has no network; resumes when [available] is true. */
     fun setOnline(available: Boolean) {
         val was = online.value
+        val gen = if (available && !was) wakeGen.incrementAndGet() else 0L
         online.value = available
-        if (available && !was && _state.value.phase != Phase.Live) retry.trySend(Unit)
+        if (gen != 0L && _state.value.phase != Phase.Live) wakeRetry(gen)
     }
 
     fun start(scope: CoroutineScope, preferredSessionId: String? = null): Job {
@@ -276,9 +282,10 @@ class PocketSession(
                             backoff = MIN_BACKOFF_MS
                             continue
                         }
-                        // Discard any wake token emitted while suspended or before this dial started
-                        // so an immediate failure honors backoff instead of double-dialing at 0ms.
-                        retry.tryReceive()
+                        // Capture wake generation after resuming from any pause and before dialing:
+                        // any wake emitted to unpause this attempt has gen <= attemptWakeGen and
+                        // will not skip the first failure's backoff.
+                        val attemptWakeGen = wakeGen.get()
                         var wasLive = false
                         try {
                             runConnection { wasLive = true }
@@ -308,7 +315,9 @@ class PocketSession(
                             val waitMs = backoff.coerceAtMost(maxBackoff)
                             val jitter = if (dialLimiter == null) 0L
                                 else kotlin.random.Random.nextLong(0, maxOf(1L, waitMs / 4))
-                            val woken = withTimeoutOrNull((waitMs + jitter).milliseconds) { retry.receive() } != null
+                            val woken = withTimeoutOrNull((waitMs + jitter).milliseconds) {
+                                retryWakeGen.first { it > attemptWakeGen }
+                            } != null
                             backoff = if (woken) MIN_BACKOFF_MS else (waitMs * 2).coerceAtMost(maxBackoff)
                         }
                     }
@@ -333,6 +342,7 @@ class PocketSession(
      */
     fun setActive(visible: Boolean) {
         val wasVisible = active.value
+        val gen = if (visible && !wasVisible) wakeGen.incrementAndGet() else 0L
         active.value = visible
         if (!visible || wasVisible) return
         // A pane stream that is redialing may be stuck on a dial made while the network was cut.
@@ -348,7 +358,7 @@ class PocketSession(
                     clientRef.get()?.abortAsync()
                 }
             }
-            retry.trySend(Unit)
+            wakeRetry(gen)
             return
         }
         val client = clientRef.get() ?: return
@@ -382,7 +392,7 @@ class PocketSession(
             retried = retryable
             if (retryable) it.copy(problem = null) else it
         }
-        if (retried) retry.trySend(Unit)
+        if (retried) wakeRetry()
     }
 
     /**
@@ -398,7 +408,7 @@ class PocketSession(
         }
         // The pane streams ran on the same network, so they are as dead as the control connection.
         streams.forEach { it.reconnectNow() }
-        retry.trySend(Unit)
+        wakeRetry()
     }
 
     fun note(problem: Problem) {
@@ -1564,6 +1574,7 @@ class PocketSession(
         val change = parseOwnerChange(payload) ?: return
         if (liveClientFlow.value !== client) return
         val me = client.welcome?.clientId ?: return
+        applyOwnerToView(sid, change.blockId, change.owner)
         val shown = isShownPane(_state.value, sid, change.blockId)
         val decision = paneOwners.onOwnerChanged(
             me, change.blockId, shown, released = change.blockId in releasedBlocks, change = change,
@@ -1682,6 +1693,16 @@ class PocketSession(
                     }
                 }
             }
+        }
+    }
+
+    /** Keeps the cached view's owner truthful without a round trip that could name the old one. */
+    private fun applyOwnerToView(sid: String, block: String, owner: String?) {
+        _state.update { st ->
+            val view = st.views[sid] ?: return@update st
+            val existing = view.findBlock(block) ?: return@update st
+            if (existing.owner == owner) return@update st
+            st.copy(views = st.views + (sid to view.withOwner(block, owner)))
         }
     }
 
