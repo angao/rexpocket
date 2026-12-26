@@ -231,15 +231,9 @@ class PocketSession(
     /** EWMA smoothed control-plane RTT in milliseconds; 0 until the first reply arrives. */
     val smoothedRttMs: Long get() = clientRef.get()?.smoothedRttMs ?: 0L
 
-    /** Monotonic token for wake requests so a wake that unpaused a dial cannot also skip its first backoff. */
-    private val wakeGen = java.util.concurrent.atomic.AtomicLong()
-    /** Wakes the wait between connection attempts once a newer wake generation arrives. */
-    private val retryWakeGen = MutableStateFlow(0L)
+    /** Monotonic wake counter for the reconnect backoff wait; incremented before unpausing `online`/`active`. */
+    private val retryWake = MutableStateFlow(0L)
     private val noticeIds = java.util.concurrent.atomic.AtomicLong()
-
-    private fun wakeRetry(gen: Long = wakeGen.incrementAndGet()) {
-        retryWakeGen.update { maxOf(it, gen) }
-    }
 
     /** False while nobody can see the screen; the polls wait instead of reading it. */
     private val active = MutableStateFlow(true)
@@ -255,9 +249,8 @@ class PocketSession(
     /** Pauses reconnect attempts while the device has no network; resumes when [available] is true. */
     fun setOnline(available: Boolean) {
         val was = online.value
-        val gen = if (available && !was) wakeGen.incrementAndGet() else 0L
+        if (available && !was && _state.value.phase != Phase.Live) retryWake.update { it + 1 }
         online.value = available
-        if (gen != 0L && _state.value.phase != Phase.Live) wakeRetry(gen)
     }
 
     fun start(scope: CoroutineScope, preferredSessionId: String? = null): Job {
@@ -282,10 +275,9 @@ class PocketSession(
                             backoff = MIN_BACKOFF_MS
                             continue
                         }
-                        // Capture wake generation after resuming from any pause and before dialing:
-                        // any wake emitted to unpause this attempt has gen <= attemptWakeGen and
-                        // will not skip the first failure's backoff.
-                        val attemptWakeGen = wakeGen.get()
+                        // Snapshot after unpausing and before dialing so the wake that resumed this
+                        // attempt cannot also skip its first failure's backoff.
+                        val wakeToken = retryWake.value
                         var wasLive = false
                         try {
                             runConnection { wasLive = true }
@@ -316,7 +308,7 @@ class PocketSession(
                             val jitter = if (dialLimiter == null) 0L
                                 else kotlin.random.Random.nextLong(0, maxOf(1L, waitMs / 4))
                             val woken = withTimeoutOrNull((waitMs + jitter).milliseconds) {
-                                retryWakeGen.first { it > attemptWakeGen }
+                                retryWake.first { it > wakeToken }
                             } != null
                             backoff = if (woken) MIN_BACKOFF_MS else (waitMs * 2).coerceAtMost(maxBackoff)
                         }
@@ -342,25 +334,28 @@ class PocketSession(
      */
     fun setActive(visible: Boolean) {
         val wasVisible = active.value
-        val gen = if (visible && !wasVisible) wakeGen.incrementAndGet() else 0L
-        active.value = visible
-        if (!visible || wasVisible) return
-        // A pane stream that is redialing may be stuck on a dial made while the network was cut.
-        streams.forEach { it.retryNow() }
-        if (_state.value.phase != Phase.Live) {
+        if (!visible || wasVisible) {
+            active.value = visible
+            return
+        }
+        val phase = _state.value.phase
+        if (phase != Phase.Live) {
             // A dial started while the app was away may be stuck on a dead network; abort it to
             // start fresh. Keep a dial that only just started (such as right after the OS unfroze
             // the process on return), so coming back does not cancel a handshake that is succeeding.
-            if (_state.value.phase == Phase.Connecting || _state.value.phase == Phase.Reconnecting) {
+            if (phase == Phase.Connecting || phase == Phase.Reconnecting) {
                 val started = dialStartedAtNanos
                 if (started != 0L && System.nanoTime() - started >= FRESH_DIAL_GRACE_NS) {
                     onTransportReset()
                     clientRef.get()?.abortAsync()
                 }
             }
-            wakeRetry(gen)
-            return
+            retryWake.update { it + 1 }
         }
+        active.value = true
+        // A pane stream that is redialing may be stuck on a dial made while the network was cut.
+        streams.forEach { it.retryNow() }
+        if (phase != Phase.Live) return
         val client = clientRef.get() ?: return
         val scope = activeRunner?.scope ?: return
         scope.launch {
@@ -392,7 +387,7 @@ class PocketSession(
             retried = retryable
             if (retryable) it.copy(problem = null) else it
         }
-        if (retried) wakeRetry()
+        if (retried) retryWake.update { it + 1 }
     }
 
     /**
@@ -408,7 +403,7 @@ class PocketSession(
         }
         // The pane streams ran on the same network, so they are as dead as the control connection.
         streams.forEach { it.reconnectNow() }
-        wakeRetry()
+        retryWake.update { it + 1 }
     }
 
     fun note(problem: Problem) {
@@ -1700,9 +1695,8 @@ class PocketSession(
     private fun applyOwnerToView(sid: String, block: String, owner: String?) {
         _state.update { st ->
             val view = st.views[sid] ?: return@update st
-            val existing = view.findBlock(block) ?: return@update st
-            if (existing.owner == owner) return@update st
-            st.copy(views = st.views + (sid to view.withOwner(block, owner)))
+            val updated = view.withOwner(block, owner)
+            if (updated === view) st else st.copy(views = st.views + (sid to updated))
         }
     }
 
