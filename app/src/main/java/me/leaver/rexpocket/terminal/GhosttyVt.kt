@@ -111,7 +111,7 @@ internal object GhosttyVt {
     /**
      * Copies a stored Kitty image's raw pixel bytes into a standalone native buffer so the caller
      * can release [TerminalSession]'s lock before allocating and swizzling. Returns 0 when absent,
-     * incomplete, above [MAX_IMAGE_PIXELS], or on OOM.
+     * incomplete, or on OOM, and [IMAGE_REJECTED] (`-1L`) when above `MAX_IMAGE_PIXELS`.
      */
     @JvmStatic
     external fun nativeImageCopy(handle: Long, imageId: Int): Long

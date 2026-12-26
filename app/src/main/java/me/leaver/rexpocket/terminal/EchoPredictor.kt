@@ -19,20 +19,28 @@ internal class EchoPredictor {
 
     private val pending = ArrayList<Cell>(16)
 
-    /**
-     * Characters that were predicted at a cell and then locally backspaced while still in flight.
-     * The server may echo them transiently before processing the backspace; seeing one of them
-     * must not trigger a false mismatch cooldown.
-     */
-    private val transientChars = HashMap<Long, MutableSet<Int>>()
-    /** Unconsumed locally-backspaced code points per cell, paired with retypes of the same character. */
-    private val backspacedCounts = HashMap<Long, MutableMap<Int, Int>>()
-    /** Number of prior same-character echoes+backspaces per (cell, codePoint) still in flight before a retyped echo. */
-    private val ambiguousRetypes = HashMap<Long, MutableMap<Int, Int>>()
-    /** Ambiguous code point currently visible at a cell awaiting either BS blank or confirmation. */
-    private val sawAmbiguousEcho = HashMap<Long, Int>()
-    /** Cells that were locally backspaced and have not yet been overwritten by a retyped prediction. */
-    private val openBackspaces = HashSet<Long>()
+    private class CharTransient(
+        /** Unconsumed locally-backspaced count paired with future same-character retypes. */
+        var backspaced: Int = 0,
+        /** Prior same-character echoes+backspaces still in flight before a retyped echo. */
+        var ambiguous: Int = 0,
+    )
+
+    private class CellTransient {
+        /** Code points locally backspaced at this cell while still in flight. */
+        val chars = HashMap<Int, CharTransient>(2)
+        /** Ambiguous code point currently visible awaiting either BS blank or confirmation, or -1. */
+        var sawAmbiguousCode: Int = -1
+        /** True while locally backspaced and not yet overwritten by a retyped prediction. */
+        var openBackspace: Boolean = false
+
+        fun clearAmbiguous() {
+            sawAmbiguousCode = -1
+            for (ch in chars.values) ch.ambiguous = 0
+        }
+    }
+
+    private val transients = HashMap<Long, CellTransient>()
     private var transientUntilMs: Long = 0L
 
     @Volatile
@@ -75,11 +83,7 @@ internal class EchoPredictor {
     }
 
     private fun clearTransients() {
-        transientChars.clear()
-        backspacedCounts.clear()
-        ambiguousRetypes.clear()
-        sawAmbiguousEcho.clear()
-        openBackspaces.clear()
+        transients.clear()
         transientUntilMs = 0L
     }
 
@@ -107,7 +111,7 @@ internal class EchoPredictor {
         }
 
         var changed = false
-        if (transientChars.isNotEmpty() && nowMs > transientUntilMs) {
+        if (transients.isNotEmpty() && nowMs > transientUntilMs) {
             clearTransients()
         }
         // Reconcile against the latest authoritative frame before appending so a newer server
@@ -123,11 +127,9 @@ internal class EchoPredictor {
                 if (pending.isNotEmpty()) {
                     val removed = pending.removeAt(pending.lastIndex)
                     val key = cellKey(removed.column, removed.row)
-                    val code = removed.ch.code
-                    transientChars.getOrPut(key) { HashSet(2) }.add(code)
-                    val counts = backspacedCounts.getOrPut(key) { HashMap(2) }
-                    counts[code] = (counts[code] ?: 0) + 1
-                    openBackspaces.add(key)
+                    val cell = transients.getOrPut(key) { CellTransient() }
+                    cell.chars.getOrPut(removed.ch.code) { CharTransient() }.backspaced++
+                    cell.openBackspace = true
                     transientUntilMs = nowMs + maxOf(srttMs * 3L, MIN_EXPIRY_MS)
                     changed = true
                 } else {
@@ -144,15 +146,14 @@ internal class EchoPredictor {
                 // Stop before the last column and avoid mid-line insertion over existing text.
                 if (col < 0 || row < 0 || col >= frame.columns - 1 || row >= frame.rows) break
                 if (!isPredictableCell(frame, col, row)) break
-                val key = cellKey(col, row)
-                openBackspaces.remove(key)
-                val counts = backspacedCounts[key]
-                val prevCount = counts?.get(v) ?: 0
-                if (prevCount > 0) {
-                    if (prevCount == 1) counts!!.remove(v) else counts!![v] = prevCount - 1
-                    if (counts.isEmpty()) backspacedCounts.remove(key)
-                    val amb = ambiguousRetypes.getOrPut(key) { HashMap(2) }
-                    amb[v] = (amb[v] ?: 0) + 1
+                transients[cellKey(col, row)]?.let { cell ->
+                    cell.openBackspace = false
+                    cell.chars[v]?.let { ch ->
+                        if (ch.backspaced > 0) {
+                            ch.backspaced--
+                            ch.ambiguous++
+                        }
+                    }
                 }
                 pending.add(Cell(col, row, v.toChar(), nowMs))
                 changed = true
@@ -168,7 +169,7 @@ internal class EchoPredictor {
      */
     fun reconcile(frame: TerminalFrame, nowMs: Long, srttMs: Long): Boolean {
         if (pending.isEmpty()) {
-            if (transientChars.isNotEmpty() && (!remoteEchoEnabled || !canPredictFrame(frame) || nowMs > transientUntilMs)) {
+            if (transients.isNotEmpty() && (!remoteEchoEnabled || !canPredictFrame(frame) || nowMs > transientUntilMs)) {
                 clearTransients()
             }
             return false
@@ -196,41 +197,39 @@ internal class EchoPredictor {
             val cp = rowData.singleCodePoint(head.column)
             val key = cellKey(head.column, head.row)
             val headCode = head.ch.code
-            if (rowData.isBlank(head.column) && frame.cursorX == head.column) {
-                val seenCode = sawAmbiguousEcho.remove(key)
-                if (seenCode != null) {
-                    val amb = ambiguousRetypes[key]
-                    if (amb != null) {
-                        val rem = (amb[seenCode] ?: 0) - 1
-                        if (rem <= 0) amb.remove(seenCode) else amb[seenCode] = rem
-                        if (amb.isEmpty()) ambiguousRetypes.remove(key)
-                    }
+            val cell = transients[key]
+            if (rowData.isBlank(head.column) && frame.cursorX == head.column && cell != null) {
+                val seenCode = cell.sawAmbiguousCode
+                if (seenCode >= 0) {
+                    cell.sawAmbiguousCode = -1
+                    cell.chars[seenCode]?.let { if (it.ambiguous > 0) it.ambiguous-- }
                 }
             }
             val hasSubsequentProgress = frame.cursorX > head.column + 1 &&
                 !hasVisibleTransientAfter(frame, head.column, head.row)
             val matched = (cp == headCode || (head.ch == ' ' && rowData.isBlank(head.column))) &&
                 frame.cursorX > head.column &&
-                !(transientChars[key]?.contains(cp) == true && hasVisibleTransientAfter(frame, head.column, head.row))
+                !(cell != null && cp in cell.chars && hasVisibleTransientAfter(frame, head.column, head.row))
             if (matched) {
-                if ((ambiguousRetypes[key]?.get(headCode) ?: 0) > 0 && !hasSubsequentProgress) {
-                    sawAmbiguousEcho[key] = headCode
+                if (cell != null && (cell.chars[headCode]?.ambiguous ?: 0) > 0 && !hasSubsequentProgress) {
+                    cell.sawAmbiguousCode = headCode
                     break
                 }
                 pending.removeAt(0)
-                ambiguousRetypes.remove(key)
-                sawAmbiguousEcho.remove(key)
-                if (transientChars[key]?.contains(headCode) != true) {
-                    transientChars.remove(key)
-                    backspacedCounts.remove(key)
+                if (cell != null) {
+                    if (headCode !in cell.chars) {
+                        transients.remove(key)
+                    } else {
+                        cell.clearAmbiguous()
+                    }
                 }
                 changed = true
                 continue
             }
             // We only predict into blank cells, so any different visible glyph means server diverged,
             // unless it is a character we locally backspaced at this exact cell while still in flight.
-            if (!rowData.isBlank(head.column) && cp != head.ch.code) {
-                if (transientChars[key]?.contains(cp) == true) {
+            if (!rowData.isBlank(head.column) && cp != headCode) {
+                if (cell != null && cp in cell.chars) {
                     break
                 }
                 clear()
@@ -245,16 +244,15 @@ internal class EchoPredictor {
         val expiryMs = maxOf(srttMs * 3L, MIN_EXPIRY_MS)
         if (nowMs - pending[0].createdAtMs > expiryMs) {
             val head = pending[0]
-            val headKey = cellKey(head.column, head.row)
+            val headCell = transients[cellKey(head.column, head.row)]
             val rowData = frame.row(head.row)
             val cp = rowData.singleCodePoint(head.column)
-            if (sawAmbiguousEcho[headKey] == head.ch.code &&
+            if (headCell?.sawAmbiguousCode == head.ch.code &&
                 (cp == head.ch.code || (head.ch == ' ' && rowData.isBlank(head.column))) &&
                 frame.cursorX > head.column
             ) {
                 pending.removeAt(0)
-                ambiguousRetypes.remove(headKey)
-                sawAmbiguousEcho.remove(headKey)
+                headCell.clearAmbiguous()
                 return true
             }
             clear()
@@ -273,8 +271,10 @@ internal class EchoPredictor {
      */
     private fun logicalCursorX(frame: TerminalFrame, row: Int): Int {
         var col = frame.cursorX
-        if (openBackspaces.isEmpty() || row !in 0 until frame.rows) return col
-        while (col > 0 && cellKey(col - 1, row) in openBackspaces && isVisibleTransientAt(frame, col - 1, row)) {
+        if (transients.isEmpty() || row !in 0 until frame.rows) return col
+        while (col > 0) {
+            val cell = transients[cellKey(col - 1, row)] ?: break
+            if (!cell.openBackspace || frame.row(row).singleCodePoint(col - 1) !in cell.chars) break
             col--
         }
         return col
@@ -293,8 +293,8 @@ internal class EchoPredictor {
     }
 
     private fun isVisibleTransientAt(frame: TerminalFrame, col: Int, row: Int): Boolean {
-        val chars = transientChars[cellKey(col, row)] ?: return false
-        return frame.row(row).singleCodePoint(col) in chars
+        val cell = transients[cellKey(col, row)] ?: return false
+        return frame.row(row).singleCodePoint(col) in cell.chars
     }
 
     private fun cellKey(column: Int, row: Int): Long =

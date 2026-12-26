@@ -17,21 +17,21 @@ enum class ClipboardReadDecision { Allow, Deny, Prompt }
  * [ClipboardReadDecision.Deny] until the user decides.
  */
 internal class ClipboardReadGate {
+    private enum class ScopeState { Pending, Allowed, Denied }
+
     private val lock = Any()
-    private val allowed = HashSet<ClipboardReadScope>()
-    private val denied = HashSet<ClipboardReadScope>()
-    private val pending = HashSet<ClipboardReadScope>()
+    private val states = HashMap<ClipboardReadScope, ScopeState>()
 
     fun evaluate(scope: ClipboardReadScope, policy: ClipboardReadPolicy): ClipboardReadDecision =
         synchronized(lock) {
             when (policy) {
                 ClipboardReadPolicy.Always -> ClipboardReadDecision.Allow
                 ClipboardReadPolicy.Off -> ClipboardReadDecision.Deny
-                ClipboardReadPolicy.Ask -> when {
-                    scope in allowed -> ClipboardReadDecision.Allow
-                    scope in denied || scope in pending -> ClipboardReadDecision.Deny
-                    else -> {
-                        pending += scope
+                ClipboardReadPolicy.Ask -> when (states[scope]) {
+                    ScopeState.Allowed -> ClipboardReadDecision.Allow
+                    ScopeState.Denied, ScopeState.Pending -> ClipboardReadDecision.Deny
+                    null -> {
+                        states[scope] = ScopeState.Pending
                         ClipboardReadDecision.Prompt
                     }
                 }
@@ -39,26 +39,18 @@ internal class ClipboardReadGate {
         }
 
     fun allowForSession(scope: ClipboardReadScope) = synchronized(lock) {
-        pending -= scope
-        denied -= scope
-        allowed += scope
+        states[scope] = ScopeState.Allowed
     }
 
     fun denyForSession(scope: ClipboardReadScope) = synchronized(lock) {
-        pending -= scope
-        allowed -= scope
-        denied += scope
+        states[scope] = ScopeState.Denied
     }
 
     fun clearHost(hostId: String) = synchronized(lock) {
-        allowed.removeAll { it.hostId == hostId }
-        denied.removeAll { it.hostId == hostId }
-        pending.removeAll { it.hostId == hostId }
+        states.keys.removeAll { it.hostId == hostId }
     }
 
     fun clearAll() = synchronized(lock) {
-        allowed.clear()
-        denied.clear()
-        pending.clear()
+        states.clear()
     }
 }

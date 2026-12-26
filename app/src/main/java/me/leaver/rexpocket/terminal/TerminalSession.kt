@@ -63,7 +63,13 @@ internal class TerminalSession private constructor(
 
     var theme: TerminalTheme? = null
         set(value) {
-            if (field == value) return
+            if (field?.foreground == value?.foreground &&
+                field?.background == value?.background &&
+                field?.palette == value?.palette
+            ) {
+                field = value
+                return
+            }
             field = value
             if (value != null) {
                 val updated = withHandle { h ->
@@ -94,8 +100,8 @@ internal class TerminalSession private constructor(
 
     private var cellWidthPx = 1
     private var cellHeightPx = 1
-    @Volatile private var requestedColumns = 0
-    @Volatile private var requestedRows = 0
+    private var requestedColumns = 0
+    private var requestedRows = 0
 
     @Volatile
     private var requestedCellWidthPx = 0
@@ -350,7 +356,9 @@ internal class TerminalSession private constructor(
             val activeTransport = transport
             if (immediate && activeTransport == null) return
             if (columns == requestedColumns && rows == requestedRows &&
-                cw == requestedCellWidthPx && ch == requestedCellHeightPx) return
+                cw == requestedCellWidthPx && ch == requestedCellHeightPx &&
+                !(immediate && pendingResize != null)
+            ) return
             pendingResize?.let(main::removeCallbacks)
             pendingResize = null
             requestedColumns = columns
@@ -447,11 +455,14 @@ internal class TerminalSession private constructor(
         return true
     }
 
+    private fun notifyScrollJump() {
+        val cb = onScrollJump ?: return
+        if (Looper.myLooper() == Looper.getMainLooper()) cb() else main.post(cb)
+    }
+
     fun scrollToBottom() {
         if (closed) return
-        onScrollJump?.let { cb ->
-            if (Looper.myLooper() == Looper.getMainLooper()) cb() else main.post(cb)
-        }
+        notifyScrollJump()
         if (isKnownClamped(1)) return
         pendingScroll.set(SCROLL_TO_BOTTOM_BIT)
         version.incrementAndGet()
@@ -468,9 +479,7 @@ internal class TerminalSession private constructor(
             true
         }
         if (moved == true) {
-            onScrollJump?.let { cb ->
-                if (Looper.myLooper() == Looper.getMainLooper()) cb() else main.post(cb)
-            }
+            notifyScrollJump()
             scheduleFrameBuild()
         }
     }

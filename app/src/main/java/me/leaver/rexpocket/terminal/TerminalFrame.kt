@@ -137,22 +137,16 @@ internal class TerminalFrame(
     }
 
     @Volatile
-    private var _cachedContentBottomRow: Int = Int.MIN_VALUE
-
-    /** Cached result of [contentBottomRow] so repeated draws never re-scan the grid. */
-    val cachedContentBottomRow: Int
-        get() {
-            val cached = _cachedContentBottomRow
-            if (cached != Int.MIN_VALUE) return cached
-            return contentBottomRow().also { _cachedContentBottomRow = it }
-        }
+    private var cachedBottomRow: Int = Int.MIN_VALUE
 
     /**
      * The lowest visible row that has content: the maximum of [cursorY] (when the cursor is in
      * view), the lowest row covered by a visible Kitty image, and the last row with a visible
-     * cell, or -1 if the viewport is completely empty with no cursor.
+     * cell, or -1 if the viewport is completely empty with no cursor. Cached per frame.
      */
     fun contentBottomRow(): Int {
+        val cached = cachedBottomRow
+        if (cached != Int.MIN_VALUE) return cached
         var lowest = if (cursorX in 0 until columns && cursorY in 0 until rows) cursorY else -1
         if (images.isNotEmpty() && cellWidthPx > 0 && cellHeightPx > 0) {
             val viewWidth = columns.toLong() * cellWidthPx
@@ -168,12 +162,16 @@ internal class TerminalFrame(
                 if (imageBottomRow > lowest) lowest = imageBottomRow
             }
         }
-        for (row in (rows - 1) downTo (lowest + 1)) {
+        rowScan@ for (row in (rows - 1) downTo (lowest + 1)) {
             val r = rowData[row]
             for (column in 0 until columns) {
-                if (hasVisibleCell(r, column)) return row
+                if (hasVisibleCell(r, column)) {
+                    lowest = row
+                    break@rowScan
+                }
             }
         }
+        cachedBottomRow = lowest
         return lowest
     }
 
@@ -462,8 +460,8 @@ internal class TerminalFrame(
                 if (shifted in 0 until count && row.contentEquals(prevRows[shifted])) return prevRows[shifted]
             }
             if (y in 0 until count && row.contentEquals(prevRows[y])) return prevRows[y]
-            if (y + 1 < count && row.contentEquals(prevRows[y + 1])) return prevRows[y + 1]
-            if (y - 1 >= 0 && row.contentEquals(prevRows[y - 1])) return prevRows[y - 1]
+            if (shift != 1 && y + 1 < count && row.contentEquals(prevRows[y + 1])) return prevRows[y + 1]
+            if (shift != -1 && y - 1 >= 0 && row.contentEquals(prevRows[y - 1])) return prevRows[y - 1]
             return null
         }
 

@@ -15,7 +15,11 @@ typedef struct {
   int failed;
 } Packed;
 
-#define HEADER 17
+enum {
+  HDR_IMAGE_COUNT = 12,
+  HDR_DIRTY = 16,
+  HEADER = 17,
+};
 #define CELL_WORDS 5
 #define IMAGE_WORDS 15
 #define MAX_IMAGE_PIXELS (4u * 1000u * 1000u)
@@ -28,10 +32,7 @@ typedef struct {
   Packed cached_images;
   uint64_t images_gen;
   int images_valid;
-  int has_staged;
   int32_t staged_header[HEADER];
-  int staged_dirty;
-  size_t staged_image_words;
   size_t staged_total_words;
 } JniTerminal;
 
@@ -418,7 +419,6 @@ static int push(Packed *p, const int32_t *v, size_t n) {
 
 typedef struct {
   JniTerminal *jt;
-  int want_full;
   int dirty;
   size_t cell_count;
   int images_rebuilt;
@@ -429,7 +429,7 @@ static int32_t argb(const uint8_t *c) { return (int32_t)(0xff000000u | (uint32_t
 
 static void on_row(void *userdata, uint16_t y) {
   FrameOut *out = (FrameOut *)userdata;
-  if (out->failed || out->want_full || out->dirty != 1) return;
+  if (out->failed || out->dirty != 1) return;
   int32_t ry = (int32_t)y;
   if (!push(&out->jt->dirty_rows, &ry, 1)) out->failed = 1;
 }
@@ -521,13 +521,17 @@ JNIEXPORT jint JNICALL FN(nativeFrame)(JNIEnv *env, jclass cls, jlong handle, jb
   if (!jt) return 0;
   int32_t *dst = NULL;
   size_t cap_words = direct_capacity_words(env, out_buf, &dst);
-  if (force_full) jt->has_staged = 0;
-  if (jt->has_staged) {
+  int want_full = force_full ? 1 : 0;
+  if (want_full) jt->staged_total_words = 0;
+  if (jt->staged_total_words > 0) {
     size_t total = jt->staged_total_words;
     if (cap_words < total) return -(jint)total;
-    write_frame_words(dst, jt->staged_header, jt->staged_dirty, &jt->dirty_rows, &jt->cells,
-                      &jt->cached_images, jt->staged_image_words);
-    jt->has_staged = 0;
+    int staged_dirty = jt->staged_header[HDR_DIRTY];
+    int32_t staged_images = jt->staged_header[HDR_IMAGE_COUNT];
+    size_t staged_image_words = staged_images > 0 ? (size_t)staged_images * IMAGE_WORDS : 0u;
+    write_frame_words(dst, jt->staged_header, staged_dirty, &jt->dirty_rows, &jt->cells,
+                      &jt->cached_images, staged_image_words);
+    jt->staged_total_words = 0;
     return (jint)total;
   }
   jt->dirty_rows.len = 0;
@@ -538,24 +542,23 @@ JNIEXPORT jint JNICALL FN(nativeFrame)(JNIEnv *env, jclass cls, jlong handle, jb
   memset(&frame, 0, sizeof(frame));
   FrameOut out = {0};
   out.jt = jt;
-  out.want_full = force_full ? 1 : 0;
   out.dirty = 2;
-  int r = rp_frame(jt->term, &frame, out.want_full, &out.dirty, on_row, on_cell,
+  int r = rp_frame(jt->term, &frame, want_full, &out.dirty, on_row, on_cell,
                    jt->images_valid, jt->images_gen, on_image, &out);
   if (r != 0 || out.failed || jt->cached_images.failed) {
     jt->images_valid = 0;
     jt->cached_images.len = 0;
     jt->cached_images.failed = 0;
-    jt->has_staged = 0;
+    jt->staged_total_words = 0;
     return 0;
   }
-  int images_changed = !jt->images_valid || frame.images_generation != jt->images_gen || out.want_full;
+  int images_changed = !jt->images_valid || frame.images_generation != jt->images_gen || want_full;
   if (!jt->images_valid || frame.images_generation != jt->images_gen) {
     if (!out.images_rebuilt) jt->cached_images.len = 0;
     jt->images_gen = frame.images_generation;
     jt->images_valid = 1;
   }
-  int emit_dirty = out.want_full ? 2 : out.dirty;
+  int emit_dirty = out.dirty;
   if (emit_dirty == 1 && jt->dirty_rows.len == 0) emit_dirty = 0;
   size_t dirty_prefix = (emit_dirty == 1) ? (1u + jt->dirty_rows.len) : 0u;
   size_t cell_words = (emit_dirty != 0) ? jt->cells.len : 0u;
@@ -583,15 +586,12 @@ JNIEXPORT jint JNICALL FN(nativeFrame)(JNIEnv *env, jclass cls, jlong handle, jb
   };
   if (total_words > MAX_FRAME_WORDS) {
     jt->images_valid = 0;
-    jt->has_staged = 0;
+    jt->staged_total_words = 0;
     return 0;
   }
   if (cap_words < total_words) {
     memcpy(jt->staged_header, header, sizeof(header));
-    jt->staged_dirty = emit_dirty;
-    jt->staged_image_words = image_words;
     jt->staged_total_words = total_words;
-    jt->has_staged = 1;
     return -(jint)total_words;
   }
   write_frame_words(dst, header, emit_dirty, &jt->dirty_rows, &jt->cells, &jt->cached_images, image_words);

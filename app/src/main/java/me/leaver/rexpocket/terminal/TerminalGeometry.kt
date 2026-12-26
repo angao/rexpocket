@@ -220,8 +220,8 @@ internal class TerminalGeometry(private val density: Float) {
         val d = (arms ushr 2) and 3
         val l = (arms ushr 4) and 3
         val r = (arms ushr 6) and 3
-        val halfV = max(if (u == 2 || d == 2) heavy else if (u == 1 || d == 1) light else 0f, light) * 0.5f
-        val halfH = max(if (l == 2 || r == 2) heavy else if (l == 1 || r == 1) light else 0f, light) * 0.5f
+        val halfV = if (u == 2 || d == 2) light else light * 0.5f
+        val halfH = if (l == 2 || r == 2) light else light * 0.5f
         if (u > 0) {
             val t = if (u == 2) heavy else light
             canvas.drawRect(cx - t * 0.5f, y0, cx + t * 0.5f, cy + halfH, fill)

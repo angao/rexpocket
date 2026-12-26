@@ -186,7 +186,7 @@ internal class TerminalView(context: Context) : View(context) {
     var onEchoStalled: (() -> Unit)? = null
 
     /** Pure overlay predictor drawn on top of libghostty-vt frames when RTT is high. */
-    val echoPredictor = EchoPredictor().also {
+    private val echoPredictor = EchoPredictor().also {
         it.onEchoStalled = { post { onEchoStalled?.invoke() } }
     }
 
@@ -231,12 +231,9 @@ internal class TerminalView(context: Context) : View(context) {
     }
 
     fun onLocalInput(bytes: ByteArray) {
-        if (echoPredictor.onInput(bytes, currentFrame(), SystemClock.uptimeMillis(), rttMsProvider())) {
-            wakeCursor()
-            invalidate()
-        } else {
-            wakeCursor()
-        }
+        val changed = echoPredictor.onInput(bytes, currentFrame(), SystemClock.uptimeMillis(), rttMsProvider())
+        wakeCursor()
+        if (changed) invalidate()
     }
 
     /** Cancels active local echo predictions when input is sent outside the soft IME (key bar, paste, compose). */
@@ -273,7 +270,7 @@ internal class TerminalView(context: Context) : View(context) {
     }
 
     /** Updates focus state for DEC 1004 focus reporting and hollow-cursor rendering. */
-    fun setTerminalFocused(focused: Boolean) {
+    private fun setTerminalFocused(focused: Boolean) {
         if (terminalFocused == focused) return
         terminalFocused = focused
         resetBlink()
@@ -325,9 +322,6 @@ internal class TerminalView(context: Context) : View(context) {
     private var lastReportedUnscaledCellHeight = -1f
     private var lastReportedScrolledBack = false
     @Volatile private var lastReportedAlternateScreen: Boolean? = null
-    private var lastFrameColumns = 0
-    private var lastFrameRows = 0
-    private val singleGlyph = CharArray(2)
     // Open-addressed primitive table (keys > 0; 0L = empty) avoiding Long/Float boxing on every glyph.
     private val glyphCacheKeys = LongArray(GLYPH_CACHE_SLOTS)
     private val glyphCacheVals = FloatArray(GLYPH_CACHE_SLOTS)
@@ -353,11 +347,6 @@ internal class TerminalView(context: Context) : View(context) {
     private val graphemeBuf = StringBuilder(16)
     private val graphemeProbe = GraphemeKey()
     private val graphemeWidthCache = LruCache<GraphemeKey, Float>(256)
-    // Frame-hoisted selection bounds (viewport rows; active when selStartRow <= selEndRow).
-    private var selStartRow = 1
-    private var selStartCol = 0
-    private var selEndRow = 0
-    private var selEndColExcl = 0
     private val scrollbarRect = RectF()
     private val gridNode = RenderNode("terminal-grid")
     private var rowNodeMap = java.util.IdentityHashMap<TerminalFrame.Row, RenderNode>(64)
@@ -365,14 +354,10 @@ internal class TerminalView(context: Context) : View(context) {
     private val rowNodePool = ArrayDeque<RenderNode>(64)
     private var rowNodesColumns = 0
     private var rowNodesBlinkOn = true
-    private var rowNodesWidth = 0
-    private var rowNodesHeight = 0
     private var gridCacheFrame: TerminalFrame? = null
     private var gridCacheWidth = 0
     private var gridCacheHeight = 0
-    private var gridCachePaintVersion = -1
     private var gridCacheBlinkOn = true
-    private var paintVersion = 0
     private var gridNotifyPosted = false
     private var gridBackdropPopulated = false
     private var lastGridNotifyMs = 0L
@@ -387,8 +372,6 @@ internal class TerminalView(context: Context) : View(context) {
         pendingDirtyBottomPx = Float.NEGATIVE_INFINITY
         if (top <= bottom) onGridRecorded?.invoke(top, bottom)
     }
-    private var pendingMetaFrame: TerminalFrame? = null
-    private var pendingMetaScale = 1f
     private var hasReportedMeta = false
     private var lastMetaFrame: TerminalFrame? = null
     private var lastMetaScale = 1f
@@ -401,12 +384,12 @@ internal class TerminalView(context: Context) : View(context) {
             pendingClearSelection = false
             clearSelection()
         }
-        val f = pendingMetaFrame
+        val f = lastMetaFrame
         if (f == null) {
             reportScrollState(false)
             reportAlternateScreen(false)
         } else {
-            reportContentBounds(f, pendingMetaScale)
+            reportContentBounds(f, lastMetaScale)
             reportScrollState(!f.atBottom && !f.alternateScreen)
             reportAlternateScreen(f.alternateScreen)
         }
@@ -416,7 +399,6 @@ internal class TerminalView(context: Context) : View(context) {
         removeCallbacks(frameMetaTick)
         metaPosted = false
         hasReportedMeta = false
-        pendingMetaFrame = null
         pendingClearSelection = false
         lastMetaFrame = null
         lastMetaCellHeight = 0f
@@ -428,12 +410,17 @@ internal class TerminalView(context: Context) : View(context) {
         lastMetaFrame = frame
         lastMetaScale = scale
         lastMetaCellHeight = cellHeight
-        pendingMetaFrame = frame
-        pendingMetaScale = scale
         if (clearSel) pendingClearSelection = true
         if (metaPosted) return
         metaPosted = true
         post(frameMetaTick)
+    }
+
+    private fun cancelGridNotify() {
+        removeCallbacks(gridNotifyTick)
+        gridNotifyPosted = false
+        pendingDirtyTopPx = Float.POSITIVE_INFINITY
+        pendingDirtyBottomPx = Float.NEGATIVE_INFINITY
     }
 
     private fun scheduleGridRecordedNotification(dirtyTopPx: Float, dirtyBottomPx: Float) {
@@ -459,10 +446,9 @@ internal class TerminalView(context: Context) : View(context) {
         }
         for (node in rowNodeMap.values) {
             node.discardDisplayList()
-            rowNodePool.addLast(node)
+            if (rowNodePool.size < MAX_ROW_NODE_POOL) rowNodePool.addLast(node)
         }
         rowNodeMap.clear()
-        for (node in rowNodePool) node.discardDisplayList()
         if (notify && (hadDisplayList || gridBackdropPopulated)) {
             gridBackdropPopulated = false
             scheduleGridRecordedNotification(0f, height.toFloat().coerceAtLeast(1f))
@@ -470,7 +456,6 @@ internal class TerminalView(context: Context) : View(context) {
     }
 
     private fun invalidateGridCache() {
-        paintVersion++
         gridCacheFrame = null
         discardGridDisplayList(notify = false)
     }
@@ -610,8 +595,6 @@ internal class TerminalView(context: Context) : View(context) {
     private var lastTapY = 0f
     private var tapCount = 0
     private var tapCandidate = false
-    private var tapDownX = 0f
-    private var tapDownY = 0f
     private val touchSlop = ViewConfiguration.get(context).scaledTouchSlop.toFloat()
     private val doubleTapSlop = ViewConfiguration.get(context).scaledDoubleTapSlop.toFloat()
     private val doubleTapTimeout = ViewConfiguration.getDoubleTapTimeout().toLong()
@@ -761,7 +744,7 @@ internal class TerminalView(context: Context) : View(context) {
             cellHeight == lastReportedUnscaledCellHeight
         ) return
         lastReportedFrame = frame
-        val bottomRow = frame.cachedContentBottomRow
+        val bottomRow = frame.contentBottomRow()
         if (bottomRow == lastReportedBottomRow &&
             effectiveCellHeight == lastReportedCellHeight &&
             cellHeight == lastReportedUnscaledCellHeight
@@ -832,6 +815,7 @@ internal class TerminalView(context: Context) : View(context) {
     fun resetForPaneSwitch() {
         val hadSession = session != null
         session = null
+        cancelGridNotify()
         if (!hadSession) {
             clearFrameMeta()
             resetTransientState()
@@ -840,14 +824,10 @@ internal class TerminalView(context: Context) : View(context) {
         echoPredictor.reset()
         lastFrame = null
         previewFrame = null
-        lastFrameColumns = 0
-        lastFrameRows = 0
         lastReportedFrame = null
         lastReportedBottomRow = Int.MIN_VALUE
         lastReportedCellHeight = -1f
         lastReportedUnscaledCellHeight = -1f
-        lastReportedScrolledBack = false
-        lastReportedAlternateScreen = null
         lastScrollAt = 0L
         scroller.forceFinished(true)
         flingLast = 0
@@ -883,9 +863,8 @@ internal class TerminalView(context: Context) : View(context) {
             scheduleFrameMeta(null, 1f)
             return
         }
-        val resized = lastFrameColumns != 0 && (frame.columns != lastFrameColumns || frame.rows != lastFrameRows)
-        lastFrameColumns = frame.columns
-        lastFrameRows = frame.rows
+        val prevMeta = lastMetaFrame
+        val resized = prevMeta != null && (frame.columns != prevMeta.columns || frame.rows != prevMeta.rows)
         val scale = frameScale(frame)
         scheduleFrameMeta(frame, scale, clearSel = selection != null && resized)
         val columns = if (scale < 1f) frame.columns else min(frame.columns, ceil(width / cellWidth).toInt())
@@ -895,7 +874,6 @@ internal class TerminalView(context: Context) : View(context) {
             lastImageList = images
             evictedBitmaps.clear()
         }
-        prepareSelectionBounds(frame)
 
         // Apply temporary visual zoom during pinch without discarding the RenderNode or resizing PTY.
         val zooming = pinchScale != 1f
@@ -953,7 +931,6 @@ internal class TerminalView(context: Context) : View(context) {
             if (!frame.hasSameGridAs(prev) ||
                 gridCacheWidth != width ||
                 gridCacheHeight != height ||
-                gridCachePaintVersion != paintVersion ||
                 blinkDirty ||
                 !node.hasDisplayList()
             ) {
@@ -968,7 +945,6 @@ internal class TerminalView(context: Context) : View(context) {
                 gridCacheFrame = frame
                 gridCacheWidth = width
                 gridCacheHeight = height
-                gridCachePaintVersion = paintVersion
                 gridCacheBlinkOn = textBlinkOn
                 gridBackdropPopulated = true
                 scheduleGridRecordedNotification(dirtyTopPx, dirtyBottomPx)
@@ -979,9 +955,7 @@ internal class TerminalView(context: Context) : View(context) {
         }
 
         canvas.withScale(scale) {
-            if (selStartRow <= selEndRow) {
-                drawSelectionOverlay(canvas, frame, rows, columns)
-            }
+            selection?.let { drawSelectionOverlay(canvas, frame, it, rows, columns) }
             if (hasLiveCursor) {
                 drawPredictedEcho(canvas, frame)
                 if (cursorVisible) drawCursor(canvas, frame, cursorX, cursorY, cursorShouldBlink)
@@ -1024,11 +998,11 @@ internal class TerminalView(context: Context) : View(context) {
             blinkDirty ||
             gridCacheWidth != width ||
             gridCacheHeight != height ||
-            gridCachePaintVersion != paintVersion ||
             prev.columns != frame.columns ||
             prev.rows != frame.rows ||
             prev.background != frame.background ||
-            prev.images != frame.images
+            prev.images != frame.images ||
+            (frame.images.isNotEmpty() && (prev.cellWidthPx != frame.cellWidthPx || prev.cellHeightPx != frame.cellHeightPx))
         ) {
             return 0f to fullBottom
         }
@@ -1062,14 +1036,11 @@ internal class TerminalView(context: Context) : View(context) {
             if (useRowCache) {
                 val rowW = ceil(columns * cellWidth).toInt().coerceAtLeast(1)
                 val rowH = ceil(cellHeight).toInt().coerceAtLeast(1)
-                val resetAll = rowNodesColumns != columns ||
-                    rowNodesWidth != rowW ||
-                    rowNodesHeight != rowH
                 val blinkChanged = rowNodesBlinkOn != textBlinkOn
-                if (resetAll) {
+                if (rowNodesColumns != columns) {
                     for (node in rowNodeMap.values) {
                         node.discardDisplayList()
-                        rowNodePool.addLast(node)
+                        if (rowNodePool.size < MAX_ROW_NODE_POOL) rowNodePool.addLast(node)
                     }
                     rowNodeMap.clear()
                 }
@@ -1109,7 +1080,7 @@ internal class TerminalView(context: Context) : View(context) {
                     canvas.drawRenderNode(node)
                     canvas.restore()
                 }
-                val maxPool = rows + 8
+                val maxPool = min(rows + 8, MAX_ROW_NODE_POOL)
                 for (unused in rowNodeMap.values) {
                     unused.discardDisplayList()
                     if (rowNodePool.size < maxPool) rowNodePool.addLast(unused)
@@ -1120,8 +1091,6 @@ internal class TerminalView(context: Context) : View(context) {
                 nextRowNodeMap = swap
                 rowNodesColumns = columns
                 rowNodesBlinkOn = textBlinkOn
-                rowNodesWidth = rowW
-                rowNodesHeight = rowH
             } else {
                 for (row in 0 until rows) drawText(canvas, frame, row, columns)
             }
@@ -1129,7 +1098,20 @@ internal class TerminalView(context: Context) : View(context) {
         }
     }
 
-    private fun drawSelectionOverlay(canvas: Canvas, frame: TerminalFrame, rows: Int, columns: Int) {
+    private fun drawSelectionOverlay(
+        canvas: Canvas,
+        frame: TerminalFrame,
+        sel: TerminalSelection,
+        rows: Int,
+        columns: Int,
+    ) {
+        val from = sel.first
+        val to = sel.last
+        val selStartRow = from.screenRow - frame.scrollOffset
+        val selEndRow = to.screenRow - frame.scrollOffset
+        if (selStartRow > selEndRow) return
+        val selStartCol = from.column
+        val selEndColExcl = sel.endColumn(to, frame)
         val fromRow = selStartRow.coerceAtLeast(0)
         val toRow = selEndRow.coerceAtMost(rows - 1)
         val selBg = theme.selection
@@ -1248,21 +1230,6 @@ internal class TerminalView(context: Context) : View(context) {
         evictedBitmaps.clear()
         lastImageList = null
         bitmaps.evictAll()
-    }
-
-    private fun prepareSelectionBounds(frame: TerminalFrame) {
-        val s = selection
-        if (s == null) {
-            selStartRow = 1
-            selEndRow = 0
-            return
-        }
-        val from = s.first
-        val to = s.last
-        selStartRow = from.screenRow - frame.scrollOffset
-        selStartCol = from.column
-        selEndRow = to.screenRow - frame.scrollOffset
-        selEndColExcl = s.endColumn(to, frame)
     }
 
     fun selectedText(): String {
@@ -1570,16 +1537,16 @@ internal class TerminalView(context: Context) : View(context) {
             }
             val useCjk = isCjkFallbackCodePoint(cp)
             val paint = styledPaint(flags, color, useCjk)
-            val count = Character.toChars(cp, singleGlyph, 0)
+            val count = Character.toChars(cp, glyphs, 0)
             val styleBits = flags and (TerminalFrame.FLAG_BOLD or TerminalFrame.FLAG_ITALIC)
             val cacheKey = (styleBits.toLong() shl 22) or (if (useCjk) (1L shl 21) else 0L) or cp.toLong()
             var advance = lookupGlyphWidth(cacheKey)
             if (advance < 0f) {
-                advance = paint.measureText(singleGlyph, 0, count)
+                advance = paint.measureText(glyphs, 0, count)
                 storeGlyphWidth(cacheKey, advance)
             }
             drawClippedIfWide(canvas, left, row, y, allowed, advance) {
-                canvas.drawText(singleGlyph, 0, count, left, y, paint)
+                canvas.drawText(glyphs, 0, count, left, y, paint)
             }
             return
         }
@@ -1699,14 +1666,18 @@ internal class TerminalView(context: Context) : View(context) {
 
     // ---- Scrolling -------------------------------------------------------------------------
 
-    private fun scrollByPixels(pixels: Float, x: Float, y: Float) {
-        val frame = currentFrame() ?: return
-        val scale = frameScale(frame)
-        val scaledCellHeight = (cellHeight * scale).coerceAtLeast(1f)
+    private fun consumeScrollLines(pixels: Float, frame: TerminalFrame): Int {
+        val scaledCellHeight = (cellHeight * frameScale(frame)).coerceAtLeast(1f)
         scrollRemainder += pixels
         val lines = (scrollRemainder / scaledCellHeight).toInt()
+        if (lines != 0) scrollRemainder -= lines * scaledCellHeight
+        return lines
+    }
+
+    private fun scrollByPixels(pixels: Float, x: Float, y: Float) {
+        val frame = currentFrame() ?: return
+        val lines = consumeScrollLines(pixels, frame)
         if (lines == 0) return
-        scrollRemainder -= lines * scaledCellHeight
         val (column, row) = cellAt(x, y, frame)
         scrollLines(lines, column, row, frame)
     }
@@ -1744,13 +1715,13 @@ internal class TerminalView(context: Context) : View(context) {
             return
         }
         val y = scroller.currY
-        scrollByPixels((y - flingLast).toFloat(), touchX, touchY)
+        val lines = consumeScrollLines((y - flingLast).toFloat(), frame)
+        if (lines != 0 && session?.scroll(lines) == true) {
+            lastScrollAt = SystemClock.uptimeMillis()
+        }
         flingLast = y
         if (!scroller.isFinished) postInvalidateOnAnimation()
     }
-
-    private var touchX = 0f
-    private var touchY = 0f
 
     override fun onGenericMotionEvent(event: MotionEvent): Boolean {
         if (event.actionMasked == MotionEvent.ACTION_SCROLL && selection == null) {
@@ -1781,11 +1752,13 @@ internal class TerminalView(context: Context) : View(context) {
         val isStreamEnd = action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL
         when (action) {
             MotionEvent.ACTION_DOWN -> {
+                downX = event.x
+                downY = event.y
                 touchOwner = if (selection != null) TouchOwner.Selection else TouchOwner.Gesture
-                if (onDoubleTap == null && event.pointerCount == 1 && !pinch.isInProgress) {
+                if (onDoubleTap == null && event.pointerCount == 1 && !pinch.isInProgress &&
+                    (selection == null || tapCount == 2)
+                ) {
                     tapCandidate = true
-                    tapDownX = event.x
-                    tapDownY = event.y
                 } else {
                     tapCandidate = false
                     tapCount = 0
@@ -1796,7 +1769,7 @@ internal class TerminalView(context: Context) : View(context) {
                 tapCount = 0
             }
             MotionEvent.ACTION_MOVE -> {
-                if (tapCandidate && hypot(event.x - tapDownX, event.y - tapDownY) > touchSlop) {
+                if (tapCandidate && hypot(event.x - downX, event.y - downY) > touchSlop) {
                     tapCandidate = false
                     tapCount = 0
                 }
@@ -1848,11 +1821,7 @@ internal class TerminalView(context: Context) : View(context) {
                 true
             }
             TouchOwner.Gesture -> {
-                touchX = event.x
-                touchY = event.y
                 if (action == MotionEvent.ACTION_DOWN) {
-                    downX = event.x
-                    downY = event.y
                     // The pane owns the gesture: a parent that scrolls would take it from a drag along the history.
                     parent?.requestDisallowInterceptTouchEvent(true)
                 }
@@ -2074,19 +2043,10 @@ internal class TerminalView(context: Context) : View(context) {
 
     override fun onDetachedFromWindow() {
         session?.setFrameBuildsEnabled(false)
-        cancelPredictionTick()
-        cancelScrollbarFade()
-        removeCallbacks(gridNotifyTick)
-        gridNotifyPosted = false
+        cancelGridNotify()
         clearFrameMeta()
-        resetBlink()
-        clearSelection()
-        pinchScale = 1f
-        tapCandidate = false
-        tapCount = 0
+        resetTransientState()
         handled.clear()
-        touchOwner = TouchOwner.Idle
-        dropBitmaps()
         discardGridDisplayList(notify = false)
         gridBackdropPopulated = false
         gridCacheFrame = null
@@ -2200,6 +2160,7 @@ internal class TerminalView(context: Context) : View(context) {
         const val DECORATION_FLAGS =
             TerminalFrame.FLAG_UNDERLINE or TerminalFrame.FLAG_STRIKETHROUGH or TerminalFrame.FLAG_OVERLINE
         const val MAX_BITMAP_CACHE_BYTES = 32 * 1024 * 1024
+        const val MAX_ROW_NODE_POOL = 96
         val bitmapExecutor = singleThreadExecutor("rexpocket-img")
     }
 }
