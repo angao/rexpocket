@@ -48,12 +48,9 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableFloatStateOf
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -137,29 +134,29 @@ internal fun SessionGridSheet(
     val isRtl = LocalLayoutDirection.current == LayoutDirection.Rtl
     val themeColors = Colors.activeTerminalPreset.colors(Colors.appIsDark)
 
-    var trackedSessionId by remember { mutableStateOf(pages.getOrNull(initialIndex)?.id ?: view.sessionId) }
-    var hapticSessionId by remember { mutableStateOf(trackedSessionId) }
-    var lastPageIds by remember { mutableStateOf(pageIds) }
+    val trackedSessionId = remember { MutableRef(pages.getOrNull(initialIndex)?.id ?: view.sessionId) }
+    val hapticSessionId = remember { MutableRef(trackedSessionId.value) }
+    val lastPageIds = remember { MutableRef(pageIds) }
     LaunchedEffect(pagerState.currentPage, pageIds) {
-        if (pageIds != lastPageIds) {
-            lastPageIds = pageIds
-            val target = resolveSessionGridPageIndex(pages, trackedSessionId, pagerState.currentPage)
+        if (pageIds != lastPageIds.value) {
+            lastPageIds.value = pageIds
+            val target = resolveSessionGridPageIndex(pages, trackedSessionId.value, pagerState.currentPage)
             if (target != pagerState.currentPage) {
                 pagerState.scrollToPage(target)
             }
-            val nextId = pages.getOrNull(target)?.id ?: trackedSessionId
-            trackedSessionId = nextId
-            hapticSessionId = nextId
+            val nextId = pages.getOrNull(target)?.id ?: trackedSessionId.value
+            trackedSessionId.value = nextId
+            hapticSessionId.value = nextId
         } else {
-            trackedSessionId = pages.getOrNull(pagerState.currentPage)?.id ?: trackedSessionId
+            trackedSessionId.value = pages.getOrNull(pagerState.currentPage)?.id ?: trackedSessionId.value
         }
     }
 
     LaunchedEffect(pagerState.settledPage, pageIds) {
-        if (pageIds != lastPageIds) return@LaunchedEffect
+        if (pageIds != lastPageIds.value) return@LaunchedEffect
         val settledId = pages.getOrNull(pagerState.settledPage)?.id ?: return@LaunchedEffect
-        if (settledId != hapticSessionId) {
-            hapticSessionId = settledId
+        if (settledId != hapticSessionId.value) {
+            hapticSessionId.value = settledId
             haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
         }
     }
@@ -390,11 +387,11 @@ internal fun SessionGridSheet(
                     val dotSwipeThresholdPx = with(LocalDensity.current) { 36.dp.toPx() }
                     val latestPageCount by rememberUpdatedState(pages.size)
                     val latestCurrentPage by rememberUpdatedState(currentPageIndex)
-                    var dotDragTotal by remember { mutableFloatStateOf(0f) }
                     Row(
                         Modifier
                             .horizontalScroll(rememberScrollState())
                             .pointerInput(dotSwipeThresholdPx, isRtl) {
+                                var dotDragTotal = 0f
                                 detectHorizontalDragGestures(
                                     onDragStart = { dotDragTotal = 0f },
                                     onDragCancel = { dotDragTotal = 0f },
@@ -450,6 +447,8 @@ internal fun SessionGridSheet(
         }
     }
 }
+
+private val PreviewCardShape = RoundedCornerShape(Radius.card)
 
 @Composable
 private fun SessionUnloadedGridPage(
@@ -526,7 +525,6 @@ private fun TabPreviewCard(
     val busy = activity?.isActive == true
     val dark = Colors.isDark
     val interaction = remember { MutableInteractionSource() }
-    val cardShape = RoundedCornerShape(Radius.card)
     val previewTint = terminalPreviewTint(themeColors.background, dark)
     val accent = Colors.accent
     val activeRim = remember(dark, accent) {
@@ -558,19 +556,18 @@ private fun TabPreviewCard(
                     if (active) {
                         Modifier
                             .outerGlassShadow(
-                                shape = cardShape,
+                                shape = PreviewCardShape,
                                 dark = dark,
-                                cached = true,
                                 radius = 12.dp,
                                 offsetY = 3.dp,
                                 color = Colors.accent.copy(alpha = if (dark) 0.36f else 0.24f),
                             )
-                            .clip(cardShape)
+                            .clip(PreviewCardShape)
                             .background(previewTint)
                             .background(Colors.accent.copy(alpha = if (dark) 0.07f else 0.05f))
-                            .border(1.25.dp, activeRim, cardShape)
+                            .border(1.25.dp, activeRim, PreviewCardShape)
                     } else {
-                        Modifier.glassCard(shape = cardShape, surfaceColor = previewTint)
+                        Modifier.glassCard(shape = PreviewCardShape, surfaceColor = previewTint)
                     },
                 )
                 .indication(interaction, LocalIndication.current)

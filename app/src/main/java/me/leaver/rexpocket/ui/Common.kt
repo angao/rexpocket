@@ -411,10 +411,7 @@ internal fun Field(
                 RoundButton(
                     icon = R.drawable.ic_close,
                     spoken = stringResource(R.string.action_clear),
-                    onClick = {
-                        state.clearText()
-                        onChange("")
-                    },
+                    onClick = { state.clearText() },
                     tint = Colors.muted,
                     size = 38.dp,
                     iconSize = 18.dp,
@@ -433,7 +430,6 @@ internal fun SheetSearchBar(
     value: String,
     onValueChange: (String) -> Unit,
     placeholder: String,
-    modifier: Modifier = Modifier,
     @DrawableRes icon: Int = R.drawable.ic_search,
     focusRequester: FocusRequester? = null,
     imeAction: ImeAction = ImeAction.Default,
@@ -441,7 +437,6 @@ internal fun SheetSearchBar(
 ) {
     Field(
         value = value,
-        modifier = modifier,
         placeholder = placeholder,
         leading = {
             Spacer(Modifier.width(6.dp))

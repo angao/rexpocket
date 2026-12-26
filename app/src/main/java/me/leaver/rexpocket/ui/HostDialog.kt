@@ -3,7 +3,6 @@ package me.leaver.rexpocket.ui
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.LocalIndication
-import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.indication
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -18,7 +17,6 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -40,7 +38,6 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -103,7 +100,7 @@ internal data class PendingHostEdit(
 
 internal data class HostEditorDraft(
     val label: String,
-    val icon: HostIcon,
+    val icon: HostIcon?,
     val address: String,
     val sshUser: String,
     val lastAppliedAddressUser: String?,
@@ -128,7 +125,7 @@ private fun HostEditor(
         mutableStateOf(initialDraft?.label ?: initial?.label ?: "")
     }
     var pickedIcon by remember(draftKey, initialDraft) {
-        mutableStateOf(initialDraft?.icon ?: initial?.icon)
+        mutableStateOf(if (initialDraft != null) initialDraft.icon else initial?.icon)
     }
     val icon = pickedIcon ?: HostIcon.Desktop
     var iconPickerOpen by remember(draftKey) { mutableStateOf(false) }
@@ -202,7 +199,7 @@ private fun HostEditor(
 
     fun currentDraft(): HostEditorDraft = HostEditorDraft(
         label = label,
-        icon = icon,
+        icon = pickedIcon,
         address = address,
         sshUser = sshUser,
         lastAppliedAddressUser = lastAppliedAddressUser,
@@ -503,46 +500,12 @@ private fun HostIconInlineSelector(
                 verticalArrangement = Arrangement.spacedBy(2.dp),
             ) {
                 for (option in HostIcon.entries) {
-                    val active = option == icon
-                    val itemInteraction = remember(option) { MutableInteractionSource() }
-                    val itemShape = RoundedCornerShape(18.dp)
-                    Row(
-                        Modifier
-                            .fillMaxWidth()
-                            .glassPressScale(itemInteraction, pressedScale = 0.96f)
-                            .heightIn(min = 48.dp)
-                            .clip(itemShape)
-                            .background(if (active) Colors.keyOn else Color.Transparent)
-                            .selectable(
-                                selected = active,
-                                interactionSource = itemInteraction,
-                                indication = LocalIndication.current,
-                                role = Role.RadioButton,
-                                onClick = { onSelect(option) },
-                            )
-                            .padding(horizontal = 10.dp, vertical = 10.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Glyph(
-                            option.drawableRes,
-                            if (active) Colors.accent else Colors.ink,
-                            size = 20.dp,
-                        )
-                        Spacer(Modifier.width(10.dp))
-                        Text(
-                            stringResource(option.labelRes),
-                            color = if (active) Colors.accent else Colors.ink,
-                            fontSize = TextStyles.subhead,
-                            fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f),
-                        )
-                        if (active) {
-                            Spacer(Modifier.width(6.dp))
-                            Glyph(R.drawable.ic_check, Colors.accent, size = 18.dp)
-                        }
-                    }
+                    GlassPopoverOption(
+                        label = stringResource(option.labelRes),
+                        icon = option.drawableRes,
+                        selected = option == icon,
+                        onClick = { onSelect(option) },
+                    )
                 }
             }
         }

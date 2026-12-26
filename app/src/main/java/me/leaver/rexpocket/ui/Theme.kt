@@ -393,7 +393,7 @@ internal data class TerminalThemeColors(
     val selection: Color,
     val cursorText: Color,
     val selectionForeground: Color,
-    val palette: List<Color> = emptyList(),
+    val palette: List<Color>,
 )
 
 /**

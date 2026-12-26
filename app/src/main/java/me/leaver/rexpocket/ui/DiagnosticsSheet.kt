@@ -13,7 +13,6 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
@@ -53,11 +52,11 @@ internal fun SheetScope.DiagnosticsBody(
     var elapsedSec by remember {
         mutableLongStateOf(capture?.let { ((System.currentTimeMillis() - it.startedAt) / 1_000L).coerceAtLeast(0L) } ?: 0L)
     }
-    var buildingReview by remember { mutableStateOf(false) }
-    var starting by remember { mutableStateOf(false) }
-    var active by remember { mutableStateOf(true) }
+    val buildingReview = remember { MutableRef(false) }
+    val starting = remember { MutableRef(false) }
+    val active = remember { MutableRef(true) }
     DisposableEffect(Unit) {
-        onDispose { active = false }
+        onDispose { active.value = false }
     }
     LaunchedEffect(capture != null, lifecycleOwner) {
         if (capture == null) return@LaunchedEffect
@@ -92,11 +91,11 @@ internal fun SheetScope.DiagnosticsBody(
             shareReport(context, buildReport)
         }
         SheetItem(stringResource(R.string.diagnostics_review), icon = R.drawable.ic_eye, keepOpen = true) {
-            if (buildingReview) return@SheetItem
-            buildingReview = true
+            if (buildingReview.value) return@SheetItem
+            buildingReview.value = true
             buildReport(PREVIEW_CHARS) { text ->
-                buildingReview = false
-                if (!active) return@buildReport
+                buildingReview.value = false
+                if (!active.value) return@buildReport
                 if (text == null) toast(context, R.string.diagnostics_report_failed) else onReview(text)
             }
         }
@@ -122,12 +121,12 @@ internal fun SheetScope.DiagnosticsBody(
                 icon = R.drawable.ic_add_circle,
                 keepOpen = true
             ) {
-                if (starting) return@SheetItem
-                starting = true
+                if (starting.value) return@SheetItem
+                starting.value = true
                 Diagnostics.start(context) { started ->
-                    starting = false
+                    starting.value = false
                     val isRunning = (started ?: Diagnostics.capture(context)) != null
-                    if (active && isRunning) toast(context, R.string.diagnostics_started)
+                    if (active.value && isRunning) toast(context, R.string.diagnostics_started)
                 }
             }
         }

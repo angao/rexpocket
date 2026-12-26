@@ -82,7 +82,7 @@ internal fun QrScannerSheetContent(
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
     val currentOnScanned by rememberUpdatedState(onScanned)
-    var cameraError by remember { mutableStateOf(false) }
+    var cameraError by remember(cameraPermission) { mutableStateOf(false) }
     var invalidNotice by remember { mutableStateOf(false) }
     val delivered = remember { AtomicBoolean(false) }
 

@@ -12,12 +12,10 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.Canvas
-import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.interaction.DragInteraction
-import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -244,6 +242,8 @@ internal fun HomeScreen(
     // Back closes the search first, as the platform's search does.
     BackHandler(enabled = searchOpen, onBack = closeSearch)
 
+    val dismissOverlay: (HomeOverlay) -> Unit = { target -> if (overlay == target) overlay = null }
+
     if (hosts.isEmpty()) {
         LaunchedEffect(Unit) {
             if (searchOpen) closeSearch()
@@ -272,6 +272,11 @@ internal fun HomeScreen(
         val listBackdrop = rememberGlassBackdrop(baseColor = Colors.bg)
         val popoverOverlay = remember { SheetOverlayState() }
         val swipeController = remember { SwipeDismissController() }
+        fun onFloatingAction(action: () -> Unit) {
+            swipeController.closeAll()
+            actions.onBrowse()
+            action()
+        }
         BoxWithConstraints(Modifier.fillMaxSize()) {
             val sideInset = if (contentMaxWidth != Dp.Unspecified && maxWidth > contentMaxWidth) {
                 (maxWidth - contentMaxWidth) / 2 + PAGE
@@ -340,7 +345,7 @@ internal fun HomeScreen(
                                 overlay = overlay,
                                 popoverOverlay = popoverOverlay,
                                 onOverlay = { overlay = it },
-                                onDismissOverlay = { target -> if (overlay == target) overlay = null },
+                                onDismissOverlay = dismissOverlay,
                                 onResetFilters = {
                                     actions.onBrowse()
                                     hostFilter = hostFilter.copy(mode = HostFilterMode.All)
@@ -363,10 +368,10 @@ internal fun HomeScreen(
                         activeOnly = activeOnly,
                         hasAnyActivity = hasAnyActivity,
                         hostFilterMode = hostFilter.mode,
-                        onHostFilter = { swipeController.closeAll(); actions.onBrowse(); overlay = HomeOverlay.HostFilter },
-                        onSettings = { swipeController.closeAll(); actions.onBrowse(); actions.onOpenSettings() },
-                        onEye = { swipeController.closeAll(); actions.onBrowse(); activeOnly = !activeOnly },
-                        onSearch = { swipeController.closeAll(); actions.onBrowse(); searchOpen = true },
+                        onHostFilter = { onFloatingAction { overlay = HomeOverlay.HostFilter } },
+                        onSettings = { onFloatingAction(actions.onOpenSettings) },
+                        onEye = { onFloatingAction { activeOnly = !activeOnly } },
+                        onSearch = { onFloatingAction { searchOpen = true } },
                         modifier = barWidthModifier.align(Alignment.BottomCenter),
                     )
                 }
@@ -381,7 +386,7 @@ internal fun HomeScreen(
         hostFilter = hostFilter,
         onHostFilterChange = { hostFilter = it },
         overlay = overlay,
-        onDismissOverlay = { target -> if (overlay == target) overlay = null },
+        onDismissOverlay = dismissOverlay,
         actions = actions,
     )
 }
@@ -441,6 +446,8 @@ private fun buildHomeRows(
     host to sessions
 }
 
+private enum class TopHeaderMode { Hidden, Sidebar, Search }
+
 @Composable
 private fun HomeTopHeader(
     searchOpen: Boolean,
@@ -452,9 +459,9 @@ private fun HomeTopHeader(
 ) {
     val currentCollapseSidebar by rememberUpdatedState(onCollapseSidebar)
     val topHeader = when {
-        searchOpen -> 2
-        onCollapseSidebar != null -> 1
-        else -> 0
+        searchOpen -> TopHeaderMode.Search
+        onCollapseSidebar != null -> TopHeaderMode.Sidebar
+        else -> TopHeaderMode.Hidden
     }
     AnimatedContent(
         targetState = topHeader,
@@ -470,13 +477,13 @@ private fun HomeTopHeader(
         modifier = Modifier.fillMaxWidth(),
     ) { header ->
         when (header) {
-            2 -> SearchBar(
+            TopHeaderMode.Search -> SearchBar(
                 query = query,
                 onQuery = onQuery,
                 onClose = onCloseSearch,
                 horizontalPadding = sideInset,
             )
-            1 -> Row(
+            TopHeaderMode.Sidebar -> Row(
                 Modifier.fillMaxWidth().padding(start = PAGE, end = 10.dp, top = 10.dp),
                 horizontalArrangement = Arrangement.End,
                 verticalAlignment = Alignment.CenterVertically,
@@ -486,7 +493,7 @@ private fun HomeTopHeader(
                     onClick = { currentCollapseSidebar?.invoke() },
                 )
             }
-            else -> Spacer(Modifier.fillMaxWidth())
+            TopHeaderMode.Hidden -> Spacer(Modifier.fillMaxWidth())
         }
     }
 }
@@ -752,7 +759,7 @@ private fun HomeHostList(
                                     Modifier.width(IntrinsicSize.Max).padding(horizontal = 6.dp),
                                     verticalArrangement = Arrangement.spacedBy(2.dp),
                                 ) {
-                                    SessionPopoverItem(
+                                    GlassPopoverAction(
                                         label = stringResource(R.string.menu_rename_session),
                                         icon = R.drawable.ic_edit,
                                         color = Colors.ink,
@@ -760,7 +767,7 @@ private fun HomeHostList(
                                             onOverlay(HomeOverlay.RenameSession(host.id, row.session.id, row.session.label))
                                         },
                                     )
-                                    SessionPopoverItem(
+                                    GlassPopoverAction(
                                         label = stringResource(R.string.menu_kill_session),
                                         icon = R.drawable.ic_close,
                                         color = Colors.danger,
@@ -1151,42 +1158,6 @@ private fun HostNotice(
     }
 }
 
-@Composable
-private fun SessionPopoverItem(
-    label: String,
-    icon: Int,
-    color: Color,
-    onClick: () -> Unit,
-) {
-    val interaction = remember { MutableInteractionSource() }
-    val itemShape = RoundedCornerShape(18.dp)
-    Row(
-        Modifier
-            .fillMaxWidth()
-            .glassPressScale(interaction, pressedScale = 0.96f)
-            .heightIn(min = 48.dp)
-            .clip(itemShape)
-            .clickable(
-                interactionSource = interaction,
-                indication = LocalIndication.current,
-                role = Role.Button,
-                onClick = onClick,
-            )
-            .padding(horizontal = 14.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(12.dp),
-    ) {
-        Glyph(icon, color, size = 19.dp)
-        Text(
-            label,
-            color = color,
-            fontSize = TextStyles.body,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-        )
-    }
-}
-
 /**
  * A session under its host: a quiet group label, the plus that makes a tab in it, and the fold.
  * Long-pressing opens its action sheet when live.
@@ -1309,7 +1280,7 @@ private fun TabCard(
             )
         },
         secondaryAction = { window ->
-            val title = tabTitles[window.id] ?: tabTitle(view, window, state)
+            val title = tabTitles.getValue(window.id)
             SwipeAction(
                 icon = R.drawable.ic_close,
                 label = closeLabel,
@@ -1318,7 +1289,7 @@ private fun TabCard(
             )
         },
     ) { window ->
-        val title = tabTitles[window.id] ?: tabTitle(view, window, state)
+        val title = tabTitles.getValue(window.id)
         val activity = window.blocks.firstNotNullOfOrNull { state.activityOf(it) }
         val tabOpening = opening?.blocks(Opening.Existing(hostId, row.session.id, window.id)) == true
         TabRow(
@@ -1326,6 +1297,7 @@ private fun TabCard(
             window = window,
             state = state,
             activity = activity,
+            cardBg = cardBg,
             opening = tabOpening,
             open = open && window.id == state.view?.activeWindowId,
             onOpen = { onOpen(window.id) },
@@ -1344,6 +1316,7 @@ private fun TabRow(
     window: WindowInfo,
     state: PocketState,
     activity: ProgramRecord?,
+    cardBg: Color,
     opening: Boolean,
     /** True for the tab the pane beside the list is showing. */
     open: Boolean,
@@ -1376,7 +1349,6 @@ private fun TabRow(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Box {
-                val cardBg = Colors.cardGlass.compositeOver(Colors.bg)
                 val surface = if (open) Colors.keyOn.compositeOver(cardBg) else cardBg
                 TabPaneIcons(window, state, size = TILE, outline = surface)
                 if (busy) {
@@ -1410,10 +1382,7 @@ private fun TabRow(
     }
 }
 
-/**
- * The end of the list: the way to add another computer, where the list runs out. It sits under the
- * hosts rather than in the settings, because adding one is a thing to do to this list.
- */
+/** Placeholder card shown under a session when its tabs are unloaded, cached, or empty. */
 @Composable
 private fun EmptyTabs(text: String, canOpen: Boolean, onOpen: () -> Unit) {
     Row(

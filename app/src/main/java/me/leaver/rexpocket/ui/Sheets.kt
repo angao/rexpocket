@@ -357,7 +357,7 @@ internal fun RexModalSheet(
                             alpha = v
                             transformOrigin = TransformOrigin(0.5f, 1f)
                         }
-                        .outerGlassShadow(shape = sheetShape, dark = dark, cached = true)
+                        .outerGlassShadow(shape = sheetShape, dark = dark)
                         .clip(sheetShape)
                         .background(containerFill)
                         .border(0.5.dp, rim, sheetShape)

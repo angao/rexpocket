@@ -56,37 +56,38 @@ internal fun ProgramTile(
     size: Dp = 36.dp,
     reportedApp: String? = null,
 ) {
-    when (val art = markArt(programMark(program, reportedApp))) {
-        MarkArt.Shell -> TerminalTile(size = size)
-        is PlateArt -> {
-            val shape = RoundedCornerShape(size * 0.27f)
-            val fullBleed = art is PlateArt.Icon && art.fullBleed
-            Box(
-                Modifier.size(size).clip(shape)
-                    .then(
-                        if (fullBleed) Modifier
-                        else Modifier
-                            .background(Colors.tile)
-                            .background(PlateTopSheenBrush),
-                    )
-                    .border(0.5.dp, if (Colors.isDark) Color(0x14FFFFFF) else Color(0x1F0E1A16), shape),
-                contentAlignment = Alignment.Center,
-            ) {
-                when (art) {
-                    is PlateArt.Icon -> Glyph(art.id, Color.Unspecified, size = if (art.fullBleed) size else size * 0.62f)
-                    PlateArt.Initial -> Text(
-                        programInitial(program),
-                        color = Colors.tileInk,
-                        fontSize = (size.value * 0.42f).sp,
-                        fontFamily = FontFamily.Monospace,
-                        fontWeight = FontWeight.Bold,
-                    )
-                    is PlateArt.Tool -> {
-                        val ink = Colors.tileInk
-                        val accent = markAccent(art.kind)
-                        Box(Modifier.size(size * 0.62f).drawWithCache { cacheToolMark(art.kind, ink, accent) })
-                    }
-                }
+    val mark = programMark(program, reportedApp)
+    if (mark == ProgramMark.Shell) {
+        TerminalTile(size = size)
+        return
+    }
+    val icon = mark.drawableIcon()
+    val shape = RoundedCornerShape(size * 0.27f)
+    val fullBleed = icon?.fullBleed == true
+    Box(
+        Modifier.size(size).clip(shape)
+            .then(
+                if (fullBleed) Modifier
+                else Modifier
+                    .background(Colors.tile)
+                    .background(PlateTopSheenBrush),
+            )
+            .border(0.5.dp, if (Colors.isDark) Color(0x14FFFFFF) else Color(0x1F0E1A16), shape),
+        contentAlignment = Alignment.Center,
+    ) {
+        when {
+            icon != null -> Glyph(icon.id, Color.Unspecified, size = if (fullBleed) size else size * 0.62f)
+            mark == ProgramMark.Other -> Text(
+                programInitial(program),
+                color = Colors.tileInk,
+                fontSize = (size.value * 0.42f).sp,
+                fontFamily = FontFamily.Monospace,
+                fontWeight = FontWeight.Bold,
+            )
+            else -> {
+                val ink = Colors.tileInk
+                val accent = mark.toolAccent()
+                Box(Modifier.size(size * 0.62f).drawWithCache { cacheToolMark(mark, ink, accent) })
             }
         }
     }
@@ -138,67 +139,50 @@ internal fun TabPaneIcons(
     }
 }
 
-private enum class ToolMark { Vim, Emacs, Docker, Node, Python, Git, Ssh, Top }
+private data class MarkIcon(@DrawableRes val id: Int, val fullBleed: Boolean = false)
 
-private sealed interface MarkArt {
-    data object Shell : MarkArt
+// Exhaustive dispatch guarantees every ProgramMark maps to a drawable, a drawn tool mark, shell, or initial.
+private fun ProgramMark.drawableIcon(): MarkIcon? = when (this) {
+    ProgramMark.Pi -> MarkIcon(R.drawable.ic_agent_pi)
+    ProgramMark.Claude -> MarkIcon(R.drawable.ic_agent_claude)
+    ProgramMark.Codex -> MarkIcon(R.drawable.ic_agent_codex)
+    ProgramMark.Gemini -> MarkIcon(R.drawable.ic_agent_gemini)
+    ProgramMark.Cursor -> MarkIcon(R.drawable.ic_agent_cursor)
+    ProgramMark.OpenCode -> MarkIcon(R.drawable.ic_agent_opencode)
+    ProgramMark.Copilot -> MarkIcon(R.drawable.ic_agent_copilot)
+    ProgramMark.Antigravity -> MarkIcon(R.drawable.ic_agent_antigravity)
+    ProgramMark.Devin -> MarkIcon(R.drawable.ic_agent_devin)
+    ProgramMark.Droid -> MarkIcon(R.drawable.ic_agent_droid, fullBleed = true)
+    ProgramMark.OhMyPi -> MarkIcon(R.drawable.ic_agent_oh_my_pi)
+    ProgramMark.Crush -> MarkIcon(R.drawable.ic_agent_crush)
+    ProgramMark.Grok -> MarkIcon(R.drawable.ic_agent_grok)
+    ProgramMark.Amp -> MarkIcon(R.drawable.ic_agent_amp)
+    ProgramMark.Cline -> MarkIcon(R.drawable.ic_agent_cline)
+    ProgramMark.Qoder -> MarkIcon(R.drawable.ic_agent_qoder)
+    ProgramMark.Qwen -> MarkIcon(R.drawable.ic_agent_qwen)
+    ProgramMark.Kimi -> MarkIcon(R.drawable.ic_agent_kimi)
+    ProgramMark.Muse -> MarkIcon(R.drawable.ic_agent_muse)
+    ProgramMark.CodeBuddy -> MarkIcon(R.drawable.ic_agent_codebuddy)
+    ProgramMark.Trae -> MarkIcon(R.drawable.ic_agent_trae, fullBleed = true)
+    ProgramMark.MiniMax -> MarkIcon(R.drawable.ic_agent_minimax)
+    ProgramMark.Fx -> MarkIcon(R.drawable.ic_agent_fx)
+    ProgramMark.Shell, ProgramMark.Other,
+    ProgramMark.Vim, ProgramMark.Emacs, ProgramMark.Docker, ProgramMark.Node,
+    ProgramMark.Python, ProgramMark.Git, ProgramMark.Ssh, ProgramMark.Top -> null
 }
 
-private sealed interface PlateArt : MarkArt {
-    data object Initial : PlateArt
-    data class Icon(@DrawableRes val id: Int, val fullBleed: Boolean = false) : PlateArt
-    data class Tool(val kind: ToolMark) : PlateArt
-}
-
-// One exhaustive dispatch guarantees every ProgramMark resolves to a valid visual at compile time.
-private fun markArt(mark: ProgramMark): MarkArt = when (mark) {
-    ProgramMark.Shell -> MarkArt.Shell
-    ProgramMark.Other -> PlateArt.Initial
-    ProgramMark.Pi -> PlateArt.Icon(R.drawable.ic_agent_pi)
-    ProgramMark.Claude -> PlateArt.Icon(R.drawable.ic_agent_claude)
-    ProgramMark.Codex -> PlateArt.Icon(R.drawable.ic_agent_codex)
-    ProgramMark.Gemini -> PlateArt.Icon(R.drawable.ic_agent_gemini)
-    ProgramMark.Cursor -> PlateArt.Icon(R.drawable.ic_agent_cursor)
-    ProgramMark.OpenCode -> PlateArt.Icon(R.drawable.ic_agent_opencode)
-    ProgramMark.Copilot -> PlateArt.Icon(R.drawable.ic_agent_copilot)
-    ProgramMark.Antigravity -> PlateArt.Icon(R.drawable.ic_agent_antigravity)
-    ProgramMark.Devin -> PlateArt.Icon(R.drawable.ic_agent_devin)
-    ProgramMark.Droid -> PlateArt.Icon(R.drawable.ic_agent_droid, fullBleed = true)
-    ProgramMark.OhMyPi -> PlateArt.Icon(R.drawable.ic_agent_oh_my_pi)
-    ProgramMark.Crush -> PlateArt.Icon(R.drawable.ic_agent_crush)
-    ProgramMark.Grok -> PlateArt.Icon(R.drawable.ic_agent_grok)
-    ProgramMark.Amp -> PlateArt.Icon(R.drawable.ic_agent_amp)
-    ProgramMark.Cline -> PlateArt.Icon(R.drawable.ic_agent_cline)
-    ProgramMark.Qoder -> PlateArt.Icon(R.drawable.ic_agent_qoder)
-    ProgramMark.Qwen -> PlateArt.Icon(R.drawable.ic_agent_qwen)
-    ProgramMark.Kimi -> PlateArt.Icon(R.drawable.ic_agent_kimi)
-    ProgramMark.Muse -> PlateArt.Icon(R.drawable.ic_agent_muse)
-    ProgramMark.CodeBuddy -> PlateArt.Icon(R.drawable.ic_agent_codebuddy)
-    ProgramMark.Trae -> PlateArt.Icon(R.drawable.ic_agent_trae, fullBleed = true)
-    ProgramMark.MiniMax -> PlateArt.Icon(R.drawable.ic_agent_minimax)
-    ProgramMark.Fx -> PlateArt.Icon(R.drawable.ic_agent_fx)
-    ProgramMark.Vim -> PlateArt.Tool(ToolMark.Vim)
-    ProgramMark.Emacs -> PlateArt.Tool(ToolMark.Emacs)
-    ProgramMark.Docker -> PlateArt.Tool(ToolMark.Docker)
-    ProgramMark.Node -> PlateArt.Tool(ToolMark.Node)
-    ProgramMark.Python -> PlateArt.Tool(ToolMark.Python)
-    ProgramMark.Git -> PlateArt.Tool(ToolMark.Git)
-    ProgramMark.Ssh -> PlateArt.Tool(ToolMark.Ssh)
-    ProgramMark.Top -> PlateArt.Tool(ToolMark.Top)
-}
-
-/** The one colour a mark may carry beside its ink; most carry none. */
-private fun markAccent(mark: ToolMark): Color = when (mark) {
-    ToolMark.Node -> Color(0xFF3C873A)
-    ToolMark.Python -> Color(0xFF3776AB)
-    ToolMark.Docker -> Color(0xFF1D63ED)
-    ToolMark.Git -> Color(0xFFF05032)
-    ToolMark.Vim -> Color(0xFF019733)
-    ToolMark.Emacs, ToolMark.Ssh, ToolMark.Top -> Color.Unspecified
+/** The one colour a drawn tool mark may carry beside its ink; most carry none. */
+private fun ProgramMark.toolAccent(): Color = when (this) {
+    ProgramMark.Node -> Color(0xFF3C873A)
+    ProgramMark.Python -> Color(0xFF3776AB)
+    ProgramMark.Docker -> Color(0xFF1D63ED)
+    ProgramMark.Git -> Color(0xFFF05032)
+    ProgramMark.Vim -> Color(0xFF019733)
+    else -> Color.Unspecified
 }
 
 /** Caches [mark] geometry in a square canvas on a 24-unit grid so redraws allocate nothing. */
-private fun CacheDrawScope.cacheToolMark(mark: ToolMark, ink: Color, accent: Color): DrawResult {
+private fun CacheDrawScope.cacheToolMark(mark: ProgramMark, ink: Color, accent: Color): DrawResult {
     val u = size.width / 24f
     val strokePx = 2f * u
     val stroke = Stroke(width = strokePx, cap = StrokeCap.Round, join = StrokeJoin.Round)
@@ -206,7 +190,7 @@ private fun CacheDrawScope.cacheToolMark(mark: ToolMark, ink: Color, accent: Col
     val tint = if (accent == Color.Unspecified) ink else accent
     return when (mark) {
         // The editor's V, on a green diamond's corner.
-        ToolMark.Vim -> {
+        ProgramMark.Vim -> {
             val diamond = Path().apply {
                 moveTo(12f * u, 2.5f * u)
                 lineTo(21.5f * u, 12f * u)
@@ -225,7 +209,7 @@ private fun CacheDrawScope.cacheToolMark(mark: ToolMark, ink: Color, accent: Col
             }
         }
         // An E in a ring.
-        ToolMark.Emacs -> {
+        ProgramMark.Emacs -> {
             val center = p(12f, 12f)
             val radius = 9f * u
             val ePath = Path().apply {
@@ -243,7 +227,7 @@ private fun CacheDrawScope.cacheToolMark(mark: ToolMark, ink: Color, accent: Col
             }
         }
         // Containers stacked on a hull.
-        ToolMark.Docker -> {
+        ProgramMark.Docker -> {
             val boxes = arrayOf(p(5f, 10f), p(9f, 10f), p(13f, 10f), p(9f, 6f))
             val boxSize = Size(3.2f * u, 3.2f * u)
             val boxCorner = CornerRadius(0.6f * u)
@@ -261,7 +245,7 @@ private fun CacheDrawScope.cacheToolMark(mark: ToolMark, ink: Color, accent: Col
             }
         }
         // A hexagon.
-        ToolMark.Node -> {
+        ProgramMark.Node -> {
             val hex = Path().apply {
                 for (i in 0..5) {
                     val a = (PI / 6 + i * PI / 3).toFloat()
@@ -274,7 +258,7 @@ private fun CacheDrawScope.cacheToolMark(mark: ToolMark, ink: Color, accent: Col
             onDrawBehind { drawPath(hex, tint, style = stroke) }
         }
         // Two interlocking hooks.
-        ToolMark.Python -> {
+        ProgramMark.Python -> {
             val hookA = Path().apply {
                 moveTo(12f * u, 11f * u)
                 lineTo(7f * u, 11f * u)
@@ -304,7 +288,7 @@ private fun CacheDrawScope.cacheToolMark(mark: ToolMark, ink: Color, accent: Col
             }
         }
         // A branch leaving its trunk.
-        ToolMark.Git -> {
+        ProgramMark.Git -> {
             val trunkStart = p(7f, 4f)
             val trunkEnd = p(7f, 20f)
             val branch = Path().apply {
@@ -322,7 +306,7 @@ private fun CacheDrawScope.cacheToolMark(mark: ToolMark, ink: Color, accent: Col
             }
         }
         // A remote machine: a screen with a prompt and a link.
-        ToolMark.Ssh -> {
+        ProgramMark.Ssh -> {
             val screenPos = p(3f, 4f)
             val screenSize = Size(18f * u, 13f * u)
             val screenCorner = CornerRadius(2f * u)
@@ -343,7 +327,7 @@ private fun CacheDrawScope.cacheToolMark(mark: ToolMark, ink: Color, accent: Col
             }
         }
         // Bars of a meter.
-        ToolMark.Top -> {
+        ProgramMark.Top -> {
             val b1s = p(6f, 19f); val b1e = p(6f, 13f)
             val b2s = p(10f, 19f); val b2e = p(10f, 7f)
             val b3s = p(14f, 19f); val b3e = p(14f, 10f)
@@ -355,5 +339,6 @@ private fun CacheDrawScope.cacheToolMark(mark: ToolMark, ink: Color, accent: Col
                 drawLine(ink, b4s, b4e, strokePx, StrokeCap.Round)
             }
         }
+        else -> error("Unhandled tool mark: $mark")
     }
 }

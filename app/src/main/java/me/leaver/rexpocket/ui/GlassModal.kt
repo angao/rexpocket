@@ -85,7 +85,7 @@ private fun rememberCrossWindowBlurEnabled(): Boolean {
  * system-composited blur behind the enclosing Dialog window in one attributes pass.
  */
 @Composable
-private fun ApplyWindowBlur(enabled: Boolean, blurRadius: Dp, softInputMode: Int) {
+private fun ApplyWindowBlur(enabled: Boolean, blurRadius: Dp) {
     val view = LocalView.current
     val density = LocalDensity.current
     val radiusPx = with(density) { blurRadius.toPx() }.roundToInt().coerceAtLeast(1)
@@ -103,7 +103,7 @@ private fun ApplyWindowBlur(enabled: Boolean, blurRadius: Dp, softInputMode: Int
         }
         onDispose {}
     }
-    DisposableEffect(view, enabled, radiusPx, softInputMode) {
+    DisposableEffect(view, enabled, radiusPx) {
         val window = (view.parent as? DialogWindowProvider)?.window
         if (window != null) {
             val params = window.attributes
@@ -141,10 +141,6 @@ private fun ApplyWindowBlur(enabled: Boolean, blurRadius: Dp, softInputMode: Int
                 params.layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
                 changed = true
             }
-            if (params.softInputMode != softInputMode) {
-                params.softInputMode = softInputMode
-                changed = true
-            }
             if (enabled && params.blurBehindRadius != radiusPx) {
                 params.blurBehindRadius = radiusPx
                 changed = true
@@ -164,7 +160,7 @@ internal val LocalInAlertDialog = staticCompositionLocalOf { false }
 /**
  * Full-width `48.dp` concentric capsule button inside [ConfirmDialog]: solid [Colors.accentFill]
  * (or [Colors.dangerFill] when destructive) with white [Colors.onAccent] ink for confirm, muted
- * translucent accent ghost when disabled, and quiet [Colors.key] tonal pill for dismiss.
+ * translucent accent ghost when disabled, and quiet [Colors.glassOrb] tonal pill for dismiss.
  */
 @Composable
 private fun DialogActionButton(
@@ -268,7 +264,7 @@ internal fun RexModalWindow(
         val view = LocalView.current
         val softInputMode = dialogSoftInputMode(imeAware)
         val blurActive = rememberCrossWindowBlurEnabled()
-        ApplyWindowBlur(enabled = blurActive, blurRadius = blurRadius, softInputMode = softInputMode)
+        ApplyWindowBlur(enabled = blurActive, blurRadius = blurRadius)
         // Compose's Dialog.SideEffect calls DialogWrapper.updateParameters() on every recomposition
         // and resets softInputMode; re-apply after ApplyWindowBlur only if it was overwritten.
         SideEffect { applyDialogSoftInputMode(view, softInputMode) }
@@ -327,8 +323,6 @@ internal fun ConfirmDialog(
     onDismiss: () -> Unit,
     onConfirm: () -> Unit,
     destructive: Boolean = false,
-    imeAware: Boolean = false,
-    confirmEnabled: Boolean = true,
     dismissLabel: String = stringResource(R.string.action_cancel),
 ) {
     ConfirmDialog(
@@ -337,8 +331,6 @@ internal fun ConfirmDialog(
         onDismiss = onDismiss,
         onConfirm = onConfirm,
         destructive = destructive,
-        imeAware = imeAware,
-        confirmEnabled = confirmEnabled,
         dismissLabel = dismissLabel,
     ) {
         Text(body, color = Colors.muted)
@@ -420,7 +412,7 @@ internal fun ConfirmDialog(
                         scaleY = scale.value
                         this.alpha = alpha.value
                     }
-                    .outerGlassShadow(shape = shape, dark = dark, cached = true)
+                    .outerGlassShadow(shape = shape, dark = dark)
                     .clip(shape)
                     .background(fill)
                     .border(0.5.dp, rim, shape)

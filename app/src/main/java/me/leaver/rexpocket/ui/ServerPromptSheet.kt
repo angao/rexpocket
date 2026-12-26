@@ -48,15 +48,15 @@ internal fun ServerPromptSheet(
 ) {
     val focus = remember { FocusRequester() }
     val keyboard = LocalSoftwareKeyboardController.current
-    var answered by remember(prompt.callId) { mutableStateOf(false) }
+    val answered = remember(prompt.callId) { MutableRef(false) }
     var text by remember(prompt.callId) { mutableStateOf(prompt.value) }
     var selected by remember(prompt.callId) {
         mutableStateOf<Set<String>>(prompt.items.filter { it.selected }.mapTo(LinkedHashSet()) { it.id })
     }
 
     fun finish(reply: PromptReply) {
-        if (answered) return
-        answered = true
+        if (answered.value) return
+        answered.value = true
         keyboard?.hide()
         onReply(reply)
     }

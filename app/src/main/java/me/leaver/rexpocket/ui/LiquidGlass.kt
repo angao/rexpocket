@@ -724,7 +724,6 @@ internal fun Modifier.glassOrb(
         .outerGlassShadow(
             shape = shape,
             dark = dark,
-            cached = true,
             radius = shadowRadius,
             offsetY = 5.dp,
             color = shadowColor,
@@ -788,29 +787,26 @@ private const val MAX_SHADOW_LAYER_PX = 4096
 internal fun Modifier.outerGlassShadow(
     shape: Shape,
     dark: Boolean,
-    cached: Boolean = false,
     radius: Dp = if (dark) 24.dp else 18.dp,
     offsetY: Dp = 6.dp,
     color: Color = if (dark) Color(0x5204060B) else Color(0x1A0E1A16),
-): Modifier = this then OuterGlassShadowElement(shape, cached, radius, offsetY, color)
+): Modifier = this then OuterGlassShadowElement(shape, radius, offsetY, color)
 
 private data class OuterGlassShadowElement(
     val shape: Shape,
-    val cached: Boolean,
     val radius: Dp,
     val offsetY: Dp,
     val color: Color,
 ) : ModifierNodeElement<OuterGlassShadowNode>() {
-    override fun create() = OuterGlassShadowNode(shape, cached, radius, offsetY, color)
+    override fun create() = OuterGlassShadowNode(shape, radius, offsetY, color)
 
     override fun update(node: OuterGlassShadowNode) {
-        node.update(shape, cached, radius, offsetY, color)
+        node.update(shape, radius, offsetY, color)
     }
 
     override fun InspectorInfo.inspectableProperties() {
         name = "outerGlassShadow"
         properties["shape"] = shape
-        properties["cached"] = cached
         properties["radius"] = radius
         properties["offsetY"] = offsetY
         properties["color"] = color
@@ -819,7 +815,6 @@ private data class OuterGlassShadowElement(
 
 private class OuterGlassShadowNode(
     private var shape: Shape,
-    private var cached: Boolean,
     private var radius: Dp,
     private var offsetY: Dp,
     private var color: Color,
@@ -845,7 +840,7 @@ private class OuterGlassShadowNode(
     private var layerRecorded = false
 
     private fun ensureLayer(): GraphicsLayer? {
-        if (!cached || !isAttached) return null
+        if (!isAttached) return null
         return shadowLayer ?: requireGraphicsContext().createGraphicsLayer().apply {
             compositingStrategy = CompositingStrategy.Offscreen
         }.also { shadowLayer = it }
@@ -882,17 +877,12 @@ private class OuterGlassShadowNode(
         releaseLayer()
     }
 
-    fun update(shape: Shape, cached: Boolean, radius: Dp, offsetY: Dp, color: Color) {
-        if (this.shape != shape || this.cached != cached || this.radius != radius || this.offsetY != offsetY || this.color != color) {
-            val cacheChanged = this.cached != cached
+    fun update(shape: Shape, radius: Dp, offsetY: Dp, color: Color) {
+        if (this.shape != shape || this.radius != radius || this.offsetY != offsetY || this.color != color) {
             this.shape = shape
-            this.cached = cached
             this.radius = radius
             this.offsetY = offsetY
             this.color = color
-            if (cacheChanged) {
-                if (cached) ensureLayer() else releaseLayer()
-            }
             dirty = true
             invalidateDraw()
         }
@@ -958,7 +948,7 @@ private class OuterGlassShadowNode(
             val pad = cachedPadPx
             val layerW = ceil(contentW).toInt() + pad * 2
             val layerH = ceil(contentH).toInt() + pad * 2 + ceil(cachedDyPx).toInt()
-            val layer = if (cached && layerW <= MAX_SHADOW_LAYER_PX && layerH <= MAX_SHADOW_LAYER_PX) {
+            val layer = if (layerW <= MAX_SHADOW_LAYER_PX && layerH <= MAX_SHADOW_LAYER_PX) {
                 ensureLayer()
             } else {
                 releaseLayer()
@@ -1138,14 +1128,14 @@ internal fun Modifier.glassCard(
     surfaceColor: Color? = null,
 ): Modifier {
     val dark = Colors.isDark
-    val tint = surfaceColor ?: Colors.cardGlass
     val inActionSheet = LocalSheetOverlay.current != null
     val insideModal = inActionSheet || LocalModalWindowBlur.current != null
     if (!insideModal) {
+        val tint = surfaceColor ?: Colors.cardGlass
         val resolvedShape = shape ?: DefaultCardShape
         val rim = glassSheetRimBrush(dark)
         return this
-            .outerGlassShadow(shape = resolvedShape, dark = dark, cached = true)
+            .outerGlassShadow(shape = resolvedShape, dark = dark)
             .clip(resolvedShape)
             .background(tint)
             .border(0.5.dp, rim, resolvedShape)

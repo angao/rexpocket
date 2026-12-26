@@ -42,7 +42,7 @@ import me.leaver.rexpocket.data.containsCjkFallback
 internal fun SheetScope.FontSettingsBody(
     state: TerminalFontState,
     typeface: Typeface,
-    cjkFallbackTypeface: Typeface? = null,
+    cjkFallbackTypeface: Typeface?,
     fontSizeSp: Float,
     onFontSizeSp: (Float) -> Unit,
     onSelect: (String) -> Unit,

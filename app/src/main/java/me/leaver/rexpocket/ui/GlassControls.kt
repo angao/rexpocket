@@ -1,6 +1,7 @@
 package me.leaver.rexpocket.ui
 
 import androidx.activity.compose.BackHandler
+import androidx.annotation.DrawableRes
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.Spring
@@ -20,6 +21,8 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.RowScope
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.fillMaxSize
@@ -652,5 +655,98 @@ internal fun GlassTextButton(
         contentAlignment = Alignment.Center,
     ) {
         content()
+    }
+}
+
+private val PopoverItemShape = RoundedCornerShape(18.dp)
+
+@Composable
+private fun GlassPopoverRow(
+    interaction: MutableInteractionSource,
+    modifier: Modifier,
+    content: @Composable RowScope.() -> Unit,
+) {
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .glassPressScale(interaction, pressedScale = 0.96f)
+            .heightIn(min = 48.dp)
+            .clip(PopoverItemShape)
+            .then(modifier),
+        verticalAlignment = Alignment.CenterVertically,
+        content = content,
+    )
+}
+
+/** Tactile action row inside [GlassDropdownMenu]. */
+@Composable
+internal fun GlassPopoverAction(
+    label: String,
+    @DrawableRes icon: Int,
+    onClick: () -> Unit,
+    color: Color = Colors.ink,
+) {
+    val interaction = remember { MutableInteractionSource() }
+    GlassPopoverRow(
+        interaction = interaction,
+        modifier = Modifier
+            .clickable(
+                interactionSource = interaction,
+                indication = LocalIndication.current,
+                role = Role.Button,
+                onClick = onClick,
+            )
+            .padding(horizontal = 14.dp),
+    ) {
+        Glyph(icon, color, size = 19.dp)
+        Spacer(Modifier.size(12.dp))
+        Text(
+            label,
+            color = color,
+            fontSize = TextStyles.body,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+    }
+}
+
+/** Radio-selectable option row inside [GlassDropdownMenu]. */
+@Composable
+internal fun GlassPopoverOption(
+    label: String,
+    @DrawableRes icon: Int,
+    selected: Boolean,
+    onClick: () -> Unit,
+) {
+    val interaction = remember { MutableInteractionSource() }
+    val tint = if (selected) Colors.accent else Colors.ink
+    GlassPopoverRow(
+        interaction = interaction,
+        modifier = Modifier
+            .background(if (selected) Colors.keyOn else Color.Transparent)
+            .selectable(
+                selected = selected,
+                interactionSource = interaction,
+                indication = LocalIndication.current,
+                role = Role.RadioButton,
+                onClick = onClick,
+            )
+            .padding(horizontal = 10.dp, vertical = 10.dp),
+    ) {
+        Glyph(icon, tint, size = 20.dp)
+        Spacer(Modifier.size(10.dp))
+        Text(
+            label,
+            color = tint,
+            fontSize = TextStyles.subhead,
+            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f),
+        )
+        if (selected) {
+            Spacer(Modifier.size(6.dp))
+            Glyph(R.drawable.ic_check, Colors.accent, size = 18.dp)
+        }
     }
 }

@@ -176,10 +176,10 @@ internal fun SidebarToggleButton(
  * so it sits optically centred at every size.
  */
 @Composable
-internal fun TerminalTile(modifier: Modifier = Modifier, size: Dp = 36.dp) {
+internal fun TerminalTile(size: Dp = 36.dp) {
     val shape = RoundedCornerShape(size * 0.27f)
     Box(
-        modifier
+        Modifier
             .size(size)
             .clip(shape)
             .background(Colors.badge)
