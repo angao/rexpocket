@@ -71,12 +71,12 @@ jobs:
           java-version: "17"
 
       - name: Set up Android SDK & NDK
-        uses: android-actions/setup-android@v4
-
-      - name: Install platform 37.2, build-tools 36.0.0 & NDK
         run: |
-          yes | sdkmanager --licenses >/dev/null || true
-          sdkmanager "platforms;android-37.2" "build-tools;36.0.0" "ndk;${NDK_VERSION}"
+          curl -fsSL https://dl.google.com/android/cli/latest/linux_x86_64/install.sh | bash
+          "$HOME/.local/bin/android" --no-metrics --sdk="$ANDROID_HOME" sdk install \
+            platforms/android-37.2 \
+            build-tools/36.0.0 \
+            "ndk/${NDK_VERSION}"
           echo "ANDROID_NDK_HOME=${ANDROID_HOME}/ndk/${NDK_VERSION}" >> "$GITHUB_ENV"
 
       - name: Set up Gradle

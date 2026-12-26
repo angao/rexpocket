@@ -187,6 +187,29 @@ data class SessionView(
         return windows.nearestMatch(prevWindowIndex) { survivingWindows[it.id]?.focusedBlock()?.id }
             ?: next.focusedBlock()?.id
     }
+
+    /**
+     * The same view with one block's owner replaced. Rex's events decide an owner change at once,
+     * while a view fetched in their wake can still name the old owner; the revision stays the
+     * server's to raise, because this is not a new snapshot of the session.
+     */
+    internal fun withOwner(blockId: String, owner: String?): SessionView {
+        val existing = findBlock(blockId) ?: return this
+        if (existing.owner == owner) return this
+        return copy(
+            windows = windows.map { window ->
+                if (window.blocks.none { it.id == blockId }) {
+                    window
+                } else {
+                    window.copy(
+                        blocks = window.blocks.map { block ->
+                            if (block.id == blockId) block.copy(owner = owner) else block
+                        },
+                    )
+                }
+            },
+        )
+    }
 }
 
 private inline fun <T, R : Any> List<T>.nearestMatch(fromIndex: Int, match: (T) -> R?): R? {
