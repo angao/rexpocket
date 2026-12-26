@@ -134,7 +134,8 @@ class CloseOwnedPaneTest {
                 val taken = System.nanoTime()
                 rex.takeAsDesktop("block:1")
                 withTimeout(2_000) {
-                    session.state.first { !it.owning && "block:1" in rex.disownCalls }
+                    session.state.first { !it.owning }
+                    while ("block:1" !in rex.disownCalls) delay(10)
                 }
                 val yieldMs = (System.nanoTime() - taken) / 1_000_000
                 // The event alone decides. The session used to learn this from a three-second poll,
@@ -264,10 +265,7 @@ class CloseOwnedPaneTest {
                 rex.dropControl()
                 withTimeout(10_000) {
                     while (rex.controlConnectionCount.get() == connections || !session.state.value.owning ||
-                        !rex.hasOpenDataStream()) {
-                        println("DEBUG conns=${rex.controlConnectionCount.get()} phase=${session.state.value.phase} owning=${session.state.value.owning} data=${rex.hasOpenDataStream()} notice=${session.state.value.notice} problem=${session.state.value.problem}")
-                        delay(200)
-                    }
+                        !rex.hasOpenDataStream()) delay(20)
                 }
                 // The snapshot of the new connection names this phone, so the pane is its own
                 // without another claim: owners come from events, the snapshot only seeds them.
@@ -1123,19 +1121,13 @@ private class FakeRexForClose(
     private val processDirectories: Map<String, String> = emptyMap(),
     private val processHome: String? = null,
     private val processEventBeforeReply: JSONObject? = null,
-    private val holdFirstWrite: Boolean = false,
     private val sequencedBootstrapEvents: Boolean = false,
     private val sequencedAttachEvents: Boolean = false,
     private val holdViewForSession: String? = null,
-    private val holdLayoutReply: Boolean = false,
     private val holdCloseReply: Boolean = false,
-    private val holdOwnReply: Boolean = false,
     /** Sends the owner changes at once, but holds the reply until the test releases it. */
     private val holdOwnReplyAfterOwnerEvent: Boolean = false,
-    private val failFirstBootstrap: Boolean = false,
     private val statusRecordsBeforeReply: JSONArray? = null,
-    private val scriptClaimsSession: String? = null,
-    private val detachUnsupported: Boolean = false,
     /** Sends a change of owner that was queued before the reply, as a busy session can. */
     private val staleOwnerChangeBeforeReply: Boolean = false,
 ) : AutoCloseable {
@@ -1164,8 +1156,6 @@ private class FakeRexForClose(
     private val dataSockets = CopyOnWriteArrayList<WebSocket>()
     private val controlSockets = CopyOnWriteArrayList<WebSocket>()
     val controlConnectionCount = AtomicInteger()
-    private val bootstrapCalls = AtomicInteger()
-    val helloTokens = CopyOnWriteArrayList<String>()
     private val heldProcessReply = CompletableDeferred<() -> Unit>()
     private val remainingTransientDisowns = AtomicInteger(transientDisownErrors)
     val disownCalls = CopyOnWriteArrayList<String>()
@@ -1176,14 +1166,9 @@ private class FakeRexForClose(
     val closeBlockCalls = CopyOnWriteArrayList<String>()
     val destroyedSessions = CopyOnWriteArrayList<String>()
     val sessionNotFoundViews = CopyOnWriteArrayList<String>()
-    val writeCalls = CopyOnWriteArrayList<String>()
-    val heldWriteReply = CompletableDeferred<() -> Unit>()
     val heldViewReply = CompletableDeferred<() -> Unit>()
     val heldStatusReply = CompletableDeferred<() -> Unit>()
     val heldOwnReply = CompletableDeferred<() -> Unit>()
-    val layoutArrived = CompletableDeferred<Unit>()
-    val wholeSessionDisowns = CopyOnWriteArrayList<String>()
-    val detachedSessions = CopyOnWriteArrayList<String>()
 
     private val ticket = ByteArray(16) { (it + 1).toByte() }
     private val ticketText = Base64.getUrlEncoder().withoutPadding().encodeToString(ticket)
@@ -1313,7 +1298,6 @@ private class FakeRexForClose(
             val message = JSONObject(text)
             when (message.optString("type")) {
                 "hello" -> {
-                    helloTokens += message.optString("reconnect_token", "")
                     webSocket.send(
                         JSONObject()
                             .put("type", "welcome")
@@ -1333,41 +1317,7 @@ private class FakeRexForClose(
         val method = message.getString("method")
         val payload = message.optJSONObject("payload") ?: JSONObject()
         when (method) {
-            TERMINAL_WRITE -> {
-                writeCalls += payload.optJSONObject("args")?.optString("data").orEmpty()
-                val answer: () -> Unit = { webSocket.send(response(id, JSONObject())); Unit }
-                if (holdFirstWrite && writeCalls.size == 1) heldWriteReply.complete(answer) else answer()
-            }
-            "client.key" -> {
-                scriptClaimsSession?.let { sid ->
-                    liveBlocks[sid].orEmpty().forEach {
-                        phoneClaims += it
-                        owners[it] = "client:test"
-                    }
-                }
-                // A Lua script may mutate state and still allow the key to pass through.
-                webSocket.send(response(id, JSONObject().put("handled", false)))
-            }
-            "session.detach" -> {
-                val sid = payload.getString("session_id")
-                if (detachUnsupported) {
-                    webSocket.send(error(id, "method_not_found", 404, "detach unavailable"))
-                } else {
-                    detachedSessions += sid
-                    liveBlocks[sid].orEmpty().forEach {
-                        phoneClaims -= it
-                        if (owners.remove(it, "client:test")) {
-                            ownerChanged(sid, it, null, "client:test", "disown").forEach(webSocket::send)
-                        }
-                    }
-                    webSocket.send(response(id, JSONObject()))
-                }
-            }
             "session.bootstrap" -> {
-                if (bootstrapCalls.incrementAndGet() == 1 && failFirstBootstrap) {
-                    webSocket.send(error(id, "internal", 500, "partial bootstrap"))
-                    return
-                }
                 val sessions = JSONArray()
                 for (sid in sessionOrder) {
                     if (sid !in destroyedSessions) {
@@ -1442,25 +1392,9 @@ private class FakeRexForClose(
                     webSocket.send(error(id, "session_not_found", 404, "session $sid not found"))
                 } else {
                     val reply = response(id, viewJson(sid))
-                    if (sid != holdViewForSession || !heldViewReply.complete { webSocket.send(reply); Unit }) {
+                    if (sid != holdViewForSession || !heldViewReply.complete { webSocket.send(reply) }) {
                         webSocket.send(reply)
                     }
-                }
-            }
-            "session.new_window", "session.new_split" -> {
-                val sid = payload.getString("session_id")
-                val block = "block:implicit"
-                val blocks = liveBlocks.getValue(sid)
-                if (block !in blocks) blocks += block
-                revision.incrementAndGet()
-                // Deliberate conservative fault injection: ownership may be assigned to the
-                // caller before the layout reply is observed. Do not assume Rex always does this.
-                phoneClaims += block
-                owners[block] = "client:test"
-                ownerChanged(sid, block, "client:test", null, "create").forEach(webSocket::send)
-                layoutArrived.complete(Unit)
-                if (!holdLayoutReply) {
-                    webSocket.send(response(id, JSONObject().put("block_ids", JSONArray().put(block))))
                 }
             }
             "session.destroy" -> {
@@ -1526,28 +1460,17 @@ private class FakeRexForClose(
                     }
                 }
                 val reply = response(id, JSONObject().put("blocks", claimed))
-                val answer: () -> Unit = {
-                    events.forEach { webSocket.send(it) }
-                    webSocket.send(reply)
-                    Unit
-                }
-                if (holdOwnReplyAfterOwnerEvent) {
-                    events.forEach { webSocket.send(it) }
-                    val release: () -> Unit = { webSocket.send(reply); Unit }
-                    if (!heldOwnReply.complete(release)) release()
-                } else if (!holdOwnReply || !heldOwnReply.complete(answer)) {
-                    answer()
+                events.forEach { webSocket.send(it) }
+                val release: () -> Unit = { webSocket.send(reply) }
+                if (!holdOwnReplyAfterOwnerEvent || !heldOwnReply.complete(release)) {
+                    release()
                 }
             }
             "session.disown_block" -> {
                 val sid = payload.getString("session_id")
                 val blocks = liveBlocks[sid].orEmpty()
                 val requested = payload.optJSONArray("block_ids")
-                val ids = if (requested == null || requested.length() == 0) {
-                    wholeSessionDisowns += sid
-                    // Whole-session disown also removes non-owning queued claims.
-                    JSONArray(blocks)
-                } else requested
+                val ids = if (requested == null || requested.length() == 0) JSONArray(blocks) else requested
                 for (i in 0 until ids.length()) {
                     val blockId = ids.getString(i)
                     disownCalls += blockId
@@ -1610,7 +1533,7 @@ private class FakeRexForClose(
             }
             "com.superlogical.terminal.program_status" -> {
                 val reply = response(id, JSONObject().put("records", statusRecordsBeforeReply ?: JSONArray()))
-                if (statusRecordsBeforeReply == null || !heldStatusReply.complete { webSocket.send(reply); Unit }) {
+                if (statusRecordsBeforeReply == null || !heldStatusReply.complete { webSocket.send(reply) }) {
                     webSocket.send(reply)
                 }
             }
