@@ -40,7 +40,10 @@ class CloseOwnedPaneTest {
     @Test
     fun twoHostsKeepTheirControlConnectionsWhenSwitchingTerminal(): Unit = runBlocking {
         FakeRexForClose(sendBlockClosedEvent = true).use { first ->
-            FakeRexForClose(sendBlockClosedEvent = true, reportedDirectories = mapOf("block:1" to "/tmp/second")).use { second ->
+            FakeRexForClose(
+                sendBlockClosedEvent = true,
+                reportedDirectories = mapOf("block:1" to "/tmp/second")
+            ).use { second ->
                 val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
                 val a = PocketSession(first.endpoint)
                 val b = PocketSession(second.endpoint)
@@ -56,7 +59,8 @@ class CloseOwnedPaneTest {
                         // Rex can assign ownership and open data before its own reply reaches
                         // the client. This case retires an acknowledged, healthy claim.
                         while (first.ownerOf("block:1") != "client:test" || !first.hasOpenDataStream() ||
-                            !a.state.value.owning) delay(20)
+                            !a.state.value.owning
+                        ) delay(20)
                     }
                     assertNull(second.ownerOf("block:1"))
                     assertTrue(second.dataConnectCalls.isEmpty())
@@ -73,7 +77,8 @@ class CloseOwnedPaneTest {
                     val watchB = scope.launch { b.watchPane("block:1").collect { } }
                     withTimeout(5_000) {
                         while (second.ownerOf("block:1") != "client:test" || !second.hasOpenDataStream() ||
-                            !b.state.value.owning) delay(20)
+                            !b.state.value.owning
+                        ) delay(20)
                     }
                     assertNull(first.ownerOf("block:1"))
                     assertEquals(Phase.Live, a.state.value.phase)
@@ -107,8 +112,10 @@ class CloseOwnedPaneTest {
             try {
                 session.start(scope)
                 val state = withTimeout(5_000) {
-                    session.state.first { it.phase == Phase.Live &&
-                        it.sessions.any { entry -> entry.id == "session:1" && entry.label == "new label" } }
+                    session.state.first {
+                        it.phase == Phase.Live &&
+                                it.sessions.any { entry -> entry.id == "session:1" && entry.label == "new label" }
+                    }
                 }
                 assertEquals("session:1", state.activeSessionId)
                 assertEquals("new label", state.view?.label)
@@ -265,7 +272,8 @@ class CloseOwnedPaneTest {
                 rex.dropControl()
                 withTimeout(10_000) {
                     while (rex.controlConnectionCount.get() == connections || !session.state.value.owning ||
-                        !rex.hasOpenDataStream()) delay(20)
+                        !rex.hasOpenDataStream()
+                    ) delay(20)
                 }
                 // The snapshot of the new connection names this phone, so the pane is its own
                 // without another claim: owners come from events, the snapshot only seeds them.
@@ -303,7 +311,8 @@ class CloseOwnedPaneTest {
                 withTimeout(10_000) {
                     while (rex.controlConnectionCount.get() == connections ||
                         session.state.value.phase != Phase.Live || session.state.value.owning ||
-                        rex.disownCalls.none { it == "block:1" }) delay(20)
+                        rex.disownCalls.none { it == "block:1" }
+                    ) delay(20)
                 }
                 // The first snapshot says the desktop has it: the phone shows that instead of
                 // taking the pane back, which is the fight a reconnect used to restart.
@@ -345,7 +354,8 @@ class CloseOwnedPaneTest {
                 first.cancelAndJoin()
                 withTimeout(10_000) {
                     while (rex.controlConnectionCount.get() == connections ||
-                        session.state.value.phase != Phase.Live) delay(20)
+                        session.state.value.phase != Phase.Live
+                    ) delay(20)
                 }
                 val second = scope.launch { session.watchPane("block:1").collect { } }
                 withTimeout(5_000) {
@@ -480,11 +490,13 @@ class CloseOwnedPaneTest {
 
     @Test
     fun removedAgentRecordDoesNotResurrectFromPendingStatusRead(): Unit = runBlocking {
-        FakeRexForClose(sendBlockClosedEvent = true,
+        FakeRexForClose(
+            sendBlockClosedEvent = true,
             initialSessions = mapOf("session:1" to listOf("block:1")),
             statusRecordsBeforeReply = JSONArray()
                 .put(JSONObject().put("id", "agent").put("state", "blocked"))
-                .put(JSONObject().put("id", "other-agent").put("state", "working"))).use { rex ->
+                .put(JSONObject().put("id", "other-agent").put("state", "working"))
+        ).use { rex ->
             val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
             val session = PocketSession(rex.endpoint)
             try {
@@ -508,11 +520,13 @@ class CloseOwnedPaneTest {
 
     @Test
     fun statusDeltaDuringReadPreservesOtherAgentRecords(): Unit = runBlocking {
-        FakeRexForClose(sendBlockClosedEvent = true,
+        FakeRexForClose(
+            sendBlockClosedEvent = true,
             initialSessions = mapOf("session:1" to listOf("block:1")),
             statusRecordsBeforeReply = JSONArray()
                 .put(JSONObject().put("id", "agent").put("state", "idle"))
-                .put(JSONObject().put("id", "other-agent").put("state", "blocked"))).use { rex ->
+                .put(JSONObject().put("id", "other-agent").put("state", "blocked"))
+        ).use { rex ->
             val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
             val session = PocketSession(rex.endpoint)
             try {
@@ -561,9 +575,13 @@ class CloseOwnedPaneTest {
 
     @Test
     fun destroyDuringInitialViewReadDoesNotResurrectUnopenedSession(): Unit = runBlocking {
-        FakeRexForClose(sendBlockClosedEvent = true, holdViewForSession = "session:2",
-            initialSessions = linkedMapOf("session:1" to listOf("block:1"),
-                "session:2" to listOf("block:2"))).use { rex ->
+        FakeRexForClose(
+            sendBlockClosedEvent = true, holdViewForSession = "session:2",
+            initialSessions = linkedMapOf(
+                "session:1" to listOf("block:1"),
+                "session:2" to listOf("block:2")
+            )
+        ).use { rex ->
             val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
             val session = PocketSession(rex.endpoint)
             try {
@@ -666,7 +684,8 @@ class CloseOwnedPaneTest {
                 }
                 withTimeout(5_000) {
                     while (rex.ownerOf("block:1") != "client:test" || !rex.hasOpenDataStream() ||
-                        !session.state.value.owning) delay(20)
+                        !session.state.value.owning
+                    ) delay(20)
                 }
 
                 session.closeBlock("block:1")
@@ -716,7 +735,8 @@ class CloseOwnedPaneTest {
                 }
                 withTimeout(5_000) {
                     while (rex.ownerOf("block:1") != "client:test" || !rex.hasOpenDataStream() ||
-                        !session.state.value.owning) delay(20)
+                        !session.state.value.owning
+                    ) delay(20)
                 }
 
                 session.closeBlock("block:1")
@@ -759,7 +779,8 @@ class CloseOwnedPaneTest {
                 }
                 withTimeout(5_000) {
                     while (rex.ownerOf("block:1") != "client:test" || !rex.hasOpenDataStream() ||
-                        !session.state.value.owning) delay(20)
+                        !session.state.value.owning
+                    ) delay(20)
                 }
                 watchFirst.cancel()
                 watchFirst.join()
@@ -824,7 +845,10 @@ class CloseOwnedPaneTest {
 
                 session.closeBlock("block:1")
                 assertEquals(listOf("session:1"), rex.destroyedSessions)
-                assertTrue("session should be removed after closing its last pane", session.state.value.sessions.isEmpty())
+                assertTrue(
+                    "session should be removed after closing its last pane",
+                    session.state.value.sessions.isEmpty()
+                )
                 assertNull("activeSessionId should be cleared", session.state.value.activeSessionId)
                 // Wait for the trailing block_closed -> session.view -> session_not_found round trip.
                 withTimeout(5_000) {
@@ -854,13 +878,76 @@ class CloseOwnedPaneTest {
 
                 session.closeWindow("win:1")
                 assertEquals(listOf("session:1"), rex.destroyedSessions)
-                assertTrue("session should be removed after closing its last tab", session.state.value.sessions.isEmpty())
+                assertTrue(
+                    "session should be removed after closing its last tab",
+                    session.state.value.sessions.isEmpty()
+                )
                 assertNull("activeSessionId should be cleared", session.state.value.activeSessionId)
                 withTimeout(5_000) {
                     while ("session:1" !in rex.sessionNotFoundViews) delay(20)
                 }
                 delay(50)
                 assertNull("destroying the session should not note session_not_found", session.state.value.notice)
+            } finally {
+                session.stop()
+                scope.cancel()
+            }
+        }
+    }
+
+    @Test
+    fun closingNonFinalTabRefreshesViewSynchronously(): Unit = runBlocking {
+        FakeRexForClose(
+            sendBlockClosedEvent = false,
+            initialWindows = mapOf(
+                "session:1" to listOf(
+                    "win:1" to listOf("block:1"),
+                    "win:2" to listOf("block:2"),
+                ),
+            ),
+        ).use { rex ->
+            val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+            val session = PocketSession(rex.endpoint)
+            try {
+                session.start(scope)
+                withTimeout(5_000) { session.awaitReady() }
+
+                session.closeWindow("win:2", "session:1")
+                assertEquals(listOf("win:2"), rex.closeWindowCalls)
+                assertTrue("session must remain alive when sibling tabs exist", rex.destroyedSessions.isEmpty())
+                val remaining = session.state.value.views["session:1"]?.windows?.map { it.id }
+                assertEquals(listOf("win:1"), remaining)
+            } finally {
+                session.stop()
+                scope.cancel()
+            }
+        }
+    }
+
+    @Test
+    fun closingNonFinalTabHandlesConcurrentSessionVanish(): Unit = runBlocking {
+        FakeRexForClose(
+            sendBlockClosedEvent = false,
+            destroySessionOnCloseWindow = true,
+            initialWindows = mapOf(
+                "session:1" to listOf(
+                    "win:1" to listOf("block:1"),
+                    "win:2" to listOf("block:2"),
+                ),
+            ),
+        ).use { rex ->
+            val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+            val session = PocketSession(rex.endpoint)
+            try {
+                session.start(scope)
+                withTimeout(5_000) { session.awaitReady() }
+
+                session.closeWindow("win:2", "session:1")
+                assertTrue("vanished session should be dropped cleanly", session.state.value.sessions.isEmpty())
+                assertNull(
+                    "concurrent session_not_found during refreshView must not surface a notice",
+                    session.state.value.notice
+                )
             } finally {
                 session.stop()
                 scope.cancel()
@@ -914,7 +1001,10 @@ class CloseOwnedPaneTest {
                     while ("session:1" !in rex.sessionNotFoundViews) delay(20)
                 }
                 delay(50)
-                assertNull("trailing block_closed from destroyed session must not surface a notice", session.state.value.notice)
+                assertNull(
+                    "trailing block_closed from destroyed session must not surface a notice",
+                    session.state.value.notice
+                )
             } finally {
                 session.stop()
                 scope.cancel()
@@ -982,7 +1072,8 @@ class CloseOwnedPaneTest {
                 }
                 withTimeout(5_000) {
                     while (rex.ownerOf("block:3") != "client:test" || !rex.hasOpenDataStream() ||
-                        !session.state.value.owning) delay(20)
+                        !session.state.value.owning
+                    ) delay(20)
                 }
 
                 // Launch closeBlock like TerminalCoordinator.launchAction, then cancel it as soon
@@ -994,7 +1085,11 @@ class CloseOwnedPaneTest {
                 val next = withTimeout(5_000) {
                     session.state.first { it.view?.allBlocks()?.none { b -> b.id == "block:3" } == true }
                 }
-                assertEquals("control connection must stay live without reconnecting", 1, rex.controlConnectionCount.get())
+                assertEquals(
+                    "control connection must stay live without reconnecting",
+                    1,
+                    rex.controlConnectionCount.get()
+                )
                 assertEquals(Phase.Live, next.phase)
                 assertEquals("closing a split pane must stay in win:2", "win:2", next.view?.activeWindowId)
                 assertEquals("remaining sibling block:2 should take focus", "block:2", next.view?.focusedBlock()?.id)
@@ -1032,12 +1127,20 @@ class CloseOwnedPaneTest {
                 val next = withTimeout(5_000) {
                     session.state.first {
                         rex.controlConnectionCount.get() >= 2 &&
-                            it.phase == Phase.Live &&
-                            it.view?.allBlocks()?.none { b -> b.id == "block:3" } == true
+                                it.phase == Phase.Live &&
+                                it.view?.allBlocks()?.none { b -> b.id == "block:3" } == true
                     }
                 }
-                assertEquals("reconnect bootstrap must stay in win:2 via previousViews", "win:2", next.view?.activeWindowId)
-                assertEquals("reconnect bootstrap must fall back to sibling block:2", "block:2", next.view?.focusedBlock()?.id)
+                assertEquals(
+                    "reconnect bootstrap must stay in win:2 via previousViews",
+                    "win:2",
+                    next.view?.activeWindowId
+                )
+                assertEquals(
+                    "reconnect bootstrap must fall back to sibling block:2",
+                    "block:2",
+                    next.view?.focusedBlock()?.id
+                )
             } finally {
                 session.stop()
                 scope.cancel()
@@ -1130,20 +1233,23 @@ private class FakeRexForClose(
     private val statusRecordsBeforeReply: JSONArray? = null,
     /** Sends a change of owner that was queued before the reply, as a busy session can. */
     private val staleOwnerChangeBeforeReply: Boolean = false,
+    /** Simulates another client closing the final sibling tab concurrently with `session.close_window`. */
+    private val destroySessionOnCloseWindow: Boolean = false,
 ) : AutoCloseable {
     private val server = MockWebServer()
     private val sessionOrder = CopyOnWriteArrayList((initialWindows ?: initialSessions).keys)
-    private val liveWindows = ConcurrentHashMap<String, CopyOnWriteArrayList<Pair<String, CopyOnWriteArrayList<String>>>>().apply {
-        if (initialWindows != null) {
-            for ((sid, wins) in initialWindows) {
-                put(sid, CopyOnWriteArrayList(wins.map { (wid, blks) -> wid to CopyOnWriteArrayList(blks) }))
-            }
-        } else {
-            for ((sid, blocks) in initialSessions) {
-                put(sid, CopyOnWriteArrayList(listOf("win:1" to CopyOnWriteArrayList(blocks))))
+    private val liveWindows =
+        ConcurrentHashMap<String, CopyOnWriteArrayList<Pair<String, CopyOnWriteArrayList<String>>>>().apply {
+            if (initialWindows != null) {
+                for ((sid, wins) in initialWindows) {
+                    put(sid, CopyOnWriteArrayList(wins.map { (wid, blks) -> wid to CopyOnWriteArrayList(blks) }))
+                }
+            } else {
+                for ((sid, blocks) in initialSessions) {
+                    put(sid, CopyOnWriteArrayList(listOf("win:1" to CopyOnWriteArrayList(blocks))))
+                }
             }
         }
-    }
     private val liveBlocks = ConcurrentHashMap<String, CopyOnWriteArrayList<String>>().apply {
         for ((sid, wins) in liveWindows) {
             put(sid, CopyOnWriteArrayList(wins.flatMap { it.second }))
@@ -1161,9 +1267,11 @@ private class FakeRexForClose(
     val disownCalls = CopyOnWriteArrayList<String>()
     val ownCalls = CopyOnWriteArrayList<String>()
     val dataConnectCalls = CopyOnWriteArrayList<String>()
+
     /** Owner probes: the polling this session used to do. */
     val sizeCalls = CopyOnWriteArrayList<String>()
     val closeBlockCalls = CopyOnWriteArrayList<String>()
+    val closeWindowCalls = CopyOnWriteArrayList<String>()
     val destroyedSessions = CopyOnWriteArrayList<String>()
     val sessionNotFoundViews = CopyOnWriteArrayList<String>()
     val heldViewReply = CompletableDeferred<() -> Unit>()
@@ -1241,16 +1349,24 @@ private class FakeRexForClose(
         destroyedSessions += sid
         liveBlocks[sid].orEmpty().forEach { phoneClaims -= it; owners.remove(it) }
         controlSockets.forEach {
-            it.send(JSONObject().put("type", "event").put("seq", 20)
-                .put("payload", JSONObject().put("type", "session_destroyed")
-                    .put("payload", JSONObject().put("session_id", sid))).toString())
+            it.send(
+                JSONObject().put("type", "event").put("seq", 20)
+                    .put(
+                        "payload", JSONObject().put("type", "session_destroyed")
+                            .put("payload", JSONObject().put("session_id", sid))
+                    ).toString()
+            )
         }
     }
 
     fun reportProgramStatus(sid: String, block: String, state: String, id: String = "agent", app: String = "codex") {
         val event = JSONObject().put("block_id", block).put("name", "program_status_changed")
-            .put("payload", JSONObject().put("id", id).put("record",
-                JSONObject().put("state", state).put("app", app)))
+            .put(
+                "payload", JSONObject().put("id", id).put(
+                    "record",
+                    JSONObject().put("state", state).put("app", app)
+                )
+            )
         controlSockets.forEach { it.send(sessionEvent(sid, "block_event", event)) }
     }
 
@@ -1307,6 +1423,7 @@ private class FakeRexForClose(
                             .toString(),
                     )
                 }
+
                 "request" -> handleRequest(webSocket, message)
             }
         }
@@ -1329,13 +1446,23 @@ private class FakeRexForClose(
                 if (sequencedBootstrapEvents) {
                     // Both events arrive before the snapshot: one is already represented by the
                     // snapshot, one describes a change after the snapshot was taken.
-                    webSocket.send(JSONObject().put("type", "event").put("seq", 4)
-                        .put("payload", JSONObject().put("type", "session_destroyed")
-                            .put("payload", JSONObject().put("session_id", first))).toString())
+                    webSocket.send(
+                        JSONObject().put("type", "event").put("seq", 4)
+                            .put(
+                                "payload", JSONObject().put("type", "session_destroyed")
+                                    .put("payload", JSONObject().put("session_id", first))
+                            ).toString()
+                    )
                     labels[first] = "new label"
                     revision.incrementAndGet()
-                    webSocket.send(JSONObject(sessionEvent(first, "session_label_changed",
-                        JSONObject().put("label", "new label"))).put("seq", 6).toString())
+                    webSocket.send(
+                        JSONObject(
+                            sessionEvent(
+                                first, "session_label_changed",
+                                JSONObject().put("label", "new label")
+                            )
+                        ).put("seq", 6).toString()
+                    )
                 }
                 webSocket.send(
                     response(
@@ -1347,6 +1474,7 @@ private class FakeRexForClose(
                     ),
                 )
             }
+
             "session.attach" -> {
                 val sid = payload.getString("session_id")
                 if (sid in destroyedSessions || !liveBlocks.containsKey(sid)) {
@@ -1356,18 +1484,33 @@ private class FakeRexForClose(
                     if (sequencedAttachEvents) {
                         // Stale destroy precedes the attach watermark; the current session
                         // exists. The label change follows it and must refresh the view.
-                        webSocket.send(JSONObject().put("type", "event").put("seq", 10)
-                            .put("payload", JSONObject().put("type", "session_destroyed")
-                                .put("payload", JSONObject().put("session_id", sid))).toString())
+                        webSocket.send(
+                            JSONObject().put("type", "event").put("seq", 10)
+                                .put(
+                                    "payload", JSONObject().put("type", "session_destroyed")
+                                        .put("payload", JSONObject().put("session_id", sid))
+                                ).toString()
+                        )
                         labels[sid] = "after attach"
                         revision.incrementAndGet()
-                        webSocket.send(JSONObject(sessionEvent(sid, "session_label_changed",
-                            JSONObject().put("label", "after attach"))).put("seq", 12).toString())
+                        webSocket.send(
+                            JSONObject(
+                                sessionEvent(
+                                    sid, "session_label_changed",
+                                    JSONObject().put("label", "after attach")
+                                )
+                            ).put("seq", 12).toString()
+                        )
                     }
-                    webSocket.send(response(id, JSONObject().put("view", snapshot),
-                        seq = if (sequencedAttachEvents) 11 else 0))
+                    webSocket.send(
+                        response(
+                            id, JSONObject().put("view", snapshot),
+                            seq = if (sequencedAttachEvents) 11 else 0
+                        )
+                    )
                 }
             }
+
             "session.attach_all", "session.list" -> {
                 val sessions = JSONArray()
                 sessionOrder.filter { it !in destroyedSessions }.forEach { sid ->
@@ -1375,6 +1518,7 @@ private class FakeRexForClose(
                 }
                 webSocket.send(response(id, JSONObject().put("sessions", sessions), seq = 20))
             }
+
             "session.list_blocks" -> {
                 val sid = payload.optString("session_id")
                 if (sid in destroyedSessions || !liveBlocks.containsKey(sid)) {
@@ -1385,6 +1529,7 @@ private class FakeRexForClose(
                     webSocket.send(response(id, JSONObject().put("blocks", blocks)))
                 }
             }
+
             "session.view" -> {
                 val sid = payload.optString("session_id")
                 if (sid in destroyedSessions || !liveBlocks.containsKey(sid)) {
@@ -1397,6 +1542,7 @@ private class FakeRexForClose(
                     }
                 }
             }
+
             "session.destroy" -> {
                 val sid = payload.getString("session_id")
                 val blocks = liveBlocks[sid]
@@ -1430,6 +1576,7 @@ private class FakeRexForClose(
                         .toString(),
                 )
             }
+
             "session.own_block" -> {
                 val sid = payload.getString("session_id")
                 val blocks = liveBlocks[sid].orEmpty()
@@ -1452,9 +1599,11 @@ private class FakeRexForClose(
                     if (staleOwnerChangeBeforeReply) {
                         // A change that happened before the claim was applied, still on its way.
                         webSocket.send(
-                            sessionEvent(sid, "block_owner_changed", JSONObject()
-                                .put("block_id", blockId).put("owner", "client:desktop")
-                                .put("previous", "client:test").put("reason", "take")),
+                            sessionEvent(
+                                sid, "block_owner_changed", JSONObject()
+                                    .put("block_id", blockId).put("owner", "client:desktop")
+                                    .put("previous", "client:test").put("reason", "take")
+                            ),
                         )
                         Thread.sleep(60)
                     }
@@ -1466,6 +1615,7 @@ private class FakeRexForClose(
                     release()
                 }
             }
+
             "session.disown_block" -> {
                 val sid = payload.getString("session_id")
                 val blocks = liveBlocks[sid].orEmpty()
@@ -1488,6 +1638,7 @@ private class FakeRexForClose(
                 }
                 webSocket.send(response(id, JSONObject()))
             }
+
             "block.close" -> {
                 val sid = payload.getString("session_id")
                 val blockId = payload.getString("block_id")
@@ -1519,10 +1670,35 @@ private class FakeRexForClose(
                     webSocket.send(sessionEvent(sid, "block_closed", JSONObject().put("block_id", blockId)))
                 }
             }
+
+            "session.close_window" -> {
+                val sid = payload.getString("session_id")
+                val wid = payload.getString("window_id")
+                closeWindowCalls += wid
+                val wins = liveWindows[sid]
+                val removed = wins?.firstOrNull { it.first == wid }
+                if (removed != null) {
+                    wins.remove(removed)
+                    removed.second.forEach { blockId ->
+                        liveBlocks[sid]?.remove(blockId)
+                        phoneClaims -= blockId
+                        owners.remove(blockId)
+                    }
+                    revision.incrementAndGet()
+                }
+                if (destroySessionOnCloseWindow) {
+                    destroyedSessions += sid
+                    liveWindows[sid]?.clear()
+                    liveBlocks[sid]?.clear()
+                }
+                webSocket.send(response(id, JSONObject()))
+            }
+
             "data.connect" -> {
                 dataConnectCalls += payload.optString("block_id")
                 webSocket.send(response(id, JSONObject().put("ticket", ticketText)))
             }
+
             "com.superlogical.terminal.resize" -> webSocket.send(response(id, JSONObject()))
             "com.superlogical.terminal.size" -> {
                 val blockId = payload.optString("block_id")
@@ -1531,16 +1707,19 @@ private class FakeRexForClose(
                 owners[blockId]?.let { out.put("owner", it) }
                 webSocket.send(response(id, out))
             }
+
             "com.superlogical.terminal.program_status" -> {
                 val reply = response(id, JSONObject().put("records", statusRecordsBeforeReply ?: JSONArray()))
                 if (statusRecordsBeforeReply == null || !heldStatusReply.complete { webSocket.send(reply) }) {
                     webSocket.send(reply)
                 }
             }
+
             "com.superlogical.terminal.pwd" -> {
                 val dir = reportedDirectories[payload.getString("block_id")]
                 webSocket.send(response(id, JSONObject().put("pwd", dir)))
             }
+
             "com.superlogical.terminal.process" -> {
                 val block = payload.getString("block_id")
                 val dir = processDirectories[block]
@@ -1554,6 +1733,7 @@ private class FakeRexForClose(
                     webSocket.send(reply)
                 }
             }
+
             "com.superlogical.terminal.title" -> webSocket.send(response(id, JSONObject()))
             else -> webSocket.send(error(id, "method_not_found", 404, "unknown method $method"))
         }
@@ -1620,10 +1800,13 @@ private class FakeRexForClose(
 
     private fun sessionEvent(sid: String, type: String, payload: JSONObject) = JSONObject()
         .put("type", "event")
-        .put("payload", JSONObject().put("type", "session_event").put(
-            "payload",
-            JSONObject().put("session_id", sid).put("event", JSONObject().put("type", type).put("payload", payload)),
-        ))
+        .put(
+            "payload", JSONObject().put("type", "session_event").put(
+                "payload",
+                JSONObject().put("session_id", sid)
+                    .put("event", JSONObject().put("type", type).put("payload", payload)),
+            )
+        )
         .toString()
 
     private fun error(id: String, code: String, status: Int, message: String) = JSONObject()

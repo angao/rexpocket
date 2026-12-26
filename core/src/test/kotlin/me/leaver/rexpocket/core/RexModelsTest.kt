@@ -43,7 +43,11 @@ class RexModelsTest {
         val window = parseView(json).windows.single()
         assertEquals(listOf("b1", "b2", "b3"), window.blocks.map { it.id })
         assertEquals(
-            listOf("b1" to listOf(0f, 0f, 0.5f, 1f), "b2" to listOf(0.5f, 0f, 0.5f, 0.5f), "b3" to listOf(0.5f, 0.5f, 0.5f, 0.5f)),
+            listOf(
+                "b1" to listOf(0f, 0f, 0.5f, 1f),
+                "b2" to listOf(0.5f, 0f, 0.5f, 0.5f),
+                "b3" to listOf(0.5f, 0.5f, 0.5f, 0.5f)
+            ),
             window.placements.map { it.blockId to listOf(it.x, it.y, it.width, it.height) },
         )
     }
@@ -91,13 +95,32 @@ class RexModelsTest {
     /** Rex reports a program's status as one record at a time; a cleared record goes away. */
     @Test
     fun aStatusEventReplacesOrClearsItsRecord() {
-        val working = org.json.JSONObject("""{"id":"","record":{"state":"working"},"reason":"report"}""")
+        val working = org.json.JSONObject(
+            """{"id":"","record":{"state":"working","updated_at":"2026-12-26T11:19:00Z"},"reason":"report"}""",
+        )
         val records = applyStatusEvent(emptyMap(), working)
-        assertEquals("working", summarizeStatus(records.values.toList())?.state)
-        val idle = org.json.JSONObject("""{"id":"","record":{"state":"idle"},"reason":"report"}""")
-        assertEquals("idle", summarizeStatus(applyStatusEvent(records, idle).values.toList())?.state)
+        val workingSummary = summarizeStatus(records.values.toList())
+        assertEquals("working", workingSummary?.state)
+        assertEquals(1798283940000L, workingSummary?.updatedAtMs)
+        val idle = org.json.JSONObject(
+            """{"id":"","record":{"state":"idle","updated_at":"2026-12-26T19:24:00+08:00"},"reason":"report"}""",
+        )
+        val idleSummary = summarizeStatus(applyStatusEvent(records, idle).values.toList())
+        assertEquals("idle", idleSummary?.state)
+        assertEquals(1798284240000L, idleSummary?.updatedAtMs)
         val cleared = org.json.JSONObject("""{"id":"","record":null,"reason":"clear"}""")
         assertNull(summarizeStatus(applyStatusEvent(records, cleared).values.toList()))
+    }
+
+    @Test
+    fun summarizeStatusPrefersNewestRecordWithinSameState() {
+        val untimestamped = ProgramRecord("u", "done", null, "codex", "no-ts", updatedAtMs = null)
+        val older = ProgramRecord("a", "done", null, "codex", "old", updatedAtMs = 1_000L)
+        val newer = ProgramRecord("b", "done", null, "codex", "new", updatedAtMs = 5_000L)
+        assertEquals("b", summarizeStatus(listOf(older, newer))?.id)
+        assertEquals("a", summarizeStatus(listOf(untimestamped, older))?.id)
+        assertEquals("b", summarizeStatus(listOf(untimestamped, older, newer))?.id)
+        assertNull(parseRfc3339Millis("not-a-timestamp"))
     }
 
     /** The phone shows its own pane: that pane's tab is active and the pane focused, whatever Rex has. */
@@ -153,7 +176,8 @@ class RexModelsTest {
         assertEquals("b", before.fallbackBlockAfterClose("e", afterCloseTab))
 
         // Closing the final pane of the session has no fallback.
-        val empty = SessionView(revision = 1, sessionId = "s", label = "s", activeWindowId = null, windows = emptyList())
+        val empty =
+            SessionView(revision = 1, sessionId = "s", label = "s", activeWindowId = null, windows = emptyList())
         assertNull(before.fallbackBlockAfterClose("a", empty))
     }
 
@@ -169,6 +193,51 @@ class RexModelsTest {
         val vim = org.json.JSONObject("""{"foreground":{"name":"nvim","path":"/opt/bin/nvim"}}""")
         assertEquals("nvim", foregroundProgram(vim))
         assertNull(foregroundProgram(org.json.JSONObject("{}")))
+
+        val gitDiff = org.json.JSONObject(
+            """{"foreground":{"name":"less","argv0":"/usr/bin/less"},"ancestors":[{"name":"git","argv0":"git"},{"name":"zsh","argv0":"-zsh"},{"name":"login"}]}""",
+        )
+        assertEquals("git", foregroundProgram(gitDiff))
+
+        val gitDeltaPager = org.json.JSONObject(
+            """{"foreground":{"name":"less","argv0":"less"},"ancestors":[{"name":"delta","argv0":"delta"},{"name":"sh","argv0":"sh"},{"name":"git","argv0":"git"},{"name":"zsh","argv0":"-zsh"}]}""",
+        )
+        assertEquals("git", foregroundProgram(gitDeltaPager))
+
+        val directLess = org.json.JSONObject(
+            """{"foreground":{"name":"less","argv0":"/usr/bin/less"},"ancestors":[{"name":"zsh","argv0":"-zsh"},{"name":"login"}]}""",
+        )
+        assertEquals("less", foregroundProgram(directLess))
+
+        val directLessUnderDaemon = org.json.JSONObject(
+            """{"foreground":{"name":"less","argv0":"/usr/bin/less"},"ancestors":[{"name":"zsh","argv0":"-zsh"},{"name":"rex-server","argv0":"rex-server"},{"name":"systemd"}]}""",
+        )
+        assertEquals("less", foregroundProgram(directLessUnderDaemon))
+
+        val directLessUnderNonLoginShell = org.json.JSONObject(
+            """{"foreground":{"name":"less","argv0":"less"},"ancestors":[{"name":"bash","argv0":"bash"},{"name":"tmux","argv0":"tmux"}]}""",
+        )
+        assertEquals("less", foregroundProgram(directLessUnderNonLoginShell))
+
+        val directLessUnderLoginSh = org.json.JSONObject(
+            """{"foreground":{"name":"less","argv0":"less"},"ancestors":[{"name":"sh","argv0":"-sh"},{"name":"sshd","argv0":"sshd"}]}""",
+        )
+        assertEquals("less", foregroundProgram(directLessUnderLoginSh))
+
+        val directLessUnderNonLoginShDaemon = org.json.JSONObject(
+            """{"foreground":{"name":"less","argv0":"less"},"ancestors":[{"name":"sh","argv0":"sh"},{"name":"rex-server","argv0":"rex-server"},{"name":"systemd"}]}""",
+        )
+        assertEquals("less", foregroundProgram(directLessUnderNonLoginShDaemon))
+
+        val directLessUnderNonLoginDashTmux = org.json.JSONObject(
+            """{"foreground":{"name":"less","argv0":"less"},"ancestors":[{"name":"dash","argv0":"dash"},{"name":"tmux","argv0":"tmux"}]}""",
+        )
+        assertEquals("less", foregroundProgram(directLessUnderNonLoginDashTmux))
+
+        val scriptProc = org.json.JSONObject(
+            """{"foreground":{"name":"node","argv0":"node","script":"/opt/bin/pi"}}""",
+        )
+        assertEquals("pi", foregroundProgram(scriptProc))
 
         val reported = ProgramRecord("", "working", null, "claude", null)
         assertEquals("claude", paneProgram(reported, "node"))

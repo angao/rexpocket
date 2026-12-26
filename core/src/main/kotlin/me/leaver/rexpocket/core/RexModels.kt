@@ -2,6 +2,8 @@ package me.leaver.rexpocket.core
 
 import org.json.JSONArray
 import org.json.JSONObject
+import java.time.OffsetDateTime
+import java.time.format.DateTimeParseException
 
 data class Endpoint(
     val host: String,
@@ -50,6 +52,7 @@ data class Endpoint(
         /** Virtual host forwarded by the paired tunnel's loopback SOCKS5 proxy to port 80 inside WireGuard. */
         const val PAIRING_HOST = "rex.paired"
         const val PAIRING_PORT = 80
+
         /** No listener lives here: the SSH socket factory turns every connection into a channel. */
         private const val SSH_HOST = "127.0.0.1"
         private const val SSH_PORT = 7297
@@ -224,11 +227,13 @@ data class ProgramRecord(
     val kind: String?,
     val app: String?,
     val msg: String?,
+    val updatedAtMs: Long? = null,
 ) {
     val isActive: Boolean get() = state == "working" || state == "blocked"
 }
 
-private fun statusRank(state: String): Int = when (state) {
+/** Lower rank means higher urgency in status summaries and activity ordering. */
+fun programStatusRank(state: String): Int = when (state) {
     "blocked" -> 0
     "error" -> 1
     "working" -> 2
@@ -239,7 +244,9 @@ private fun statusRank(state: String): Int = when (state) {
 
 internal fun summarizeStatus(records: Collection<ProgramRecord>): ProgramRecord? {
     if (records.isEmpty()) return null
-    return records.minBy { statusRank(it.state) }
+    return records.minWith(
+        compareBy<ProgramRecord> { programStatusRank(it.state) }.thenByDescending { it.updatedAtMs },
+    )
 }
 
 inline fun JSONArray?.forEachObject(action: (JSONObject) -> Unit) {
@@ -315,7 +322,17 @@ private fun parseProgramRecord(o: JSONObject, id: String) = ProgramRecord(
     kind = o.optNullableString("kind"),
     app = o.optNullableString("effective_app") ?: o.optNullableString("app"),
     msg = o.optNullableString("msg"),
+    updatedAtMs = parseRfc3339Millis(o.optNullableString("updated_at")),
 )
+
+internal fun parseRfc3339Millis(raw: String?): Long? {
+    val text = raw?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+    return try {
+        OffsetDateTime.parse(text).toInstant().toEpochMilli()
+    } catch (_: DateTimeParseException) {
+        null
+    }
+}
 
 /**
  * A pane's status records, keyed by record id, after Rex's `program_status_changed` [event]: each
@@ -327,15 +344,63 @@ internal fun applyStatusEvent(records: Map<String, ProgramRecord>, event: JSONOb
     return records + (id to parseProgramRecord(record, id))
 }
 
+private val PAGERS = setOf("less", "more", "most", "pg", "delta", "bat", "moar", "moor", "ov")
+
+/** Minimal POSIX wrapper shells spawned by tools like `git` (`sh -c $GIT_PAGER`). */
+private val PAGER_WRAPPER_SHELLS = setOf("sh", "dash")
+
+private fun processLabel(proc: JSONObject): String? {
+    val script = proc.optNullableString("script")?.trim()?.basename()
+    if (!script.isNullOrBlank()) return script
+    val started = proc.optNullableString("argv0")?.trim()?.removePrefix("-")?.basename()
+    if (!started.isNullOrBlank()) return started
+    return proc.optNullableString("name")?.trim()?.takeIf { it.isNotBlank() }
+}
+
+private fun isLoginProcess(proc: JSONObject): Boolean =
+    proc.optNullableString("argv0")?.trimStart()?.startsWith("-") == true
+
+private fun hasOuterShellAncestor(ancestors: JSONArray, startIndex: Int): Boolean {
+    for (i in startIndex until ancestors.length()) {
+        val proc = ancestors.optJSONObject(i) ?: continue
+        val label = processLabel(proc) ?: continue
+        if (programMark(label) == ProgramMark.Shell) return true
+    }
+    return false
+}
+
 /**
  * The program in a terminal's foreground, from Rex's `process` answer or `process_changed` event.
- * The name it was started by comes first: an agent written for node runs as `node` but is started
- * as `pi`, and that is the name a person knows it by. A login shell's leading dash is dropped.
+ * Uses the first of `script`, `argv0`, and `name` as Rex specifies, dropping a login shell's
+ * leading dash. When the foreground process is a pager (e.g. `less` spawned by `git diff` or
+ * `man`), prefers the nearest non-pager ancestor inside the current shell session, stopping at
+ * interactive or login shells so direct pager runs never leak enclosing host/daemon processes.
  */
 internal fun foregroundProgram(process: JSONObject): String? {
-    val fg = process.optJSONObject("foreground") ?: return null
-    val started = fg.optNullableString("argv0")?.removePrefix("-")?.substringAfterLast('/')
-    return started?.takeIf { it.isNotBlank() } ?: fg.optNullableString("name")?.takeIf { it.isNotBlank() }
+    val fg = process.optJSONObject("foreground")?.let(::processLabel) ?: return null
+    if (fg.normalizeExe() in PAGERS) {
+        val ancestors = process.optJSONArray("ancestors")
+        if (ancestors != null) {
+            for (i in 0 until ancestors.length()) {
+                val proc = ancestors.optJSONObject(i) ?: continue
+                val ancestor = processLabel(proc) ?: continue
+                val exe = ancestor.normalizeExe()
+                if (exe in PAGERS) continue
+                if (programMark(ancestor) == ProgramMark.Shell) {
+                    if (!isLoginProcess(proc) && exe in PAGER_WRAPPER_SHELLS && hasOuterShellAncestor(
+                            ancestors,
+                            i + 1
+                        )
+                    ) {
+                        continue
+                    }
+                    break
+                }
+                return ancestor
+            }
+        }
+    }
+    return fg
 }
 
 /**

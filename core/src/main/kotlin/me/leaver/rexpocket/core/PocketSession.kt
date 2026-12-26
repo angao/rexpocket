@@ -628,6 +628,9 @@ class PocketSession(
             return
         }
         rpc("session.close_window", sessionPayload(sid).put("window_id", windowId))
+        // Wait for the server's updated view so callers holding an optimistic hide don't flash
+        // the closed tab back on screen while waiting for the asynchronous `window_closed` event.
+        refreshView(sid)
     }
 
     suspend fun destroySession(sessionId: String? = null) {
@@ -751,8 +754,8 @@ class PocketSession(
         }
         dialStartedAtNanos = System.nanoTime()
         try {
-            val welcome = if (dialLimiter == null) client.connect(endpoint, token)
-                else dialLimiter.withPermit { client.connect(endpoint, token) }
+            val welcome = dialLimiter?.withPermit { client.connect(endpoint, token) }
+                ?: client.connect(endpoint, token)
             if (client.isClosed()) {
                 throw ConnectionDroppedException("Client retired during handshake", null)
             }
@@ -1064,7 +1067,7 @@ class PocketSession(
                 sessions = rest,
                 views = nextViews,
                 activeSessionId = nextActiveId,
-                owning = if (wasActive) false else it.owning,
+                owning = !wasActive && it.owning,
             )
         }
         trackedClaim.update { if (it?.sessionId == id) null else it }
@@ -1209,7 +1212,7 @@ class PocketSession(
             if (targetSession != null && sid != targetSession) return@flow
             if (sid == null) {
                 // Nothing to watch until a session is open; the connection may still be coming up.
-                delay(backoff)
+                delay(backoff.milliseconds)
                 backoff = (backoff * 2).coerceAtMost(PANE_RETRY_MAX_MS)
                 continue
             }
@@ -1261,7 +1264,7 @@ class PocketSession(
                                     } catch (e: Exception) {
                                         trace("pane $blockId: ownership failed: ${e.message}")
                                     }
-                                    delay(ownBackoff)
+                                    delay(ownBackoff.milliseconds)
                                     ownBackoff = (ownBackoff * 2).coerceAtMost(PANE_RETRY_MAX_MS)
                                 }
                             }
@@ -1304,7 +1307,7 @@ class PocketSession(
             } finally {
                 watchedPanes -= pane
             }
-            delay(backoff)
+            delay(backoff.milliseconds)
             backoff = (backoff * 2).coerceAtMost(PANE_RETRY_MAX_MS)
         }
     }
