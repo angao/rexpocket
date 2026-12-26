@@ -1,6 +1,7 @@
 package me.leaver.rexpocket.ui
 
 import android.graphics.Paint
+import androidx.core.graphics.withSave
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.LinearOutSlowInEasing
 import androidx.compose.animation.core.VectorConverter
@@ -558,7 +559,7 @@ private fun configureRimShader(
 }
 
 private fun glassRimHighlightAlpha(dark: Boolean, press: Float): Float =
-    ((if (dark) 0.85f else 0.72f) * (1f + 0.5f * press)).coerceAtMost(1f)
+    ((if (dark) 0.68f else 0.72f) * (1f + 0.5f * press)).coerceAtMost(1f)
 
 /**
  * One key light above and to the left of the screen: the rim facing it catches a bright specular
@@ -591,9 +592,9 @@ internal val ProminentTopSheenBrush = Brush.verticalGradient(
 )
 
 private val ChromeRimDark = LiquidRimStyle(
-    color = Color.White.copy(alpha = 0.62f),
+    color = Color.White.copy(alpha = 0.36f),
     blendMode = BlendMode.Plus,
-    bounce = 0.32f,
+    bounce = 0.22f,
 )
 private val ChromeRimLight = LiquidRimStyle(
     color = Color.White,
@@ -637,11 +638,17 @@ private val GLASS_VOLUME_BAND = 4.dp
  * embossed plate). Place it after a clip to [shape]; [press] (0..1) brightens it while held.
  */
 @Composable
-private fun Modifier.glassVolume(shape: Shape, dark: Boolean, press: () -> Float): Modifier {
+private fun Modifier.glassVolume(
+    shape: Shape,
+    dark: Boolean,
+    enabled: () -> Boolean = { true },
+    press: () -> Float,
+): Modifier {
     // Skia caches the compiled RuntimeEffect; keeping one RuntimeShader per modifier instance
     // avoids reallocating across recompositions or resizes and preserves uniform state so idle
     // frames make zero uniform updates or SkShader snapshots.
     val runtime = remember { android.graphics.RuntimeShader(LIQUID_VOLUME_SHADER) }
+    val currentEnabled = rememberUpdatedState(enabled)
     return this.drawWithCache {
         val outline = shape.createOutline(size, layoutDirection, this)
         val uniformRadius = if (outline is Outline.Rounded && outline.roundRect.isSimple) {
@@ -656,8 +663,8 @@ private fun Modifier.glassVolume(shape: Shape, dark: Boolean, press: () -> Float
         }
         val radius = outline.cornerRadius()
         val band = GLASS_VOLUME_BAND.toPx()
-        val lit = Color.White.copy(alpha = if (dark) 0.06f else 0.30f)
-        val caustic = Color.White.copy(alpha = if (dark) 0.14f else 0.55f)
+        val lit = Color.White.copy(alpha = if (dark) 0.03f else 0.30f)
+        val caustic = Color.White.copy(alpha = if (dark) 0.06f else 0.55f)
         val litArgb = lit.toArgb()
         // Analytical SDF falloff inside the shader avoids BlurMaskFilter offscreen mask allocations;
         // stroking only the outer rim band keeps wide capsules from shading interior pixels.
@@ -674,6 +681,7 @@ private fun Modifier.glassVolume(shape: Shape, dark: Boolean, press: () -> Float
         runtime.setColorUniform("caustic", caustic.toArgb())
         paint.shader = runtime
         onDrawBehind {
+            if (!currentEnabled.value()) return@onDrawBehind
             val alphaNow = (caustic.alpha * (1f + 0.6f * press())).coerceIn(0f, 1f)
             if (alphaNow != cachedAlpha) {
                 cachedAlpha = alphaNow
@@ -710,11 +718,14 @@ internal fun Modifier.glassOrb(
     shadowColor: Color,
     lift: Boolean,
     shape: Shape = CircleShape,
+    tinted: Boolean = false,
 ): Modifier {
     val dark = Colors.isDark
-    // Keep touch state alive across lift/enabled toggles so a button disabled on tap finishes its spring release.
+    // Keep touch state and shader tree alive across lift/tinted toggles so state transitions
+    // finish their spring release without reallocating RuntimeShaders or offscreen shadow layers.
     val touchState = rememberLiquidTouchState()
     val currentFill = rememberUpdatedState(fill)
+    val currentTinted = rememberUpdatedState(tinted)
     val rim = if (dark) ChromeRimDark else ChromeRimLight
     val shadowRadius = if (dark) 16.dp else 14.dp
     val rimShader = remember { android.graphics.RuntimeShader(LIQUID_RIM_SHADER) }
@@ -730,13 +741,13 @@ internal fun Modifier.glassOrb(
         )
         .clip(shape)
         .drawBehind { drawRect(currentFill.value()) }
-        .glassVolume(shape, dark) { touchState.press.value }
+        .glassVolume(shape, dark, enabled = { !currentTinted.value }) { touchState.press.value }
         .drawWithCache {
-            val radius = size.minDimension * 0.5f
+            val radius = shape.createOutline(size, layoutDirection, this).cornerRadius()
             configureRimShader(rimShader, size.width, size.height, radius, rim.color, rim.bounce)
             val rimPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                 style = Paint.Style.STROKE
-                strokeWidth = ceil(0.6.dp.toPx().coerceAtMost(radius)) * 2f
+                strokeWidth = ceil(0.6.dp.toPx().coerceAtMost(radius.coerceAtLeast(1f))) * 2f
                 maskFilter = android.graphics.BlurMaskFilter(
                     0.35.dp.toPx(),
                     android.graphics.BlurMaskFilter.Blur.NORMAL,
@@ -753,8 +764,12 @@ internal fun Modifier.glassOrb(
                 drawContent()
                 if (radius > 0f) {
                     val p = touchState.press.value
-                    val highlightAlpha = glassRimHighlightAlpha(dark, p)
-                    val alphaByte = (rim.color.alpha * highlightAlpha * 255f).roundToInt().coerceIn(0, 255)
+                    val baseAlpha = if (currentTinted.value) {
+                        ((if (dark) 0.24f else 0.28f) * (1f + 0.4f * p)).coerceAtMost(1f)
+                    } else {
+                        rim.color.alpha * glassRimHighlightAlpha(dark, p)
+                    }
+                    val alphaByte = (baseAlpha * 255f).roundToInt().coerceIn(0, 255)
                     if (alphaByte != cachedAlphaByte) {
                         cachedAlphaByte = alphaByte
                         rimPaint.alpha = alphaByte
@@ -773,6 +788,26 @@ internal fun Modifier.glassOrb(
                 }
             }
         }
+}
+
+/** Shared emerald-tinted [glassOrb] surface used by primary and active controls across the app. */
+@Composable
+internal fun Modifier.accentGlassOrb(
+    enabled: Boolean = true,
+    shape: Shape = CapsuleShape,
+    fillAlpha: Float = 0.92f,
+    baseFill: Color = Colors.accentFill,
+): Modifier {
+    val dark = Colors.isDark
+    val fill = if (enabled) baseFill.copy(alpha = fillAlpha) else Colors.glassOrb
+    val shadowColor = Color.Black.copy(alpha = if (dark) 0.34f else if (enabled) 0.14f else 0.10f)
+    return this.glassOrb(
+        fill = { fill },
+        shadowColor = shadowColor,
+        lift = enabled,
+        shape = shape,
+        tinted = enabled,
+    )
 }
 
 
@@ -855,16 +890,16 @@ private class OuterGlassShadowNode(
     }
 
     private fun drawShadow(native: android.graphics.Canvas, contentW: Float, contentH: Float, offset: Float) {
-        native.save()
-        if (offset != 0f) native.translate(offset, offset)
-        native.clipOutPath(cachedPath)
-        native.translate(0f, cachedDyPx)
-        if (cachedRounded) {
-            native.drawRoundRect(0f, 0f, contentW, contentH, cachedRx, cachedRy, cachedPaint)
-        } else {
-            native.drawPath(cachedPath, cachedPaint)
+        native.withSave {
+            if (offset != 0f) translate(offset, offset)
+            clipOutPath(cachedPath)
+            translate(0f, cachedDyPx)
+            if (cachedRounded) {
+                drawRoundRect(0f, 0f, contentW, contentH, cachedRx, cachedRy, cachedPaint)
+            } else {
+                drawPath(cachedPath, cachedPaint)
+            }
         }
-        native.restore()
     }
 
     override fun onAttach() {
@@ -974,9 +1009,9 @@ private class OuterGlassShadowNode(
 }
 
 private val GlassSheetRimDark = Brush.linearGradient(
-    0.0f to Color(0x2EFFFFFF),
-    0.45f to Color(0x0CFFFFFF),
-    1.0f to Color(0x18FFFFFF),
+    0.0f to Color(0x1CFFFFFF),
+    0.45f to Color(0x08FFFFFF),
+    1.0f to Color(0x10FFFFFF),
 )
 private val GlassSheetRimLight = Brush.linearGradient(
     0.0f to Color(0xB3FFFFFF),

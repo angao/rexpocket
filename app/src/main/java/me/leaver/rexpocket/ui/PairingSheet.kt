@@ -54,6 +54,7 @@ import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import kotlin.time.Duration.Companion.milliseconds
 import kotlinx.coroutines.delay
 import me.leaver.rexpocket.R
 import me.leaver.rexpocket.core.PairingLink
@@ -225,10 +226,8 @@ private fun ConnectHostChooserContent(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .glassPressScale(qrInteraction, pressedScale = 0.98f)
                 .heightIn(min = 54.dp)
-                .clip(CapsuleShape)
-                .background(Colors.accentFill)
+                .accentGlassOrb(enabled = true, shape = CapsuleShape)
                 .clickable(
                     interactionSource = qrInteraction,
                     indication = LocalIndication.current,
@@ -275,7 +274,7 @@ internal fun PairingSheetHost(model: RexViewModel) {
         val dismissSheet = LocalSheetDismiss.current ?: model::dismissPairing
         LaunchedEffect(active.progress) {
             if (active.progress is PairingProgress.Allowed) {
-                delay(1_200)
+                delay(1_200.milliseconds)
                 dismissSheet()
             }
         }

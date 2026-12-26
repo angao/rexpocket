@@ -15,6 +15,7 @@ import androidx.compose.ui.draw.CacheDrawScope
 import androidx.compose.ui.draw.DrawResult
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithCache
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -118,22 +119,46 @@ internal fun TabPaneIcons(
         return
     }
 
-    // Fan back panes up-right inside the same square so the focused pane stays unobstructed at front-left,
-    // and wrap each tile in a surface halo instead of painting over its own border rim.
+    // Stack back panes peeking directly above the focused front tile like a card deck while
+    // keeping every layer (including front halo) strictly within [size] x [size].
+    val peek = size * if (panes.size == 2) 0.14f else 0.10f
+    val totalPeek = peek * (panes.size - 1)
     val halo = 1.dp
-    val tileSize = size * if (panes.size == 2) 0.64f else 0.60f
-    val step = (size - tileSize) / (panes.size - 1)
-    val innerSize = tileSize - halo * 2
-    val haloShape = RoundedCornerShape(innerSize * 0.27f + halo)
-    Box(Modifier.size(size)) {
+    val frontSize = (size - totalPeek - halo).coerceAtLeast(size * 0.5f)
+    val backShade = if (Colors.isDark) Colors.scrim else Colors.line
+    Box(Modifier.size(size), contentAlignment = Alignment.TopCenter) {
         for (index in panes.indices.reversed()) {
-            Box(
+            val scale = 1f - index * 0.14f
+            val tileSize = frontSize * scale
+            val offsetY = totalPeek - peek * index
+            val drawHalo = index < panes.lastIndex
+            val tileShape = RoundedCornerShape(tileSize * 0.27f)
+            val shadeModifier = if (index > 0) {
+                Modifier.clip(tileShape).drawWithContent {
+                    drawContent()
+                    drawRect(backShade)
+                }
+            } else {
                 Modifier
-                    .offset(x = step * index, y = (size - tileSize) - step * index)
-                    .background(outline, haloShape)
-                    .padding(halo),
-            ) {
-                paneTile(panes[index].id, innerSize)
+            }
+            if (drawHalo) {
+                val haloShape = RoundedCornerShape(tileSize * 0.27f + halo)
+                Box(
+                    Modifier
+                        .offset(y = offsetY - halo)
+                        .size(tileSize + halo * 2)
+                        .background(outline, haloShape)
+                        .padding(halo),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Box(shadeModifier) {
+                        paneTile(panes[index].id, tileSize)
+                    }
+                }
+            } else {
+                Box(Modifier.offset(y = offsetY).then(shadeModifier)) {
+                    paneTile(panes[index].id, tileSize)
+                }
             }
         }
     }

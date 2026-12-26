@@ -2,6 +2,9 @@ package me.leaver.rexpocket.ui
 
 import androidx.activity.compose.BackHandler
 import androidx.annotation.DrawableRes
+import androidx.compose.animation.AnimatedContentTransitionScope
+import androidx.compose.animation.ContentTransform
+import androidx.compose.animation.SizeTransform
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.Spring
@@ -9,6 +12,11 @@ import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -41,7 +49,9 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -56,6 +66,7 @@ import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
@@ -67,6 +78,7 @@ import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.ProgressBarRangeInfo
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.progressBarRangeInfo
@@ -270,11 +282,167 @@ internal fun GlassSelectionCircle(
     }
 }
 
+/** Zero-overhead anchor reference that reads root bounds live while attached. */
+@Stable
+internal class AnchorBounds {
+    internal var coords: LayoutCoordinates? = null
+    fun read(): Rect? = coords?.takeIf { it.isAttached }?.boundsInRoot()
+}
+
+@Composable
+internal fun rememberAnchorBounds(): AnchorBounds = remember { AnchorBounds() }
+
+internal fun Modifier.popoverAnchor(anchor: AnchorBounds): Modifier =
+    onGloballyPositioned { anchor.coords = it }
+
+internal enum class PopoverAlignment { Start, Center, End }
+
+private val DefaultPopoverShape = RoundedCornerShape(Radius.groupCard)
+
+/** Shared horizontal slide + size transform for multi-page [GlassPopover] menus. */
+internal fun AnimatedContentTransitionScope<*>.popoverPageTransition(forward: Boolean): ContentTransform {
+    val enter = slideInHorizontally(
+        animationSpec = spring(dampingRatio = 0.90f, stiffness = 380f),
+        initialOffsetX = { if (forward) (it * 0.2f).toInt() else -(it * 0.2f).toInt() },
+    ) + fadeIn(tween(200, delayMillis = 20, easing = SheetEaseOut))
+    val exit = slideOutHorizontally(
+        animationSpec = tween(160, easing = SheetEaseOut),
+        targetOffsetX = { if (forward) -(it * 0.12f).toInt() else (it * 0.12f).toInt() },
+    ) + fadeOut(tween(130, easing = SheetEaseOut))
+    return (enter togetherWith exit) using SizeTransform(clip = true) { _, _ ->
+        spring(dampingRatio = 0.88f, stiffness = 380f)
+    }
+}
+
+/** Shared back-navigable header for sub-pages inside a multi-page [GlassPopover]. */
+@Composable
+internal fun GlassPopoverSubPageHeader(
+    title: String,
+    onBack: () -> Unit,
+) {
+    Column(Modifier.fillMaxWidth()) {
+        Box(
+            Modifier
+                .fillMaxWidth()
+                .height(52.dp)
+                .padding(horizontal = 4.dp),
+        ) {
+            RoundButton(
+                icon = R.drawable.ic_chevron_left,
+                spoken = stringResource(R.string.action_back),
+                onClick = onBack,
+                modifier = Modifier.align(Alignment.CenterStart),
+                tint = Colors.accent,
+                size = 48.dp,
+                iconSize = 22.dp,
+            )
+            Text(
+                title,
+                color = Colors.ink,
+                fontSize = TextStyles.body,
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier
+                    .align(Alignment.Center)
+                    .padding(horizontal = 48.dp),
+            )
+        }
+        Box(
+            Modifier
+                .fillMaxWidth()
+                .height(0.5.dp)
+                .background(Colors.line),
+        )
+    }
+}
+
+@Immutable
+internal data class GlassPopoverStyle(
+    val blurRadius: Dp = 10.dp,
+    val refractionHeight: Dp = 16.dp,
+    val refractionAmount: Dp = 32.dp,
+    val surfaceColor: Color? = null,
+    val shape: Shape = DefaultPopoverShape,
+)
+
+/**
+ * Unified floating Liquid Glass popover rendered in-window over the live [LayerBackdrop] hosted by
+ * [SheetOverlayHost] (used by [GlassDropdownMenu], [HomeAddMenu], [EyeActivityButton], and
+ * anchored [ConfirmDialog]s).
+ *
+ * Anchors to [anchor] (tracked live across rotation/resize while attached) when provided, or to the
+ * enclosing parent layout via an empty sibling marker when null.
+ */
+@Composable
+internal fun GlassPopover(
+    expanded: Boolean,
+    onDismissRequest: () -> Unit,
+    overlay: SheetOverlayState? = null,
+    anchor: AnchorBounds? = null,
+    minWidth: Dp = POPOVER_MIN_WIDTH,
+    maxWidth: Dp = 248.dp,
+    alignment: PopoverAlignment = PopoverAlignment.Start,
+    anchorGap: Dp = 0.dp,
+    dimScale: Float = 0f,
+    style: GlassPopoverStyle = GlassPopoverStyle(),
+    dismissLabel: String? = null,
+    onBack: (() -> Unit)? = null,
+    onExitFinished: (() -> Unit)? = null,
+    content: @Composable () -> Unit,
+) {
+    val resolvedOverlay = overlay ?: checkNotNull(LocalSheetOverlay.current) {
+        "GlassPopover requires an enclosing RexModalSheet or explicit overlay"
+    }
+    val anchorCoords = remember { MutableRef<LayoutCoordinates?>(null) }
+    var keepMounted by remember { mutableStateOf(expanded) }
+    val active = expanded || keepMounted
+    LaunchedEffect(expanded) { if (expanded) keepMounted = true }
+    var liveAnchor by remember { mutableStateOf<Rect?>(null) }
+
+    if (anchor == null) {
+        // Store only the LayoutCoordinates ref while closed so scrolling rows never call boundsInRoot();
+        // publish the resolved Rect only while active so rotation, resize, or IME reposition immediately.
+        Box(
+            Modifier.onGloballyPositioned { coords ->
+                anchorCoords.value = coords
+                if (active) {
+                    val rect = coords.parentLayoutCoordinates?.boundsInRoot()
+                    if (liveAnchor != rect) liveAnchor = rect
+                }
+            },
+        )
+    }
+    if (!active) return
+
+    GlassPopoverHost(
+        expanded = expanded,
+        overlay = resolvedOverlay,
+        readAnchor = {
+            anchor?.read()
+                ?: liveAnchor
+                ?: anchorCoords.value?.takeIf { it.isAttached }?.parentLayoutCoordinates?.boundsInRoot()
+        },
+        minWidth = minWidth,
+        maxWidth = maxWidth,
+        alignment = alignment,
+        anchorGap = anchorGap,
+        dimScale = dimScale,
+        style = style,
+        dismissLabel = dismissLabel,
+        onDismissRequest = onDismissRequest,
+        onBack = onBack,
+        onFinishedExit = {
+            keepMounted = false
+            liveAnchor = null
+            onExitFinished?.invoke()
+        },
+        content = content,
+    )
+}
+
 /**
  * Apple iOS 26 floating Liquid Glass popover menu replacing Material DropdownMenu.
- * Renders in-window inside [RexModalSheet] over the sheet's live [LayerBackdrop] with real-time
- * Kyant0 blur, curved-edge lens refraction, chromatic dispersion, and a bouncy liquid droplet
- * bloom/contract animation anchored directly to the trigger control.
  */
 @Composable
 internal fun GlassDropdownMenu(
@@ -284,57 +452,49 @@ internal fun GlassDropdownMenu(
     overlay: SheetOverlayState? = null,
     content: @Composable ColumnScope.() -> Unit,
 ) {
-    val resolvedOverlay = overlay ?: checkNotNull(LocalSheetOverlay.current) {
-        "GlassDropdownMenu requires an enclosing RexModalSheet or explicit overlay"
-    }
-    val anchorCoords = remember { MutableRef<LayoutCoordinates?>(null) }
-    var keepMounted by remember { mutableStateOf(expanded) }
-    val active = expanded || keepMounted
-    LaunchedEffect(expanded) { if (expanded) keepMounted = true }
-    var liveAnchor by remember { mutableStateOf<Rect?>(null) }
-
-    // Store only the LayoutCoordinates ref while closed so scrolling rows never call boundsInRoot();
-    // publish the resolved Rect only while active so rotation, resize, or IME reposition immediately.
-    Box(
-        Modifier.onGloballyPositioned { coords ->
-            anchorCoords.value = coords
-            if (active) {
-                val rect = coords.parentLayoutCoordinates?.boundsInRoot()
-                if (liveAnchor != rect) liveAnchor = rect
-            }
-        },
-    )
-    if (!active) return
-
-    GlassDropdownMenuHost(
+    GlassPopover(
         expanded = expanded,
-        overlay = resolvedOverlay,
-        readAnchor = { liveAnchor ?: anchorCoords.value?.takeIf { it.isAttached }?.parentLayoutCoordinates?.boundsInRoot() },
         onDismissRequest = onDismissRequest,
-        onFinishedExit = {
-            keepMounted = false
-            liveAnchor = null
-        },
+        overlay = overlay,
+        minWidth = POPOVER_MIN_WIDTH,
         maxWidth = maxWidth,
-        content = content,
-    )
+    ) {
+        Column(
+            Modifier.padding(vertical = 6.dp),
+            content = content,
+        )
+    }
 }
 
 @Composable
-private fun GlassDropdownMenuHost(
+private fun GlassPopoverHost(
     expanded: Boolean,
     overlay: SheetOverlayState,
     readAnchor: () -> Rect?,
-    onDismissRequest: () -> Unit,
-    onFinishedExit: () -> Unit,
+    minWidth: Dp,
     maxWidth: Dp,
-    content: @Composable ColumnScope.() -> Unit,
+    alignment: PopoverAlignment,
+    anchorGap: Dp,
+    dimScale: Float,
+    style: GlassPopoverStyle,
+    dismissLabel: String?,
+    onDismissRequest: () -> Unit,
+    onBack: (() -> Unit)?,
+    onFinishedExit: () -> Unit,
+    content: @Composable () -> Unit,
 ) {
     val currentOnDismiss by rememberUpdatedState(onDismissRequest)
+    val currentOnBack by rememberUpdatedState(onBack)
     val currentOnFinishedExit by rememberUpdatedState(onFinishedExit)
     val currentReadAnchor by rememberUpdatedState(readAnchor)
     val currentContent by rememberUpdatedState(content)
+    val currentMinWidth by rememberUpdatedState(minWidth)
     val currentMaxWidth by rememberUpdatedState(maxWidth)
+    val currentAlignment by rememberUpdatedState(alignment)
+    val currentAnchorGap by rememberUpdatedState(anchorGap)
+    val currentDimScale by rememberUpdatedState(dimScale)
+    val currentStyle by rememberUpdatedState(style)
+    val currentDismissLabel by rememberUpdatedState(dismissLabel)
     val currentExpanded by rememberUpdatedState(expanded)
 
     val entryId = remember { Any() }
@@ -344,25 +504,39 @@ private fun GlassDropdownMenuHost(
         if (expanded) {
             progress.animateTo(
                 targetValue = 1f,
-                animationSpec = spring(dampingRatio = 0.74f, stiffness = 360f),
+                animationSpec = spring(dampingRatio = 0.80f, stiffness = 380f),
             )
         } else {
-            progress.animateTo(0f, tween(durationMillis = 130))
+            progress.animateTo(0f, tween(durationMillis = 130, easing = SheetEaseOut))
             currentOnFinishedExit()
         }
     }
 
-    BackHandler(enabled = true) { if (currentExpanded) currentOnDismiss() }
+    // Stay enabled while the overlay is mounted (including its 130 ms exit) so Back cannot leak
+    // through to the parent RexModalWindow or Activity while pointers are blocked.
+    BackHandler(enabled = true) {
+        if (!currentExpanded) return@BackHandler
+        val handler = currentOnBack
+        if (handler != null) handler() else currentOnDismiss()
+    }
 
     DisposableEffect(overlay, entryId) {
         overlay.put(entryId) {
+            val centered = currentAlignment == PopoverAlignment.Center
             LiveGlassPopoverOverlay(
                 anchor = { currentReadAnchor() },
+                minWidth = currentMinWidth,
                 maxWidth = currentMaxWidth,
+                alignment = currentAlignment,
+                anchorGap = currentAnchorGap,
+                dimScale = currentDimScale,
+                style = currentStyle,
+                dismissLabel = currentDismissLabel,
                 interactive = currentExpanded,
-                scale = { lerp(0.45f, 1f, progress.value) },
+                scale = { lerp(if (centered) 0.88f else 0.55f, 1f, progress.value) },
                 alpha = { (progress.value * 1.35f).coerceIn(0f, 1f) },
-                shiftYDp = { lerp(-12f, 0f, progress.value) },
+                scrimAlpha = { progress.value.coerceIn(0f, 1f) },
+                shiftYDp = { lerp(if (centered) -6f else -10f, 0f, progress.value) },
                 onDismiss = { currentOnDismiss() },
                 content = { currentContent() },
             )
@@ -394,17 +568,25 @@ internal data class PopoverPlacement(
             safeTop: Int,
             safeRightInset: Int,
             safeBottomInset: Int,
-            alignStart: Boolean,
-            isRtl: Boolean,
+            alignment: PopoverAlignment = PopoverAlignment.Start,
+            isRtl: Boolean = false,
         ): PopoverPlacement {
-            val alignLeft = if (alignStart) !isRtl else isRtl
+            val alignLeft = when (alignment) {
+                PopoverAlignment.Start -> !isRtl
+                PopoverAlignment.End -> isRtl
+                PopoverAlignment.Center -> false
+            }
             val maxRightX = maxOf(safeLeft, rootWidth - safeRightInset - menuWidth)
             val maxBottom = (rootHeight - safeBottomInset).coerceAtLeast(safeTop)
             val maxY = maxOf(safeTop, maxBottom - menuHeight)
             if (anchorLeft == null || anchorTop == null || anchorRight == null || anchorBottom == null) {
                 return PopoverPlacement(x = safeLeft, y = safeTop, opensUp = false, alignLeft = alignLeft)
             }
-            val rawX = if (alignLeft) anchorLeft.roundToInt() else (anchorRight - menuWidth).roundToInt()
+            val rawX = when {
+                alignment == PopoverAlignment.Center -> ((anchorLeft + anchorRight - menuWidth) * 0.5f).roundToInt()
+                alignLeft -> anchorLeft.roundToInt()
+                else -> (anchorRight - menuWidth).roundToInt()
+            }
             val x = rawX.coerceIn(safeLeft, maxRightX)
             val anchorTopPx = anchorTop.roundToInt()
             val anchorBottomPx = anchorBottom.roundToInt()
@@ -424,38 +606,59 @@ internal data class PopoverPlacement(
 }
 
 private val POPOVER_MIN_WIDTH = 148.dp
+private val POPOVER_SIDE_BUDGET_MIN = 220.dp
 
 @Composable
 private fun LiveGlassPopoverOverlay(
     anchor: () -> Rect?,
+    minWidth: Dp,
     maxWidth: Dp,
+    alignment: PopoverAlignment,
+    anchorGap: Dp,
+    dimScale: Float,
+    style: GlassPopoverStyle,
+    dismissLabel: String?,
     interactive: Boolean,
     scale: () -> Float,
     alpha: () -> Float,
+    scrimAlpha: () -> Float,
     shiftYDp: () -> Float,
     onDismiss: () -> Unit,
-    content: @Composable ColumnScope.() -> Unit,
+    content: @Composable () -> Unit,
 ) {
     val dark = Colors.isDark
+    val scrimColor = Colors.scrim
     val dismissInteraction = remember { MutableInteractionSource() }
     val systemBars = WindowInsets.systemBars
     val displayCutout = WindowInsets.displayCutout
     val ime = WindowInsets.ime
-    val popoverTint = Colors.glassPopover
-    val menuShape = RoundedCornerShape(Radius.groupCard)
+    val resolvedSurface = style.surfaceColor ?: Colors.glassPopover
     val isRtl = LocalLayoutDirection.current == LayoutDirection.Rtl
-    val overlayCoords = remember { MutableRef<LayoutCoordinates?>(null) }
+    var overlayOrigin by remember { mutableStateOf(Offset.Zero) }
 
     Box(
         Modifier
             .fillMaxSize()
-            .onGloballyPositioned { overlayCoords.value = it }
+            .onGloballyPositioned { coords ->
+                val origin = coords.positionInRoot()
+                if (overlayOrigin != origin) overlayOrigin = origin
+            }
+            .then(
+                if (dimScale > 0f) {
+                    Modifier.drawBehind {
+                        drawRect(scrimColor.copy(alpha = scrimColor.alpha * dimScale * scrimAlpha()))
+                    }
+                } else {
+                    Modifier
+                },
+            )
             .blockPointersWhen(!interactive)
             .then(
                 if (interactive) {
                     Modifier.clickable(
                         interactionSource = dismissInteraction,
                         indication = null,
+                        onClickLabel = dismissLabel,
                         onClick = onDismiss,
                     )
                 } else {
@@ -465,25 +668,26 @@ private fun LiveGlassPopoverOverlay(
     ) {
         Layout(
             content = {
-                Column(
+                Box(
                     Modifier
-                        .widthIn(min = POPOVER_MIN_WIDTH, max = maxWidth)
+                        .widthIn(min = minWidth, max = maxWidth)
                         .liquidGlass(
-                            shape = menuShape,
-                            elevation = if (dark) 22.dp else 20.dp,
-                            blurRadius = 10.dp,
-                            refractionHeight = 16.dp,
-                            refractionAmount = 32.dp,
-                            surfaceColor = popoverTint,
+                            shape = style.shape,
+                            elevation = if (dark) 22.dp else 18.dp,
+                            blurRadius = style.blurRadius,
+                            refractionHeight = style.refractionHeight,
+                            refractionAmount = style.refractionAmount,
+                            surfaceColor = resolvedSurface,
                         )
-                        .consumeTaps()
-                        .padding(vertical = 6.dp),
-                    content = content,
-                )
+                        .consumeTaps(),
+                ) {
+                    content()
+                }
             },
             modifier = Modifier.fillMaxSize(),
         ) { measurables, boxConstraints ->
             val marginPx = 12.dp.roundToPx()
+            val gapPx = anchorGap.roundToPx()
             val safeLeftPx = maxOf(
                 systemBars.getLeft(this, layoutDirection),
                 displayCutout.getLeft(this, layoutDirection),
@@ -502,21 +706,34 @@ private fun LiveGlassPopoverOverlay(
             ) + marginPx
             val rootW = boxConstraints.maxWidth
             val rootH = boxConstraints.maxHeight
+            val availWidth = (rootW - safeLeftPx - safeRightInsetPx).coerceAtLeast(0)
             val maxBottomPx = (rootH - safeBottomInsetPx).coerceAtLeast(safeTopPx)
+            val maxMenuHeight = (maxBottomPx - safeTopPx).coerceAtLeast(0)
+            val anchorRect = anchor()?.translate(-overlayOrigin.x, -overlayOrigin.y)
+            val measuredMaxH = if (anchorRect != null) {
+                val spaceAbove = (anchorRect.top - gapPx - safeTopPx).toInt().coerceAtLeast(0)
+                val spaceBelow = (maxBottomPx - anchorRect.bottom - gapPx).toInt().coerceAtLeast(0)
+                val bestSide = maxOf(spaceAbove, spaceBelow)
+                if (bestSide >= POPOVER_SIDE_BUDGET_MIN.roundToPx()) {
+                    bestSide.coerceAtMost(maxMenuHeight)
+                } else {
+                    maxMenuHeight
+                }
+            } else {
+                maxMenuHeight
+            }
             val loose = boxConstraints.copy(
                 minWidth = 0,
                 minHeight = 0,
-                maxWidth = (rootW - safeLeftPx - safeRightInsetPx).coerceAtLeast(0),
-                maxHeight = (maxBottomPx - safeTopPx).coerceAtLeast(0),
+                maxWidth = availWidth,
+                maxHeight = measuredMaxH,
             )
             val placeable = measurables.first().measure(loose)
-            val overlayOrigin = overlayCoords.value?.takeIf { it.isAttached }?.positionInRoot() ?: Offset.Zero
-            val anchorRect = anchor()?.translate(-overlayOrigin.x, -overlayOrigin.y)
             val placement = PopoverPlacement.compute(
                 anchorLeft = anchorRect?.left,
-                anchorTop = anchorRect?.top,
+                anchorTop = anchorRect?.let { it.top - gapPx },
                 anchorRight = anchorRect?.right,
-                anchorBottom = anchorRect?.bottom,
+                anchorBottom = anchorRect?.let { it.bottom + gapPx },
                 menuWidth = placeable.width,
                 menuHeight = placeable.height,
                 rootWidth = rootW,
@@ -525,12 +742,16 @@ private fun LiveGlassPopoverOverlay(
                 safeTop = safeTopPx,
                 safeRightInset = safeRightInsetPx,
                 safeBottomInset = safeBottomInsetPx,
-                alignStart = true,
+                alignment = alignment,
                 isRtl = isRtl,
             )
             val origin = TransformOrigin(
-                pivotFractionX = if (placement.alignLeft) 0.12f else 0.88f,
-                pivotFractionY = if (placement.opensUp) 0.92f else 0.08f,
+                pivotFractionX = when {
+                    alignment == PopoverAlignment.Center -> 0.5f
+                    placement.alignLeft -> 0.12f
+                    else -> 0.88f
+                },
+                pivotFractionY = if (placement.opensUp) 0.94f else 0.06f,
             )
             layout(rootW, rootH) {
                 placeable.placeWithLayer(placement.x, placement.y) {
@@ -658,7 +879,7 @@ internal fun GlassTextButton(
     }
 }
 
-private val PopoverItemShape = RoundedCornerShape(18.dp)
+private val PopoverItemShape = RoundedCornerShape(Radius.card)
 
 @Composable
 private fun GlassPopoverRow(

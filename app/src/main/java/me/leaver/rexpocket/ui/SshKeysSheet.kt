@@ -51,6 +51,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.Dispatchers
+import kotlin.time.Duration.Companion.milliseconds
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -63,8 +64,9 @@ import me.leaver.rexpocket.data.SavedHost
 import me.leaver.rexpocket.data.SavedSshKey
 
 private sealed interface SshKeysConfirm {
-    data class DeleteKey(val key: SavedSshKey) : SshKeysConfirm
-    data class ForgetHost(val host: SavedHost) : SshKeysConfirm
+    val anchor: AnchorBounds
+    data class DeleteKey(val key: SavedSshKey, override val anchor: AnchorBounds) : SshKeysConfirm
+    data class ForgetHost(val host: SavedHost, override val anchor: AnchorBounds) : SshKeysConfirm
 }
 
 @Composable
@@ -98,8 +100,8 @@ internal fun SheetScope.SshKeysBody(
             }
         },
         onImport = onImport,
-        onRequestDelete = { pendingConfirm = SshKeysConfirm.DeleteKey(it) },
-        onRequestForgetHost = { pendingConfirm = SshKeysConfirm.ForgetHost(it) },
+        onRequestDelete = { key, anchor -> pendingConfirm = SshKeysConfirm.DeleteKey(key, anchor) },
+        onRequestForgetHost = { host, anchor -> pendingConfirm = SshKeysConfirm.ForgetHost(host, anchor) },
     )
 
     when (val confirm = pendingConfirm) {
@@ -110,6 +112,7 @@ internal fun SheetScope.SshKeysBody(
                 title = stringResource(R.string.ssh_key_delete_title, confirm.key.label),
                 confirmLabel = stringResource(R.string.ssh_key_remove),
                 destructive = true,
+                anchor = confirm.anchor,
                 onDismiss = { pendingConfirm = null },
                 onConfirm = {
                     pendingConfirm = null
@@ -136,6 +139,7 @@ internal fun SheetScope.SshKeysBody(
                 body = stringResource(R.string.ssh_trusted_host_forget_body),
                 confirmLabel = stringResource(R.string.ssh_trusted_host_forget_action),
                 destructive = true,
+                anchor = confirm.anchor,
                 onDismiss = { pendingConfirm = null },
                 onConfirm = {
                     pendingConfirm = null
@@ -154,8 +158,8 @@ private fun SheetScope.SshKeyOverviewContent(
     generating: Boolean,
     onGenerate: () -> Unit,
     onImport: () -> Unit,
-    onRequestDelete: (SavedSshKey) -> Unit,
-    onRequestForgetHost: (SavedHost) -> Unit,
+    onRequestDelete: (SavedSshKey, AnchorBounds) -> Unit,
+    onRequestForgetHost: (SavedHost, AnchorBounds) -> Unit,
 ) {
     val context = LocalContext.current
     if (primaryKey != null) {
@@ -219,11 +223,14 @@ private fun SheetScope.SshKeyOverviewContent(
                     onClick = { shareText(context, publicKey) },
                 )
             }
+            val removeKeyAnchor = rememberAnchorBounds()
             SheetItem(
                 label = stringResource(R.string.ssh_key_remove),
+                color = Colors.danger,
                 icon = R.drawable.ic_delete,
                 keepOpen = true,
-                onClick = { onRequestDelete(primaryKey) },
+                modifier = Modifier.popoverAnchor(removeKeyAnchor),
+                onClick = { onRequestDelete(primaryKey, removeKeyAnchor) },
             )
         }
         SheetFooter(stringResource(R.string.ssh_key_detail_footer))
@@ -259,7 +266,7 @@ private fun SheetScope.SshKeyOverviewContent(
                     TrustedHostSwipeRow(
                         hostTitle = hostTitle,
                         fingerprint = host.sshHostKey,
-                        onForget = { onRequestForgetHost(host) },
+                        onForget = { anchor -> onRequestForgetHost(host, anchor) },
                     )
                 }
             }
@@ -273,7 +280,7 @@ private fun SheetScope.SshKeyOverviewContent(
 private fun TrustedHostSwipeRow(
     hostTitle: String,
     fingerprint: String,
-    onForget: () -> Unit,
+    onForget: (anchor: AnchorBounds) -> Unit,
 ) {
     val scope = rememberCoroutineScope()
     val density = LocalDensity.current
@@ -301,11 +308,15 @@ private fun TrustedHostSwipeRow(
     }
 
     val swipeHandle = rememberSwipeDismissHandle(offsetX, dir) { settle(open = false) }
+    val rowAnchor = rememberAnchorBounds()
 
     Box(
         Modifier
             .fillMaxWidth()
-            .onGloballyPositioned(swipeHandle::updateRowBounds)
+            .onGloballyPositioned { coords ->
+                swipeHandle.updateRowBounds(coords)
+                rowAnchor.coords = coords
+            }
             .clipToBounds()
             .drawBehind {
                 val exposed = (offsetX.value * dir).coerceAtLeast(0f)
@@ -320,7 +331,7 @@ private fun TrustedHostSwipeRow(
             .semantics {
                 customActions = listOf(
                     CustomAccessibilityAction(forgetLabel) {
-                        currentOnForget()
+                        currentOnForget(rowAnchor)
                         true
                     },
                 )
@@ -343,7 +354,7 @@ private fun TrustedHostSwipeRow(
                         when {
                             exposed >= fullSwipePx -> {
                                 settle(open = false)
-                                currentOnForget()
+                                currentOnForget(rowAnchor)
                             }
                             exposed >= actionWidthPx * 0.45f -> settle(open = true)
                             else -> settle(open = false)
@@ -398,16 +409,18 @@ private fun TrustedHostSwipeRow(
                             role = Role.Button,
                         ) {
                             settle(open = false)
-                            currentOnForget()
+                            currentOnForget(rowAnchor)
                         },
                     contentAlignment = Alignment.Center,
                 ) {
                     Text(
                         forgetLabel,
-                        color = Colors.onAccent,
+                        color = Colors.onDangerFill,
                         fontSize = TextStyles.subhead,
                         fontWeight = FontWeight.SemiBold,
                         maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.padding(horizontal = 8.dp),
                     )
                 }
             }
@@ -436,7 +449,7 @@ internal fun SshKeyImportContent(
             return@LaunchedEffect
         }
         inspecting = true
-        delay(SSH_KEY_INSPECT_DEBOUNCE_MS)
+        delay(SSH_KEY_INSPECT_DEBOUNCE_MS.milliseconds)
         val parsed = withContext(Dispatchers.Default) {
             SshKeyPair.inspect(privateKey, passphrase, verifyPassphrase = true)
         }

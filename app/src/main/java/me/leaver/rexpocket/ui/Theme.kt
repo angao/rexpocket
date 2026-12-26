@@ -26,7 +26,7 @@ import me.leaver.rexpocket.terminal.TerminalTheme
 
 /**
  * The app's one design system, in the two appearances the device has: pale mist-sage light glass
- * and deep midnight-obsidian dark glass. Blue marks actions, and green marks the terminal prompt in
+ * and deep midnight-obsidian dark glass. Emerald green anchors actions and the terminal prompt in
  * both appearances.
  *
  * Every surface token preserves WCAG AA+ legibility for primary ink, muted labels, and accents
@@ -59,9 +59,11 @@ internal data class Palette(
     val onAccent: Color,
     val ok: Color,
     val okFill: Color,
+    val onOkFill: Color,
     val amber: Color,
     val danger: Color,
     val dangerFill: Color,
+    val onDangerFill: Color,
     val badge: Color,
     val badgeInk: Color,
     val tile: Color,
@@ -80,25 +82,27 @@ private val Light = Palette(
     glassOrb = Color(0xA6F7FBFA),
     glassPopover = Color(0x66F7FBFA),
     glassSheet = Color(0xB8EFF4F2),
-    glassAlert = Color(0xCCF5FAF8),
+    glassAlert = Color(0xD6F5FAF8),
     glassSheetOpaque = Color(0xF5EFF4F2),
     dialogWell = Color(0x0D0E1A16),
     terminal = Color(0xFFFFFFFF),
     key = Color(0x110E1A16),
-    keyOn = Color(0x1C0858CE),
+    keyOn = Color(0x1C1B704F),
     line = Color(0x140E1A16),
     edge = Color(0x160E1A16),
     shadow = Color(0x1F0E1A16),
     ink = Color(0xFF1B2420),
     muted = Color(0xFF56615D),
-    accent = Color(0xFF0858CE),
-    accentFill = Color(0xFF0858CE),
+    accent = Color(0xFF1B704F),
+    accentFill = Color(0xFF1F7755),
     onAccent = Color(0xFFFFFFFF),
     ok = Color(0xFF107338),
     okFill = Color(0xFF107338),
+    onOkFill = Color(0xFFFFFFFF),
     amber = Color(0xFF8C5800),
     danger = Color(0xFFC41429),
     dangerFill = Color(0xFFC41429),
+    onDangerFill = Color(0xFFFFFFFF),
     badge = Color(0xFF2B2D31),
     badgeInk = Color(0xFF34D960),
     tile = Color(0xFFF7FBFA),
@@ -117,25 +121,27 @@ private val Dark = Palette(
     glassOrb = Color(0x66282D35),
     glassPopover = Color(0x73232832),
     glassSheet = Color(0x9E141821),
-    glassAlert = Color(0x9E141821),
+    glassAlert = Color(0xBD1D222B),
     glassSheetOpaque = Color(0xF4141821),
     dialogWell = Color(0x16FFFFFF),
     terminal = Color(0xFF0C1016),
     key = Color(0x14FFFFFF),
-    keyOn = Color(0x3D0A62E2),
+    keyOn = Color(0x33137939),
     line = Color(0x14FFFFFF),
     edge = Color(0x18FFFFFF),
     shadow = Color(0xB3000000),
     ink = Color(0xFFF2F5FA),
     muted = Color(0xFFA0A5AE),
-    accent = Color(0xFF52ACFF),
-    accentFill = Color(0xFF0A62E2),
-    onAccent = Color(0xFFFFFFFF),
+    accent = Color(0xFF34D986),
+    accentFill = Color(0xFF32D284),
+    onAccent = Color(0xFF0E291B),
     ok = Color(0xFF34D960),
     okFill = Color(0xFF137939),
+    onOkFill = Color(0xFFFFFFFF),
     amber = Color(0xFFFFD60A),
     danger = Color(0xFFFF756E),
     dangerFill = Color(0xFFD12438),
+    onDangerFill = Color(0xFFFFFFFF),
     badge = Color(0xFF2B2D33),
     badgeInk = Color(0xFF34D960),
     tile = Color(0xFFF7FBFA),
@@ -232,14 +238,17 @@ object Colors {
     /** Solid filled primary-action surface carrying [onAccent] ink at WCAG AA+ contrast. */
     val accentFill: Color @Composable @ReadOnlyComposable get() = current().accentFill
 
-    /** Text and icons drawn on [accentFill] and [dangerFill]. */
+    /** Text and icons drawn on [accentFill]. */
     val onAccent: Color @Composable @ReadOnlyComposable get() = current().onAccent
 
     /** Running, online, joined, a direct path. */
     val ok: Color @Composable @ReadOnlyComposable get() = current().ok
 
-    /** Solid filled positive-action surface carrying [onAccent] ink at WCAG AA+ contrast. */
+    /** Solid filled positive-action surface carrying [onOkFill] ink at WCAG AA+ contrast. */
     val okFill: Color @Composable @ReadOnlyComposable get() = current().okFill
+
+    /** Text and icons drawn on [okFill]. */
+    val onOkFill: Color @Composable @ReadOnlyComposable get() = current().onOkFill
 
     /** Waiting on a person, a warning. */
     val amber: Color @Composable @ReadOnlyComposable get() = current().amber
@@ -247,8 +256,11 @@ object Colors {
     /** Something failed, or an action that removes. */
     val danger: Color @Composable @ReadOnlyComposable get() = current().danger
 
-    /** Solid filled destructive-action surface carrying [onAccent] ink at WCAG AA+ contrast. */
+    /** Solid filled destructive-action surface carrying [onDangerFill] ink at WCAG AA+ contrast. */
     val dangerFill: Color @Composable @ReadOnlyComposable get() = current().dangerFill
+
+    /** Text and icons drawn on [dangerFill]. */
+    val onDangerFill: Color @Composable @ReadOnlyComposable get() = current().onDangerFill
 
     /** The tile behind a terminal glyph. */
     val badge: Color @Composable @ReadOnlyComposable get() = current().badge
@@ -382,7 +394,9 @@ object TextStyles {
     val label = 13.sp
 }
 
-/** Line height for multi-line labels at [TextStyles.label], such as a dialog's hint. */
+/** Line heights aligned with [TextStyles.title], [TextStyles.subhead], and [TextStyles.label]. */
+val titleLeading: TextUnit = 25.sp
+val subheadLeading: TextUnit = 20.sp
 val labelLeading: TextUnit = 18.sp
 
 /** The terminal's own paper, ink, cursor/selection accents, and 16-color ANSI palette. */

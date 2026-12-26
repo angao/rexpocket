@@ -50,6 +50,7 @@ import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
@@ -151,56 +152,53 @@ private fun ApplyWindowBlur(enabled: Boolean, blurRadius: Dp) {
     }
 }
 
-private enum class DialogButtonRole { Dismiss, Confirm, Destructive }
-
 /** True inside [ConfirmDialog] so shared [Field] switches to a recessed tonal capsule well. */
 internal val LocalInAlertDialog = staticCompositionLocalOf { false }
 
+private enum class DialogButtonRole { Dismiss, Confirm, Destructive }
 
 /**
- * Full-width `48.dp` concentric capsule button inside [ConfirmDialog]: solid [Colors.accentFill]
- * (or [Colors.dangerFill] when destructive) with white [Colors.onAccent] ink for confirm, muted
- * translucent accent ghost when disabled, and quiet [Colors.glassOrb] tonal pill for dismiss.
+ * Concentric capsule button inside [ConfirmDialog]:
+ * - Positive confirms use [Colors.accentFill] + [Colors.onAccent].
+ * - Destructive confirms use [Colors.dangerFill] + [Colors.onDangerFill] so contrast stays WCAG AA
+ *   over every card/sheet backdrop in both light and dark modes.
+ * - Dismiss buttons use a quiet [Colors.glassOrb] neutral capsule.
+ * Always keeps a single [Modifier.glassOrb] tree so enabled transitions never drop touch/shader state.
  */
 @Composable
 private fun DialogActionButton(
     label: String,
     role: DialogButtonRole,
+    enabled: Boolean = true,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
-    enabled: Boolean = true,
 ) {
     val interaction = remember { MutableInteractionSource() }
     val dark = Colors.isDark
-    val isConfirm = role == DialogButtonRole.Confirm
-    val isDestructive = role == DialogButtonRole.Destructive
-    val isProminent = (isConfirm || isDestructive) && enabled
-    val accentBase = if (isDestructive) Colors.danger else Colors.accent
-    val solidFill = if (isDestructive) Colors.dangerFill else Colors.accentFill
-    val pillFill = when {
-        isProminent -> solidFill.copy(alpha = if (dark) 0.84f else 0.88f)
-        isConfirm || isDestructive -> accentBase.copy(alpha = if (dark) 0.16f else 0.11f)
-        else -> Colors.glassOrb
+    val prominent = role != DialogButtonRole.Dismiss && enabled
+    val fill = when {
+        role == DialogButtonRole.Confirm && enabled -> Colors.accentFill.copy(alpha = 0.92f)
+        role == DialogButtonRole.Destructive && enabled -> Colors.dangerFill.copy(alpha = 0.92f)
+        role == DialogButtonRole.Dismiss -> Colors.glassOrb
+        else -> Colors.glassOrb.copy(alpha = if (dark) 0.50f else 0.72f)
     }
-    val shadowColor = when {
-        isProminent -> accentBase.copy(alpha = if (dark) 0.40f else 0.26f)
-        else -> Color.Black.copy(alpha = if (dark) 0.28f else 0.10f)
-    }
-    val contentTint = when {
-        isProminent -> Colors.onAccent
-        isConfirm || isDestructive -> accentBase.copy(alpha = if (dark) 0.48f else 0.45f)
+    val textColor = when {
+        !enabled -> Colors.muted.copy(alpha = 0.55f)
+        role == DialogButtonRole.Confirm -> Colors.onAccent
+        role == DialogButtonRole.Destructive -> Colors.onDangerFill
         else -> Colors.ink
     }
+    val shadowColor = Color.Black.copy(alpha = if (dark) 0.34f else if (prominent) 0.14f else 0.10f)
     Box(
         modifier
             .fillMaxWidth()
-            .fillMaxHeight()
             .heightIn(min = 48.dp)
             .glassOrb(
-                fill = { pillFill },
+                fill = { fill },
                 shadowColor = shadowColor,
                 lift = enabled,
                 shape = CapsuleShape,
+                tinted = prominent,
             )
             .clickable(
                 interactionSource = interaction,
@@ -209,13 +207,14 @@ private fun DialogActionButton(
                 role = Role.Button,
                 onClick = onClick,
             )
-            .padding(horizontal = 12.dp, vertical = 8.dp),
+            .padding(horizontal = 16.dp, vertical = 12.dp),
         contentAlignment = Alignment.Center,
     ) {
         Text(
             label,
-            color = contentTint,
-            fontWeight = if (isConfirm || isDestructive) FontWeight.SemiBold else FontWeight.Medium,
+            color = textColor,
+            fontSize = TextStyles.body,
+            fontWeight = FontWeight.SemiBold,
             textAlign = TextAlign.Center,
         )
     }
@@ -307,13 +306,17 @@ internal fun Modifier.blockPointersWhen(blocked: Boolean): Modifier = if (!block
     }
 }
 
+private val FloatingDialogShape = RoundedCornerShape(Radius.dialog)
+
 /**
- * Unified non-Material Apple iOS 26 Liquid Glass alert dialog:
- * - Edge-to-edge full-screen raw [Dialog] with 32 dp cross-window blur behind a light translucent
- *   scrim (no platform black dim or landscape status-bar strips).
- * - Concentric corners (`14 dp` inset + `24 dp` capsule radius = `38 dp`), razor-thin optical rim,
- *   gentle overshoot spring entrance (`0.93 -> 1.0`), centered title and scrollable body, and
- *   equal-width 50/50 `48 dp` full-capsule buttons (no glass-on-glass double borders).
+ * Quiet, non-intrusive Apple iOS 26 Liquid Glass floating confirmation & prompt card:
+ * - Compact left-aligned typography with a single full-width calm tonal capsule action; tapping
+ *   outside the card or pressing Back dismisses without cluttering the card with a Cancel button.
+ * - When [anchor] and an in-window [SheetOverlayState] (`overlay` or [LocalSheetOverlay]) are
+ *   available, blooms horizontally centered on the anchor over the live backdrop with deep frost
+ *   and gentle scrim (no second [Dialog] window stacked on top of an open sheet).
+ * - When no trigger anchor exists (e.g. SSH host-key, pairing, or update alerts), falls back to
+ *   the same compact frosted card centered over cross-window blur.
  */
 @Composable
 internal fun ConfirmDialog(
@@ -324,6 +327,8 @@ internal fun ConfirmDialog(
     onConfirm: () -> Unit,
     destructive: Boolean = false,
     dismissLabel: String = stringResource(R.string.action_cancel),
+    anchor: AnchorBounds? = null,
+    overlay: SheetOverlayState? = null,
 ) {
     ConfirmDialog(
         title = title,
@@ -332,6 +337,8 @@ internal fun ConfirmDialog(
         onConfirm = onConfirm,
         destructive = destructive,
         dismissLabel = dismissLabel,
+        anchor = anchor,
+        overlay = overlay,
     ) {
         Text(body, color = Colors.muted)
     }
@@ -347,9 +354,84 @@ internal fun ConfirmDialog(
     imeAware: Boolean = false,
     confirmEnabled: Boolean = true,
     dismissLabel: String = stringResource(R.string.action_cancel),
+    anchor: AnchorBounds? = null,
+    overlay: SheetOverlayState? = null,
     content: @Composable () -> Unit,
 ) {
-    val shape = RoundedCornerShape(Radius.dialog)
+    val keyboard = LocalSoftwareKeyboardController.current
+    val resolvedOverlay = if (anchor != null) (overlay ?: LocalSheetOverlay.current) else null
+    val confirmAction: () -> Unit = {
+        if (imeAware) keyboard?.hide()
+        onConfirm()
+    }
+
+    if (anchor != null && resolvedOverlay != null) {
+        var expanded by remember { mutableStateOf(true) }
+        val dismiss: () -> Unit = {
+            if (imeAware) keyboard?.hide()
+            expanded = false
+        }
+        GlassPopover(
+            expanded = expanded,
+            onDismissRequest = dismiss,
+            overlay = resolvedOverlay,
+            anchor = anchor,
+            minWidth = 264.dp,
+            maxWidth = 296.dp,
+            alignment = PopoverAlignment.Center,
+            anchorGap = 10.dp,
+            dimScale = 0.45f,
+            style = GlassPopoverStyle(
+                blurRadius = 22.dp,
+                refractionHeight = 10.dp,
+                refractionAmount = 14.dp,
+                surfaceColor = Colors.glassAlert,
+                shape = FloatingDialogShape,
+            ),
+            dismissLabel = dismissLabel,
+            onExitFinished = onDismiss,
+        ) {
+            ConfirmDialogBody(
+                title = title,
+                confirmLabel = confirmLabel,
+                dismissLabel = null,
+                destructive = destructive,
+                confirmEnabled = confirmEnabled,
+                onDismiss = dismiss,
+                onConfirm = confirmAction,
+                content = content,
+            )
+        }
+    } else {
+        CenteredConfirmDialog(
+            title = title,
+            confirmLabel = confirmLabel,
+            dismissLabel = dismissLabel,
+            destructive = destructive,
+            imeAware = imeAware,
+            confirmEnabled = confirmEnabled,
+            onDismiss = {
+                if (imeAware) keyboard?.hide()
+                onDismiss()
+            },
+            onConfirm = confirmAction,
+            content = content,
+        )
+    }
+}
+
+@Composable
+private fun CenteredConfirmDialog(
+    title: String,
+    confirmLabel: String,
+    dismissLabel: String,
+    destructive: Boolean,
+    imeAware: Boolean,
+    confirmEnabled: Boolean,
+    onDismiss: () -> Unit,
+    onConfirm: () -> Unit,
+    content: @Composable () -> Unit,
+) {
     val scale = remember { Animatable(0.93f) }
     val alpha = remember { Animatable(0f) }
     val scope = rememberCoroutineScope()
@@ -370,12 +452,8 @@ internal fun ConfirmDialog(
     }
 
     LaunchedEffect(Unit) {
-        launch {
-            scale.animateTo(1f, spring(dampingRatio = 0.80f, stiffness = 360f))
-        }
-        launch {
-            alpha.animateTo(1f, tween(200, easing = SheetEaseOut))
-        }
+        launch { scale.animateTo(1f, spring(dampingRatio = 0.80f, stiffness = 360f)) }
+        launch { alpha.animateTo(1f, tween(200, easing = SheetEaseOut)) }
     }
 
     BackHandler(enabled = LocalModalWindowBlur.current != null) { dismissAnimated() }
@@ -390,11 +468,12 @@ internal fun ConfirmDialog(
                 .fillMaxSize()
                 .blockPointersWhen(dismissing)
                 .drawBehind {
-                    drawRect(scrimColor.copy(alpha = scrimColor.alpha * alpha.value))
+                    drawRect(scrimColor.copy(alpha = scrimColor.alpha * 0.65f * alpha.value))
                 }
                 .clickable(
                     interactionSource = scrimInteraction,
                     indication = null,
+                    onClickLabel = dismissLabel,
                     onClick = ::dismissAnimated,
                 )
                 .systemBarsPadding()
@@ -403,76 +482,113 @@ internal fun ConfirmDialog(
                 .padding(horizontal = 24.dp, vertical = 24.dp),
             contentAlignment = Alignment.Center,
         ) {
-            Column(
+            Box(
                 Modifier
-                    .widthIn(min = 288.dp, max = 340.dp)
+                    .widthIn(min = 280.dp, max = 332.dp)
                     .fillMaxWidth()
                     .graphicsLayer {
                         scaleX = scale.value
                         scaleY = scale.value
                         this.alpha = alpha.value
                     }
-                    .outerGlassShadow(shape = shape, dark = dark)
-                    .clip(shape)
+                    .outerGlassShadow(shape = FloatingDialogShape, dark = dark)
+                    .clip(FloatingDialogShape)
                     .background(fill)
-                    .border(0.5.dp, rim, shape)
-                    .consumeTaps()
-                    .padding(start = 14.dp, end = 14.dp, top = 23.dp, bottom = 14.dp),
-                horizontalAlignment = Alignment.CenterHorizontally,
+                    .border(0.5.dp, rim, FloatingDialogShape)
+                    .consumeTaps(),
             ) {
-                Box(
-                    Modifier.fillMaxWidth().padding(horizontal = 8.dp),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Text(
-                        title,
-                        color = Colors.ink,
-                        fontSize = TextStyles.body,
-                        fontWeight = FontWeight.SemiBold,
-                        textAlign = TextAlign.Center,
-                    )
-                }
-                Spacer(Modifier.height(8.dp))
-                CompositionLocalProvider(
-                    LocalInAlertDialog provides true,
-                    LocalContentColor provides Colors.muted,
-                    LocalTextStyle provides TextStyle(
-                        color = Colors.muted,
-                        fontSize = TextStyles.subhead,
-                        lineHeight = labelLeading,
-                        textAlign = TextAlign.Center,
-                    ),
-                ) {
-                    Box(
-                        Modifier
-                            .weight(1f, fill = false)
-                            .fillMaxWidth()
-                            .verticalScroll(rememberScrollState())
-                            .padding(horizontal = 8.dp),
-                        contentAlignment = Alignment.Center,
-                    ) { content() }
-                }
-                Spacer(Modifier.height(20.dp))
-                Row(
-                    Modifier.fillMaxWidth().height(IntrinsicSize.Min),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    DialogActionButton(
-                        label = dismissLabel,
-                        role = DialogButtonRole.Dismiss,
-                        onClick = ::dismissAnimated,
-                        modifier = Modifier.weight(1f),
-                    )
-                    DialogActionButton(
-                        label = confirmLabel,
-                        role = if (destructive) DialogButtonRole.Destructive else DialogButtonRole.Confirm,
-                        enabled = confirmEnabled,
-                        onClick = onConfirm,
-                        modifier = Modifier.weight(1f),
-                    )
-                }
+                ConfirmDialogBody(
+                    title = title,
+                    confirmLabel = confirmLabel,
+                    dismissLabel = dismissLabel,
+                    destructive = destructive,
+                    confirmEnabled = confirmEnabled,
+                    onDismiss = ::dismissAnimated,
+                    onConfirm = onConfirm,
+                    content = content,
+                )
             }
+        }
+    }
+}
+
+@Composable
+private fun ConfirmDialogBody(
+    title: String,
+    confirmLabel: String,
+    dismissLabel: String?,
+    destructive: Boolean,
+    confirmEnabled: Boolean,
+    onDismiss: () -> Unit,
+    onConfirm: () -> Unit,
+    content: @Composable () -> Unit,
+) {
+    val confirmRole = if (destructive) DialogButtonRole.Destructive else DialogButtonRole.Confirm
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .padding(start = 14.dp, end = 14.dp, top = 22.dp, bottom = 14.dp),
+        horizontalAlignment = Alignment.Start,
+    ) {
+        Text(
+            title,
+            color = Colors.ink,
+            fontSize = TextStyles.title,
+            lineHeight = titleLeading,
+            fontWeight = FontWeight.SemiBold,
+            textAlign = TextAlign.Start,
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 8.dp),
+        )
+        Spacer(Modifier.height(8.dp))
+        CompositionLocalProvider(
+            LocalInAlertDialog provides true,
+            LocalContentColor provides Colors.muted,
+            LocalTextStyle provides TextStyle(
+                color = Colors.muted,
+                fontSize = TextStyles.subhead,
+                lineHeight = subheadLeading,
+                textAlign = TextAlign.Start,
+            ),
+        ) {
+            Box(
+                Modifier
+                    .weight(1f, fill = false)
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState())
+                    .padding(horizontal = 8.dp),
+                contentAlignment = Alignment.CenterStart,
+            ) { content() }
+        }
+        Spacer(Modifier.height(20.dp))
+        if (dismissLabel != null) {
+            Row(
+                Modifier.fillMaxWidth().height(IntrinsicSize.Min),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                DialogActionButton(
+                    label = dismissLabel,
+                    role = DialogButtonRole.Dismiss,
+                    onClick = onDismiss,
+                    modifier = Modifier.weight(1f).fillMaxHeight(),
+                )
+                DialogActionButton(
+                    label = confirmLabel,
+                    role = confirmRole,
+                    enabled = confirmEnabled,
+                    onClick = onConfirm,
+                    modifier = Modifier.weight(1f).fillMaxHeight(),
+                )
+            }
+        } else {
+            DialogActionButton(
+                label = confirmLabel,
+                role = confirmRole,
+                enabled = confirmEnabled,
+                onClick = onConfirm,
+            )
         }
     }
 }

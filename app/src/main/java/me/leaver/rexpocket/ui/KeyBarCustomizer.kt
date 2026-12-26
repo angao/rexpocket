@@ -84,6 +84,7 @@ internal fun SheetScope.KeyBarCustomizerBody(
     onReset: () -> Unit,
 ) {
     var confirmReset by remember { mutableStateOf(false) }
+    val resetAnchor = rememberAnchorBounds()
     val activeBuiltins = remember(items) {
         items.mapNotNullTo(HashSet()) { (it as? KeyBarItem.Builtin)?.key }
     }
@@ -115,8 +116,13 @@ internal fun SheetScope.KeyBarCustomizerBody(
                 color = if (hasCustomKeys) Colors.danger else Colors.ink,
                 icon = R.drawable.ic_swap,
                 keepOpen = true,
+                modifier = Modifier.popoverAnchor(resetAnchor),
                 onClick = {
-                    if (hasCustomKeys) confirmReset = true else onReset()
+                    if (hasCustomKeys) {
+                        confirmReset = true
+                    } else {
+                        onReset()
+                    }
                 },
             )
         }
@@ -176,6 +182,7 @@ internal fun SheetScope.KeyBarCustomizerBody(
             body = stringResource(R.string.keybar_reset_confirm_body),
             confirmLabel = stringResource(R.string.keybar_reset_action),
             destructive = true,
+            anchor = resetAnchor,
             onDismiss = { confirmReset = false },
             onConfirm = {
                 confirmReset = false

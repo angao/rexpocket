@@ -218,6 +218,7 @@ class ThemeTest {
             val glassPopover = p.glassPopover.compositeOver(glassSheet)
             val glassPopoverOnCard = p.glassPopover.compositeOver(sheetCard)
             val dialogWell = p.dialogWell.compositeOver(glassAlert)
+            val popoverWell = p.dialogWell.compositeOver(glassPopover)
             val dismissPill = p.key.compositeOver(glassAlert)
             val keyOnCard = p.key.compositeOver(glassCard)
             val keyOnSheetCard = p.key.compositeOver(sheetCard)
@@ -236,6 +237,7 @@ class ThemeTest {
                 glassPopover,
                 glassPopoverOnCard,
                 dialogWell,
+                popoverWell,
                 dismissPill,
                 keyOnCard,
             )) {
@@ -264,22 +266,35 @@ class ThemeTest {
                     contrastRatio(p.accent, p.keyOn.compositeOver(plateHost)) >= 4.5f,
                 )
             }
+            assertTrue("dark=$dark accent and ok stay visually distinct", p.accent != p.ok)
+            for (alertHost in listOf(p.bg, glassCard, sheetCard)) {
+                val alertBg = p.glassAlert.compositeOver(alertHost)
+                val confirmSurface = p.accentFill.copy(alpha = 0.92f).compositeOver(alertBg)
+                val dangerSurface = p.dangerFill.copy(alpha = 0.92f).compositeOver(alertBg)
+                val dismissSurface = p.glassOrb.compositeOver(alertBg)
+                assertTrue(
+                    "dark=$dark onAccent on 92% dialog confirm >= 4.5",
+                    contrastRatio(p.onAccent, confirmSurface) >= 4.5f,
+                )
+                assertTrue(
+                    "dark=$dark onDangerFill on 92% dialog destructive >= 4.5",
+                    contrastRatio(p.onDangerFill, dangerSurface) >= 4.5f,
+                )
+                assertTrue(
+                    "dark=$dark ink on dialog dismiss orb >= 4.5",
+                    contrastRatio(p.ink, dismissSurface) >= 4.5f,
+                )
+            }
             assertTrue("dark=$dark badgeInk contrast >= 4.5", contrastRatio(p.badgeInk, p.badge) >= 4.5f)
             assertTrue("dark=$dark onAccent on accentFill >= 4.5", contrastRatio(p.onAccent, p.accentFill) >= 4.5f)
-            assertTrue("dark=$dark onAccent on okFill >= 4.5", contrastRatio(p.onAccent, p.okFill) >= 4.5f)
-            assertTrue("dark=$dark onAccent on dangerFill >= 4.5", contrastRatio(p.onAccent, p.dangerFill) >= 4.5f)
-            val buttonCatchlight = Color(0x18FFFFFF)
+            assertTrue("dark=$dark onOkFill on okFill >= 4.5", contrastRatio(p.onOkFill, p.okFill) >= 4.5f)
             assertTrue(
-                "dark=$dark onAccent on accentFill catchlight >= 4.5",
-                contrastRatio(p.onAccent, buttonCatchlight.compositeOver(p.accentFill)) >= 4.5f,
+                "dark=$dark onDangerFill on dangerFill >= 4.5",
+                contrastRatio(p.onDangerFill, p.dangerFill) >= 4.5f
             )
             assertTrue(
-                "dark=$dark onAccent on okFill catchlight >= 4.5",
-                contrastRatio(p.onAccent, buttonCatchlight.compositeOver(p.okFill)) >= 4.5f,
-            )
-            assertTrue(
-                "dark=$dark onAccent on dangerFill catchlight >= 4.5",
-                contrastRatio(p.onAccent, buttonCatchlight.compositeOver(p.dangerFill)) >= 4.5f,
+                "dark=$dark onAccent on 92% sheet primary button >= 4.5",
+                contrastRatio(p.onAccent, p.accentFill.copy(alpha = 0.92f).compositeOver(glassSheet)) >= 4.5f,
             )
             assertTrue("dark=$dark glassFill is translucent", p.glassFill.alpha in 0.10f..0.55f)
             assertTrue("dark=$dark glassFillSolid is high-opacity fallback", p.glassFillSolid.alpha >= 0.90f)
@@ -298,7 +313,10 @@ class ThemeTest {
                 )
                 assertTrue(
                     "$preset (dark=$dark) preview secondary text contrast >= 4.5",
-                    contrastRatio(term.foreground.copy(alpha = 0.72f).compositeOver(previewSurface), previewSurface) >= 4.5f,
+                    contrastRatio(
+                        term.foreground.copy(alpha = 0.72f).compositeOver(previewSurface),
+                        previewSurface
+                    ) >= 4.5f,
                 )
                 assertTrue(
                     "$preset (dark=$dark) preview status ok contrast >= 4.5",
@@ -393,7 +411,7 @@ class ThemeTest {
             safeTop = 48,
             safeRightInset = 12,
             safeBottomInset = 412,
-            alignStart = true,
+            alignment = PopoverAlignment.Start,
             isRtl = false,
         )
         assertTrue(aboveIme.opensUp)
@@ -415,7 +433,7 @@ class ThemeTest {
             safeTop = 48,
             safeRightInset = 12,
             safeBottomInset = 48,
-            alignStart = false,
+            alignment = PopoverAlignment.End,
             isRtl = false,
         )
         assertEquals(false, shortMenu.opensUp)
@@ -437,7 +455,7 @@ class ThemeTest {
             safeTop = 48,
             safeRightInset = 12,
             safeBottomInset = 48,
-            alignStart = true,
+            alignment = PopoverAlignment.Start,
             isRtl = true,
         )
         assertEquals(false, rtlStart.alignLeft)

@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
-<resources>
+<resources xmlns:tools="http://schemas.android.com/tools">
     <string name="app_name">RexPocket</string>
 
     <string name="home_no_hosts">No hosts yet</string>
@@ -12,7 +12,7 @@
     <string name="host_filter_no_online">No hosts are online right now</string>
     <string name="host_filter_no_selected">No hosts selected</string>
     <string name="host_filter_reset">Reset filters</string>
-    <string name="home_no_hosts_body">Open it on your computer only on a network you trust:\nrex server start --extra-listen :7297 --allow-anonymous\nThen add the address here. A plaintext connection has full access to that Rex.</string>
+    <string name="home_no_hosts_body" tools:ignore="TypographyDashes">Open it on your computer only on a network you trust:\nrex server start --extra-listen :7297 --allow-anonymous\nThen add the address here. A plaintext connection has full access to that Rex.</string>
     <string name="host_transport_plain">plain</string>
     <string name="host_transport_tls">TLS</string>
     <string name="host_transport_ssh">SSH</string>
@@ -61,7 +61,15 @@
     <string name="ssh_host_key_unknown_body">This is the first connection, so the machine has not been confirmed. Its SSH key has this fingerprint:\n\n%1$s\n\nCompare it with the key on the computer, as in `ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub`, before trusting it.</string>
     <string name="ssh_host_key_changed_body">The machine answered with a different key than the one saved for it:\n\n%1$s\n\nThat can be a reinstall or a new key, but it can also be someone impersonating the machine. Trust it only if you know the key changed.</string>
     <string name="action_trust">Trust and connect</string>
+    <string name="action_add">Add</string>
     <string name="action_add_host">Add host</string>
+    <string name="action_switch_host">Switch host</string>
+    <string name="add_menu_choose_session">Choose a session</string>
+    <string name="add_menu_choose_host">Choose a host</string>
+    <string name="add_menu_add_host_subtitle">Connect to another computer</string>
+    <string name="add_menu_choose_session_title">Choose a Session</string>
+    <string name="add_menu_choose_host_title">Choose a Host</string>
+    <string name="add_menu_no_sessions">No sessions available</string>
     <string name="action_edit_host">Edit host</string>
     <string name="action_save">Save</string>
     <string name="action_delete">Delete</string>
@@ -131,8 +139,8 @@
     <string name="menu_split_right">New pane on the right</string>
     <string name="menu_split_below">New pane below</string>
     <string name="action_close">Close</string>
-    <string name="confirm_close_tab">Close %1$s?</string>
-    <string name="confirm_close_tab_body">Every pane in this tab closes and its programs end.</string>
+    <string name="tab_closed">Tab Closed</string>
+    <string name="action_undo">Undo</string>
     <string name="confirm_kill_session">End session %1$s?</string>
     <string name="confirm_kill_session_body">All tabs and panes in this session close, on every device.</string>
     <string name="menu_rename_session">Rename session</string>
@@ -200,7 +208,10 @@
     <string name="settings_credits">Rex by Superlogical. Ghostty by its authors. Icons from Material Symbols.</string>
     <string name="diagnostics">Diagnostics</string>
     <string name="diagnostics_what">The app already keeps the last few hours of its log on this phone, so a problem you noticed earlier is in the report. Addresses and host names are hidden; tab titles and what a pane printed are never written.</string>
-    <string name="diagnostics_recording_what">Recording · %1$s · %2$d lines. Use the app as usual until the problem shows, then stop and share.</string>
+    <plurals name="diagnostics_recording_what">
+        <item quantity="one">Recording · %1$s · %2$d line. Use the app as usual until the problem shows, then stop and share.</item>
+        <item quantity="other">Recording · %1$s · %2$d lines. Use the app as usual until the problem shows, then stop and share.</item>
+    </plurals>
     <string name="diagnostics_start">Start recording</string>
     <string name="diagnostics_stop_share">Stop and share</string>
     <string name="diagnostics_stop">Stop without sharing</string>
@@ -227,8 +238,23 @@
     <string name="no_tabs">No tabs</string>
     <string name="pane_none_title">No pane open</string>
     <string name="pane_none_body">Choose a tab on the left: its terminal opens here, and the list stays beside it.</string>
-    <string name="action_show_active">Show active only</string>
-    <string name="no_activity">Nothing is running right now</string>
+    <string name="action_show_active">Activity</string>
+    <string name="action_activity_options">Activity options</string>
+    <string name="no_activity">No activity right now</string>
+    <string name="activity_section_attention">Needs Attention</string>
+    <string name="activity_section_working">Working</string>
+    <string name="activity_section_done">Done</string>
+    <string name="activity_section_idle">Idle</string>
+    <string name="activity_menu_idle_processes">Idle Processes</string>
+    <string name="activity_menu_group_by">Group By</string>
+    <string name="activity_menu_mark_all_read">Mark All as Read</string>
+    <string name="activity_group_status">Status</string>
+    <string name="activity_group_session">Session</string>
+    <string name="activity_group_host">Host</string>
+    <string name="activity_elapsed_under_minute">&lt;1m</string>
+    <string name="activity_elapsed_minutes">%1$dm</string>
+    <string name="activity_elapsed_hours">%1$dh</string>
+    <string name="activity_elapsed_days">%1$dd</string>
     <string name="action_more">More actions</string>
     <string name="action_take_over">Take over</string>
     <string name="action_release">Release</string>
@@ -420,6 +446,8 @@
     <string name="quick_command_submit">Send Enter automatically</string>
     <string name="quick_command_submit_hint">Turn off to insert text without running it</string>
     <string name="quick_command_delete">Delete quick command %1$s</string>
+    <string name="confirm_delete_quick_command">Delete %1$s?</string>
+    <string name="confirm_delete_quick_command_body">This removes the saved quick command from this device.</string>
     <string name="quick_commands_empty">Save frequent prompts or shell commands to run them from the command palette or compose bar.</string>
     <string name="error_save_host_credentials">Could not save host credentials; check Android Keystore</string>
     <string name="error_update_saved_hosts">Could not update saved hosts</string>

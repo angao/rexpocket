@@ -17,6 +17,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
@@ -24,6 +25,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.repeatOnLifecycle
+import kotlin.time.Duration.Companion.seconds
 import kotlinx.coroutines.delay
 import me.leaver.rexpocket.BuildConfig
 import me.leaver.rexpocket.R
@@ -64,7 +66,7 @@ internal fun SheetScope.DiagnosticsBody(
             while (capture != null) {
                 val current = Diagnostics.capture(context) ?: break
                 elapsedSec = ((System.currentTimeMillis() - current.startedAt) / 1_000L).coerceAtLeast(0L)
-                delay(1_000)
+                delay(1.seconds)
             }
         }
     }
@@ -78,7 +80,7 @@ internal fun SheetScope.DiagnosticsBody(
         if (running == null) {
             stringResource(R.string.diagnostics_what)
         } else {
-            stringResource(R.string.diagnostics_recording_what, formatElapsed(elapsedSec), running.lines)
+            pluralStringResource(R.plurals.diagnostics_recording_what, running.lines, formatElapsed(elapsedSec), running.lines)
         },
         verticalPadding = Space.m,
     )

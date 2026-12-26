@@ -26,15 +26,18 @@ private val LIST_MAX = 420.dp
 /** How wide the list beside a pane is drawn, in a window this wide. */
 internal fun listPaneWidth(window: Dp): Dp = (window * LIST_SHARE).coerceIn(LIST_MIN, LIST_MAX)
 
-/** One column in a window too wide for one: the width a line of text and a row still read at. */
+/** One column in a window too wide for one: the width a sheet or sidebar stays readable at. */
 internal val COLUMN_MAX = 560.dp
+
+/** Maximum width for the centred home column on medium-width windows (e.g. portrait tablets). */
+internal val HOME_COLUMN_MAX = 680.dp
 
 /** How the app lays itself out in a window. */
 internal enum class WindowLayout {
     /** One column, edge to edge: a phone. */
     OneColumn,
 
-    /** One column held to [COLUMN_MAX] and centred: too wide for one line, too narrow for two. */
+    /** One column held to [HOME_COLUMN_MAX] and centred: too wide for one line, too narrow for two. */
     CappedColumn,
 
     /** The list on the left, the open pane on the right. */

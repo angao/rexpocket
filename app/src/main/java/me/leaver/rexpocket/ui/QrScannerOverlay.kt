@@ -53,6 +53,7 @@ import com.google.zxing.PlanarYUVLuminanceSource
 import com.google.zxing.common.GlobalHistogramBinarizer
 import com.google.zxing.common.HybridBinarizer
 import com.google.zxing.qrcode.QRCodeReader
+import kotlin.time.Duration.Companion.milliseconds
 import kotlinx.coroutines.delay
 import me.leaver.rexpocket.R
 import me.leaver.rexpocket.core.PairingLink
@@ -88,7 +89,7 @@ internal fun QrScannerSheetContent(
 
     LaunchedEffect(invalidNotice) {
         if (invalidNotice) {
-            delay(2_200)
+            delay(2_200.milliseconds)
             invalidNotice = false
         }
     }
@@ -245,7 +246,7 @@ internal fun QrScannerSheetContent(
                 ) {
                     Text(
                         text = stringResource(R.string.qr_scanner_not_pair),
-                        color = Colors.onAccent,
+                        color = Colors.onDangerFill,
                         fontSize = TextStyles.label,
                         fontWeight = FontWeight.Medium,
                         textAlign = TextAlign.Center,

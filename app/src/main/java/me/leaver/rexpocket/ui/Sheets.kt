@@ -138,7 +138,7 @@ internal fun SessionSheet(
         Group {
             SheetItem(
                 stringResource(R.string.session_new),
-                Colors.accent,
+                color = Colors.accent,
                 icon = R.drawable.ic_add,
                 onClick = onCreate
             )
@@ -167,7 +167,7 @@ internal fun LinkSheet(
                     if (onOpenInLeaf != null) {
                         SheetItem(
                             stringResource(R.string.link_open_in_leaf),
-                            Colors.accent,
+                            color = Colors.accent,
                             icon = R.drawable.ic_bolt,
                             onClick = onOpenInLeaf
                         )
@@ -178,7 +178,7 @@ internal fun LinkSheet(
                 is TerminalLink.Web -> {
                     SheetItem(
                         stringResource(R.string.link_open),
-                        Colors.accent,
+                        color = Colors.accent,
                         icon = R.drawable.ic_open_in_new,
                         onClick = onOpen
                     )
@@ -407,7 +407,10 @@ internal fun RexModalSheet(
                                             if (dismissing) return@detectVerticalDragGestures
                                             change.consume()
                                             dragY = (dragY + dragAmount).coerceAtLeast(0f)
-                                            velocityTracker.addPosition(change.uptimeMillis, androidx.compose.ui.geometry.Offset(0f, dragY))
+                                            velocityTracker.addPosition(
+                                                change.uptimeMillis,
+                                                androidx.compose.ui.geometry.Offset(0f, dragY)
+                                            )
                                             scope.launch(start = CoroutineStart.UNDISPATCHED) { dragOffset.snapTo(dragY) }
                                         },
                                     )
@@ -598,7 +601,7 @@ internal fun SheetGlassCircleButton(
     val prominent = state == SheetOrbState.Prominent
     val interaction = remember { MutableInteractionSource() }
     val bg = animateColorAsState(
-        targetValue = if (prominent) Colors.accentFill else Colors.glassOrb,
+        targetValue = if (prominent) Colors.accentFill.copy(alpha = 0.92f) else Colors.glassOrb,
         animationSpec = tween(160),
         label = "sheetGlassOrbBg",
     )
@@ -612,7 +615,7 @@ internal fun SheetGlassCircleButton(
         label = "sheetGlassOrbTint",
     )
     val shadowColor = when {
-        prominent -> Colors.accent.copy(alpha = if (dark) 0.40f else 0.26f)
+        prominent -> Color.Black.copy(alpha = if (dark) 0.34f else 0.14f)
         dark -> Color.Black.copy(alpha = 0.32f)
         else -> Color.Black.copy(alpha = 0.10f)
     }
@@ -620,6 +623,7 @@ internal fun SheetGlassCircleButton(
         fill = { bg.value },
         shadowColor = shadowColor,
         lift = enabled,
+        tinted = prominent,
     )
     Box(
         modifier
@@ -735,7 +739,7 @@ internal fun SheetTopBar(
 
 /**
  * iOS 26 form sheet navigation bar: circular Liquid Glass `×` cancel orb on the left, centered title,
- * and circular `✓` confirm orb on the right (solid luminous sapphire when ready, glass orb when disabled).
+ * and circular `✓` confirm orb on the right (solid emerald glass when ready, neutral orb when disabled).
  */
 @Composable
 internal fun SheetActionHeader(
@@ -993,6 +997,7 @@ private fun GroupRows(
 @Composable
 internal fun SheetScope.SheetItem(
     label: String,
+    modifier: Modifier = Modifier,
     color: Color = Colors.ink,
     detail: String? = null,
     marked: Boolean = false,
@@ -1003,7 +1008,7 @@ internal fun SheetScope.SheetItem(
     val action = { if (keepOpen) onClick() else close(onClick) }
     val inSelectableGroup = LocalSelectableGroup.current
     Row(
-        Modifier
+        modifier
             .fillMaxWidth()
             .heightIn(min = 56.dp)
             .then(

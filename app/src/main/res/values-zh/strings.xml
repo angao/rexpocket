@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
-<resources>
+<resources xmlns:tools="http://schemas.android.com/tools">
     <string name="app_name">RexPocket</string>
 
     <string name="home_no_hosts">还没有主机</string>
@@ -12,7 +12,7 @@
     <string name="host_filter_no_online">当前没有在线主机</string>
     <string name="host_filter_no_selected">未选择任何主机</string>
     <string name="host_filter_reset">重置筛选</string>
-    <string name="home_no_hosts_body">在电脑上只对信任的网络开放：\nrex server start --extra-listen :7297 --allow-anonymous\n然后把 IP 加到这里。明文连接拥有这台 Rex 的全部权限。</string>
+    <string name="home_no_hosts_body" tools:ignore="TypographyDashes">在电脑上只对信任的网络开放：\nrex server start --extra-listen :7297 --allow-anonymous\n然后把 IP 加到这里。明文连接拥有这台 Rex 的全部权限。</string>
     <string name="host_transport_plain">明文</string>
     <string name="host_transport_tls">TLS</string>
     <string name="host_transport_ssh">SSH</string>
@@ -61,7 +61,15 @@
     <string name="ssh_host_key_unknown_body">这是第一次连接，还没有确认这台机器。它的 SSH 密钥指纹是：\n\n%1$s\n\n信任之前，请和电脑上的密钥核对，例如 `ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub`。</string>
     <string name="ssh_host_key_changed_body">这台机器返回的密钥和保存的不一样：\n\n%1$s\n\n可能是重装或换了密钥，也可能有人在冒充它。只有确认密钥确实变了才信任。</string>
     <string name="action_trust">信任并连接</string>
+    <string name="action_add">添加</string>
     <string name="action_add_host">添加主机</string>
+    <string name="action_switch_host">切换主机</string>
+    <string name="add_menu_choose_session">选择一个会话</string>
+    <string name="add_menu_choose_host">选择一台主机</string>
+    <string name="add_menu_add_host_subtitle">连接到另一台电脑</string>
+    <string name="add_menu_choose_session_title">选择会话</string>
+    <string name="add_menu_choose_host_title">选择主机</string>
+    <string name="add_menu_no_sessions">暂无可用会话</string>
     <string name="action_edit_host">编辑主机</string>
     <string name="action_save">保存</string>
     <string name="action_delete">删除</string>
@@ -130,8 +138,8 @@
     <string name="menu_split_right">右侧新建窗格</string>
     <string name="menu_split_below">下方新建窗格</string>
     <string name="action_close">关闭</string>
-    <string name="confirm_close_tab">关闭 %1$s？</string>
-    <string name="confirm_close_tab_body">这个标签页里的所有窗格都会关闭，程序随之结束。</string>
+    <string name="tab_closed">标签页已关闭</string>
+    <string name="action_undo">撤销</string>
     <string name="confirm_kill_session">结束会话 %1$s？</string>
     <string name="confirm_kill_session_body">会话里的所有标签页和窗格都会关闭，所有设备上都是。</string>
     <string name="menu_rename_session">重命名会话</string>
@@ -199,7 +207,9 @@
     <string name="settings_credits">Rex 由 Superlogical 开发，Ghostty 归其作者。图标来自 Material Symbols。</string>
     <string name="diagnostics">诊断</string>
     <string name="diagnostics_what">App 已经把最近几小时的日志留在手机上，所以你之前遇到的问题，报告里就有。地址和主机名会被隐藏；标签页标题和窗格里打印的内容不会被记录。</string>
-    <string name="diagnostics_recording_what">记录中 · %1$s · %2$d 行。照平时用 App 直到问题出现，然后停止并分享。</string>
+    <plurals name="diagnostics_recording_what">
+        <item quantity="other">记录中 · %1$s · %2$d 行。照平时用 App 直到问题出现，然后停止并分享。</item>
+    </plurals>
     <string name="diagnostics_start">开始记录</string>
     <string name="diagnostics_stop_share">停止并分享</string>
     <string name="diagnostics_stop">停止，不分享</string>
@@ -226,8 +236,23 @@
     <string name="no_tabs">没有标签页</string>
     <string name="pane_none_title">没有打开的窗格</string>
     <string name="pane_none_body">在左侧选一个标签页：它的终端在这里打开，列表仍留在旁边。</string>
-    <string name="action_show_active">只看有活动的</string>
-    <string name="no_activity">现在没有正在运行的任务</string>
+    <string name="action_show_active">活动动态</string>
+    <string name="action_activity_options">活动选项</string>
+    <string name="no_activity">当前没有活动任务</string>
+    <string name="activity_section_attention">需要关注</string>
+    <string name="activity_section_working">运行中</string>
+    <string name="activity_section_done">已完成</string>
+    <string name="activity_section_idle">空闲</string>
+    <string name="activity_menu_idle_processes">空闲进程</string>
+    <string name="activity_menu_group_by">分组方式</string>
+    <string name="activity_menu_mark_all_read">全部标为已读</string>
+    <string name="activity_group_status">按状态</string>
+    <string name="activity_group_session">按会话</string>
+    <string name="activity_group_host">按主机</string>
+    <string name="activity_elapsed_under_minute">&lt;1分钟</string>
+    <string name="activity_elapsed_minutes">%1$d分钟</string>
+    <string name="activity_elapsed_hours">%1$d小时</string>
+    <string name="activity_elapsed_days">%1$d天</string>
     <string name="action_more">更多操作</string>
     <string name="action_take_over">接管</string>
     <string name="action_release">交还</string>
@@ -417,6 +442,8 @@
     <string name="quick_command_submit">发送后自动回车</string>
     <string name="quick_command_submit_hint">关闭后仅插入文本，不立即执行</string>
     <string name="quick_command_delete">删除快捷指令 %1$s</string>
+    <string name="confirm_delete_quick_command">删除 %1$s？</string>
+    <string name="confirm_delete_quick_command_body">将从本设备删除这条快捷指令。</string>
     <string name="quick_commands_empty">保存常用的提示词或命令，可在命令面板或输入栏一键发送。</string>
     <string name="error_save_host_credentials">无法保存主机凭据，请检查 Android Keystore</string>
     <string name="error_update_saved_hosts">无法更新已保存的主机</string>
