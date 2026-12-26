@@ -1,12 +1,14 @@
 package me.leaver.rexpocket.ui
 
 import me.leaver.rexpocket.core.BlockInfo
+import me.leaver.rexpocket.core.ListedSession
 import me.leaver.rexpocket.core.Phase
 import me.leaver.rexpocket.core.PocketState
 import me.leaver.rexpocket.core.SessionView
 import me.leaver.rexpocket.core.WindowInfo
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -163,8 +165,71 @@ class TerminalRouteTest {
         val customPane = BlockInfo("b2", "dispatcher", null, null)
 
         assertEquals("zsh", paneTitle(shellPane, "zsh"))
+        assertEquals("zsh ~/repo", paneTitle(shellPane, "zsh", "~/repo"))
+        assertEquals("claude", paneTitle(shellPane, "claude", "~/repo"))
         assertEquals("shell", paneTitle(shellPane, null))
         assertEquals("shell", paneTitle(shellPane, "   "))
-        assertEquals("dispatcher", paneTitle(customPane, "zsh"))
+        assertEquals("dispatcher", paneTitle(customPane, "zsh", "~/repo"))
+    }
+
+    @Test
+    fun `switching to another host is cancellable and does not lock out browsing`() {
+        val hostOpen = Opening.Host("host-b")
+        assertFalse(hostOpen.isCreate)
+        assertTrue(hostOpen.blocks(Opening.Host("host-b")))
+        assertFalse(hostOpen.blocks(Opening.Host("host-a")))
+        assertFalse(hostOpen.blocks(Opening.Existing("host-a", "session-a")))
+        assertTrue(shouldCancelOnBrowse(Route.Home, hostOpen, navigationActive = true, terminalWasOpen = false))
+    }
+
+    @Test
+    fun `pending tab close keeps committing tabs hidden after undo pill expires`() {
+        val t1 = TabCloseTarget("host-a", "s1", "w1")
+        val t2 = TabCloseTarget("host-a", "s1", "w2")
+        val undoable = PendingTabClose(undoable = t1)
+        assertTrue(undoable.canUndo)
+        assertTrue(undoable.hides("host-a", "s1", "w1"))
+        assertFalse(undoable.hides("host-a", "s1", "w2"))
+
+        val committing = PendingTabClose(undoable = null, committing = setOf(t1))
+        assertFalse(committing.canUndo)
+        assertTrue(committing.hides("host-a", "s1", "w1"))
+
+        val overlapping = PendingTabClose(undoable = t2, committing = setOf(t1))
+        assertTrue(overlapping.canUndo)
+        assertTrue(overlapping.hides("host-a", "s1", "w1"))
+        assertTrue(overlapping.hides("host-a", "s1", "w2"))
+
+        assertNull(overlapping.without { it.hostId == "host-a" && it.sessionId == "s1" })
+        val afterUndoRemoved = overlapping.without { it == t2 }
+        assertEquals(PendingTabClose(undoable = null, committing = setOf(t1)), afterUndoRemoved)
+    }
+
+    @Test
+    fun `filterPendingClosedTab falls back activeWindowId and drops emptied sessions`() {
+        val win1 = WindowInfo("w1", "Tab 1", "b1", listOf(BlockInfo("b1", "shell", null, null)))
+        val win2 = WindowInfo("w2", "Tab 2", "b2", listOf(BlockInfo("b2", "shell", null, null)))
+        val winOnly = WindowInfo("w3", "Only", "b3", listOf(BlockInfo("b3", "shell", null, null)))
+        val state = PocketState(
+            phase = Phase.Live,
+            activeSessionId = "s1",
+            sessions = listOf(ListedSession("s1", "One"), ListedSession("s2", "Two")),
+            views = mapOf(
+                "s1" to SessionView(1L, "s1", "One", activeWindowId = "w1", windows = listOf(win1, win2)),
+                "s2" to SessionView(1L, "s2", "Two", activeWindowId = "w3", windows = listOf(winOnly)),
+            ),
+        )
+
+        val hideActive = filterPendingClosedTab(state, "host-a", PendingTabClose(undoable = TabCloseTarget("host-a", "s1", "w1")))
+        assertEquals(listOf("w2"), hideActive.views["s1"]?.windows?.map { it.id })
+        assertEquals("w2", hideActive.views["s1"]?.activeWindowId)
+        assertEquals(listOf("s1", "s2"), hideActive.sessions.map { it.id })
+
+        val hideLastOfS2 = filterPendingClosedTab(state, "host-a", PendingTabClose(undoable = TabCloseTarget("host-a", "s2", "w3")))
+        assertNull(hideLastOfS2.views["s2"])
+        assertEquals(listOf("s1"), hideLastOfS2.sessions.map { it.id })
+
+        // Closing on a different host leaves this host's state untouched.
+        assertEquals(state, filterPendingClosedTab(state, "host-b", PendingTabClose(undoable = TabCloseTarget("host-a", "s1", "w1"))))
     }
 }

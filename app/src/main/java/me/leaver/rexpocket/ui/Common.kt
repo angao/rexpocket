@@ -1,5 +1,6 @@
 package me.leaver.rexpocket.ui
 
+import android.annotation.SuppressLint
 import android.content.ActivityNotFoundException
 import android.content.ClipData
 import android.content.ClipboardManager
@@ -10,11 +11,18 @@ import android.provider.Settings
 import android.widget.Toast
 import androidx.annotation.DrawableRes
 import androidx.annotation.StringRes
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.AnimationVector1D
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -135,27 +143,11 @@ private val SheetFieldShape = RoundedCornerShape(Radius.groupCard)
 @Composable
 internal fun PrimaryButton(label: String, enabled: Boolean = true, onClick: () -> Unit) {
     val interaction = remember { MutableInteractionSource() }
-    val dark = Colors.isDark
-    val fill = if (enabled) {
-        Colors.accentFill.copy(alpha = if (dark) 0.84f else 0.88f)
-    } else {
-        Colors.glassOrb
-    }
-    val shadowColor = if (enabled) {
-        Colors.accent.copy(alpha = if (dark) 0.42f else 0.28f)
-    } else {
-        Color.Black.copy(alpha = if (dark) 0.28f else 0.10f)
-    }
     Box(
         Modifier
             .fillMaxWidth()
             .height(50.dp)
-            .glassOrb(
-                fill = { fill },
-                shadowColor = shadowColor,
-                lift = enabled,
-                shape = CapsuleShape,
-            )
+            .accentGlassOrb(enabled = enabled, shape = CapsuleShape)
             .clickable(
                 interactionSource = interaction,
                 indication = LocalIndication.current,
@@ -245,9 +237,9 @@ private fun rememberSyncedTextFieldState(
  */
 @Composable
 internal fun Field(
-    hint: String? = null,
     value: String,
     modifier: Modifier = Modifier,
+    hint: String? = null,
     autoFocus: Boolean = false,
     password: Boolean = false,
     singleLine: Boolean = true,
@@ -451,55 +443,113 @@ internal fun SheetSearchBar(
     )
 }
 
-/** Shared rename prompt for sessions, tabs, and panes. */
+/** Top-centered floating Liquid Glass undo pill shown briefly after closing a tab. */
+@Composable
+internal fun TabClosedUndoPill(
+    visible: Boolean,
+    onUndo: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val undoLabel = stringResource(R.string.action_undo)
+    AnimatedVisibility(
+        visible = visible,
+        modifier = modifier,
+        enter = fadeIn(tween(180, easing = SheetEaseOut)) +
+                scaleIn(initialScale = 0.88f, animationSpec = spring(dampingRatio = 0.80f, stiffness = 380f)) +
+                slideInVertically(animationSpec = spring(dampingRatio = 0.82f, stiffness = 380f)) { -it / 2 },
+        exit = fadeOut(tween(150, easing = SheetEaseOut)) +
+                scaleOut(targetScale = 0.92f, animationSpec = tween(150, easing = SheetEaseOut)) +
+                slideOutVertically(animationSpec = tween(150, easing = SheetEaseOut)) { -it / 2 },
+    ) {
+        Row(
+            Modifier
+                .height(48.dp)
+                .liquidGlass(CapsuleShape, touch = GlassTouch.Lift)
+                .clickable(
+                    role = Role.Button,
+                    onClickLabel = undoLabel,
+                    onClick = onUndo,
+                )
+                .padding(start = 18.dp, end = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Text(
+                stringResource(R.string.tab_closed),
+                color = Colors.ink,
+                fontSize = TextStyles.subhead,
+                fontWeight = FontWeight.Medium,
+                maxLines = 1,
+            )
+            Box(
+                Modifier
+                    .size(36.dp)
+                    .clip(CircleShape)
+                    .background(Colors.key),
+                contentAlignment = Alignment.Center,
+            ) {
+                Glyph(R.drawable.ic_undo, Colors.ink, size = 18.dp)
+            }
+        }
+    }
+}
+
+/** Shared Liquid Glass rename sheet for sessions, tabs, and panes (`× / title / ✓` + single card). */
 @Composable
 internal fun RenameDialog(
     title: String,
     currentLabel: String,
     key: Any,
+    placeholder: String? = null,
     allowBlank: Boolean = false,
     onDismiss: () -> Unit,
     onSave: (String) -> Unit,
 ) {
     var text by remember(key) { mutableStateOf(currentLabel) }
-    val trimmed = text.trim()
-    val canSave = trimmed != currentLabel && (allowBlank || trimmed.isNotEmpty())
-    val submit = {
-        if (canSave) {
-            onSave(trimmed)
-            onDismiss()
+    val canConfirm = allowBlank || text.trim().isNotEmpty()
+    val resolvedPlaceholder = placeholder?.takeIf { it.isNotBlank() } ?: stringResource(R.string.field_name)
+
+    ActionSheet(onDismiss = onDismiss, imeAware = true) {
+        val keyboard = LocalSoftwareKeyboardController.current
+        val dismissSheet = LocalSheetDismiss.current ?: onDismiss
+        val closeSheet: () -> Unit = {
+            keyboard?.hide()
+            dismissSheet()
         }
-    }
-    ConfirmDialog(
-        title = title,
-        confirmLabel = stringResource(R.string.action_save),
-        imeAware = true,
-        confirmEnabled = canSave,
-        onDismiss = onDismiss,
-        onConfirm = submit,
-    ) {
-        Column(
-            Modifier.fillMaxWidth(),
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(12.dp),
-        ) {
-            if (allowBlank) {
-                Text(
-                    stringResource(R.string.rename_restore_default_hint),
-                    color = Colors.muted,
-                    fontSize = TextStyles.label,
-                    lineHeight = labelLeading,
-                    textAlign = androidx.compose.ui.text.style.TextAlign.Center,
-                )
+        val submit: () -> Unit = {
+            val trimmed = text.trim()
+            if (allowBlank || trimmed.isNotEmpty()) {
+                if (trimmed != currentLabel) onSave(trimmed)
+                closeSheet()
             }
+        }
+        SheetActionHeader(
+            title = title,
+            canConfirm = canConfirm,
+            onCancel = closeSheet,
+            onConfirm = submit,
+        )
+        Spacer(Modifier.height(Space.m))
+        key(key) {
             Field(
                 value = text,
+                placeholder = resolvedPlaceholder,
                 autoFocus = true,
-                placeholder = stringResource(R.string.field_name),
                 clearable = true,
                 imeAction = ImeAction.Done,
                 onDone = submit,
                 onChange = { text = it },
+            )
+        }
+        if (allowBlank) {
+            Text(
+                stringResource(R.string.rename_restore_default_hint),
+                color = Colors.muted,
+                fontSize = TextStyles.label,
+                lineHeight = labelLeading,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 10.dp),
             )
         }
     }
@@ -550,7 +600,7 @@ internal fun rememberSettledPhase(phase: Phase): Phase {
     var settled by remember { mutableStateOf(phase) }
     LaunchedEffect(phase) {
         if (shouldDelayPhaseDisplay(settled, phase)) {
-            delay(RECONNECT_QUIET_MS)
+            delay(RECONNECT_QUIET_MS.milliseconds)
             settled = phase
         } else {
             settled = phase
@@ -707,7 +757,8 @@ internal data class SwipeAction(
     @DrawableRes val icon: Int,
     val label: String,
     val fill: Color,
-    val onClick: () -> Unit,
+    val contentColor: Color,
+    val onClick: (anchor: AnchorBounds) -> Unit,
 )
 
 private val SWIPE_ACTION_BUTTON_SIZE = 48.dp
@@ -821,6 +872,8 @@ internal class SwipeDismissHandle(
         rowCoordsRef.value = coords
     }
 
+    fun rowBounds(): Rect? = rowCoordsRef.value?.takeIf { it.isAttached }?.boundsInRoot()
+
     fun updateActionsBounds(coords: LayoutCoordinates) {
         actionsCoordsRef.value = coords
     }
@@ -900,6 +953,7 @@ private fun Path.setHorizontalRoundRect(
  * Grouped card column whose rows support horizontal swipe-to-reveal with adjacent-row corner
  * splitting and fading hairlines.
  */
+@SuppressLint("ModifierParameter")
 @Composable
 internal fun <T> SwipeableCardGroup(
     groupKey: Any,
@@ -1035,16 +1089,26 @@ private fun SwipeableCardRow(
     }
 
     val swipeHandle = rememberSwipeDismissHandle(offsetX, dir) { settle(false) }
+    val rowAnchor = rememberAnchorBounds()
     val revealed by remember(enabled, dir, offsetX) { derivedStateOf { enabled && offsetX.value * dir > 0.5f } }
     Box(
         Modifier
             .fillMaxWidth()
-            .onGloballyPositioned(swipeHandle::updateRowBounds)
+            .onGloballyPositioned { coords ->
+                swipeHandle.updateRowBounds(coords)
+                rowAnchor.coords = coords
+            }
             .semantics {
                 if (enabled) {
                     customActions = listOf(
-                        CustomAccessibilityAction(primaryAction.label) { currentPrimary(); true },
-                        CustomAccessibilityAction(secondaryAction.label) { currentSecondary(); true },
+                        CustomAccessibilityAction(primaryAction.label) {
+                            currentPrimary(rowAnchor)
+                            true
+                        },
+                        CustomAccessibilityAction(secondaryAction.label) {
+                            currentSecondary(rowAnchor)
+                            true
+                        },
                     )
                 }
             },
@@ -1060,7 +1124,8 @@ private fun SwipeableCardRow(
                         .padding(end = 2.dp)
                         .onGloballyPositioned(swipeHandle::updateActionsBounds)
                         .graphicsLayer {
-                            val p = if (actionsWidthPx > 0f) (offsetX.value * dir / actionsWidthPx).coerceIn(0f, 1f) else 0f
+                            val p =
+                                if (actionsWidthPx > 0f) (offsetX.value * dir / actionsWidthPx).coerceIn(0f, 1f) else 0f
                             val s = 0.72f + 0.28f * p
                             scaleX = s
                             scaleY = s
@@ -1073,17 +1138,19 @@ private fun SwipeableCardRow(
                         icon = primaryAction.icon,
                         label = primaryAction.label,
                         fill = primaryAction.fill,
+                        contentColor = primaryAction.contentColor,
                     ) {
                         settle(false)
-                        currentPrimary()
+                        currentPrimary(rowAnchor)
                     }
                     SwipeActionCircle(
                         icon = secondaryAction.icon,
                         label = secondaryAction.label,
                         fill = secondaryAction.fill,
+                        contentColor = secondaryAction.contentColor,
                     ) {
                         settle(false)
-                        currentSecondary()
+                        currentSecondary(rowAnchor)
                     }
                 }
             }
@@ -1190,9 +1257,10 @@ private fun SwipeableCardRow(
 
 @Composable
 private fun SwipeActionCircle(
-    icon: Int,
+    @DrawableRes icon: Int,
     label: String,
     fill: Color,
+    contentColor: Color,
     onClick: () -> Unit,
 ) {
     val interaction = remember { MutableInteractionSource() }
@@ -1212,7 +1280,7 @@ private fun SwipeActionCircle(
             ),
         contentAlignment = Alignment.Center,
     ) {
-        Glyph(icon, Colors.onAccent, size = 20.dp)
+        Glyph(icon, contentColor, size = 20.dp)
     }
 }
 

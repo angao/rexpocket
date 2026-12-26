@@ -44,17 +44,19 @@ import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.graphics.graphicsLayer
@@ -79,10 +81,12 @@ import kotlinx.coroutines.launch
 import com.kyant.backdrop.backdrops.layerBackdrop
 import me.leaver.rexpocket.R
 import me.leaver.rexpocket.core.ListedSession
+import me.leaver.rexpocket.core.Phase
 import me.leaver.rexpocket.core.PocketState
 import me.leaver.rexpocket.core.SessionView
 import me.leaver.rexpocket.core.WindowInfo
 import me.leaver.rexpocket.data.HostIcon
+import me.leaver.rexpocket.data.SavedHost
 
 internal fun sessionGridPages(state: PocketState, fallbackView: SessionView): List<ListedSession> =
     state.sessions.ifEmpty { listOf(ListedSession(fallbackView.sessionId, fallbackView.label)) }
@@ -113,6 +117,9 @@ internal fun sessionGridViewFor(
 internal fun SessionGridSheet(
     state: PocketState,
     view: SessionView,
+    hostId: String?,
+    hosts: List<SavedHost>,
+    hostStates: Map<String, PocketState> = emptyMap(),
     hostLabel: String,
     hostIcon: HostIcon = HostIcon.Desktop,
     onDismiss: () -> Unit,
@@ -120,9 +127,12 @@ internal fun SessionGridSheet(
     onTabActions: (sessionId: String, windowId: String) -> Unit,
     onNewTab: (sessionId: String) -> Unit,
     onOpenSession: (sessionId: String) -> Unit,
-    onOpenSessionsList: () -> Unit,
+    onSelectHost: (SavedHost) -> Unit,
+    onAddHost: () -> Unit,
     onOpenActions: (sessionId: String) -> Unit,
 ) {
+    var hostMenuOpen by remember { mutableStateOf(false) }
+    val popoverOverlay = remember { SheetOverlayState() }
     val pages = sessionGridPages(state, view)
     val pageIds = pages.map { it.id }
     val initialIndex = remember {
@@ -299,11 +309,10 @@ internal fun SessionGridSheet(
                     Spacer(Modifier.width(10.dp))
                     Column(Modifier.weight(1f)) {
                         if (headerTitle != null) {
-                            SingleLineLabel(
-                                headerTitle.text,
+                            TabTitleLabel(
+                                title = headerTitle,
                                 color = Colors.ink,
                                 fontWeight = FontWeight.SemiBold,
-                                keepPathEnd = headerTitle.fromDirectory,
                             )
                             Text(
                                 headerSessionLabel,
@@ -349,29 +358,49 @@ internal fun SessionGridSheet(
                     ),
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {
-                Row(
-                    Modifier
-                        .heightIn(min = 48.dp)
-                        .liquidGlass(CapsuleShape, touch = GlassTouch.Lift)
-                        .clickable(
-                            role = Role.Button,
-                            onClick = onOpenSessionsList,
+                Box {
+                    Row(
+                        Modifier
+                            .heightIn(min = 48.dp)
+                            .liquidGlass(CapsuleShape, touch = GlassTouch.Lift)
+                            .clickable(
+                                role = Role.Button,
+                                onClickLabel = stringResource(R.string.action_switch_host),
+                                onClick = { hostMenuOpen = !hostMenuOpen },
+                            )
+                            .padding(horizontal = 16.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Glyph(hostIcon.drawableRes, Colors.ink, size = 18.dp)
+                        Spacer(Modifier.width(8.dp))
+                        Text(
+                            hostLabel.ifBlank { stringResource(R.string.sessions) },
+                            color = Colors.ink,
+                            fontSize = TextStyles.subhead,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false),
                         )
-                        .padding(horizontal = 16.dp, vertical = 10.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Glyph(hostIcon.drawableRes, Colors.ink, size = 18.dp)
-                    Spacer(Modifier.width(8.dp))
-                    Text(
-                        hostLabel.ifBlank { stringResource(R.string.sessions) },
-                        color = Colors.ink,
-                        fontSize = TextStyles.subhead,
-                        fontWeight = FontWeight.SemiBold,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
+                        Spacer(Modifier.width(6.dp))
+                        Glyph(R.drawable.ic_swap, Colors.muted, size = 16.dp)
+                    }
+                    HostSwitcherPopover(
+                        expanded = hostMenuOpen,
+                        hosts = hosts,
+                        hostStates = hostStates,
+                        currentHostId = hostId,
+                        overlay = popoverOverlay,
+                        onSelectHost = { host ->
+                            hostMenuOpen = false
+                            if (host.id != hostId) onSelectHost(host)
+                        },
+                        onAddHost = {
+                            hostMenuOpen = false
+                            onAddHost()
+                        },
+                        onDismissRequest = { hostMenuOpen = false },
                     )
-                    Spacer(Modifier.width(6.dp))
-                    Glyph(R.drawable.ic_swap, Colors.muted, size = 16.dp)
                 }
                 Spacer(Modifier.height(8.dp))
                 Text(
@@ -445,6 +474,139 @@ internal fun SessionGridSheet(
                 }
             }
         }
+        SheetOverlayHost(popoverOverlay, gridBackdrop)
+    }
+}
+
+private val HostMenuRowShape = RoundedCornerShape(Radius.card)
+
+@Composable
+private fun HostSwitcherPopover(
+    expanded: Boolean,
+    hosts: List<SavedHost>,
+    hostStates: Map<String, PocketState>,
+    currentHostId: String?,
+    overlay: SheetOverlayState,
+    onSelectHost: (SavedHost) -> Unit,
+    onAddHost: () -> Unit,
+    onDismissRequest: () -> Unit,
+) {
+    GlassPopover(
+        expanded = expanded,
+        onDismissRequest = onDismissRequest,
+        overlay = overlay,
+        minWidth = 232.dp,
+        maxWidth = 268.dp,
+        alignment = PopoverAlignment.Center,
+        anchorGap = 12.dp,
+        dimScale = 0.45f,
+    ) {
+        Column(
+            Modifier
+                .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 8.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(2.dp),
+        ) {
+            Column(
+                Modifier.fillMaxWidth().selectableGroup(),
+                verticalArrangement = Arrangement.spacedBy(2.dp),
+            ) {
+                hosts.forEach { host ->
+                    val phase = hostStates[host.id]?.phase
+                    HostSwitcherRow(
+                        icon = host.icon.drawableRes,
+                        iconTint = when (phase) {
+                            Phase.Live -> Colors.ink
+                            Phase.Failed -> Colors.danger
+                            else -> Colors.muted
+                        },
+                        statusDot = when (phase) {
+                            Phase.Failed -> Colors.danger
+                            else -> null
+                        },
+                        label = host.label,
+                        selected = host.id == currentHostId,
+                        onClick = { onSelectHost(host) },
+                    )
+                }
+            }
+            if (hosts.isNotEmpty()) {
+                Box(
+                    Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 4.dp)
+                        .height(0.5.dp)
+                        .background(Colors.line),
+                )
+            }
+            HostSwitcherRow(
+                icon = R.drawable.ic_host_add,
+                iconTint = Colors.accent,
+                statusDot = null,
+                label = stringResource(R.string.action_add_host),
+                selected = null,
+                onClick = onAddHost,
+            )
+        }
+    }
+}
+
+@Composable
+private fun HostSwitcherRow(
+    icon: Int,
+    iconTint: Color,
+    statusDot: Color?,
+    label: String,
+    selected: Boolean?,
+    onClick: () -> Unit,
+) {
+    val interaction = remember { MutableInteractionSource() }
+    val clickModifier = if (selected != null) {
+        Modifier.selectable(
+            selected = selected,
+            interactionSource = interaction,
+            indication = LocalIndication.current,
+            role = Role.RadioButton,
+            onClick = onClick,
+        )
+    } else {
+        Modifier.clickable(
+            interactionSource = interaction,
+            indication = LocalIndication.current,
+            role = Role.Button,
+            onClick = onClick,
+        )
+    }
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .glassPressScale(interaction, pressedScale = 0.97f)
+            .heightIn(min = 48.dp)
+            .clip(HostMenuRowShape)
+            .then(clickModifier)
+            .padding(horizontal = 12.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Glyph(icon, iconTint, size = 20.dp)
+        Spacer(Modifier.width(12.dp))
+        Text(
+            label,
+            color = Colors.ink,
+            fontSize = TextStyles.body,
+            fontWeight = FontWeight.Medium,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f),
+        )
+        if (statusDot != null && selected != true) {
+            Spacer(Modifier.width(8.dp))
+            Dot(statusDot, 7.dp)
+        }
+        if (selected == true) {
+            Spacer(Modifier.width(10.dp))
+            Glyph(R.drawable.ic_check, Colors.accent, size = 18.dp)
+        }
     }
 }
 
@@ -517,23 +679,15 @@ private fun TabPreviewCard(
         window.blocks.firstNotNullOfOrNull { state.blockStatus[it.id]?.takeIf { r -> r.isActive } }
             ?: window.blocks.firstNotNullOfOrNull { state.blockStatus[it.id] }
     }
-    val paneLines = remember(window, state.programs, state.blockStatus) {
+    val paneLines = remember(window, state.programs, state.directories, state.blockStatus) {
         window.blocks.take(3).map { block ->
-            paneTitle(block, state.programs[block.id]) to state.blockStatus[block.id]
+            paneTitle(block, state.programs[block.id], state.directories[block.id]?.displayPath) to state.blockStatus[block.id]
         }
     }
-    val busy = activity?.isActive == true
     val dark = Colors.isDark
     val interaction = remember { MutableInteractionSource() }
     val previewTint = terminalPreviewTint(themeColors.background, dark)
-    val accent = Colors.accent
-    val activeRim = remember(dark, accent) {
-        Brush.linearGradient(
-            0.0f to accent.copy(alpha = 0.92f),
-            0.5f to accent.copy(alpha = 0.42f),
-            1.0f to accent.copy(alpha = 0.78f),
-        )
-    }
+    val activeBorderColor = if (dark) Colors.ink.copy(alpha = 0.78f) else Colors.ink.copy(alpha = 0.52f)
 
     Column(
         Modifier
@@ -560,12 +714,10 @@ private fun TabPreviewCard(
                                 dark = dark,
                                 radius = 12.dp,
                                 offsetY = 3.dp,
-                                color = Colors.accent.copy(alpha = if (dark) 0.36f else 0.24f),
                             )
                             .clip(PreviewCardShape)
                             .background(previewTint)
-                            .background(Colors.accent.copy(alpha = if (dark) 0.07f else 0.05f))
-                            .border(1.25.dp, activeRim, PreviewCardShape)
+                            .border(1.75.dp, activeBorderColor, PreviewCardShape)
                     } else {
                         Modifier.glassCard(shape = PreviewCardShape, surfaceColor = previewTint)
                     },
@@ -655,25 +807,20 @@ private fun TabPreviewCard(
             }
         }
 
-        // Card footer below thumbnail: icon + title + status dot
+        // Card footer below thumbnail: icon + title
         Row(
             Modifier.fillMaxWidth().padding(top = 8.dp, start = 2.dp, end = 2.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             TabPaneIcons(window, state, size = 22.dp, outline = iconOutline)
             Spacer(Modifier.width(8.dp))
-            SingleLineLabel(
-                title.text,
+            TabTitleLabel(
+                title = title,
                 color = Colors.ink,
                 fontSize = TextStyles.label,
                 fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
-                keepPathEnd = title.fromDirectory,
                 modifier = Modifier.weight(1f),
             )
-            if (busy) {
-                Spacer(Modifier.width(4.dp))
-                Dot(statusTint(activity), 6.dp)
-            }
         }
     }
 }

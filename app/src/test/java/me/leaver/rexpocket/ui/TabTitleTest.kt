@@ -30,14 +30,25 @@ class TabTitleTest {
     )
 
     @Test
-    fun `shell tab with directory shows only directory`() {
+    fun `shell tab with directory shows program alongside directory`() {
         val state = PocketState(
             programs = mapOf("b1" to "zsh"),
             directories = mapOf("b1" to WorkingDirectory("/home/dev")),
         )
         val title = resolveTabTitle(view, generated, state) { "Tab $it" }
-        assertEquals("/home/dev", title.text)
+        assertEquals("zsh", title.text)
+        assertEquals("/home/dev", title.detail)
+        assertEquals("zsh /home/dev", title.fullText)
         assertTrue(title.fromDirectory)
+
+        val dirOnly = resolveTabTitle(
+            view,
+            generated,
+            PocketState(directories = mapOf("b1" to WorkingDirectory("/home/dev"))),
+        ) { "Tab $it" }
+        assertEquals("/home/dev", dirOnly.text)
+        assertEquals(null, dirOnly.detail)
+        assertTrue(dirOnly.fromDirectory)
     }
 
     @Test
@@ -95,5 +106,28 @@ class TabTitleTest {
         val app = resolveTabTitle(view, generated, appState) { "Tab $it" }
         assertEquals("claude", app.text)
         assertFalse(app.fromDirectory)
+    }
+
+    @Test
+    fun `generated tab and default shell pane labels normalize to empty for rename editing`() {
+        assertEquals("", customTabLabel("Window 1234abcd"))
+        assertEquals("nats", customTabLabel("nats"))
+        assertEquals("", customPaneLabel("shell"))
+        assertEquals("server", customPaneLabel("server"))
+    }
+
+    @Test
+    fun `default rename placeholders ignore custom tab and pane labels`() {
+        val state = PocketState(
+            programs = mapOf("b1" to "zsh", "b2" to "zsh"),
+            directories = mapOf(
+                "b1" to WorkingDirectory("/home/dev"),
+                "b2" to WorkingDirectory("/srv/app"),
+            ),
+        )
+        val defaultTab = resolveTabTitle(view, named, state, ignoreWindowLabel = true) { "Tab $it" }
+        assertEquals("zsh /home/dev", defaultTab.fullText)
+        assertEquals("zsh /srv/app", defaultPaneTitle("zsh", "/srv/app"))
+        assertEquals("server", paneTitle(namedPaneBlock, "zsh", "/srv/app"))
     }
 }

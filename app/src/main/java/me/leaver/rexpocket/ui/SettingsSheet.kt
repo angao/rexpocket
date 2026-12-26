@@ -70,6 +70,7 @@ import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.repeatOnLifecycle
+import kotlin.time.Duration.Companion.milliseconds
 import kotlinx.coroutines.delay
 import me.leaver.rexpocket.BuildConfig
 import me.leaver.rexpocket.R
@@ -845,7 +846,7 @@ private fun SheetScope.SettingsRemoteHostsPage(
     val sshKeySummary = stringResource(
         if (sshKey != null) R.string.ssh_key_status_created else R.string.ssh_key_status_none,
     )
-    var confirmDeleteHost by remember { mutableStateOf<SavedHost?>(null) }
+    var confirmDeleteHost by remember { mutableStateOf<Pair<SavedHost, AnchorBounds>?>(null) }
     if (hosts.isNotEmpty()) {
         GroupCaption(stringResource(R.string.remote_hosts_section))
         RemoteHostsCard(
@@ -853,7 +854,7 @@ private fun SheetScope.SettingsRemoteHostsPage(
             hostStates = hostStates,
             onEditHost = onEditHost,
             onReconnectHost = { model.reconnectHost(it.id) },
-            onRequestDeleteHost = { confirmDeleteHost = it },
+            onRequestDeleteHost = { host, anchor -> confirmDeleteHost = host to anchor },
         )
     }
     Group {
@@ -873,12 +874,13 @@ private fun SheetScope.SettingsRemoteHostsPage(
     }
     SheetFooter(stringResource(R.string.ssh_key_remote_hosts_footer))
 
-    confirmDeleteHost?.let { host ->
+    confirmDeleteHost?.let { (host, anchor) ->
         ConfirmDialog(
             title = stringResource(R.string.confirm_delete_host, host.label),
             body = stringResource(R.string.confirm_delete_host_body),
             confirmLabel = stringResource(R.string.action_delete),
             destructive = true,
+            anchor = anchor,
             onDismiss = { confirmDeleteHost = null },
             onConfirm = {
                 confirmDeleteHost = null
@@ -894,7 +896,7 @@ private fun RemoteHostsCard(
     hostStates: Map<String, PocketState>,
     onEditHost: (SavedHost) -> Unit,
     onReconnectHost: (SavedHost) -> Unit,
-    onRequestDeleteHost: (SavedHost) -> Unit,
+    onRequestDeleteHost: (SavedHost, AnchorBounds) -> Unit,
 ) {
     val surfaceColor = Colors.sheetCard
     val borderColor = sheetCardBorderColor(Colors.isDark)
@@ -916,6 +918,7 @@ private fun RemoteHostsCard(
                 icon = R.drawable.ic_refresh,
                 label = reconnectLabel,
                 fill = Colors.okFill,
+                contentColor = Colors.onOkFill,
                 onClick = { onReconnectHost(host) },
             )
         },
@@ -924,7 +927,8 @@ private fun RemoteHostsCard(
                 icon = R.drawable.ic_delete,
                 label = deleteLabel,
                 fill = Colors.dangerFill,
-                onClick = { onRequestDeleteHost(host) },
+                contentColor = Colors.onDangerFill,
+                onClick = { anchor -> onRequestDeleteHost(host, anchor) },
             )
         },
     ) { host ->
@@ -1433,7 +1437,7 @@ private fun BlinkingPreviewCursor(
         if (!cursorSettings.blink) return@LaunchedEffect
         lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
             while (true) {
-                delay(530L)
+                delay(530.milliseconds)
                 blinkOn = !blinkOn
             }
         }

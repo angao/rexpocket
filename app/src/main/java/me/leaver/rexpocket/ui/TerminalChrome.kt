@@ -76,6 +76,7 @@ import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlin.math.roundToInt
+import kotlin.time.Duration.Companion.milliseconds
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.StateFlow
 import me.leaver.rexpocket.R
@@ -102,7 +103,7 @@ internal fun TermBanner(state: PocketState, onRetry: () -> Unit, onDismiss: (Lon
     val currentOnDismiss by rememberUpdatedState(onDismiss)
     LaunchedEffect(notice?.id) {
         if (notice != null) {
-            delay(NOTICE_MS)
+            delay(NOTICE_MS.milliseconds)
             currentOnDismiss(notice.id)
         }
     }
@@ -152,11 +153,6 @@ internal fun SessionTopBar(
     val tab = view?.activeWindow()
     val status = view?.focusedBlock()?.let { state.blockStatus[it.id] }
     val tabTitle = if (view != null && tab != null) resolveTabTitle(view, tab, state) { "" } else null
-    val title = if (view == null) {
-        state.endpointLabel.ifBlank { stringResource(R.string.app_name) }
-    } else {
-        tabTitle?.text.orEmpty()
-    }
     Row(
         modifier.fillMaxWidth().height(64.dp).padding(horizontal = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -222,16 +218,30 @@ internal fun SessionTopBar(
             Spacer(Modifier.width(10.dp))
             Column(Modifier.weight(1f)) {
                 // Keep the session row in place while the pane's title is loading.
-                SingleLineLabel(
-                    title,
-                    color = Colors.ink,
-                    fontWeight = FontWeight.SemiBold,
-                    keepPathEnd = tabTitle?.fromDirectory == true,
-                )
+                if (tabTitle != null) {
+                    TabTitleLabel(
+                        title = tabTitle,
+                        color = Colors.ink,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                } else {
+                    SingleLineLabel(
+                        if (view == null) state.endpointLabel.ifBlank { stringResource(R.string.app_name) } else "",
+                        color = Colors.ink,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                }
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     val displayPhase = rememberSettledPhase(state.phase)
-                    Dot(status?.let { statusTint(it) } ?: phaseTint(displayPhase), 6.dp)
-                    Spacer(Modifier.width(6.dp))
+                    val dotColor = when {
+                        status != null && status.state != "idle" -> statusTint(status)
+                        displayPhase != Phase.Live -> phaseTint(displayPhase)
+                        else -> null
+                    }
+                    if (dotColor != null) {
+                        Dot(dotColor, 6.dp)
+                        Spacer(Modifier.width(6.dp))
+                    }
                     Text(
                         view?.label ?: phaseText(state.copy(phase = displayPhase)),
                         color = Colors.muted,
@@ -273,7 +283,7 @@ internal fun OtherHolderNotice(
     LaunchedEffect(visible) {
         if (visible) {
             // Only an ownership that stays elsewhere is worth saying: the first claim is not.
-            delay(700)
+            delay(700.milliseconds)
             shown = true
         } else {
             shown = false
@@ -801,28 +811,54 @@ internal fun tabTitle(view: SessionView, window: WindowInfo, state: PocketState)
     return resolveTabTitle(view, window, state) { index -> resources.getString(R.string.tab_number, index) }
 }
 
+/** Default title shown when a tab's custom label is cleared (ignoring [WindowInfo.label]). */
+@Composable
+internal fun defaultTabTitle(view: SessionView, window: WindowInfo, state: PocketState): TabTitle {
+    val resources = LocalResources.current
+    return resolveTabTitle(
+        view = view,
+        window = window,
+        state = state,
+        ignoreWindowLabel = true,
+    ) { index -> resources.getString(R.string.tab_number, index) }
+}
+
 internal fun resolveTabTitle(
     view: SessionView,
     window: WindowInfo,
     state: PocketState,
+    ignoreWindowLabel: Boolean = false,
     numberFallback: (Int) -> String,
 ): TabTitle {
-    namedTabTitle(window, state)?.let { return TabTitle(it) }
-    val path = window.focusedBlock()?.id?.let { state.directories[it]?.displayPath }
-    if (path != null) return TabTitle(path, fromDirectory = true)
+    namedTabTitle(window, state, ignoreWindowLabel)?.let { return TabTitle(it) }
     val program = tabProgram(window, state)?.takeIf { it.isNotBlank() }
-    if (program != null) return TabTitle(program)
+    val path = window.focusedBlock()?.id?.let { state.directories[it]?.displayPath }
+    if (program != null && path != null) return TabTitle(text = program, detail = path, fromDirectory = true)
+    if (path != null) return TabTitle(text = path, fromDirectory = true)
+    if (program != null) return TabTitle(text = program)
     return TabTitle(numberFallback(view.windows.indexOf(window) + 1))
 }
 
 internal data class TabTitle(
     val text: String,
+    val detail: String? = null,
     val fromDirectory: Boolean = false,
-)
+) {
+    /** Full single-string representation for placeholders, search, and rename prompts. */
+    val fullText: String get() = if (detail != null) "$text $detail" else text
+}
+
+/** Custom tab label for editing, or blank when still at Rex's generated default (`Window <hex>`). */
+internal fun customTabLabel(label: String): String =
+    if (GENERATED_WINDOW_LABEL.matches(label)) "" else label
+
+/** Custom pane label for editing, or blank when still at Rex's default (`shell`). */
+internal fun customPaneLabel(label: String): String =
+    if (label == "shell") "" else label
 
 /** A custom tab/pane label, program title, or non-shell program name that identifies the tab on its own. */
-private fun namedTabTitle(window: WindowInfo, state: PocketState): String? {
-    if (!GENERATED_WINDOW_LABEL.matches(window.label)) return window.label
+private fun namedTabTitle(window: WindowInfo, state: PocketState, ignoreWindowLabel: Boolean = false): String? {
+    if (!ignoreWindowLabel && !GENERATED_WINDOW_LABEL.matches(window.label)) return window.label
     val focused = window.focusedBlock() ?: return null
     focused.label.takeIf { it.isNotBlank() && it != "shell" }?.let { return it }
     return state.titles[focused.id] ?: state.programs[focused.id]?.takeUnless { programMark(it) == ProgramMark.Shell }
@@ -832,10 +868,22 @@ private fun namedTabTitle(window: WindowInfo, state: PocketState): String? {
 internal fun tabProgram(window: WindowInfo, state: PocketState): String? =
     window.focusedBlock()?.id?.let { state.programs[it] }
 
-/** A pane left at the default "shell" label is named after the program running in it. */
-internal fun paneTitle(block: BlockInfo, program: String? = null): String {
+/** Default pane title when left at `"shell"` (foreground program, plus directory for shells). */
+internal fun defaultPaneTitle(program: String? = null, directory: String? = null, fallback: String = "shell"): String {
     val app = program?.takeIf { it.isNotBlank() }
-    return if (block.label == "shell" && app != null) app else block.label
+    val dir = directory?.takeIf { it.isNotBlank() }
+    return when {
+        app != null && dir != null && programMark(app) == ProgramMark.Shell -> "$app $dir"
+        app != null -> app
+        dir != null -> dir
+        else -> fallback
+    }
+}
+
+/** A pane left at the default "shell" label shows its foreground program (plus directory for shells). */
+internal fun paneTitle(block: BlockInfo, program: String? = null, directory: String? = null): String {
+    if (block.label != "shell") return block.label
+    return defaultPaneTitle(program, directory, fallback = block.label)
 }
 
 /** What the program in the pane is doing, in the app's words; null when Rex has not said. */
@@ -876,6 +924,48 @@ internal fun phaseTint(phase: Phase): Color = when (phase) {
     Phase.Failed -> Colors.danger
     Phase.Connecting, Phase.Reconnecting -> Colors.amber
     else -> Colors.muted
+}
+
+/** Renders [TabTitle] on one line, styling a trailing shell working directory in muted ink. */
+@Composable
+internal fun TabTitleLabel(
+    title: TabTitle,
+    color: Color,
+    modifier: Modifier = Modifier,
+    fontSize: TextUnit = TextStyles.body,
+    fontWeight: FontWeight? = null,
+) {
+    if (title.detail == null) {
+        SingleLineLabel(
+            label = title.text,
+            color = color,
+            modifier = modifier,
+            fontSize = fontSize,
+            fontWeight = fontWeight,
+            keepPathEnd = title.fromDirectory,
+        )
+    } else {
+        Row(modifier, verticalAlignment = Alignment.CenterVertically) {
+            Text(
+                text = title.text,
+                color = color,
+                fontSize = fontSize,
+                fontWeight = fontWeight,
+                maxLines = 1,
+                softWrap = false,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Spacer(Modifier.width(6.dp))
+            SingleLineLabel(
+                label = title.detail,
+                color = Colors.muted,
+                fontSize = fontSize,
+                fontWeight = FontWeight.Normal,
+                keepPathEnd = title.fromDirectory,
+                modifier = Modifier.weight(1f, fill = false),
+            )
+        }
+    }
 }
 
 /** Single-line label that middle-ellipsizes paths so their last directory stays visible. */

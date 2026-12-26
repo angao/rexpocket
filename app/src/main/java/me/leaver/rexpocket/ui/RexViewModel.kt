@@ -6,6 +6,8 @@ import android.os.SystemClock
 import android.util.Log
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import kotlin.time.Duration.Companion.milliseconds
+import kotlin.time.Duration.Companion.seconds
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Deferred
@@ -41,7 +43,9 @@ import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.mapNotNull
 import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
+import kotlinx.coroutines.joinAll
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -104,13 +108,41 @@ import okhttp3.OkHttpClient
 
 // One control connection per monitored host; terminal selection is independent of monitoring.
 
+internal data class TabCloseTarget(
+    val hostId: String,
+    val sessionId: String,
+    val windowId: String,
+) {
+    fun matches(hostId: String, sessionId: String, windowId: String): Boolean =
+        this.hostId == hostId && this.sessionId == sessionId && this.windowId == windowId
+}
+
+internal data class PendingTabClose(
+    val undoable: TabCloseTarget? = null,
+    val committing: Set<TabCloseTarget> = emptySet(),
+) {
+    val canUndo: Boolean get() = undoable != null
+
+    fun hides(hostId: String, sessionId: String, windowId: String): Boolean =
+        undoable?.matches(hostId, sessionId, windowId) == true ||
+            committing.any { it.matches(hostId, sessionId, windowId) }
+
+    fun without(predicate: (TabCloseTarget) -> Boolean): PendingTabClose? {
+        val nextUndoable = undoable?.takeUnless(predicate)
+        val nextCommitting = committing.filterNotTo(LinkedHashSet(), predicate)
+        return if (nextUndoable == null && nextCommitting.isEmpty()) null else PendingTabClose(nextUndoable, nextCommitting)
+    }
+}
+
 /** What the session list is waiting on: one of its rows, or a session still being created. */
 sealed interface Opening {
     val hostId: String
     val sessionId: String? get() = null
 
     /** A create may already be at Rex; cancelling its caller cannot undo it. */
-    val isCreate: Boolean get() = this !is Existing
+    val isCreate: Boolean get() = this is New || this is NewTab
+
+    data class Host(override val hostId: String) : Opening
 
     data class Existing(
         override val hostId: String,
@@ -182,6 +214,7 @@ class RexViewModel(app: Application) : AndroidViewModel(app) {
     private var tailnetAwayJob: Job? = null
     val hosts = MutableStateFlow<List<SavedHost>>(emptyList())
     val tailscale = MutableStateFlow(store.tailscale())
+
     /** The settings the running node was started for; null while it is stopped or being replaced. */
     private val tailnetStarted = MutableStateFlow<TailscaleSettings?>(null)
 
@@ -264,7 +297,7 @@ class RexViewModel(app: Application) : AndroidViewModel(app) {
             if (currentRoute == Route.Term && openingJob == null && pane != null && nextPane != pane) {
                 bumpEpoch = true
                 nextPane = pane
-                queueTerminalCleanup()
+                releaseTerminalAsync()
                 uploadController.clear()
             }
             updateTerminalUi { ui ->
@@ -320,6 +353,7 @@ class RexViewModel(app: Application) : AndroidViewModel(app) {
             viewModelScope.launch { awaitVaultReady() }
         }
     }
+
     private val fontController = TerminalFontController(app, store, viewModelScope) { sharedHttp }
     val terminalTypeface = fontController.terminalTypeface
     val terminalCjkTypeface = fontController.cjkFallbackTypeface
@@ -425,6 +459,15 @@ class RexViewModel(app: Application) : AndroidViewModel(app) {
     private val _opening = MutableStateFlow<Opening?>(null)
     val opening: StateFlow<Opening?> = _opening
 
+    private val _pendingTabClose = MutableStateFlow<PendingTabClose?>(null)
+    internal val pendingTabClose: StateFlow<PendingTabClose?> = _pendingTabClose
+    private var pendingTabCloseJob: Job? = null
+    private var restoreFocusTarget: TabCloseTarget? = null
+    private val tabCloseMutex = Mutex()
+
+    private val _activityReadStamps = MutableStateFlow<Map<ActivityBlockKey, String>>(emptyMap())
+    internal val activityReadStamps: StateFlow<Map<ActivityBlockKey, String>> = _activityReadStamps
+
     /** Wi-Fi to mobile data and back: pause retries offline and redial once the network returns. */
     private val network = NetworkWatcher(
         context = app,
@@ -448,7 +491,7 @@ class RexViewModel(app: Application) : AndroidViewModel(app) {
                 val (tailnetHosts, directHosts) = snapshot.partition { usesBuiltInTailscale(it.target) }
                 suspend fun reconnectBatch(batch: List<HostConnection>) {
                     for ((index, c) in batch.withIndex()) {
-                        if (index > 0) delay(150)
+                        if (index > 0) delay(150.milliseconds)
                         if (connections.isCurrent(c)) {
                             c.session?.setOnline(true)
                             c.session?.reconnectNow()
@@ -485,16 +528,17 @@ class RexViewModel(app: Application) : AndroidViewModel(app) {
         // flow gets its own coroutine: collecting one never ends, so a second collect after it in
         // the same coroutine would never run.
         viewModelScope.launch {
-            _terminalUi.map { it.pocket.phase to it.pocket.problem }.distinctUntilChanged().collect { (phase, problem) ->
-                Diagnostics.event(CONN_TAG, "phase $phase" + (problem?.let { " · ${it.describe()}" } ?: ""))
-                // How long an app switch costs the person: from the screen coming back to a live link.
-                if (phase == Phase.Live && returnedAt != 0L) {
-                    val took = SystemClock.elapsedRealtime() - returnedAt
-                    lastReturn = "live ${took}ms after coming back"
-                    Diagnostics.event(CONN_TAG, "live ${took}ms after returning")
-                    returnedAt = 0L
+            _terminalUi.map { it.pocket.phase to it.pocket.problem }.distinctUntilChanged()
+                .collect { (phase, problem) ->
+                    Diagnostics.event(CONN_TAG, "phase $phase" + (problem?.let { " · ${it.describe()}" } ?: ""))
+                    // How long an app switch costs the person: from the screen coming back to a live link.
+                    if (phase == Phase.Live && returnedAt != 0L) {
+                        val took = SystemClock.elapsedRealtime() - returnedAt
+                        lastReturn = "live ${took}ms after coming back"
+                        Diagnostics.event(CONN_TAG, "live ${took}ms after returning")
+                        returnedAt = 0L
+                    }
                 }
-            }
         }
         // An action that failed while the connection was fine: the pane could not be renamed, a
         // file did not go - the sort of thing that is invisible in a report otherwise.
@@ -554,6 +598,9 @@ class RexViewModel(app: Application) : AndroidViewModel(app) {
         tailnetAwayJob?.cancel()
         backgroundReleaseJob?.cancel()
         backgroundReleaseJob = null
+        pendingTabCloseJob?.cancel()
+        pendingTabCloseJob = null
+        _pendingTabClose.value = null
         if (fontPersistJob?.isActive == true) {
             fontPersistJob?.cancel()
             store.setFontSizeSp(fontSizeSp.value)
@@ -567,7 +614,7 @@ class RexViewModel(app: Application) : AndroidViewModel(app) {
         val prevTailnet = activityTailnetTeardown
         val connJob = teardown.launch {
             prevConn?.join()
-            closing.forEach { it.join() }
+            closing.joinAll()
         }
         activityConnectionsTeardown = connJob
         activityTailnetTeardown = teardown.launch {
@@ -665,7 +712,7 @@ class RexViewModel(app: Application) : AndroidViewModel(app) {
         tailnetStarted.value = null
         val closing = connections.pendingTeardowns()
         tailnetJob = viewModelScope.launch {
-            closing.forEach { it.join() }
+            closing.joinAll()
             tailnetMutex.withLock {
                 if (tailscale.value == settings) withContext(Dispatchers.IO) { tailscaleBox.stop() }
             }
@@ -778,7 +825,11 @@ class RexViewModel(app: Application) : AndroidViewModel(app) {
             failMissingPairingCredentials(completeReady = false)
             return c
         }
-        val tailnet = if (target.viaPairing) TailnetRoute.Direct else tailnetRoute(target.viaTailscale, settings.mode, settings.enabled)
+        val tailnet = if (target.viaPairing) TailnetRoute.Direct else tailnetRoute(
+            target.viaTailscale,
+            settings.mode,
+            settings.enabled
+        )
         if (tailnet == TailnetRoute.NeedsBuiltInJoin) {
             publish(
                 c, PocketState(
@@ -789,7 +840,10 @@ class RexViewModel(app: Application) : AndroidViewModel(app) {
             return c
         }
         val useBuiltInTailscale = tailnet == TailnetRoute.BuiltIn
-        Diagnostics.event(CONN_TAG, "connect ${endpoint.label()} tailnet=${settings.mode} ssh=${target.viaSsh} paired=${target.viaPairing}")
+        Diagnostics.event(
+            CONN_TAG,
+            "connect ${endpoint.label()} tailnet=${settings.mode} ssh=${target.viaSsh} paired=${target.viaPairing}"
+        )
         publish(c, PocketState(phase = Phase.Connecting, endpointLabel = endpoint.label(), sessions = cached))
         c.connectJob = viewModelScope.launch {
             awaitVaultReady()
@@ -810,6 +864,7 @@ class RexViewModel(app: Application) : AndroidViewModel(app) {
                 )
                 c.ready.completeExceptionally(e)
             }
+
             val pairedTunnel = if (activeTarget.viaPairing) {
                 try {
                     withContext(Dispatchers.IO) {
@@ -845,7 +900,7 @@ class RexViewModel(app: Application) : AndroidViewModel(app) {
                     }
                     // The node reports Running only once its WireGuard session is up; dialing before
                     // that just gets a SOCKS failure, which looks like a broken tunnel.
-                    val settled = withTimeoutOrNull(NODE_READY_MS) {
+                    val settled = withTimeoutOrNull(NODE_READY_MS.milliseconds) {
                         tailscaleBox.status.first {
                             it.backendState in setOf("Running", "NeedsLogin", "NeedsMachineAuth", "Stopped")
                         }
@@ -853,11 +908,16 @@ class RexViewModel(app: Application) : AndroidViewModel(app) {
                     // Running comes before the first netmap, and a MagicDNS name dialed before the
                     // netmap lists that peer fails in the node's DNS: that was the SOCKS error the first
                     // open showed for a moment. Waiting for the peer costs nothing once it is known.
-                    if (settled?.backendState == "Running" && !tailscaleBox.awaitPeer(activeTarget.host, PEER_READY_MS)) {
+                    if (settled?.backendState == "Running" && !tailscaleBox.awaitPeer(
+                            activeTarget.host,
+                            PEER_READY_MS
+                        )
+                    ) {
                         Diagnostics.event(CONN_TAG, "${activeTarget.host} is not in the netmap yet; dialing anyway")
                     }
                     port
                 }
+
                 else -> 0
             }
             val trace = { line: String -> if (BuildConfig.DEBUG) Log.i(CONN_TAG, line) }
@@ -946,7 +1006,7 @@ class RexViewModel(app: Application) : AndroidViewModel(app) {
         }
         launch {
             s.state.first { it.phase == Phase.Live }
-            delay(PATH_SETTLE_MS)
+            delay(PATH_SETTLE_MS.milliseconds)
             probeTailnetPath(hostId)
         }
         launch { raiseAlerts(c, s) }
@@ -987,6 +1047,9 @@ class RexViewModel(app: Application) : AndroidViewModel(app) {
                 return@collect
             }
             val completeViews = st.sessions.all { it.id in st.views }
+            if (completeViews) {
+                _activityReadStamps.update { pruneActivityReadStamps(it, hostId, known) }
+            }
             val absent = st.statusKnown + if (completeViews) c.attention.pendingBlocks() - known else emptySet()
             val changes = c.attention.observe(
                 st.blockStatus.filterKeys { it in known },
@@ -995,7 +1058,10 @@ class RexViewModel(app: Application) : AndroidViewModel(app) {
             )
             changes.settled.forEach { Alerts.settle(app, hostId, it) }
             if (showingThisHost) {
-                shownPane(st)?.let { (_, block) -> Alerts.settle(app, hostId, block) }
+                shownPane(st)?.let { (_, block) ->
+                    Alerts.settle(app, hostId, block)
+                    markBlockActivityRead(hostId, block, st)
+                }
             }
             // Preserve upstream policy: system notifications are background-only.
             if (visible || !Alerts.enabled.value) return@collect
@@ -1052,6 +1118,12 @@ class RexViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    /** Fires terminal retirement when the coordinator's internal barrier is sufficient. */
+    private fun releaseTerminalAsync(opening: Job? = null) {
+        @Suppress("DeferredResultUnused")
+        queueTerminalCleanup(opening)
+    }
+
     private fun invalidateTerminal(
         keepRoute: Boolean = false,
         nextHostId: String? = selectedHostId,
@@ -1098,16 +1170,59 @@ class RexViewModel(app: Application) : AndroidViewModel(app) {
         if (isCurrentTerminal(epoch)) host?.let { newTabOn(it, sessionId) }
     }
 
+    fun closeTab(epoch: Long, sessionId: String, windowId: String) {
+        if (isCurrentTerminal(epoch)) selectedHostId?.let { scheduleCloseWindowOnHost(it, sessionId, windowId) }
+    }
+
+    fun undoCloseTab(epoch: Long) {
+        if (isCurrentTerminal(epoch)) undoPendingTabClose()
+    }
+
+    fun selectHost(epoch: Long, target: SavedHost) {
+        if (isCurrentTerminal(epoch)) openHost(target)
+    }
+
     fun openSessionOn(target: SavedHost, id: String) =
         enterSession(target, Opening.Existing(target.id, id)) { openSession(id, store.lastPane(target.id, id)) }
 
     fun createSessionOn(target: SavedHost) =
         enterSession(target, Opening.New(target.id)) { createShell() }
 
-    fun openTabOn(target: SavedHost, sessionId: String, windowId: String) {
+    /** Switches the terminal to [target]'s active, last-used, or first session (or creates one). */
+    fun openHost(target: SavedHost) {
+        if (target.id == selectedHostId && currentRoute == Route.Term) return
+        val live = connections.stateOf(target.id)
+        val liveSessions = live?.takeIf { it.phase != Phase.Failed }?.sessions.orEmpty()
+        val knownSessions = liveSessions.ifEmpty { store.cachedSessions(target.id) }
+        val preferredSid = live?.takeIf { it.phase != Phase.Failed }?.activeSessionId
+            ?.takeIf { sid -> knownSessions.any { it.id == sid } }
+            ?: store.lastSession(target.id)?.takeIf { sid -> knownSessions.any { it.id == sid } }
+            ?: knownSessions.firstOrNull()?.id
+        val opening = if (preferredSid != null) Opening.Existing(target.id, preferredSid) else Opening.Host(target.id)
+        if (_opening.value?.blocks(opening) == true) return
+        if (live?.phase == Phase.Failed) {
+            stopConnection(target.id, clearAlerts = false)
+        }
+        enterSession(target, opening) {
+            val sessions = state.value.sessions
+            val sid = preferredSid?.takeIf { id -> sessions.any { it.id == id } }
+                ?: store.lastSession(target.id)?.takeIf { id -> sessions.any { it.id == id } }
+                ?: sessions.firstOrNull()?.id
+            if (sid != null) {
+                openSession(sid, store.lastPane(target.id, sid))
+            } else {
+                // Upgrade to a non-cancellable create once we commit to creating a remote shell.
+                _opening.value = Opening.New(target.id)
+                createShell()
+            }
+        }
+    }
+
+    fun openTabOn(target: SavedHost, sessionId: String, windowId: String, blockId: String? = null) {
         val c = connections[target.id]
         val liveState = c?.session?.state?.value
         val view = liveState?.view
+        val targetWindow = view?.takeIf { it.sessionId == sessionId }?.windows?.firstOrNull { it.id == windowId }
         if (c != null &&
             c === selectedConnection &&
             currentRoute == Route.Term &&
@@ -1115,19 +1230,28 @@ class RexViewModel(app: Application) : AndroidViewModel(app) {
             liveState != null &&
             liveState.phase == Phase.Live &&
             liveState.activeSessionId == sessionId &&
-            view != null &&
-            view.sessionId == sessionId &&
-            view.windows.any { it.id == windowId }
+            targetWindow != null
         ) {
-            if (view.activeWindowId == windowId) return
-            val currentTarget = view.focusedBlock()?.let { TerminalTarget(target.id, sessionId, it.id) }
-            if (currentTarget != null) {
-                act(terminalEpoch, currentTarget) { focusWindow(windowId) }
-                return
+            val targetBlockId = blockId?.takeIf { id -> targetWindow.blocks.any { it.id == id } }
+            val currentFocused = view.focusedBlock()?.id
+            if (targetBlockId != null) {
+                if (currentFocused == targetBlockId) return
+                val currentTarget = currentFocused?.let { TerminalTarget(target.id, sessionId, it) }
+                if (currentTarget != null) {
+                    act(terminalEpoch, currentTarget) { focusBlock(targetBlockId) }
+                    return
+                }
+            } else {
+                if (view.activeWindow()?.id == windowId) return
+                val currentTarget = currentFocused?.let { TerminalTarget(target.id, sessionId, it) }
+                if (currentTarget != null) {
+                    act(terminalEpoch, currentTarget) { focusWindow(windowId) }
+                    return
+                }
             }
         }
-        enterSession(target, Opening.Existing(target.id, sessionId, windowId)) {
-            openSession(sessionId, store.lastPane(target.id, sessionId), windowId)
+        enterSession(target, Opening.Existing(target.id, sessionId, windowId, blockId)) {
+            openSession(sessionId, blockId ?: store.lastPane(target.id, sessionId), windowId)
         }
     }
 
@@ -1138,6 +1262,27 @@ class RexViewModel(app: Application) : AndroidViewModel(app) {
         }
 
     fun cachedSessions(hostId: String): List<ListedSession> = store.cachedSessions(hostId)
+
+    internal fun markAllActivityRead(hostIds: Set<String>? = null) {
+        val targets = if (hostIds == null) hosts.value else hosts.value.filter { it.id in hostIds }
+        val stamps = collectUnreadActivityStamps(targets, hostStates.value, _pendingTabClose.value)
+        if (stamps.isEmpty()) return
+        _activityReadStamps.update { it + stamps }
+        val app = getApplication<Application>()
+        for (key in stamps.keys) {
+            Alerts.settle(app, key.hostId, key.blockId)
+        }
+    }
+
+    private fun markBlockActivityRead(hostId: String, blockId: String, state: PocketState) {
+        val record = state.blockStatus[blockId] ?: return
+        if (!isActivityReadableState(record.state)) return
+        val key = ActivityBlockKey(hostId, blockId)
+        val stamp = activityReadStamp(record)
+        _activityReadStamps.update { current ->
+            if (current[key] == stamp) current else current + (key to stamp)
+        }
+    }
 
     private fun enterSession(
         target: SavedHost,
@@ -1151,8 +1296,15 @@ class RexViewModel(app: Application) : AndroidViewModel(app) {
         val currentState = connections.stateOf(target.id) ?: PocketState()
         if (currentState.phase == Phase.Failed) {
             // A tap on an unreachable host still supersedes a pending restore or open.
-            // Browsing keeps an already-visible wide-screen terminal intact.
-            if (!resume) browseHome()
+            // Browsing keeps an already-visible wide-screen terminal intact; from an active
+            // terminal switch, surface the failure on the current banner instead of silently no-oping.
+            if (!resume) {
+                if (currentRoute == Route.Term) {
+                    session?.note(currentState.problem ?: Problem(Trouble.Other, null))
+                } else {
+                    browseHome()
+                }
+            }
             return
         }
         // Switching sessions while already on a live terminal keeps the terminal route active
@@ -1174,7 +1326,7 @@ class RexViewModel(app: Application) : AndroidViewModel(app) {
         _opening.value = if (resume) null else what
         openingJob = viewModelScope.launch {
             try {
-                val s = withTimeout(30_000) {
+                val s = withTimeout(30.seconds) {
                     val ready = c.ready.await()
                     val state = ready.state.first { it.phase == Phase.Live || it.phase == Phase.Failed }
                     if (state.phase != Phase.Live) return@withTimeout null
@@ -1184,7 +1336,7 @@ class RexViewModel(app: Application) : AndroidViewModel(app) {
                 cleanup.await()
                 if (selectedConnection !== c || activeEpoch != terminalEpoch) return@launch
                 // A cleanup may have had to reconnect this same host to abandon an uncertain claim.
-                withTimeout(30_000) { s.state.first { it.phase == Phase.Live } }
+                withTimeout(30.seconds) { s.state.first { it.phase == Phase.Live } }
                 if (selectedConnection !== c || activeEpoch != terminalEpoch) return@launch
                 s.open()
                 if (selectedConnection === c && activeEpoch == terminalEpoch) {
@@ -1220,7 +1372,9 @@ class RexViewModel(app: Application) : AndroidViewModel(app) {
                         val fallbackPane = shownPane(latest)
                         if (fallbackPane != null && !shouldLeaveTerminal(latest)) {
                             store.setLastHost(selectedHostId, terminalOpen = true)
-                            updateTerminalUi { ui -> ui.copy(pocket = latest, pane = fallbackPane) }
+                            updateTerminalUi { ui ->
+                                ui.copy(epoch = ui.epoch + 1, pocket = latest, pane = fallbackPane)
+                            }
                         } else {
                             showHome()
                         }
@@ -1419,14 +1573,14 @@ class RexViewModel(app: Application) : AndroidViewModel(app) {
                 // returning within the grace window needs no full snapshot reload or PTY resize.
                 backgroundReleaseJob?.cancel()
                 backgroundReleaseJob = viewModelScope.launch {
-                    delay(BACKGROUND_TERMINAL_GRACE_MS)
+                    delay(BACKGROUND_TERMINAL_GRACE_MS.milliseconds)
                     if (!foregroundState.value) {
                         terminalStreamActive.value = false
-                        queueTerminalCleanup()
+                        releaseTerminalAsync()
                     }
                 }
             } else {
-                queueTerminalCleanup(opening)
+                releaseTerminalAsync(opening)
             }
         }
         if (visible) foregroundState.value = true
@@ -1488,6 +1642,7 @@ class RexViewModel(app: Application) : AndroidViewModel(app) {
     /** Back to the list keeps every control connection, not the terminal stream or ownership. */
     private fun showHome() {
         store.setLastHost(selectedHostId, terminalOpen = false)
+        @Suppress("DeferredResultUnused")
         invalidateTerminal()
     }
 
@@ -1566,16 +1721,145 @@ class RexViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     /** Closes/destroys a session on [hostId] without switching the active terminal to it. */
-    fun destroySessionOnHost(hostId: String, sessionId: String) =
+    fun destroySessionOnHost(hostId: String, sessionId: String) {
+        if (_pendingTabClose.value?.undoable?.let { it.hostId == hostId && it.sessionId == sessionId } == true) {
+            pendingTabCloseJob?.cancel()
+            pendingTabCloseJob = null
+        }
+        _pendingTabClose.update { it?.without { t -> t.hostId == hostId && t.sessionId == sessionId } }
         runOnHost(hostId) { destroySession(sessionId) }
+    }
 
     /** Renames a tab on [hostId] without switching the active terminal to it; blank restores default. */
     fun renameWindowOnHost(hostId: String, sessionId: String, windowId: String, label: String) =
         runOnHost(hostId) { renameWindow(label.trim(), windowId, sessionId) }
 
-    /** Closes a tab on [hostId] without switching the active terminal to it. */
-    fun closeWindowOnHost(hostId: String, sessionId: String, windowId: String) =
-        runOnHost(hostId) { closeWindow(windowId, sessionId) }
+    /**
+     * Optimistically hides a tab (switching to an adjacent tab or returning Home if it is the
+     * currently displayed tab) and delays the destructive close RPC for a short undo window so
+     * accidental closes can be restored with live processes intact.
+     */
+    fun scheduleCloseWindowOnHost(hostId: String, sessionId: String, windowId: String) {
+        val target = TabCloseTarget(hostId, sessionId, windowId)
+        val previous = _pendingTabClose.value
+        if (previous?.committing?.contains(target) == true) return
+        val previousUndoable = previous?.undoable
+        if (previousUndoable != null) {
+            pendingTabCloseJob?.cancel()
+            pendingTabCloseJob = null
+            if (previousUndoable != target) {
+                commitTabClose(previousUndoable)
+            }
+        }
+        val currentPending = _pendingTabClose.value
+        val liveState = connections.stateOf(hostId)
+        val activeView = liveState?.view
+        val closingDisplayed = currentRoute == Route.Term &&
+                selectedHostId == hostId &&
+                liveState?.activeSessionId == sessionId &&
+                activeView != null &&
+                activeView.sessionId == sessionId &&
+                activeView.activeWindow()?.id == windowId
+        var focusShifted = false
+        if (closingDisplayed) {
+            val visibleBefore = activeView.windows.filterNot { w ->
+                w.id != windowId && currentPending?.hides(hostId, sessionId, w.id) == true
+            }
+            val closedIndex = visibleBefore.indexOfFirst { it.id == windowId }
+            val remaining = visibleBefore.filterNot { it.id == windowId }
+            if (remaining.isNotEmpty()) {
+                val neighbor = remaining[closedIndex.coerceIn(0, remaining.lastIndex)]
+                focusShifted = true
+                if (openingJob == null) {
+                    runOnHost(hostId) { focusWindow(neighbor.id) }
+                }
+            } else {
+                showHome()
+            }
+        }
+        restoreFocusTarget = if (focusShifted) target else null
+        _pendingTabClose.update { current ->
+            PendingTabClose(
+                undoable = target,
+                committing = current?.committing.orEmpty(),
+            )
+        }
+        pendingTabCloseJob = viewModelScope.launch {
+            delay(UNDO_TAB_CLOSE_MS.milliseconds)
+            if (_pendingTabClose.value?.undoable == target) {
+                pendingTabCloseJob = null
+                commitTabClose(target)
+            }
+        }
+    }
+
+    private fun commitTabClose(target: TabCloseTarget) {
+        if (restoreFocusTarget == target) restoreFocusTarget = null
+        _pendingTabClose.update { current ->
+            PendingTabClose(
+                undoable = current?.undoable?.takeIf { it != target },
+                committing = current?.committing.orEmpty() + target,
+            )
+        }
+        val c = connections[target.hostId]
+        val s = c?.session
+        if (s == null) {
+            clearCommittingTabClose(target)
+            return
+        }
+        viewModelScope.launch {
+            try {
+                // Serialize remote closeWindow + refreshView so rapid closes of the last two tabs
+                // observe the updated window count and trigger destroySession on the final tab.
+                tabCloseMutex.withLock {
+                    val stillPresent = s.state.value.views[target.sessionId]?.windows
+                        ?.any { it.id == target.windowId } == true
+                    if (!stillPresent) return@withLock
+                    s.closeWindow(target.windowId, target.sessionId)
+                    // Publish the refreshed PocketState synchronously before clearing the optimistic
+                    // hide so Home/Terminal never render a frame with the closed tab restored.
+                    publish(c, s.state.value)
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                s.note(e.toProblem())
+            } finally {
+                clearCommittingTabClose(target)
+            }
+        }
+    }
+
+    private fun clearCommittingTabClose(target: TabCloseTarget) {
+        _pendingTabClose.update { current ->
+            if (current == null) return@update null
+            val remaining = current.committing - target
+            if (current.undoable == null && remaining.isEmpty()) null
+            else current.copy(committing = remaining)
+        }
+    }
+
+    fun undoPendingTabClose() {
+        pendingTabCloseJob?.cancel()
+        pendingTabCloseJob = null
+        val current = _pendingTabClose.value ?: return
+        val target = current.undoable ?: return
+        val restoreFocus = restoreFocusTarget == target
+        restoreFocusTarget = null
+        _pendingTabClose.value = if (current.committing.isEmpty()) {
+            null
+        } else {
+            current.copy(undoable = null)
+        }
+        if (restoreFocus &&
+            openingJob == null &&
+            currentRoute == Route.Term &&
+            selectedHostId == target.hostId &&
+            connections.stateOf(target.hostId)?.activeSessionId == target.sessionId
+        ) {
+            runOnHost(target.hostId) { focusWindow(target.windowId) }
+        }
+    }
 
     fun setFontSizeSp(sp: Float) {
         val clamped = clampFontSizeSp(sp)
@@ -1583,7 +1867,7 @@ class RexViewModel(app: Application) : AndroidViewModel(app) {
         fontSizeSp.value = clamped
         fontPersistJob?.cancel()
         fontPersistJob = viewModelScope.launch {
-            delay(250L)
+            delay(250.milliseconds)
             store.setFontSizeSp(clamped)
         }
     }
@@ -1710,7 +1994,7 @@ class RexViewModel(app: Application) : AndroidViewModel(app) {
     private fun findPairedHost(serverId: String): SavedHost? =
         hosts.value.firstOrNull { host ->
             host.hasPairingCredentials &&
-                PairingLinkParser.parseAddress(host.pairingAddress)?.serverId == serverId
+                    PairingLinkParser.parseAddress(host.pairingAddress)?.serverId == serverId
         }
 
     /** Starts an interactive Rex pairing handshake and saves/connects the host on approval. */
@@ -1818,8 +2102,19 @@ class RexViewModel(app: Application) : AndroidViewModel(app) {
         } else null
         connections.remove(c, terminalRetired)
         clipboardReadGate.clearHost(hostId)
+        if (_pendingTabClose.value?.undoable?.hostId == hostId) {
+            pendingTabCloseJob?.cancel()
+            pendingTabCloseJob = null
+        }
+        _pendingTabClose.update { it?.without { t -> t.hostId == hostId } }
         if (_clipboardReadPrompt.value?.scope?.hostId == hostId) _clipboardReadPrompt.value = null
-        if (clearAlerts) Alerts.clearHost(getApplication(), hostId)
+        if (clearAlerts) {
+            _activityReadStamps.update { stamps ->
+                if (stamps.keys.none { it.hostId == hostId }) stamps
+                else stamps.filterKeys { it.hostId != hostId }
+            }
+            Alerts.clearHost(getApplication(), hostId)
+        }
     }
 }
 
@@ -1860,7 +2155,6 @@ private fun SavedHost.endpoint(): Endpoint =
  * round trip with a time limit, so nothing here outlives the process by more than that.
  */
 private val teardown = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-@OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
 private val storeIo = Dispatchers.IO.limitedParallelism(1)
 
 // Written and read by Activity ViewModels on Main. A new Activity may be opened while
@@ -1872,6 +2166,9 @@ private var activityTailnetTeardown: Job? = null
 
 /** How long an open terminal stream and pane claim stay warm after switching away from the app. */
 private const val BACKGROUND_TERMINAL_GRACE_MS = 60_000L
+
+/** Undo window before a tab closed from Home sends its destructive close RPC. */
+private const val UNDO_TAB_CLOSE_MS = 3_000L
 
 /** How long after a connection goes live the path is measured: Tailscale needs a moment to go direct. */
 private const val PATH_SETTLE_MS = 3_000L

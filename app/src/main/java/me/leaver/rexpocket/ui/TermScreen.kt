@@ -76,6 +76,7 @@ import me.leaver.rexpocket.core.Phase
 import me.leaver.rexpocket.core.PocketSession
 import me.leaver.rexpocket.core.PocketState
 import me.leaver.rexpocket.core.ServerAction
+import me.leaver.rexpocket.core.SessionView
 import me.leaver.rexpocket.core.TerminalFeed
 import me.leaver.rexpocket.core.activeModifiers
 import me.leaver.rexpocket.core.hasBuiltin
@@ -83,6 +84,7 @@ import me.leaver.rexpocket.core.keyPressFor
 import me.leaver.rexpocket.core.toProblem
 import me.leaver.rexpocket.data.HostIcon
 import me.leaver.rexpocket.data.QuickCommand
+import me.leaver.rexpocket.data.SavedHost
 import me.leaver.rexpocket.data.TerminalCursorSettings
 import me.leaver.rexpocket.terminal.TerminalFrameCache
 import me.leaver.rexpocket.terminal.TerminalLink
@@ -95,6 +97,7 @@ import me.leaver.rexpocket.terminal.TerminalSession
 /** Something long-pressed or picked from the menu that needs a rename or a confirmation. */
 internal sealed interface Rename {
     val current: String
+    val placeholder: String get() = ""
     @get:StringRes val titleRes: Int
     @get:StringRes val closeLabelRes: Int
     @get:DrawableRes val closeIconRes: Int get() = R.drawable.ic_close
@@ -107,31 +110,23 @@ internal sealed interface Rename {
         override val allowBlank: Boolean get() = false
     }
 
-    data class Tab(val id: String, override val current: String, val sessionId: String? = null) : Rename {
+    data class Tab(
+        val id: String,
+        override val current: String,
+        override val placeholder: String = "",
+        val sessionId: String? = null,
+    ) : Rename {
         override val titleRes: Int get() = R.string.menu_rename_tab
         override val closeLabelRes: Int get() = R.string.menu_close_tab
     }
 
-    data class Pane(val id: String, override val current: String) : Rename {
+    data class Pane(
+        val id: String,
+        override val current: String,
+        override val placeholder: String = "",
+    ) : Rename {
         override val titleRes: Int get() = R.string.menu_rename_pane
         override val closeLabelRes: Int get() = R.string.menu_close_pane
-    }
-}
-
-internal sealed interface Confirm {
-    val name: String
-    val sessionId: String?
-    @get:StringRes val titleRes: Int
-    @get:StringRes val bodyRes: Int
-
-    data class Tab(val id: String, override val name: String, override val sessionId: String? = null) : Confirm {
-        override val titleRes: Int get() = R.string.confirm_close_tab
-        override val bodyRes: Int get() = R.string.confirm_close_tab_body
-    }
-
-    data class Session(override val name: String, override val sessionId: String? = null) : Confirm {
-        override val titleRes: Int get() = R.string.confirm_kill_session
-        override val bodyRes: Int get() = R.string.confirm_kill_session_body
     }
 }
 
@@ -144,7 +139,7 @@ private fun SheetScope.RenameCloseItems(
 ) {
     SheetItem(stringResource(rename.titleRes), icon = R.drawable.ic_edit) { onRename(rename) }
     if (allowClose) {
-        SheetItem(stringResource(rename.closeLabelRes), Colors.danger, icon = rename.closeIconRes, onClick = onClose)
+        SheetItem(stringResource(rename.closeLabelRes), color = Colors.danger, icon = rename.closeIconRes, onClick = onClose)
     }
 }
 
@@ -171,7 +166,7 @@ internal sealed interface Sheet {
     data class RenameTarget(val target: Rename) : Sheet {
         override val imeAware: Boolean get() = true
     }
-    data class ConfirmTarget(val target: Confirm) : Sheet
+    data class ConfirmKillSession(val name: String, val sessionId: String? = null) : Sheet
     data class ServerActionPrompt(val action: ServerAction) : Sheet {
         override val imeAware: Boolean get() = true
     }
@@ -179,7 +174,7 @@ internal sealed interface Sheet {
 
 private val Sheet.clearsOnPaneSwitch: Boolean
     get() = this is Sheet.Link || this is Sheet.RenameTarget ||
-        this is Sheet.ConfirmTarget || this is Sheet.ServerActionPrompt
+        this is Sheet.ConfirmKillSession || this is Sheet.ServerActionPrompt
 
 /**
  * Sends a key or a paste that reaches the program through Rex rather than through the pane's own
@@ -198,6 +193,10 @@ internal class TerminalActions(
     val onOpenSession: (String) -> Unit,
     val onOpenTab: (sessionId: String, windowId: String) -> Unit,
     val onNewTab: (sessionId: String) -> Unit,
+    val onCloseTab: (sessionId: String, windowId: String) -> Unit,
+    val onUndoCloseTab: () -> Unit,
+    val onSelectHost: (SavedHost) -> Unit = {},
+    val onAddHost: () -> Unit = {},
     val watchPane: (String) -> Flow<TerminalFeed>,
     val onRetry: () -> Unit,
     val onDismissNotice: (Long) -> Unit,
@@ -235,6 +234,13 @@ internal fun TermScreen(
     hostLabel: String?,
     /** Icon of the host this terminal belongs to, shown in the session grid switcher. */
     hostIcon: HostIcon,
+    /** Host ID of this terminal for filtering any pending undo-able tab close. */
+    hostId: String? = null,
+    hosts: List<SavedHost> = emptyList(),
+    hostStates: Map<String, PocketState> = emptyMap(),
+    pendingTabClose: PendingTabClose? = null,
+    /** False when the Home sidebar is already showing the undo pill beside this terminal. */
+    showTabClosedUndo: Boolean = true,
     /** Fallback session/pane IDs so a brief reconnect with a null view never disposes TerminalPane. */
     targetSessionId: String? = null,
     targetBlockId: String? = null,
@@ -250,6 +256,8 @@ internal fun TermScreen(
     val onOpenSession = actions.onOpenSession
     val onOpenTab = actions.onOpenTab
     val onNewTab = actions.onNewTab
+    val onCloseTab = actions.onCloseTab
+    val onUndoCloseTab = actions.onUndoCloseTab
     val watchPane = actions.watchPane
     val onRetry = actions.onRetry
     val onDismissNotice = actions.onDismissNotice
@@ -276,6 +284,13 @@ internal fun TermScreen(
     // The pane's editor: what the keyboard key raises, and what Back and the session list drop.
     var keyboard by remember { mutableStateOf<TerminalImeView?>(null) }
     SideEffect { keyboard?.setKeyModifiers(mods.any) }
+    val visibleState = remember(state, hostId, pendingTabClose) {
+        filterPendingClosedTab(state, hostId, pendingTabClose)
+    }
+    val visibleView = visibleState.view
+    val visibleTab = visibleView?.activeWindow()
+    val visibleFocused = visibleView?.focusedBlock()
+    val visiblePanes = visibleTab?.blocks.orEmpty()
     val view = state.view
     val tab = view?.activeWindow()
     val focused = view?.focusedBlock()
@@ -705,12 +720,12 @@ internal fun TermScreen(
         RexSurfaceAppearance(dark = termDark) {
             CompositionLocalProvider(LocalGlassBackdrop provides terminalBackdrop) {
             SessionTopBar(
-                state = state,
+                state = visibleState,
                 onBack = onBack,
                 sidebarCollapsed = sidebarCollapsed,
                 onToggleSidebar = onToggleSidebar,
                 onNavigate = {
-                    if (view != null) {
+                    if (visibleView != null) {
                         dismissTerminalKeyboard()
                         sheet = Sheet.Navigator
                     }
@@ -733,6 +748,11 @@ internal fun TermScreen(
                     visible = state.phase == Phase.Live && !state.owning,
                     onClick = { onAct { takeOver() } },
                 )
+                TabClosedUndoPill(
+                    visible = showTabClosedUndo && pendingTabClose?.canUndo == true,
+                    onUndo = onUndoCloseTab,
+                    modifier = Modifier.padding(top = 6.dp),
+                )
             }
             PaneLayoutHint(
                 placements = tab?.placements.orEmpty(),
@@ -745,7 +765,7 @@ internal fun TermScreen(
             // resting dock, so the keyboard and transient bars can lift or expand this stack without
             // re-measuring the terminal or the dock on every IME frame.
             val composeTarget =
-                if (view != null && tab != null) tabTitle(view, tab, state).text else stringResource(R.string.app_name)
+                if (view != null && tab != null) tabTitle(view, tab, state).fullText else stringResource(R.string.app_name)
             val keyBarContent: @Composable (Boolean, (() -> Unit)?) -> Unit = { keyBarImeUp, onAttachFile ->
                 // The dock is one hand's reach wide, whatever the window is: a tablet or a desk
                 // window keeps the keys together in the middle instead of spreading them across
@@ -849,19 +869,19 @@ internal fun TermScreen(
     }
 
     val tabActionView = (sheet as? Sheet.TabActions)?.let { open ->
-        state.views[open.sessionId] ?: view?.takeIf { it.sessionId == open.sessionId }
+        visibleState.views[open.sessionId] ?: visibleState.view?.takeIf { it.sessionId == open.sessionId }
     }
     val tabActionWindow = (sheet as? Sheet.TabActions)?.let { open ->
         tabActionView?.windows?.firstOrNull { it.id == open.windowId }
     }
     val paneActionBlock = (sheet as? Sheet.PaneActions)?.let { open ->
-        if (tab != null) tab.blocks.firstOrNull { it.id == open.blockId } else null
+        visibleTab?.blocks?.firstOrNull { it.id == open.blockId }
     }
     val modalSheet = when (val open = sheet) {
         null -> null
-        Sheet.Navigator -> if (view != null) open else null
+        Sheet.Navigator -> if (visibleState.view != null) open else null
         is Sheet.SessionActions -> if (
-            state.sessions.any { it.id == open.sessionId } || state.views.containsKey(open.sessionId)
+            visibleState.sessions.any { it.id == open.sessionId } || visibleState.views.containsKey(open.sessionId)
         ) open else null
         is Sheet.TabActions -> if (tabActionView != null && tabActionWindow != null) open else null
         is Sheet.PaneActions -> if (paneActionBlock != null) open else null
@@ -885,9 +905,9 @@ internal fun TermScreen(
         ) {
             when (modalSheet) {
                 Sheet.Sessions -> SessionSheet(
-                    state = state,
+                    state = visibleState,
                     onDismiss = { sheet = null },
-                    onOpen = { id -> if (id != state.activeSessionId) onOpenSession(id) },
+                    onOpen = { id -> if (id != visibleState.activeSessionId) onOpenSession(id) },
                     onCreate = { onAct { createShell() } },
                 )
 
@@ -904,25 +924,32 @@ internal fun TermScreen(
                             SheetItem(stringResource(R.string.menu_split_below), icon = R.drawable.ic_split_below) {
                                 onAct { split(vertical = true) }
                             }
-                            if (focused != null) {
+                            if (visibleFocused != null) {
                                 RenameCloseItems(
-                                    rename = Rename.Pane(focused.id, focused.label),
-                                    allowClose = panes.size > 1,
+                                    rename = Rename.Pane(
+                                        visibleFocused.id,
+                                        customPaneLabel(visibleFocused.label),
+                                        placeholder = defaultPaneTitle(
+                                            visibleState.programs[visibleFocused.id],
+                                            visibleState.directories[visibleFocused.id]?.displayPath,
+                                        ),
+                                    ),
+                                    allowClose = visiblePanes.size > 1,
                                     onRename = { sheet = Sheet.RenameTarget(it) },
-                                    onClose = { onAct { closeBlock(focused.id) } },
+                                    onClose = { onAct { closeBlock(visibleFocused.id) } },
                                 )
                             }
                         }
-                        if (view != null && tab != null) {
+                        if (visibleView != null && visibleTab != null) {
                             Group {
                                 SheetItem(stringResource(R.string.menu_new_tab), icon = R.drawable.ic_add) {
                                     onAct { newWindow() }
                                 }
-                                val tabDisplayName = tabTitle(view, tab, state).text
+                                val tabPlaceholder = defaultTabTitle(visibleView, visibleTab, visibleState).fullText
                                 RenameCloseItems(
-                                    rename = Rename.Tab(tab.id, tab.label),
+                                    rename = Rename.Tab(visibleTab.id, customTabLabel(visibleTab.label), placeholder = tabPlaceholder),
                                     onRename = { sheet = Sheet.RenameTarget(it) },
-                                    onClose = { sheet = Sheet.ConfirmTarget(Confirm.Tab(tab.id, tabDisplayName)) },
+                                    onClose = { onCloseTab(visibleView.sessionId, visibleTab.id) },
                                 )
                             }
                         }
@@ -931,12 +958,12 @@ internal fun TermScreen(
                                 sheet = Sheet.Settings
                             }
                         }
-                        if (view != null) {
+                        if (visibleView != null) {
                             Group {
                                 RenameCloseItems(
-                                    rename = Rename.Session(view.label),
+                                    rename = Rename.Session(visibleView.label),
                                     onRename = { sheet = Sheet.RenameTarget(it) },
-                                    onClose = { sheet = Sheet.ConfirmTarget(Confirm.Session(view.label)) },
+                                    onClose = { sheet = Sheet.ConfirmKillSession(visibleView.label) },
                                 )
                             }
                         }
@@ -978,22 +1005,27 @@ internal fun TermScreen(
 
                 Sheet.CommandPalette -> {
                     val uploadRunning by upload.collectSelectedAsState { it?.running == true }
-                    val tabTitles = view?.windows?.associate { it.id to tabTitle(view, it, state).text }.orEmpty()
+                    val visibleView = visibleState.view
+                    val tabTitles = visibleView?.windows?.associate { it.id to tabTitle(visibleView, it, visibleState).fullText }.orEmpty()
                     val commands = remember(
                         context,
                         resources,
                         ime,
                         onAct,
                         onOpenSession,
+                        onCloseTab,
                         onToggleSidebar,
                         quickCommands,
                         sidebarCollapsed,
-                        view,
-                        state.sessions,
-                        state.activeSessionId,
-                        state.phase,
-                        state.owning,
-                        state.serverActions,
+                        visibleView,
+                        visibleState.sessions,
+                        visibleState.activeSessionId,
+                        visibleState.phase,
+                        visibleState.owning,
+                        visibleState.serverActions,
+                        visibleState.titles,
+                        visibleState.programs,
+                        visibleState.directories,
                         tabTitles,
                         uploadRunning,
                         launchFilePicker,
@@ -1002,12 +1034,13 @@ internal fun TermScreen(
                     ) {
                         buildTerminalPaletteCommands(
                             resources = resources,
-                            state = state,
+                            state = visibleState,
                             tabTitles = tabTitles,
                             quickCommands = quickCommands,
                             sidebarCollapsed = sidebarCollapsed,
                             onToggleSidebar = onToggleSidebar,
                             onOpenSession = onOpenSession,
+                            onCloseTab = onCloseTab,
                             onAct = onAct,
                             onRunQuickCommand = ::runQuickCommand,
                             onOpenSheet = { sheet = it },
@@ -1028,10 +1061,13 @@ internal fun TermScreen(
                 Sheet.QuickCommands -> quickCommandsSheet { sheet = null }
 
                 Sheet.Navigator -> {
-                    val activeView = checkNotNull(view)
+                    val activeView = checkNotNull(visibleState.view)
                     SessionGridSheet(
-                        state = state,
+                        state = visibleState,
                         view = activeView,
+                        hostId = hostId,
+                        hosts = hosts,
+                        hostStates = hostStates,
                         hostLabel = hostLabel ?: state.endpointLabel,
                         hostIcon = hostIcon,
                         onDismiss = { sheet = null },
@@ -1056,9 +1092,16 @@ internal fun TermScreen(
                         },
                         onOpenSession = { id ->
                             sheet = null
-                            if (id != state.activeSessionId) onOpenSession(id)
+                            if (id != visibleState.activeSessionId) onOpenSession(id)
                         },
-                        onOpenSessionsList = { sheet = Sheet.Sessions },
+                        onSelectHost = { target ->
+                            sheet = null
+                            actions.onSelectHost(target)
+                        },
+                        onAddHost = {
+                            sheet = null
+                            actions.onAddHost()
+                        },
                         onOpenActions = { targetSessionId -> sheet = Sheet.SessionActions(targetSessionId) },
                     )
                 }
@@ -1080,7 +1123,7 @@ internal fun TermScreen(
                             RenameCloseItems(
                                 rename = Rename.Session(targetLabel, sessionId = targetSid),
                                 onRename = { sheet = Sheet.RenameTarget(it) },
-                                onClose = { sheet = Sheet.ConfirmTarget(Confirm.Session(targetLabel, targetSid)) },
+                                onClose = { sheet = Sheet.ConfirmKillSession(targetLabel, targetSid) },
                             )
                         }
                         Group {
@@ -1094,17 +1137,19 @@ internal fun TermScreen(
                 is Sheet.TabActions -> {
                     val targetView = checkNotNull(tabActionView)
                     val window = checkNotNull(tabActionWindow)
-                    val title = tabTitle(targetView, window, state).text
+                    val title = tabTitle(targetView, window, visibleState).fullText
+                    val placeholder = defaultTabTitle(targetView, window, visibleState).fullText
                     ActionSheet(onDismiss = { sheet = null }, title = title) {
                         Group {
                             RenameCloseItems(
-                                rename = Rename.Tab(window.id, window.label, sessionId = modalSheet.sessionId),
+                                rename = Rename.Tab(
+                                    window.id,
+                                    customTabLabel(window.label),
+                                    placeholder = placeholder,
+                                    sessionId = modalSheet.sessionId,
+                                ),
                                 onRename = { sheet = Sheet.RenameTarget(it) },
-                                onClose = {
-                                    sheet = Sheet.ConfirmTarget(
-                                        Confirm.Tab(window.id, title, sessionId = modalSheet.sessionId),
-                                    )
-                                },
+                                onClose = { onCloseTab(modalSheet.sessionId, window.id) },
                             )
                         }
                     }
@@ -1112,13 +1157,16 @@ internal fun TermScreen(
 
                 is Sheet.PaneActions -> {
                     val block = checkNotNull(paneActionBlock)
-                    val number = checkNotNull(tab).blocks.indexOf(block) + 1
-                    val title = paneTitle(block, state.programs[block.id])
+                    val number = checkNotNull(visibleTab).blocks.indexOf(block) + 1
+                    val program = visibleState.programs[block.id]
+                    val directory = visibleState.directories[block.id]?.displayPath
+                    val title = paneTitle(block, program, directory)
+                    val placeholder = defaultPaneTitle(program, directory)
                     ActionSheet(onDismiss = { sheet = null }, title = "$number  $title") {
                         Group {
                             RenameCloseItems(
-                                rename = Rename.Pane(block.id, block.label),
-                                allowClose = panes.size > 1,
+                                rename = Rename.Pane(block.id, customPaneLabel(block.label), placeholder = placeholder),
+                                allowClose = visiblePanes.size > 1,
                                 onRename = { sheet = Sheet.RenameTarget(it) },
                                 onClose = { onAct { closeBlock(block.id) } },
                             )
@@ -1153,6 +1201,7 @@ internal fun TermScreen(
                     RenameDialog(
                         title = stringResource(target.titleRes),
                         currentLabel = target.current,
+                        placeholder = target.placeholder,
                         key = target,
                         allowBlank = target.allowBlank,
                         onDismiss = { sheet = null },
@@ -1168,22 +1217,16 @@ internal fun TermScreen(
                     )
                 }
 
-                is Sheet.ConfirmTarget -> {
-                    val target = modalSheet.target
+                is Sheet.ConfirmKillSession -> {
                     ConfirmDialog(
-                        title = stringResource(target.titleRes, target.name),
-                        body = stringResource(target.bodyRes),
+                        title = stringResource(R.string.confirm_kill_session, modalSheet.name),
+                        body = stringResource(R.string.confirm_kill_session_body),
                         confirmLabel = stringResource(R.string.action_close),
                         destructive = true,
                         onDismiss = { sheet = null },
                         onConfirm = {
                             sheet = null
-                            onAct {
-                                when (target) {
-                                    is Confirm.Tab -> closeWindow(target.id, sessionId = target.sessionId)
-                                    is Confirm.Session -> destroySession(sessionId = target.sessionId)
-                                }
-                            }
+                            onAct { destroySession(sessionId = modalSheet.sessionId) }
                         },
                     )
                 }
@@ -1223,6 +1266,38 @@ internal fun TermScreen(
             }
         }
     }
+}
+
+internal fun filterPendingClosedTab(
+    state: PocketState,
+    hostId: String?,
+    pendingTabClose: PendingTabClose?,
+): PocketState {
+    if (hostId == null || pendingTabClose == null) return state
+    var updatedViews: MutableMap<String, SessionView>? = null
+    var emptySessions: MutableSet<String>? = null
+    for ((sid, view) in state.views) {
+        val filtered = view.windows.filterNot { w -> pendingTabClose.hides(hostId, sid, w.id) }
+        if (filtered.size != view.windows.size) {
+            val next = updatedViews ?: state.views.toMutableMap().also { updatedViews = it }
+            if (filtered.isEmpty()) {
+                next.remove(sid)
+                (emptySessions ?: HashSet<String>().also { emptySessions = it }).add(sid)
+            } else {
+                val nextActiveWindowId = view.activeWindowId?.takeIf { id -> filtered.any { it.id == id } }
+                    ?: filtered.first().id
+                next[sid] = view.copy(activeWindowId = nextActiveWindowId, windows = filtered)
+            }
+        }
+    }
+    if (updatedViews == null) return state
+    val nextSessions = emptySessions?.let { dropped -> state.sessions.filterNot { it.id in dropped } } ?: state.sessions
+    val nextActiveSessionId = state.activeSessionId?.takeUnless { emptySessions?.contains(it) == true }
+    return state.copy(
+        sessions = nextSessions,
+        activeSessionId = nextActiveSessionId,
+        views = updatedViews,
+    )
 }
 
 internal fun View.isImeVisibleCompat(): Boolean =

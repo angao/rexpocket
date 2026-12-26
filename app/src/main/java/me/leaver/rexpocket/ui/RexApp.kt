@@ -183,9 +183,12 @@ fun RexPocketApp(model: RexViewModel) {
         terminalOpen = route == Route.Term,
     )
     val terminalFullWindow = route == Route.Term && (
-        layout == WindowLayout.OneColumn ||
-            (layout == WindowLayout.ListDetail && !showListSidebar(terminalOpen = true, sidebarCollapsed = sidebarCollapsed))
-    )
+            layout == WindowLayout.OneColumn ||
+                    (layout == WindowLayout.ListDetail && !showListSidebar(
+                        terminalOpen = true,
+                        sidebarCollapsed = sidebarCollapsed
+                    ))
+            )
     RexTheme(designMode, terminalThemePreset, terminalFullWindow = terminalFullWindow) {
         val renderSettings: @Composable (() -> Unit) -> Unit = { dismissSettings ->
             SettingsSheetHost(
@@ -215,6 +218,7 @@ fun RexPocketApp(model: RexViewModel) {
                 TerminalPaneHost(
                     model = model,
                     embedded = embedded,
+                    onAddHost = { rootModal = RootModal.ConnectChooser },
                     settingsSheet = renderSettings,
                 )
             }
@@ -227,7 +231,7 @@ fun RexPocketApp(model: RexViewModel) {
                     term = term,
                 )
 
-                WindowLayout.CappedColumn -> home(null, COLUMN_MAX)
+                WindowLayout.CappedColumn -> home(null, HOME_COLUMN_MAX)
 
                 WindowLayout.OneColumn -> AnimatedContent(
                     targetState = route,
@@ -342,6 +346,8 @@ private fun HomePaneHost(
     val selectedHostId by model.terminalUi.collectSelectedAsState { it.hostId }
     val hostStates by model.hostStates.collectAsStateWithLifecycle()
     val opening by model.opening.collectAsStateWithLifecycle()
+    val pendingTabClose by model.pendingTabClose.collectAsStateWithLifecycle()
+    val activityReadStamps by model.activityReadStamps.collectAsStateWithLifecycle()
     val actions = remember(model, onAddHost, onEditHost, onOpenSettings) {
         HomeActions(
             cachedSessions = model::cachedSessions,
@@ -361,7 +367,9 @@ private fun HomePaneHost(
             onRenameSession = model::renameSessionOnHost,
             onCloseSession = model::destroySessionOnHost,
             onRenameTab = model::renameWindowOnHost,
-            onCloseTab = model::closeWindowOnHost,
+            onCloseTab = model::scheduleCloseWindowOnHost,
+            onUndoCloseTab = model::undoPendingTabClose,
+            onMarkAllActivityRead = model::markAllActivityRead,
         )
     }
     HomeScreen(
@@ -371,6 +379,8 @@ private fun HomePaneHost(
         selectedHostId = selectedHostId,
         hostStates = hostStates,
         opening = opening,
+        pendingTabClose = pendingTabClose,
+        activityReadStamps = activityReadStamps,
         actions = actions,
     )
 }
@@ -379,8 +389,11 @@ private fun HomePaneHost(
 private fun TerminalPaneHost(
     model: RexViewModel,
     embedded: Boolean,
+    onAddHost: () -> Unit,
     settingsSheet: @Composable (() -> Unit) -> Unit,
 ) {
+    val hosts by model.hosts.collectAsStateWithLifecycle()
+    val hostStates by model.hostStates.collectAsStateWithLifecycle()
     val terminal by model.terminalUi.collectAsStateWithLifecycle()
     val sidebarCollapsed by model.sidebarCollapsed.collectAsStateWithLifecycle()
     val keyBar by model.keyBar.collectAsStateWithLifecycle()
@@ -391,6 +404,7 @@ private fun TerminalPaneHost(
     val terminalCjkTypeface by model.terminalCjkTypeface.collectAsStateWithLifecycle()
     val terminalCursor by model.terminalCursor.collectAsStateWithLifecycle()
     val quickCommands by model.quickCommands.collectAsStateWithLifecycle()
+    val pendingTabClose by model.pendingTabClose.collectAsStateWithLifecycle()
 
     val lastActiveTerminal = remember { MutableRef(terminal) }
     if (terminal.route == Route.Term) lastActiveTerminal.value = terminal
@@ -410,11 +424,9 @@ private fun TerminalPaneHost(
     // Keep TermScreen mounted across pane/tab/session switches on the same host so
     // TerminalImeView stays attached and the soft keyboard never closes mid-switch.
     // Per-pane streams and state still restart cleanly via epoch/sessionId/blockId.
-    val activeHost by model.hosts.collectSelectedAsState(terminalHostId) { list ->
-        list.firstOrNull { it.id == terminalHostId }?.let { it.label to it.icon }
-    }
-    val hostLabel = activeHost?.first
-    val hostIcon = activeHost?.second ?: HostIcon.Desktop
+    val activeHost = hosts.firstOrNull { it.id == terminalHostId }
+    val hostLabel = activeHost?.label
+    val hostIcon = activeHost?.icon ?: HostIcon.Desktop
     val currentHostLabel = rememberUpdatedState(hostLabel)
     val currentSessionLabel = rememberUpdatedState(termPocket.view?.label)
     // A pane switch inside a split shows where the pane sits for a moment.
@@ -438,13 +450,17 @@ private fun TerminalPaneHost(
             paneHint = false
         }
     }
-    val actions = remember(model, terminalHostId, epoch, target) {
+    val actions = remember(model, terminalHostId, epoch, target, onAddHost) {
         TerminalActions(
             onFont = model::setFontSizeSp,
             onBack = { model.showHome(epoch) },
             onOpenSession = { model.openSession(epoch, it) },
             onOpenTab = { sessionId, windowId -> model.openTab(epoch, sessionId, windowId) },
             onNewTab = { sessionId -> model.newTab(epoch, sessionId) },
+            onCloseTab = { sessionId, windowId -> model.closeTab(epoch, sessionId, windowId) },
+            onUndoCloseTab = { model.undoCloseTab(epoch) },
+            onSelectHost = { target -> model.selectHost(epoch, target) },
+            onAddHost = onAddHost,
             watchPane = { model.watchPane(epoch, target, it) },
             onRetry = { terminalHostId?.let(model::retryNow) },
             onDismissNotice = { model.dismissNotice(epoch, it) },
@@ -476,6 +492,11 @@ private fun TerminalPaneHost(
             onToggleSidebar = toggleSidebar,
             hostLabel = hostLabel,
             hostIcon = hostIcon,
+            hostId = terminalHostId,
+            hosts = hosts,
+            hostStates = hostStates,
+            pendingTabClose = pendingTabClose,
+            showTabClosedUndo = !embedded || sidebarCollapsed,
             targetSessionId = target?.sessionId,
             targetBlockId = target?.blockId,
             paneHint = paneHint,
@@ -531,10 +552,12 @@ private fun ListDetailLayout(
             window = windowWidth,
             preferred = sidebarWidthDp?.dp,
         )
+
         fun currentListWidth(): Dp = resolvedSidebarWidth(
             window = windowWidth,
             preferred = liveWidth ?: sidebarWidthDp?.dp,
         )
+
         val sidebarFraction = animateFloatAsState(
             targetValue = if (showSidebar) 1f else 0f,
             animationSpec = spring(
@@ -574,6 +597,7 @@ private fun ListDetailLayout(
                         translationX = when {
                             (dragging || activeLiveWidth != null) && sidebarSettledOpen ->
                                 rtlSign * (currentListWidth().toPx() - committedListPx)
+
                             !sidebarSettledOpen && f > 0.001f -> rtlSign * sidebarSpanPx * f
                             else -> 0f
                         }
@@ -729,6 +753,7 @@ private fun handleUpdateTap(context: android.content.Context, model: RexViewMode
                 toast(context, R.string.update_allow_install)
             }
         }
+
         is UpdateState.Downloading -> Unit
         else -> model.checkForUpdates(force = true)
     }
