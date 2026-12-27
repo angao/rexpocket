@@ -12,7 +12,8 @@ data class AttentionChanges(val raised: List<String>, val settled: List<String>)
  * The title is left out of what makes a request new, because a program animates its title while it waits.
  */
 class AttentionLedger {
-    private val stamps = HashMap<String, String>()
+    /** Either [FINISHED_STAMP] or the last [ProgramRecord] raised for a `blocked`/`error` pane. */
+    private val stamps = HashMap<String, Any>()
     private val workingBlocks = HashSet<String>()
 
     /** A partial refresh is not proof that an absent pane has settled. */
@@ -21,8 +22,8 @@ class AttentionLedger {
         knownAbsent: Set<String>? = null,
         alertOnFinished: Boolean = false,
     ): AttentionChanges {
-        val raised = ArrayList<String>()
-        val settled = ArrayList<String>()
+        var raised: ArrayList<String>? = null
+        var settled: ArrayList<String>? = null
         for ((block, record) in statuses) {
             val wasWorking = when (record.state) {
                 "working" -> {
@@ -32,42 +33,68 @@ class AttentionLedger {
                 else -> workingBlocks.remove(block)
             }
             val before = stamps[block]
-            val stamp = stampOf(record, alertOnFinished, wasWorking, before)
-            if (stamp == null) {
-                if (stamps.remove(block) != null) settled += block
-            } else if (stamp != before) {
-                stamps[block] = stamp
-                raised += block
+            when (record.state) {
+                "blocked", "error" -> {
+                    if (before !is ProgramRecord || !sameAttentionRecord(before, record)) {
+                        stamps[block] = record
+                        (raised ?: ArrayList<String>(2).also { raised = it }).add(block)
+                    }
+                }
+                "done", "idle" -> {
+                    if (alertOnFinished && (wasWorking || before === FINISHED_STAMP)) {
+                        if (before !== FINISHED_STAMP) {
+                            stamps[block] = FINISHED_STAMP
+                            (raised ?: ArrayList<String>(2).also { raised = it }).add(block)
+                        }
+                    } else if (before != null) {
+                        stamps.remove(block)
+                        (settled ?: ArrayList<String>(2).also { settled = it }).add(block)
+                    }
+                }
+                else -> {
+                    if (before != null) {
+                        stamps.remove(block)
+                        (settled ?: ArrayList<String>(2).also { settled = it }).add(block)
+                    }
+                }
             }
         }
         // A pane that is gone, or stopped reporting, waits on no one.
-        val isAbsent: (String) -> Boolean = { it !in statuses && (knownAbsent == null || it in knownAbsent) }
-        val iter = stamps.entries.iterator()
-        while (iter.hasNext()) {
-            val block = iter.next().key
-            if (isAbsent(block)) {
-                iter.remove()
-                settled += block
+        if (stamps.isNotEmpty()) {
+            val iter = stamps.entries.iterator()
+            while (iter.hasNext()) {
+                val block = iter.next().key
+                if (block !in statuses && (knownAbsent == null || block in knownAbsent)) {
+                    iter.remove()
+                    (settled ?: ArrayList<String>(2).also { settled = it }).add(block)
+                }
             }
         }
-        workingBlocks.removeAll(isAbsent)
-        return AttentionChanges(raised, settled)
+        if (workingBlocks.isNotEmpty()) {
+            val iter = workingBlocks.iterator()
+            while (iter.hasNext()) {
+                val block = iter.next()
+                if (block !in statuses && (knownAbsent == null || block in knownAbsent)) {
+                    iter.remove()
+                }
+            }
+        }
+        return if (raised == null && settled == null) {
+            EMPTY_CHANGES
+        } else {
+            AttentionChanges(raised ?: emptyList(), settled ?: emptyList())
+        }
     }
 
-    fun pendingBlocks(): Set<String> = stamps.keys.toSet()
+    fun pendingBlocks(): Set<String> = if (stamps.isEmpty()) emptySet() else stamps.keys.toSet()
 
-    private fun stampOf(
-        record: ProgramRecord,
-        alertOnFinished: Boolean,
-        wasWorking: Boolean,
-        before: String?,
-    ): String? = when (record.state) {
-        "blocked", "error" -> "${record.state}\u0000${record.kind.orEmpty()}\u0000${record.msg.orEmpty()}"
-        "done", "idle" -> if (alertOnFinished && (wasWorking || before == FINISHED_STAMP)) FINISHED_STAMP else null
-        else -> null
-    }
+    private fun sameAttentionRecord(a: ProgramRecord, b: ProgramRecord): Boolean =
+        a.state == b.state &&
+            (a.kind ?: "") == (b.kind ?: "") &&
+            (a.msg ?: "") == (b.msg ?: "")
 
     private companion object {
-        const val FINISHED_STAMP = "finished"
+        val FINISHED_STAMP = Any()
+        val EMPTY_CHANGES = AttentionChanges(emptyList(), emptyList())
     }
 }

@@ -83,57 +83,53 @@ object PairingLinkParser {
         val payload = decodeBase64Url(text.substring(ADDRESS_PREFIX.length)) ?: return null
         if (payload.isEmpty() || (payload[0].toInt() and 0xFF) != ADDRESS_VERSION) return null
 
-        var serverKey: ByteArray? = null
-        var hasDiscoKey = false
-        var hasPsk = false
+        var serverKeyStart = -1
         var relays: List<Int>? = null
-        val seenTags = HashSet<Int>(4)
+        var seenMask = 0
 
         var pos = 1
         while (pos < payload.size) {
             val tag = payload[pos].toInt() and 0xFF
             pos += 1
-            if (!seenTags.add(tag)) return null
+            if (tag !in TAG_SERVER_KEY..TAG_RELAYS) return null
+            val bit = 1 shl tag
+            if ((seenMask and bit) != 0) return null
+            seenMask = seenMask or bit
 
             val (len, nextPos) = readUvarint(payload, pos) ?: return null
             pos = nextPos
             if (len > payload.size - pos) return null
-            val value = payload.copyOfRange(pos, pos + len)
-            pos += len
+            val valueStart = pos
+            val valueEnd = pos + len
+            pos = valueEnd
 
             when (tag) {
                 TAG_SERVER_KEY -> {
-                    if (value.size != KEY_BYTES || isAllZero(value)) return null
-                    serverKey = value
+                    if (len != KEY_BYTES || isAllZero(payload, valueStart, valueEnd)) return null
+                    serverKeyStart = valueStart
                 }
-                TAG_DISCO_KEY -> {
-                    if (value.size != KEY_BYTES || isAllZero(value)) return null
-                    hasDiscoKey = true
-                }
-                TAG_PRESHARED_KEY -> {
-                    if (value.size != KEY_BYTES || isAllZero(value)) return null
-                    hasPsk = true
+                TAG_DISCO_KEY, TAG_PRESHARED_KEY -> {
+                    if (len != KEY_BYTES || isAllZero(payload, valueStart, valueEnd)) return null
                 }
                 TAG_RELAYS -> {
-                    if (value.isEmpty() || value.size % 2 != 0 || value.size / 2 > MAX_RELAYS) return null
-                    val ids = ArrayList<Int>(value.size / 2)
-                    var i = 0
-                    while (i < value.size) {
-                        val id = ((value[i].toInt() and 0xFF) shl 8) or (value[i + 1].toInt() and 0xFF)
+                    if (len == 0 || (len and 1) != 0 || len / 2 > MAX_RELAYS) return null
+                    val ids = ArrayList<Int>(len / 2)
+                    var i = valueStart
+                    while (i < valueEnd) {
+                        val id = ((payload[i].toInt() and 0xFF) shl 8) or (payload[i + 1].toInt() and 0xFF)
                         if (id == 0) return null
                         if (id !in ids) ids.add(id)
                         i += 2
                     }
                     relays = ids
                 }
-                else -> return null
             }
         }
 
-        if (serverKey == null || !hasDiscoKey || !hasPsk || relays == null) return null
+        if (seenMask != ALL_REQUIRED_TAGS || serverKeyStart < 0 || relays == null) return null
         return RexPairingAddress(
             raw = text,
-            serverKeyHex = serverKey.toHex(),
+            serverKeyHex = payload.toHex(serverKeyStart, serverKeyStart + KEY_BYTES),
             relayIds = relays,
         )
     }
@@ -186,7 +182,10 @@ object PairingLinkParser {
         return null
     }
 
-    private fun isAllZero(bytes: ByteArray): Boolean = bytes.all { it == 0.toByte() }
+    private fun isAllZero(bytes: ByteArray, from: Int, until: Int): Boolean {
+        for (i in from until until) if (bytes[i] != 0.toByte()) return false
+        return true
+    }
 
     private fun cleanName(raw: String): String =
         buildString(raw.length) {
@@ -195,13 +194,15 @@ object PairingLinkParser {
             }
         }.trim()
 
-    private fun ByteArray.toHex(): String = buildString(size * 2) {
-        for (b in this@toHex) {
-            val v = b.toInt() and 0xFF
+    private fun ByteArray.toHex(from: Int, until: Int): String = buildString((until - from) * 2) {
+        for (i in from until until) {
+            val v = this@toHex[i].toInt() and 0xFF
             append(HEX[v ushr 4])
             append(HEX[v and 0x0F])
         }
     }
 
+    private const val ALL_REQUIRED_TAGS =
+        (1 shl TAG_SERVER_KEY) or (1 shl TAG_DISCO_KEY) or (1 shl TAG_PRESHARED_KEY) or (1 shl TAG_RELAYS)
     private val HEX = "0123456789abcdef".toCharArray()
 }

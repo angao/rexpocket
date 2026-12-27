@@ -76,10 +76,9 @@ internal class TerminalStream(
      */
     fun reconnectNow() {
         val ws = synchronized(socketLock) {
-            if (closed) null
-            else activeSocket?.also { reconnectingSocket = it }
+            if (closed) return
+            activeSocket?.also { reconnectingSocket = it }
         }
-        if (closed) return
         cancelSocket(ws)
         wake.trySend(Unit)
     }
@@ -121,6 +120,7 @@ internal class TerminalStream(
         var attempt = 0
         var decoder: StreamDecoder? = null
         var resume: ResumeState? = null
+        val decoded = ArrayList<TerminalFeed>(4)
         while (!closed) {
             val openedAt = clockNs()
             // Anything left from an earlier wake belongs to an attempt that has ended.
@@ -196,19 +196,22 @@ internal class TerminalStream(
                             throw DroppedStream("Terminal stream buffer overflow", restart = true)
                         }
                         when (frame) {
-                            is Frame.Bytes -> {
-                                socket.queue.dequeueBytes(frame.bytes.size)
-                                activeResume.received += frame.bytes.size
-                                val decoded = activeDecoder.feed(frame.bytes.toByteArray())
-                                for (feed in decoded) {
+                            is ByteString -> {
+                                socket.queue.dequeueBytes(frame.size)
+                                activeResume.received += frame.size
+                                decoded.clear()
+                                activeDecoder.feedInto(frame.toByteArray(), decoded)
+                                for (i in 0 until decoded.size) {
+                                    val feed = decoded[i]
                                     // Reset retry count only after a snapshot finishes or live
                                     // output/resize flows so malformed snapshot headers cannot
                                     // reset attempt to 0 and loop forever.
                                     if (feed !is TerminalFeed.Snapshot || feed.end) attempt = 0
                                     emit(feed)
                                 }
+                                decoded.clear()
                             }
-                            is Frame.Closed -> throw frame.cause ?: DroppedStream("The terminal stream ended")
+                            is ClosedFrame -> throw frame.cause ?: DroppedStream("The terminal stream ended")
                         }
                     }
                 } catch (e: CancellationException) {
@@ -240,6 +243,7 @@ internal class TerminalStream(
                 if (++attempt > MAX_ATTEMPTS) throw e
                 pause(backoff(attempt))
             } finally {
+                decoded.clear()
                 // Cancel frames first so queued buffers are dropped immediately.
                 socket.queue.cancel()
                 // A deliberate stop or collector cancellation ends the stream cleanly; a drop keeps
@@ -342,7 +346,7 @@ internal class TerminalStream(
                 }
                 return
             }
-            queue.enqueue(webSocket, Frame.Bytes(bytes))
+            queue.enqueueBytes(webSocket, bytes)
         }
 
         override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
@@ -352,12 +356,12 @@ internal class TerminalStream(
         override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
             val dropped = DroppedStream(describe(code, reason), fatal = code == CLOSE_BLOCK_CLOSED)
             if (!welcome.isCompleted) welcome.completeExceptionally(dropped)
-            queue.enqueue(webSocket, Frame.Closed(dropped))
+            queue.enqueueClosed(dropped)
         }
 
         override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
             if (!welcome.isCompleted) welcome.completeExceptionally(t)
-            queue.enqueue(webSocket, Frame.Closed(t))
+            queue.enqueueClosed(t)
         }
     }
 
@@ -388,29 +392,33 @@ internal class TerminalStream(
     /**
      * Unbounded frame channel guarded by strict byte + frame counters so OkHttp's reader thread
      * never blocks inside runBlocking (which would stall WebSocket Pong reading and trigger ping timeouts).
+     * Carries [ByteString] directly on the hot path and [ClosedFrame] once on termination.
      */
     private inner class FrameQueue {
-        val frames = Channel<Frame>(Channel.UNLIMITED)
+        val frames = Channel<Any>(Channel.UNLIMITED)
         private val queuedBytes = AtomicLong(0L)
         private val queuedFrames = AtomicInteger(0)
         private val overflowed = AtomicBoolean(false)
 
         val isOverflowed: Boolean get() = overflowed.get()
 
-        fun enqueue(webSocket: WebSocket, frame: Frame) {
+        fun enqueueBytes(webSocket: WebSocket, bytes: ByteString) {
             if (overflowed.get()) return
-            if (frame is Frame.Bytes) {
-                val nextBytes = queuedBytes.addAndGet(frame.bytes.size.toLong())
-                val nextFrames = queuedFrames.incrementAndGet()
-                if (nextBytes > MAX_QUEUED_BYTES || nextFrames > maxQueuedFrames) {
-                    if (overflowed.compareAndSet(false, true)) {
-                        frames.cancel()
-                        cancelSocket(webSocket)
-                    }
-                    return
+            val nextBytes = queuedBytes.addAndGet(bytes.size.toLong())
+            val nextFrames = queuedFrames.incrementAndGet()
+            if (nextBytes > MAX_QUEUED_BYTES || nextFrames > maxQueuedFrames) {
+                if (overflowed.compareAndSet(false, true)) {
+                    frames.cancel()
+                    cancelSocket(webSocket)
                 }
+                return
             }
-            frames.trySend(frame)
+            frames.trySend(bytes)
+        }
+
+        fun enqueueClosed(cause: Throwable?) {
+            if (overflowed.get()) return
+            frames.trySend(ClosedFrame(cause))
         }
 
         fun dequeueBytes(size: Int) {
@@ -430,10 +438,7 @@ internal class TerminalStream(
         val queue: FrameQueue,
     )
 
-    private sealed interface Frame {
-        class Bytes(val bytes: ByteString) : Frame
-        class Closed(val cause: Throwable?) : Frame
-    }
+    private class ClosedFrame(val cause: Throwable?)
 
     private sealed interface Welcome {
         class Ok(val token: ByteString, val nonce: ULong) : Welcome

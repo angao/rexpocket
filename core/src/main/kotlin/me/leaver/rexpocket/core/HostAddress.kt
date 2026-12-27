@@ -25,7 +25,7 @@ object HostAddressParser {
     /** SSH's own port. */
     const val SSH_PORT = 22
 
-    private val SCHEMES = listOf("https", "http", "wss", "ws", "ssh")
+    private val SCHEME_PREFIXES = arrayOf("https://", "http://", "wss://", "ws://", "ssh://")
 
     /**
      * Reads `host`, `host:port` or a whole URL. `ssh://user@host[:port]` reaches Rex through that
@@ -38,11 +38,9 @@ object HostAddressParser {
         if (text.isEmpty()) return null
 
         var scheme: String? = null
-        val lower = text.lowercase()
-        for (candidate in SCHEMES) {
-            val prefix = "$candidate://"
-            if (lower.startsWith(prefix)) {
-                scheme = candidate
+        for (prefix in SCHEME_PREFIXES) {
+            if (text.startsWith(prefix, ignoreCase = true)) {
+                scheme = prefix.substring(0, prefix.length - 3)
                 text = text.substring(prefix.length)
                 break
             }
@@ -97,8 +95,9 @@ object HostAddressParser {
         val name = host.trim().trim('[', ']').trimEnd('.').lowercase()
         if (name.length > ".ts.net".length && name.endsWith(".ts.net")) return true
         if (name.startsWith("fd7a:115c:a1e0:")) return true
-        val octets = parseIpv4Octets(name) ?: return false
-        return octets[0] == 100 && octets[1] in 64..127
+        val packed = parseIpv4Packed(name)
+        if (packed < 0L) return false
+        return ((packed ushr 24) and 0xFFL) == 100L && ((packed ushr 16) and 0xFFL) in 64L..127L
     }
 
     /** Strips trailing DNS root dots so TLS SNI (RFC 6066) stays valid; validates IPv6 literals. */
@@ -137,16 +136,32 @@ object HostAddressParser {
     }
 }
 
-internal fun parseIpv4Octets(name: String): IntArray? {
-    val parts = name.split('.')
-    if (parts.size != 4) return null
-    val octets = IntArray(4)
-    for (i in 0..3) {
-        val p = parts[i]
-        if (p.isEmpty() || !p.all { it.isDigit() }) return null
-        val value = p.toIntOrNull() ?: return null
-        if (value !in 0..255) return null
-        octets[i] = value
+/** Parses an IPv4 dotted-quad slice into a packed unsigned 32-bit [Long], or `-1L` if invalid. */
+internal fun parseIpv4Packed(name: String, start: Int = 0, end: Int = name.length): Long {
+    if (start >= end) return -1L
+    var packed = 0L
+    var octets = 0
+    var i = start
+    while (i < end) {
+        if (octets == 4) return -1L
+        var value = 0
+        var digits = 0
+        while (i < end) {
+            val c = name[i]
+            if (c == '.') break
+            if (c !in '0'..'9') return -1L
+            value = value * 10 + (c - '0')
+            if (value > 255) return -1L
+            digits++
+            i++
+        }
+        if (digits == 0) return -1L
+        packed = (packed shl 8) or value.toLong()
+        octets++
+        if (i < end) {
+            i++
+            if (i == end) return -1L
+        }
     }
-    return octets
+    return if (octets == 4) packed else -1L
 }

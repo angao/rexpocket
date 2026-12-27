@@ -67,32 +67,47 @@ internal fun Throwable.explainedBy(transport: Throwable?): Throwable {
 
 /** Classifies by exception type along the cause chain; the message is kept as detail. */
 fun Throwable.toProblem(): Problem {
-    val chain = generateSequence(this) { it.cause }.toList()
-    chain.firstOrNull { it is SshHostKeyException }?.let { error ->
-        val ssh = error as SshHostKeyException
+    var sshHostKey: SshHostKeyException? = null
+    var sshAuth: SshAuthException? = null
+    var sshCommand: SshCommandException? = null
+    var rexCall: RexCallException? = null
+    var timedOut = false
+    var unreachable = false
+
+    var cur: Throwable? = this
+    while (cur != null) {
+        when (cur) {
+            is SshHostKeyException -> if (sshHostKey == null) sshHostKey = cur
+            is SshAuthException -> if (sshAuth == null) sshAuth = cur
+            is SshCommandException -> if (sshCommand == null) sshCommand = cur
+            is RexCallException -> if (rexCall == null) rexCall = cur
+            is RexTimeoutException, is java.net.SocketTimeoutException -> timedOut = true
+            // EOF during the handshake: the port took the connection and closed it, nothing is listening.
+            is java.net.ConnectException,
+            is java.net.UnknownHostException,
+            is java.net.NoRouteToHostException,
+            is java.io.EOFException,
+            -> unreachable = true
+        }
+        cur = cur.cause
+    }
+
+    sshHostKey?.let { ssh ->
         return Problem(
             if (ssh.changed) Trouble.SshHostKeyChanged else Trouble.SshHostKeyUnknown,
             ssh.fingerprint,
         )
     }
-    chain.firstOrNull { it is SshAuthException }?.let { error ->
-        return Problem(Trouble.SshAuth, error.message)
-    }
-    chain.firstOrNull { it is SshCommandException }?.let { error ->
-        return Problem(Trouble.SshCommand, error.message)
-    }
+    sshAuth?.let { return Problem(Trouble.SshAuth, it.message) }
+    sshCommand?.let { return Problem(Trouble.SshCommand, it.message) }
+
     val trouble = when {
         this is ConnectionDroppedException -> Trouble.Dropped
         this is NotReadyException -> Trouble.NotReady
-        chain.any { it is RexCallException } -> Trouble.Rejected
-        chain.any { it is RexTimeoutException || it is java.net.SocketTimeoutException } -> Trouble.TimedOut
-        // EOF during the handshake: the port took the connection and closed it, nothing is listening.
-        chain.any {
-            it is java.net.ConnectException || it is java.net.UnknownHostException ||
-                it is java.net.NoRouteToHostException || it is java.io.EOFException
-        } -> Trouble.Unreachable
+        rexCall != null -> Trouble.Rejected
+        timedOut -> Trouble.TimedOut
+        unreachable -> Trouble.Unreachable
         else -> Trouble.Other
     }
-    val detail = (chain.firstOrNull { it is RexCallException } ?: this).message
-    return Problem(trouble, detail)
+    return Problem(trouble, (rexCall ?: this).message)
 }

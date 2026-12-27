@@ -129,8 +129,70 @@ class RexClientTest {
                 // Lightweight RPCs still refresh the smoothed RTT.
                 client.call("session.list", null)
                 assertTrue(client.smoothedRttMs in 1L..80L)
+                // Inbound frames mark the connection recently active so foreground resumes skip redundant probes.
+                assertTrue(client.isRecentlyActive(5_000L))
+                assertEquals(false, client.isRecentlyActive(0L))
             } finally {
                 client.close()
+            }
+        }
+    }
+
+    @Test
+    fun foregroundResumeSkipsRedundantLivenessProbeWhenRecentlyActive() = runBlocking {
+        val listCalls = java.util.concurrent.atomic.AtomicInteger()
+        MockWebServer().use { server ->
+            server.enqueue(
+                MockResponse().withWebSocketUpgrade(object : WebSocketListener() {
+                    override fun onMessage(webSocket: WebSocket, text: String) {
+                        val msg = JSONObject(text)
+                        if (msg.optString("type") == "hello") {
+                            webSocket.send("""{"type":"welcome","client":{"id":"c1"}}""")
+                            return
+                        }
+                        val id = msg.getString("id")
+                        val payload = when (msg.optString("method")) {
+                            "session.bootstrap" -> JSONObject().put(
+                                "attach_all",
+                                JSONObject().put("sessions", org.json.JSONArray()),
+                            )
+                            "session.list" -> {
+                                listCalls.incrementAndGet()
+                                JSONObject().put("sessions", org.json.JSONArray())
+                            }
+                            else -> JSONObject()
+                        }
+                        webSocket.send(
+                            JSONObject()
+                                .put("type", "response")
+                                .put("id", id)
+                                .put("payload", payload)
+                                .toString(),
+                        )
+                    }
+
+                    override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
+                        webSocket.close(code, reason)
+                    }
+                }),
+            )
+            server.start()
+            val scope = kotlinx.coroutines.CoroutineScope(
+                kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.Default,
+            )
+            val session = PocketSession(Endpoint(server.hostName, server.port, plaintext = true))
+            try {
+                session.start(scope)
+                withTimeout(5_000) { session.awaitReady() }
+                assertEquals(0, listCalls.get())
+                // Brief background/foreground toggle right after live traffic skips redundant liveness RPC.
+                session.setActive(false)
+                session.setActive(true)
+                kotlinx.coroutines.delay(150)
+                assertEquals(0, listCalls.get())
+            } finally {
+                session.stop()
+                scope.coroutineContext[kotlinx.coroutines.Job]?.cancel()
             }
         }
     }

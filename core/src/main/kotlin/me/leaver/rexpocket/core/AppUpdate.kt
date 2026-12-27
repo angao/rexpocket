@@ -10,9 +10,22 @@ import org.json.JSONObject
  * (`alpha1` < `alpha2` < `alpha10`).
  */
 class AppVersion private constructor(
-    private val numbers: List<Int>,
-    private val preRelease: List<String>,
+    private val numbers: IntArray,
+    private val preRelease: List<PreReleasePart>,
 ) : Comparable<AppVersion> {
+
+    private class PreReleasePart(val raw: String, val name: String, val digits: String) : Comparable<PreReleasePart> {
+        override fun compareTo(other: PreReleasePart): Int {
+            if (raw == other.raw) return 0
+            if (name != other.name) {
+                // A part that is only digits ranks below one with letters, as in SemVer.
+                if (name.isEmpty() || other.name.isEmpty()) return if (name.isEmpty()) -1 else 1
+                return name.compareTo(other.name)
+            }
+            if (digits.length != other.digits.length) return digits.length.compareTo(other.digits.length)
+            return digits.compareTo(other.digits)
+        }
+    }
 
     /** A build that is still an alpha, a beta or a release candidate: it accepts pre-releases. */
     val isPreRelease: Boolean get() = preRelease.isNotEmpty()
@@ -20,8 +33,8 @@ class AppVersion private constructor(
     override fun compareTo(other: AppVersion): Int {
         val width = maxOf(numbers.size, other.numbers.size)
         for (i in 0 until width) {
-            val mine = numbers.getOrElse(i) { 0 }
-            val theirs = other.numbers.getOrElse(i) { 0 }
+            val mine = if (i < numbers.size) numbers[i] else 0
+            val theirs = if (i < other.numbers.size) other.numbers[i] else 0
             if (mine != theirs) return mine.compareTo(theirs)
         }
         if (preRelease.isEmpty() && other.preRelease.isEmpty()) return 0
@@ -31,7 +44,7 @@ class AppVersion private constructor(
             // A shorter list of pre-release parts comes first: 0.1.0-alpha < 0.1.0-alpha.1.
             val mine = preRelease.getOrNull(i) ?: return -1
             val theirs = other.preRelease.getOrNull(i) ?: return 1
-            val order = comparePart(mine, theirs)
+            val order = mine.compareTo(theirs)
             if (order != 0) return order
         }
         return 0
@@ -46,15 +59,25 @@ class AppVersion private constructor(
         for (i in 0..lastNonZero) result = result * 31 + numbers[i]
         result = result * 31 + preRelease.size
         for (part in preRelease) {
-            val (name, digits) = splitPart(part)
-            result = result * 31 + name.hashCode()
-            result = result * 31 + digits.hashCode()
+            result = result * 31 + part.name.hashCode()
+            result = result * 31 + part.digits.hashCode()
         }
         return result
     }
 
-    override fun toString(): String =
-        numbers.joinToString(".") + if (preRelease.isEmpty()) "" else "-" + preRelease.joinToString(".")
+    override fun toString(): String = buildString {
+        for (i in numbers.indices) {
+            if (i > 0) append('.')
+            append(numbers[i])
+        }
+        if (preRelease.isNotEmpty()) {
+            append('-')
+            for (i in preRelease.indices) {
+                if (i > 0) append('.')
+                append(preRelease[i].raw)
+            }
+        }
+    }
 
     companion object {
         /** Parses a tag or a version name; null when it is not one, so nothing is offered for it. */
@@ -64,37 +87,33 @@ class AppVersion private constructor(
             if (trimmed.isEmpty()) return null
             val dash = trimmed.indexOf('-')
             val core = if (dash < 0) trimmed else trimmed.substring(0, dash)
-            val tail = if (dash < 0) "" else trimmed.substring(dash + 1)
-            val numbers = core.split('.').map { it.toIntOrNull()?.takeIf { n -> n >= 0 } ?: return null }
+            val coreParts = core.split('.')
+            val numbers = IntArray(coreParts.size)
+            for (i in coreParts.indices) {
+                val n = coreParts[i].toIntOrNull() ?: return null
+                if (n < 0) return null
+                numbers[i] = n
+            }
             val preRelease = if (dash < 0) {
                 emptyList()
             } else {
-                val parts = tail.split('.', '-').filter { it.isNotEmpty() }
+                val tail = trimmed.substring(dash + 1)
+                val parts = buildList {
+                    for (part in tail.split('.', '-')) {
+                        if (part.isNotEmpty()) add(parsePart(part))
+                    }
+                }
                 if (parts.isEmpty()) return null
                 parts
             }
             return AppVersion(numbers, preRelease)
         }
 
-        /** `alpha10` against `alpha2`: the letters first, then the number they end in. */
-        private fun comparePart(mine: String, theirs: String): Int {
-            if (mine == theirs) return 0
-            val (myName, myDigits) = splitPart(mine)
-            val (theirName, theirDigits) = splitPart(theirs)
-            if (myName != theirName) {
-                // A part that is only digits ranks below one with letters, as in SemVer.
-                if (myName.isEmpty() || theirName.isEmpty()) return if (myName.isEmpty()) -1 else 1
-                return myName.compareTo(theirName)
-            }
-            if (myDigits.length != theirDigits.length) return myDigits.length.compareTo(theirDigits.length)
-            return myDigits.compareTo(theirDigits)
-        }
-
-        private fun splitPart(part: String): Pair<String, String> {
+        private fun parsePart(part: String): PreReleasePart {
             val digitsFrom = part.indexOfLast { !it.isDigit() } + 1
             val rawDigits = part.substring(digitsFrom)
             val normalized = if (rawDigits.isEmpty()) "" else rawDigits.trimStart('0').ifEmpty { "0" }
-            return part.substring(0, digitsFrom) to normalized
+            return PreReleasePart(part, part.substring(0, digitsFrom), normalized)
         }
     }
 }
@@ -174,8 +193,13 @@ fun defaultChannel(current: AppVersion?): UpdateChannel =
  * never a pre-release on the stable channel - an alpha is not offered over a finished version.
  * Only newer builds are offered, so turning the channel back to stable never installs an older one.
  */
-fun List<AppRelease>.newestFor(current: AppVersion, channel: UpdateChannel): AppRelease? =
-    filter {
-        it.apk != null && it.version > current &&
-            (channel == UpdateChannel.Preview || (!it.preRelease && !it.version.isPreRelease))
-    }.maxByOrNull { it.version }
+fun List<AppRelease>.newestFor(current: AppVersion, channel: UpdateChannel): AppRelease? {
+    var best: AppRelease? = null
+    for (release in this) {
+        if (release.apk == null) continue
+        if (channel == UpdateChannel.Stable && (release.preRelease || release.version.isPreRelease)) continue
+        if (release.version <= current) continue
+        if (best == null || release.version > best.version) best = release
+    }
+    return best
+}

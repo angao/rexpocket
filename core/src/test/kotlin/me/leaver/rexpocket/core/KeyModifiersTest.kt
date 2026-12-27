@@ -135,4 +135,33 @@ class KeyModifiersTest {
         assertNull(keyPressFor("\u001b[A"))
         assertNull(keyPressFor(""))
     }
+
+    @Test
+    fun modifiersPreserveValueEqualityConsumeAndAllWireMasks() {
+        val a = KeyModifiers().tap(Mod.Ctrl, now = 100).tap(Mod.Alt, now = 200).tap(Mod.Alt, now = 300)
+        val b = KeyModifiers().tap(Mod.Ctrl, now = 100).tap(Mod.Alt, now = 200).tap(Mod.Alt, now = 300)
+        val c = KeyModifiers().tap(Mod.Ctrl, now = 999).tap(Mod.Alt, now = 200).tap(Mod.Alt, now = 300)
+        assertEquals(a, b)
+        assertEquals(a.hashCode(), b.hashCode())
+        assertEquals(false, a == c)
+
+        assertEquals(false, KeyModifiers().any)
+        assertEquals(true, a.any)
+        val consumed = a.consume()
+        assertEquals(Latch.Off, consumed[Mod.Ctrl])
+        assertEquals(Latch.Locked, consumed[Mod.Alt])
+        // Consuming when only Locked modifiers remain is a no-op returning the same instance.
+        org.junit.Assert.assertSame(consumed, consumed.consume())
+        val unlocked = consumed.tap(Mod.Alt, now = 500)
+        assertEquals(false, unlocked.any)
+
+        assertEquals("", formatModsWire(emptySet()))
+        assertEquals("shift", formatModsWire(setOf(Mod.Shift)))
+        assertEquals("ctrl", formatModsWire(setOf(Mod.Ctrl)))
+        assertEquals("alt", formatModsWire(setOf(Mod.Alt)))
+        assertEquals("shift+ctrl", formatModsWire(setOf(Mod.Shift, Mod.Ctrl)))
+        assertEquals("shift+alt", formatModsWire(setOf(Mod.Shift, Mod.Alt)))
+        assertEquals("ctrl+alt", formatModsWire(setOf(Mod.Ctrl, Mod.Alt)))
+        assertEquals("shift+ctrl+alt", formatModsWire(setOf(Mod.Shift, Mod.Ctrl, Mod.Alt)))
+    }
 }

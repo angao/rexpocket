@@ -36,34 +36,55 @@ fun peerFor(host: String, peers: Map<String, String>): String? =
 
 private fun isIpLiteral(name: String): Boolean {
     if (':' in name) return isIpv6Literal(name)
-    return parseIpv4Octets(name) != null
+    return parseIpv4Packed(name) >= 0L
 }
 
 internal fun isIpv6Literal(name: String): Boolean {
-    if (name.length < 2 || ":::" in name) return false
-    val compressed = name.indexOf("::")
-    if (compressed >= 0 && name.indexOf("::", compressed + 2) >= 0) return false
-    val parts = if (compressed >= 0) {
-        val left = if (compressed == 0) emptyList() else name.substring(0, compressed).split(':')
-        val rightStart = compressed + 2
-        val right = if (rightStart == name.length) emptyList() else name.substring(rightStart).split(':')
-        left + right
-    } else {
-        name.split(':')
-    }
+    val len = name.length
+    if (len < 2) return false
+    var compressed = false
     var groups = 0
-    for (i in parts.indices) {
-        val part = parts[i]
-        if (part.isEmpty()) return false
-        if (i == parts.lastIndex && !name.endsWith("::") && '.' in part) {
-            if (parseIpv4Octets(part) == null) return false
+    var i = 0
+    if (name[0] == ':') {
+        if (name[1] != ':') return false
+        compressed = true
+        i = 2
+        if (i == len) return true
+    }
+    while (i < len) {
+        val start = i
+        var hasDot = false
+        while (i < len && name[i] != ':') {
+            if (name[i] == '.') hasDot = true
+            i++
+        }
+        val partLen = i - start
+        if (partLen == 0) return false
+        if (hasDot) {
+            if (i != len) return false
+            if (parseIpv4Packed(name, start, i) < 0L) return false
             groups += 2
         } else {
-            if (part.length !in 1..4 || !part.all { it in '0'..'9' || it in 'a'..'f' }) return false
+            if (partLen > 4) return false
+            for (k in start until i) {
+                val c = name[k]
+                if (c !in '0'..'9' && c !in 'a'..'f' && c !in 'A'..'F') return false
+            }
             groups += 1
         }
+        if (groups > 8) return false
+        if (i < len) {
+            i++
+            if (i == len) return false
+            if (name[i] == ':') {
+                if (compressed) return false
+                compressed = true
+                i++
+                if (i == len) break
+            }
+        }
     }
-    return if (compressed >= 0) groups < 8 else groups == 8
+    return if (compressed) groups < 8 else groups == 8
 }
 
 /**

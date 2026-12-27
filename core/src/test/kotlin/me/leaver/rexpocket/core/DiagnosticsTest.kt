@@ -110,12 +110,22 @@ class DiagnosticsTest {
     /** One host's address can be the beginning of another's, so the longer one goes first. */
     @Test fun anAddressInsideAnotherIsHiddenToo() {
         val text = report(
-            events = listOf("tried 10.0.2.20 then devbox"),
-            secrets = listOf("devbox", "10.0.2.2", "10.0.2.20"),
+            events = listOf(
+                "tried 10.0.2.20 then devbox",
+                "192.168.0.1",
+                "pi",
+                "PI:ok",
+                "ok/pi",
+            ),
+            secrets = listOf("devbox", "10.0.2.2", "10.0.2.20", "pi"),
         ).text()
 
         assertFalse(text.contains("devbox"))
         assertTrue(text.contains("10.0.x.x"))
+        assertTrue(text.contains("  192.168.x.x\n"))
+        assertTrue(text.contains("  <hidden>\n"))
+        assertTrue(text.contains("  <hidden>:ok\n"))
+        assertTrue(text.contains("  ok/<hidden>\n"))
     }
 
     /** A recording is written as it happens, so a bug that ends the app still leaves it behind. */

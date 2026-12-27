@@ -34,7 +34,7 @@ internal class PaneStatusTracker(
     private val isViewRefreshed: (String) -> Boolean,
 ) {
     private class PaneStatusEntry(
-        var records: Map<String, ProgramRecord> = emptyMap(),
+        val records: HashMap<String, ProgramRecord> = HashMap(2),
         var pwd: String? = null,
         var processCwd: String? = null,
         var processHome: String? = null,
@@ -42,10 +42,11 @@ internal class PaneStatusTracker(
         var title: String? = null,
     ) {
         fun workingDirectory(): WorkingDirectory? {
-            val native = processCwd?.let { WorkingDirectory(it, processHome) }
-            val shell = pwd ?: return native
+            val shell = pwd
+            val cwd = processCwd
+            if (shell == null) return cwd?.let { WorkingDirectory(it, processHome) }
             // The shell can report a remote path. Reuse the local home only for a matching cwd.
-            val home = native?.home?.takeIf { native.path.trimEnd('/') == shell.trimEnd('/') }
+            val home = processHome?.takeIf { cwd != null && cwd.trimEnd('/') == shell.trimEnd('/') }
             return WorkingDirectory(shell, home)
         }
     }
@@ -91,16 +92,22 @@ internal class PaneStatusTracker(
             when (name) {
                 "program_status_changed" -> {
                     val e = entry()
-                    e.records = applyStatusEvent(e.records, body)
-                    reported?.programRecordIds?.add(body.optNullableString("id") ?: "")
+                    val id = body.optNullableString("id") ?: ""
+                    val rec = body.optJSONObject("record")
+                    if (rec == null) e.records.remove(id) else e.records[id] = parseProgramRecord(rec, id)
+                    reported?.programRecordIds?.add(id)
                 }
                 "program_status_removed" -> {
                     val ids = body.optJSONArray("ids") ?: return
-                    val removed = (0 until ids.length()).mapNotNull { ids.opt(it) as? String }
-                    if (removed.isEmpty()) return
                     val e = paneStatus[block]
-                    if (e != null) e.records = e.records - removed.toSet()
-                    reported?.programRecordIds?.addAll(removed)
+                    var anyRemoved = false
+                    for (i in 0 until ids.length()) {
+                        val id = ids.opt(i) as? String ?: continue
+                        anyRemoved = true
+                        e?.records?.remove(id)
+                        reported?.programRecordIds?.add(id)
+                    }
+                    if (!anyRemoved) return
                 }
                 "pwd_changed" -> entry().pwd = reportedPwd(body)
                 "process_changed" -> {
@@ -153,10 +160,12 @@ internal class PaneStatusTracker(
                 combine(active, watching) { visible, watched -> visible || watched }.first { it }
             }
             statusWake.tryReceive()
-            suspend fun fetchStatuses(views: List<Pair<String, SessionView>>) {
-                val toRead = ArrayList<Pair<String, String>>()
+            suspend fun fetchStatuses(views: Map<String, SessionView>, onlySid: String?, skipSid: String?) {
+                var toRead: ArrayList<Pair<String, String>>? = null
                 var read = false
                 for ((sid, view) in views) {
+                    if (onlySid != null && sid != onlySid) continue
+                    if (skipSid != null && sid == skipSid) continue
                     view.forEachBlock { block ->
                         if (block.id in statusRead) return@forEachBlock
                         if (block.creator != null && block.creator != "com.superlogical.terminal") {
@@ -164,13 +173,14 @@ internal class PaneStatusTracker(
                             read = true
                             return@forEachBlock
                         }
-                        toRead.add(sid to block.id)
+                        (toRead ?: ArrayList<Pair<String, String>>().also { toRead = it }).add(sid to block.id)
                     }
                 }
-                if (toRead.isNotEmpty()) {
+                val batch = toRead
+                if (batch != null) {
                     val anyRead = AtomicBoolean(read)
                     coroutineScope {
-                        for ((sid, bid) in toRead) {
+                        for ((sid, bid) in batch) {
                             launch {
                                 fetchLimiter.withPermit {
                                     if (readStatus(sid, bid)) anyRead.set(true)
@@ -186,14 +196,19 @@ internal class PaneStatusTracker(
             val initialState = state.value
             val shown = initialState.view?.sessionId
             if (shown != null) {
-                initialState.views[shown]?.let { fetchStatuses(listOf(shown to it)) }
+                fetchStatuses(initialState.views, onlySid = shown, skipSid = null)
             }
             // Retry missing views as well as missing status reads. An initial view failure
             // must not leave a host's session absent until the next reconnect.
-            val missing = state.value.let { st -> st.sessions.map { it.id }.filter { !isViewRefreshed(it) } }
-            if (missing.isNotEmpty()) loadSessionViews(missing)
-            val current = state.value
-            fetchStatuses(current.views.entries.mapNotNull { (k, v) -> if (k != shown) k to v else null })
+            val sessions = state.value.sessions
+            var missing: ArrayList<String>? = null
+            for (s in sessions) {
+                if (!isViewRefreshed(s.id)) {
+                    (missing ?: ArrayList<String>().also { missing = it }).add(s.id)
+                }
+            }
+            if (missing != null) loadSessionViews(missing)
+            fetchStatuses(state.value.views, onlySid = null, skipSid = shown)
             // Only wait on the idle retry timer if some view or status read is still missing;
             // once everything is loaded, suspend until a new view or pane signals statusWake.
             val hasPending = state.value.let { st ->
@@ -208,29 +223,24 @@ internal class PaneStatusTracker(
         }
     }
 
-    private class ProjectedStatus(
-        val summary: ProgramRecord?,
-        val program: String?,
-        val directory: WorkingDirectory?,
-        val title: String?,
-    )
-
-    private fun PaneStatusEntry.project(): ProjectedStatus {
-        val sum = summarizeStatus(records.values)
-        val prog = if (sum != null || foreground != null) paneProgram(sum, foreground) else null
-        return ProjectedStatus(sum, prog, workingDirectory(), title)
-    }
-
     /** Caller holds [statusLock]. Updates only [block]'s entries instead of rebuilding every pane. */
     private fun publishBlockStatusLocked(block: String) {
+        val entry = paneStatus[block]
+        val summary = entry?.let { summarizeStatus(it.records.values) }
+        val program = if (entry != null && (summary != null || entry.foreground != null)) {
+            paneProgram(summary, entry.foreground)
+        } else {
+            null
+        }
+        val directory = entry?.workingDirectory()
+        val title = entry?.title
+        val known = block in statusRead
         state.update { st ->
             if (!isBlockVisible(st.views, block)) return@update st
-            val projected = paneStatus[block]?.project()
-            val known = block in statusRead
-            val nextStatus = st.blockStatus.withOrWithout(block, projected?.summary)
-            val nextPrograms = st.programs.withOrWithout(block, projected?.program)
-            val nextDirs = st.directories.withOrWithout(block, projected?.directory)
-            val nextTitles = st.titles.withOrWithout(block, projected?.title)
+            val nextStatus = st.blockStatus.withOrWithout(block, summary)
+            val nextPrograms = st.programs.withOrWithout(block, program)
+            val nextDirs = st.directories.withOrWithout(block, directory)
+            val nextTitles = st.titles.withOrWithout(block, title)
             val knownUnchanged = known == (block in st.statusKnown)
             if (nextStatus === st.blockStatus && nextPrograms === st.programs &&
                 nextDirs === st.directories && nextTitles === st.titles && knownUnchanged) {
@@ -247,25 +257,29 @@ internal class PaneStatusTracker(
     }
 
     private fun publishStatus() = synchronized(statusLock) {
+        val snapshot = state.value
+        val snapshotVisible = visibleBlocks(snapshot.views)
+        // Prune orphaned entries once every session's view is refreshed so pre-view events are never lost.
+        if (snapshot.sessions.all { isViewRefreshed(it.id) }) {
+            paneStatus.keys.removeAll { it !in snapshotVisible && it !in reportedDuringRead }
+        }
         state.update { st ->
-            val visible = visibleBlocks(st.views)
-            // Prune orphaned entries once every session's view is refreshed so pre-view events are never lost.
-            if (st.sessions.all { isViewRefreshed(it.id) }) {
-                paneStatus.keys.removeAll { it !in visible && it !in reportedDuringRead }
-            }
+            val visible = if (st.views === snapshot.views) snapshotVisible else visibleBlocks(st.views)
             val summary = LinkedHashMap<String, ProgramRecord>()
             val programs = LinkedHashMap<String, String>()
             val directories = LinkedHashMap<String, WorkingDirectory>()
             val titles = LinkedHashMap<String, String>()
             for ((block, entry) in paneStatus) {
                 if (block !in visible) continue
-                val projected = entry.project()
-                projected.summary?.let { summary[block] = it }
-                projected.program?.let { programs[block] = it }
-                projected.directory?.let { directories[block] = it }
-                projected.title?.let { titles[block] = it }
+                val sum = summarizeStatus(entry.records.values)
+                if (sum != null) summary[block] = sum
+                if (sum != null || entry.foreground != null) {
+                    paneProgram(sum, entry.foreground)?.let { programs[block] = it }
+                }
+                entry.workingDirectory()?.let { directories[block] = it }
+                entry.title?.let { titles[block] = it }
             }
-            val known = HashSet<String>()
+            val known = HashSet<String>(statusRead.size)
             for (block in statusRead) {
                 if (block in visible) known.add(block)
             }
@@ -286,9 +300,10 @@ internal class PaneStatusTracker(
     private suspend fun readStatus(sid: String, block: String): Boolean {
         val reported = StatusReadUpdates()
         synchronized(statusLock) { reportedDuringRead[block] = reported }
-        fun args() = blockPayload(sid, block, JSONObject())
+        // Read-only payload shared across the four concurrent RPCs for this pane.
+        val payload = blockPayload(sid, block, JSONObject())
         suspend fun optionalRpc(method: String): JSONObject? = try {
-            rpc(method, args())
+            rpc(method, payload)
         } catch (e: CancellationException) {
             throw e
         } catch (_: Exception) {
@@ -296,11 +311,11 @@ internal class PaneStatusTracker(
         }
         try {
             return coroutineScope {
-                val status = async { rpc("com.superlogical.terminal.program_status", args()) }
-                val pwd = async { rpc("com.superlogical.terminal.pwd", args()) }
+                val status = async { rpc("com.superlogical.terminal.program_status", payload) }
+                val pwd = async { rpc("com.superlogical.terminal.pwd", payload) }
                 val process = async { optionalRpc("com.superlogical.terminal.process") }
                 val title = async { optionalRpc("com.superlogical.terminal.title") }
-                val records = parseProgramRecords(status.await()).associateBy { it.id }
+                val records = parseProgramRecords(status.await())
                 val dir = reportedPwd(pwd.await())
                 val foreground = process.await()
                 val titleReply = title.await()
@@ -315,11 +330,14 @@ internal class PaneStatusTracker(
                     // untouched records from the read, and the event's replacement or deletion
                     // for each ID changed while that read was pending.
                     val entry = paneStatus.getOrPut(block) { PaneStatusEntry() }
-                    val eventRecords = entry.records
-                    entry.records = records.toMutableMap().apply {
-                        for (id in reported.programRecordIds) {
-                            val eventRecord = eventRecords[id]
-                            if (eventRecord == null) remove(id) else put(id, eventRecord)
+                    val changedIds = reported.programRecordIds
+                    if (changedIds.isEmpty()) {
+                        entry.records.clear()
+                        for (r in records) entry.records[r.id] = r
+                    } else {
+                        entry.records.keys.retainAll(changedIds)
+                        for (r in records) {
+                            if (r.id !in changedIds) entry.records[r.id] = r
                         }
                     }
                     if ("pwd_changed" !in reported.events) entry.pwd = dir
@@ -408,30 +426,41 @@ internal fun parseReportedPwd(pwd: String?): String? {
     } else {
         5
     }
-    val encoded = buildString(raw.length + 8) {
-        append(raw, 0, pathStart)
-        for (i in pathStart until raw.length) {
-            when (val c = raw[i]) {
-                ' ' -> append("%20")
-                '"' -> append("%22")
-                '#' -> append("%23")
-                '%' -> if (i + 2 < raw.length && isHexDigit(raw[i + 1]) && isHexDigit(raw[i + 2])) {
-                    append('%')
-                } else {
-                    append("%25")
+    var needsEscape = false
+    for (i in pathStart until raw.length) {
+        if (needsUriEscape(raw, i)) {
+            needsEscape = true
+            break
+        }
+    }
+    val encoded = if (!needsEscape) {
+        raw
+    } else {
+        buildString(raw.length + 8) {
+            append(raw, 0, pathStart)
+            for (i in pathStart until raw.length) {
+                when (val c = raw[i]) {
+                    ' ' -> append("%20")
+                    '"' -> append("%22")
+                    '#' -> append("%23")
+                    '%' -> if (i + 2 < raw.length && isHexDigit(raw[i + 1]) && isHexDigit(raw[i + 2])) {
+                        append('%')
+                    } else {
+                        append("%25")
+                    }
+                    '<' -> append("%3C")
+                    '>' -> append("%3E")
+                    '?' -> append("%3F")
+                    '[' -> append("%5B")
+                    '\\' -> append("%5C")
+                    ']' -> append("%5D")
+                    '^' -> append("%5E")
+                    '`' -> append("%60")
+                    '{' -> append("%7B")
+                    '|' -> append("%7C")
+                    '}' -> append("%7D")
+                    else -> append(c)
                 }
-                '<' -> append("%3C")
-                '>' -> append("%3E")
-                '?' -> append("%3F")
-                '[' -> append("%5B")
-                '\\' -> append("%5C")
-                ']' -> append("%5D")
-                '^' -> append("%5E")
-                '`' -> append("%60")
-                '{' -> append("%7B")
-                '|' -> append("%7C")
-                '}' -> append("%7D")
-                else -> append(c)
             }
         }
     }
@@ -440,6 +469,12 @@ internal fun parseReportedPwd(pwd: String?): String? {
     } catch (_: URISyntaxException) {
         null
     }
+}
+
+private fun needsUriEscape(raw: String, i: Int): Boolean = when (raw[i]) {
+    ' ', '"', '#', '<', '>', '?', '[', '\\', ']', '^', '`', '{', '|', '}' -> true
+    '%' -> !(i + 2 < raw.length && isHexDigit(raw[i + 1]) && isHexDigit(raw[i + 2]))
+    else -> false
 }
 
 private fun isHexDigit(c: Char): Boolean =

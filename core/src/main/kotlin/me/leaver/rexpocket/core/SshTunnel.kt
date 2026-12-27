@@ -70,10 +70,14 @@ internal class SshAuthException(message: String, cause: Throwable? = null) :
 internal class SshCommandException(message: String, cause: Throwable? = null) :
     SshException(message, cause)
 
-internal fun Throwable.isFatalConnectionProblem(): Boolean =
-    generateSequence(this) { it.cause }.any {
-        it is SshHostKeyException || it is SshAuthException || it is SshCommandException
+internal fun Throwable.isFatalConnectionProblem(): Boolean {
+    var cur: Throwable? = this
+    while (cur != null) {
+        if (cur is SshHostKeyException || cur is SshAuthException || cur is SshCommandException) return true
+        cur = cur.cause
     }
+    return false
+}
 
 /** `SHA256:...`, the fingerprint OpenSSH prints, over a host's public key blob. */
 internal object SshFingerprint {
@@ -107,7 +111,7 @@ class SshTunnel(
     private var session: Session? = null
     private var inflight: InflightConnect? = null
     private var resetGeneration: Long = 0L
-    private var lastFailure: SshException? = null
+    @Volatile private var lastFailure: SshException? = null
     @Volatile private var client: OkHttpClient? = null
 
     /** The client every Rex connection over this SSH host uses. */
@@ -139,7 +143,7 @@ class SshTunnel(
     /** The last transport failure, when OkHttp reduced it to "exhausted all routes" and lost the
      * reason. A missing `rex`, a refused key or a changed host key still reaches the screen.
      */
-    internal fun lastFailure(): SshException? = synchronized(lock) { lastFailure }
+    internal fun lastFailure(): SshException? = lastFailure
 
     private fun setLastFailure(failure: SshException?) {
         synchronized(lock) { lastFailure = failure }
@@ -147,7 +151,7 @@ class SshTunnel(
 
     /** Clears any prior error once a live exec channel actually exchanges Rex bytes. */
     private fun clearLastFailure() {
-        synchronized(lock) { lastFailure = null }
+        if (lastFailure != null) synchronized(lock) { lastFailure = null }
     }
 
     /**
@@ -375,12 +379,12 @@ class SshTunnel(
         val auth = lower.contains("auth fail") || lower.contains("auth cancel") ||
             lower.contains("userauth") || lower.contains("privatekey") ||
             lower.contains("passphrase") || lower.contains("invalid key")
-        return if (auth) SshAuthException(humanAuth(message), e) else SshException(message, e)
+        return if (auth) SshAuthException(humanAuth(lower), e) else SshException(message, e)
     }
 
-    private fun humanAuth(message: String): String = when {
-        message.contains("Passphrase", ignoreCase = true) -> "The key's passphrase was refused"
-        message.contains("privatekey", ignoreCase = true) || message.contains("invalid key", ignoreCase = true) ->
+    private fun humanAuth(lower: String): String = when {
+        lower.contains("passphrase") -> "The key's passphrase was refused"
+        lower.contains("privatekey") || lower.contains("invalid key") ->
             "The private key could not be used"
         else -> "The SSH key was refused"
     }
@@ -682,9 +686,10 @@ private fun looksLikeMissingRex(lower: String): Boolean =
 
 /** JSch's Android-usable Ed25519, wired in before any connection is made. */
 private val jschConfigLock = Any()
-private var jschConfigured = false
+@Volatile private var jschConfigured = false
 
 internal fun configureJsch() {
+    if (jschConfigured) return
     synchronized(jschConfigLock) {
         if (jschConfigured) return
         // JSch names signature classes after the algorithm itself, and uses two key names: one to

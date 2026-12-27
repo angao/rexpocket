@@ -3,9 +3,9 @@ package me.leaver.rexpocket.core
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.channels.BufferOverflow
-import kotlinx.coroutines.flow.MutableSharedFlow
-import kotlinx.coroutines.flow.SharedFlow
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.receiveAsFlow
 import kotlin.time.Duration.Companion.milliseconds
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlin.coroutines.EmptyCoroutineContext
@@ -27,6 +27,7 @@ internal const val TERMINAL_WRITE = "com.superlogical.terminal.write"
 internal const val TERMINAL_INPUT_MODE = "com.superlogical.terminal.input_mode"
 private const val CALL_TIMEOUT_MS = 20_000L
 private const val MAX_RTT_SAMPLE_MS = 5_000L
+private const val EVENT_BUFFER_CAPACITY = 320
 
 private fun isRttSampleMethod(method: String): Boolean = when (method) {
     TERMINAL_WRITE,
@@ -103,13 +104,10 @@ class RexClient(
     @Volatile private var socket: WebSocket? = null
 
     private val finished = CompletableDeferred<Throwable?>()
-    private val _events = MutableSharedFlow<ControlEvent>(
-        replay = 64,
-        extraBufferCapacity = 256,
-        // A dropped status event leaves a monitor silently stale. Reconnect and bootstrap instead.
-        onBufferOverflow = BufferOverflow.SUSPEND,
-    )
-    val events: SharedFlow<ControlEvent> = _events
+    // Single-consumer bounded queue: buffers pre-collect events without retaining old JSON payloads
+    // after consumption (unlike SharedFlow replay). Overflow triggers abort/reconnect.
+    private val _events = Channel<ControlEvent>(capacity = EVENT_BUFFER_CAPACITY)
+    val events: Flow<ControlEvent> = _events.receiveAsFlow()
 
     internal suspend fun awaitClosed(): Throwable? = finished.await()
 
@@ -118,6 +116,8 @@ class RexClient(
 
     private val srttUs = AtomicLong(0L)
     @Volatile private var helloSentAtNs = 0L
+    @Volatile private var lastInboundAtNs = 0L
+    @Volatile private var lastInboundAtMs = 0L
 
     /** EWMA smoothed control-plane RTT in milliseconds; 0 until the first reply arrives. */
     val smoothedRttMs: Long
@@ -125,6 +125,19 @@ class RexClient(
             val us = srttUs.get()
             return if (us == 0L) 0L else (us + 500L) / 1_000L
         }
+
+    /**
+     * True when this socket received traffic within [windowMs] on both the monotonic and wall
+     * clocks (deep sleep advances wall clock even when `System.nanoTime()` pauses).
+     */
+    internal fun isRecentlyActive(windowMs: Long): Boolean {
+        val lastNs = lastInboundAtNs
+        val lastMs = lastInboundAtMs
+        if (lastNs == 0L || lastMs == 0L) return false
+        val elapsedNs = System.nanoTime() - lastNs
+        val elapsedMs = System.currentTimeMillis() - lastMs
+        return elapsedNs in 0L..(windowMs * 1_000_000L) && elapsedMs in 0L..windowMs
+    }
 
     private fun recordRttSample(sentAtNs: Long) {
         if (sentAtNs <= 0L) return
@@ -194,7 +207,7 @@ class RexClient(
             val id = ids.incrementAndGet().toString()
             args.put("data", text)
             val wire = request(id, TERMINAL_WRITE, payload).toString()
-            if (wire.utf8Size() <= limit) {
+            if (wire.length * 3L <= limit || wire.utf8Size() <= limit) {
                 if (!stillCurrent()) throw NotReadyException("Terminal input was cancelled by navigation")
                 awaitReply(id, TERMINAL_WRITE, wire, CALL_TIMEOUT_MS)
                 return
@@ -335,6 +348,8 @@ class RexClient(
         }
 
         override fun onMessage(webSocket: WebSocket, text: String) {
+            lastInboundAtNs = System.nanoTime()
+            lastInboundAtMs = System.currentTimeMillis()
             val obj = try {
                 JSONObject(text)
             } catch (_: Exception) {
@@ -361,7 +376,7 @@ class RexClient(
                 }
                 "event" -> {
                     val payload = obj.optJSONObject("payload") ?: return
-                    if (!_events.tryEmit(ControlEvent(payload, obj.controlSequence()))) abort()
+                    if (!_events.trySend(ControlEvent(payload, obj.controlSequence())).isSuccess) abort()
                 }
             }
         }
@@ -392,15 +407,20 @@ class RexClient(
         if (welcome != null) ConnectionDroppedException(message, cause) else IllegalStateException(message, cause)
 
     private fun terminate(err: Throwable, openedErr: Throwable = err, finishErr: Throwable? = err) {
+        _events.close()
         failPending(err)
         if (!opened.isCompleted) opened.completeExceptionally(openedErr)
         if (!finished.isCompleted) finished.complete(finishErr)
     }
 
     private fun failPending(err: Throwable) {
-        val left = pending.values.toList()
-        pending.clear()
-        left.forEach { if (!it.isCompleted) it.completeExceptionally(err) }
+        if (pending.isEmpty()) return
+        val iter = pending.entries.iterator()
+        while (iter.hasNext()) {
+            val waiter = iter.next().value
+            iter.remove()
+            waiter.completeExceptionally(err)
+        }
     }
 
     companion object {

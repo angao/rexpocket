@@ -37,9 +37,21 @@ class TailnetPathTest {
         assertEquals(null, peerFor("a:b", peers))
         assertEquals(null, peerFor("1::2::3", peers))
         assertEquals(null, peerFor("1:2:3:4:5:6:7:8:9", peers))
+        assertEquals(null, peerFor("1:2:3:4:5:6:7:8::", peers))
+        assertEquals(null, peerFor("::1:", peers))
+        assertEquals(null, peerFor(":1", peers))
         assertEquals(null, peerFor("1.2.3.4::", peers))
         assertEquals(null, peerFor("1:2.3.4.5::", peers))
+        assertEquals(null, peerFor("1.2.3.", peers))
+        assertEquals(null, peerFor("1..2.3", peers))
+        assertEquals(null, peerFor("256.0.0.1", peers))
+        // Valid IPv6 edge forms including ::, trailing ::, uppercase hex, full 8 groups, and IPv4 tail.
+        assertEquals("::", peerFor("::", peers))
+        assertEquals("1::", peerFor("1::", peers))
         assertEquals("::1", peerFor("[::1]", peers))
+        assertEquals("2001:db8::1", peerFor("2001:DB8::1", peers))
+        assertEquals("1:2:3:4:5:6:7:8", peerFor("1:2:3:4:5:6:7:8", peers))
+        assertEquals("1:2:3:4:5:6:1.2.3.4", peerFor("1:2:3:4:5:6:1.2.3.4", peers))
         assertEquals("::ffff:100.64.0.1", peerFor("::ffff:100.64.0.1", peers))
     }
 

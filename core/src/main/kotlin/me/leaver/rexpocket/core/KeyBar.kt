@@ -180,20 +180,22 @@ sealed interface KeyBarItem {
     ) : KeyBarItem
 }
 
+private val DEFAULT_KEY_BAR_ITEMS: List<KeyBarItem> = listOf(
+    KeyBarItem.Builtin(BuiltinKey.Escape),
+    KeyBarItem.Builtin(BuiltinKey.Tab),
+    KeyBarItem.Builtin(BuiltinKey.Ctrl),
+    KeyBarItem.Builtin(BuiltinKey.CtrlC),
+    KeyBarItem.Builtin(BuiltinKey.Enter),
+    KeyBarItem.Builtin(BuiltinKey.Slash),
+    KeyBarItem.Builtin(BuiltinKey.Minus),
+    KeyBarItem.Builtin(BuiltinKey.Pipe),
+    KeyBarItem.Builtin(BuiltinKey.Tilde),
+    KeyBarItem.Builtin(BuiltinKey.Paste),
+    KeyBarItem.Builtin(BuiltinKey.Attach),
+)
+
 /** Default key bar items in the canonical order. */
-fun defaultKeyBarItems(): List<KeyBarItem> = buildList {
-    add(KeyBarItem.Builtin(BuiltinKey.Escape))
-    add(KeyBarItem.Builtin(BuiltinKey.Tab))
-    add(KeyBarItem.Builtin(BuiltinKey.Ctrl))
-    add(KeyBarItem.Builtin(BuiltinKey.CtrlC))
-    add(KeyBarItem.Builtin(BuiltinKey.Enter))
-    add(KeyBarItem.Builtin(BuiltinKey.Slash))
-    add(KeyBarItem.Builtin(BuiltinKey.Minus))
-    add(KeyBarItem.Builtin(BuiltinKey.Pipe))
-    add(KeyBarItem.Builtin(BuiltinKey.Tilde))
-    add(KeyBarItem.Builtin(BuiltinKey.Paste))
-    add(KeyBarItem.Builtin(BuiltinKey.Attach))
-}
+fun defaultKeyBarItems(): List<KeyBarItem> = DEFAULT_KEY_BAR_ITEMS
 
 /** Modifiers currently present on the bar; removing a modifier clears its latch state. */
 fun List<KeyBarItem>.activeModifiers(): Set<Mod> =
@@ -257,12 +259,13 @@ fun shortcutKeyPressForChar(ch: Char): KeyPress? {
 
 /** Compact label for a custom shortcut key, e.g. `C-b`, `A-f`, `C-S-c`, `F2`. */
 fun defaultShortcutLabel(mods: Set<Mod>, keyLabel: String): String {
-    val prefix = buildString {
+    if (mods.isEmpty()) return keyLabel
+    return buildString(keyLabel.length + 6) {
         if (Mod.Ctrl in mods) append("C-")
         if (Mod.Alt in mods) append("A-")
         if (Mod.Shift in mods) append("S-")
+        append(keyLabel)
     }
-    return prefix + keyLabel
 }
 
 /** Compact label for a custom text key when the user leaves the label blank. */
@@ -286,13 +289,14 @@ fun defaultCustomTextLabel(text: String): String {
 
 /** Human-readable summary of a [CustomKeyAction.Key] for list rows, e.g. `Ctrl+B` or `F2`. */
 fun describeShortcutAction(action: CustomKeyAction.Key): String {
-    val parts = buildList {
-        if (Mod.Ctrl in action.mods) add("Ctrl")
-        if (Mod.Alt in action.mods) add("Alt")
-        if (Mod.Shift in action.mods) add("Shift")
-        add(shortcutKeyDisplayName(action))
+    val name = shortcutKeyDisplayName(action)
+    if (action.mods.isEmpty()) return name
+    return buildString(name.length + 16) {
+        if (Mod.Ctrl in action.mods) append("Ctrl+")
+        if (Mod.Alt in action.mods) append("Alt+")
+        if (Mod.Shift in action.mods) append("Shift+")
+        append(name)
     }
-    return parts.joinToString("+")
 }
 
 fun shortcutKeyDisplayName(action: CustomKeyAction.Key): String {
@@ -367,13 +371,13 @@ object KeyBarCodec {
                         val id = o.optNullableString("id")?.takeIf { it.isNotBlank() && !it.startsWith(BUILTIN_ID_PREFIX) } ?: return@forEachObject
                         val text = o.optNullableString("text").orEmpty()
                         if (text.isEmpty() || !seenIds.add(id)) return@forEachObject
-                        val label = o.optNullableString("label").orEmpty().trim().ifEmpty { defaultCustomTextLabel(text) }
+                        val label = o.optTrimmedString("label") ?: defaultCustomTextLabel(text)
                         add(KeyBarItem.Custom(id = id, label = label, action = CustomKeyAction.Text(text)))
                     }
 
                     "shortcut" -> {
                         val id = o.optNullableString("id")?.takeIf { it.isNotBlank() && !it.startsWith(BUILTIN_ID_PREFIX) } ?: return@forEachObject
-                        val code = o.optNullableString("code")?.trim()?.takeIf { it.isNotEmpty() } ?: return@forEachObject
+                        val code = o.optTrimmedString("code") ?: return@forEachObject
                         if (!seenIds.add(id)) return@forEachObject
                         val mods = parseModSet(o.optNullableString("mods").orEmpty())
                         val text = o.optNullableString("text").orEmpty()
@@ -386,9 +390,8 @@ object KeyBarCodec {
                             codepoint = codepoint,
                             shifted = shifted,
                         )
-                        val label = o.optNullableString("label").orEmpty().trim().ifEmpty {
-                            defaultShortcutLabel(action.mods, shortcutKeyDisplayName(action))
-                        }
+                        val label = o.optTrimmedString("label")
+                            ?: defaultShortcutLabel(action.mods, shortcutKeyDisplayName(action))
                         add(KeyBarItem.Custom(id = id, label = label, action = action))
                     }
                 }

@@ -97,6 +97,7 @@ internal class TerminalInputQueue {
             held = null
             if (first.done?.isCompleted == true) continue
             var coalesced: ArrayList<InputCall.Write>? = null
+            var coalescedLen = 0
             if (first is InputCall.Write) {
                 var length = first.data.length.toLong()
                 while (length < limit) {
@@ -116,6 +117,7 @@ internal class TerminalInputQueue {
                         break
                     }
                 }
+                coalescedLen = length.coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
             }
             fun finish(error: Throwable? = null) {
                 fun complete(done: CompletableDeferred<Unit>?) {
@@ -132,7 +134,7 @@ internal class TerminalInputQueue {
                         val text = if (coalesced == null) {
                             first.data
                         } else {
-                            buildString { for (item in coalesced) append(item.data) }
+                            buildString(coalescedLen) { for (item in coalesced) append(item.data) }
                         }
                         val writePayload = JSONObject()
                             .put("session_id", first.sessionId)
@@ -163,6 +165,12 @@ internal class TerminalInputQueue {
     ) {
         val template = pastePayload(sessionId, blockId, "")
         val chunks = client.chunkPaste(template, text)
+        if (chunks.size == 1) {
+            if (!stillCurrent()) throw NotReadyException("Terminal input was cancelled by navigation")
+            template.getJSONObject("event").getJSONObject("payload").put("text", chunks[0])
+            client.call("block.event", template)
+            return
+        }
         var i = 0
         while (i < chunks.size) {
             if (!stillCurrent()) throw NotReadyException("Terminal input was cancelled by navigation")

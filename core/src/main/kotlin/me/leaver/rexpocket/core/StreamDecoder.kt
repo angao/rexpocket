@@ -39,11 +39,6 @@ internal class StreamDecoder(nonce: ULong) {
 
     private class NonceSpan(val bytes: ByteArray, var limit: Int)
 
-    private sealed interface RecordPhase {
-        class Header(var have: Int = 0) : RecordPhase
-        class Body(var remaining: Long, val isFinish: Boolean) : RecordPhase
-    }
-
     private sealed interface State {
         class Undecided : State {
             val magicBuf = ByteArray(SNAPSHOT_MAGIC.size)
@@ -53,7 +48,9 @@ internal class StreamDecoder(nonce: ULong) {
         class Snapshot : State {
             var started = false
             val header = ByteArray(RECORD_HEADER_BYTES)
-            var phase: RecordPhase = RecordPhase.Header()
+            var headerHave = 0
+            var bodyRemaining = 0L
+            var bodyIsFinish = false
         }
 
         class Output : State {
@@ -79,30 +76,28 @@ internal class StreamDecoder(nonce: ULong) {
         nonceBytes = next
     }
 
-    /** Takes the next bytes of the stream and returns what is ready to be shown. */
-    fun feed(bytes: ByteArray): List<TerminalFeed> {
-        if (bytes.isEmpty()) return emptyList()
-        return when (val cur = state) {
-            is State.Output -> {
-                if (cur.size == 0 && firstPotentialRex(bytes, 0, bytes.size) < 0) {
-                    listOf(TerminalFeed.Output(bytes))
-                } else {
-                    ArrayList<TerminalFeed>(2).also { feedOutput(cur, bytes, 0, bytes.size, it, canReuse = true) }
-                }
-            }
-
-            is State.Snapshot -> feedSnapshot(cur, bytes)
-            is State.Undecided -> feedUndecided(cur, bytes)
+    /** Takes the next bytes of the stream and appends ready feeds into [out]. */
+    fun feedInto(bytes: ByteArray, out: MutableList<TerminalFeed>) {
+        if (bytes.isEmpty()) return
+        when (val cur = state) {
+            is State.Output -> feedOutput(cur, bytes, 0, bytes.size, out, canReuse = true)
+            is State.Snapshot -> feedSnapshot(cur, bytes, out)
+            is State.Undecided -> feedUndecided(cur, bytes, out)
         }
     }
 
-    private fun feedUndecided(cur: State.Undecided, bytes: ByteArray): List<TerminalFeed> {
+    /** Takes the next bytes of the stream and returns what is ready to be shown. */
+    fun feed(bytes: ByteArray): List<TerminalFeed> {
+        if (bytes.isEmpty()) return emptyList()
+        return ArrayList<TerminalFeed>(2).also { feedInto(bytes, it) }
+    }
+
+    private fun feedUndecided(cur: State.Undecided, bytes: ByteArray, out: MutableList<TerminalFeed>) {
         val check = minOf(bytes.size, SNAPSHOT_MAGIC.size - cur.magicHave)
         for (i in 0 until check) {
             if (bytes[i] != SNAPSHOT_MAGIC[cur.magicHave + i]) {
                 // Fail fast on the first mismatching byte so short non-snapshot prompts flush immediately.
                 val next = State.Output().also { state = it }
-                val out = ArrayList<TerminalFeed>(2)
                 if (cur.magicHave == 0) {
                     feedOutput(next, bytes, 0, bytes.size, out, canReuse = true)
                 } else {
@@ -111,13 +106,13 @@ internal class StreamDecoder(nonce: ULong) {
                     bytes.copyInto(combined, cur.magicHave)
                     feedOutput(next, combined, 0, combined.size, out, canReuse = true)
                 }
-                return out
+                return
             }
         }
         if (cur.magicHave + bytes.size < SNAPSHOT_MAGIC.size) {
             bytes.copyInto(cur.magicBuf, cur.magicHave)
             cur.magicHave += bytes.size
-            return emptyList()
+            return
         }
         val next = State.Snapshot().also { state = it }
         val chunk = if (cur.magicHave == 0) {
@@ -128,53 +123,51 @@ internal class StreamDecoder(nonce: ULong) {
                 bytes.copyInto(it, cur.magicHave)
             }
         }
-        return feedSnapshot(next, chunk)
+        feedSnapshot(next, chunk, out)
     }
 
-    private fun feedSnapshot(cur: State.Snapshot, chunk: ByteArray): List<TerminalFeed> {
-        val out = ArrayList<TerminalFeed>(2)
-        fun finishSnapshot(endOffset: Int): List<TerminalFeed> {
+    private fun feedSnapshot(cur: State.Snapshot, chunk: ByteArray, out: MutableList<TerminalFeed>) {
+        fun finishSnapshot(endOffset: Int) {
             emitSnapshot(cur, chunk, endOffset, end = true, out)
             val next = State.Output().also { state = it }
             if (endOffset < chunk.size) feedOutput(next, chunk, endOffset, chunk.size, out, canReuse = false)
-            return out
         }
         var i = if (cur.started) 0 else SNAPSHOT_MAGIC.size
         while (i < chunk.size) {
-            when (val p = cur.phase) {
-                is RecordPhase.Body -> {
-                    val step = minOf(p.remaining, (chunk.size - i).toLong()).toInt()
-                    i += step
-                    p.remaining -= step
-                    if (p.remaining == 0L) {
-                        if (p.isFinish) return finishSnapshot(i)
-                        cur.phase = RecordPhase.Header()
-                    }
+            if (cur.bodyRemaining > 0L) {
+                val step = minOf(cur.bodyRemaining, (chunk.size - i).toLong()).toInt()
+                i += step
+                cur.bodyRemaining -= step
+                if (cur.bodyRemaining == 0L && cur.bodyIsFinish) {
+                    finishSnapshot(i)
+                    return
                 }
-
-                is RecordPhase.Header -> {
-                    val need = minOf(RECORD_HEADER_BYTES - p.have, chunk.size - i)
-                    chunk.copyInto(cur.header, p.have, i, i + need)
-                    p.have += need
-                    i += need
-                    if (p.have == RECORD_HEADER_BYTES) {
-                        val tag = readU16Le(cur.header, 0)
-                        val payload = readU32Le(cur.header, 2)
-                        if (payload > MAX_SNAPSHOT_RECORD_BYTES) {
-                            throw DroppedStream(
-                                "Snapshot record too large ($payload bytes)",
-                                restart = true,
-                            )
-                        }
-                        val isFinish = tag == TAG_FINISH
-                        if (payload == 0L && isFinish) return finishSnapshot(i)
-                        cur.phase = if (payload > 0L) RecordPhase.Body(payload, isFinish) else RecordPhase.Header()
+            } else {
+                val need = minOf(RECORD_HEADER_BYTES - cur.headerHave, chunk.size - i)
+                chunk.copyInto(cur.header, cur.headerHave, i, i + need)
+                cur.headerHave += need
+                i += need
+                if (cur.headerHave == RECORD_HEADER_BYTES) {
+                    cur.headerHave = 0
+                    val tag = readU16Le(cur.header, 0)
+                    val payload = readU32Le(cur.header, 2)
+                    if (payload > MAX_SNAPSHOT_RECORD_BYTES) {
+                        throw DroppedStream(
+                            "Snapshot record too large ($payload bytes)",
+                            restart = true,
+                        )
                     }
+                    val isFinish = tag == TAG_FINISH
+                    if (payload == 0L && isFinish) {
+                        finishSnapshot(i)
+                        return
+                    }
+                    cur.bodyRemaining = payload
+                    cur.bodyIsFinish = isFinish
                 }
             }
         }
         emitSnapshot(cur, chunk, chunk.size, end = false, out)
-        return out
     }
 
     private fun emitSnapshot(cur: State.Snapshot, chunk: ByteArray, length: Int, end: Boolean, out: MutableList<TerminalFeed>) {
@@ -374,10 +367,15 @@ internal class StreamDecoder(nonce: ULong) {
             if (src[i] != c) return RexMatch.NotMine
             i++
         }
-        val expectedNonce = if (src === cur.buffer && cur.priorNonces.isNotEmpty()) {
-            cur.priorNonces.firstOrNull { start < it.limit }?.bytes ?: nonceBytes
-        } else {
-            nonceBytes
+        var expectedNonce = nonceBytes
+        if (src === cur.buffer && cur.priorNonces.isNotEmpty()) {
+            for (idx in 0 until cur.priorNonces.size) {
+                val span = cur.priorNonces[idx]
+                if (start < span.limit) {
+                    expectedNonce = span.bytes
+                    break
+                }
+            }
         }
         for (b in expectedNonce) {
             if (i >= end) return RexMatch.Partial

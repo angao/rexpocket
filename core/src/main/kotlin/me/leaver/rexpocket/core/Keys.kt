@@ -5,9 +5,26 @@ package me.leaver.rexpocket.core
 /** A modifier on the key row, in the order Rex writes them in a key's `mods`. */
 enum class Mod(val wire: String) { Shift("shift"), Ctrl("ctrl"), Alt("alt") }
 
+private val MODS_WIRE = arrayOf(
+    "",
+    "shift",
+    "ctrl",
+    "shift+ctrl",
+    "alt",
+    "shift+alt",
+    "ctrl+alt",
+    "shift+ctrl+alt",
+)
+
 /** Joins [mods] in canonical Rex modifier order (`shift+ctrl+alt`). */
-fun formatModsWire(mods: Set<Mod>): String =
-    Mod.entries.filter { it in mods }.joinToString("+") { it.wire }
+fun formatModsWire(mods: Set<Mod>): String {
+    if (mods.isEmpty()) return ""
+    var mask = 0
+    if (Mod.Shift in mods) mask = mask or 1
+    if (Mod.Ctrl in mods) mask = mask or 2
+    if (Mod.Alt in mods) mask = mask or 4
+    return MODS_WIRE[mask]
+}
 
 internal fun parseModSet(mods: String): Set<Mod> {
     if (mods.isBlank()) return emptySet()
@@ -22,27 +39,50 @@ enum class Latch { Off, Once, Locked }
  * The modifiers the key row holds. A tap turns one on for the next key, a second tap soon after
  * keeps it on, and a tap on a held one lets it go - the way a phone keyboard's shift works.
  */
-data class KeyModifiers(
-    private val latches: Map<Mod, Latch> = emptyMap(),
-    private val tappedAt: Map<Mod, Long> = emptyMap(),
+@ConsistentCopyVisibility
+data class KeyModifiers private constructor(
+    private val shift: Latch,
+    private val ctrl: Latch,
+    private val alt: Latch,
+    private val shiftAt: Long,
+    private val ctrlAt: Long,
+    private val altAt: Long,
 ) {
-    operator fun get(mod: Mod): Latch = latches[mod] ?: Latch.Off
+    constructor() : this(Latch.Off, Latch.Off, Latch.Off, NO_TAP, NO_TAP, NO_TAP)
 
-    val any: Boolean get() = latches.values.any { it != Latch.Off }
+    operator fun get(mod: Mod): Latch = when (mod) {
+        Mod.Shift -> shift
+        Mod.Ctrl -> ctrl
+        Mod.Alt -> alt
+    }
+
+    val any: Boolean get() = shift != Latch.Off || ctrl != Latch.Off || alt != Latch.Off
 
     fun tap(mod: Mod, now: Long): KeyModifiers {
+        val lastAt = when (mod) {
+            Mod.Shift -> shiftAt
+            Mod.Ctrl -> ctrlAt
+            Mod.Alt -> altAt
+        }
         val next = when (get(mod)) {
             Latch.Off -> Latch.Once
-            Latch.Once -> if (now - (tappedAt[mod] ?: Long.MIN_VALUE / 2) < DOUBLE_TAP_MS) Latch.Locked else Latch.Off
+            Latch.Once -> if (now - lastAt < DOUBLE_TAP_MS) Latch.Locked else Latch.Off
             Latch.Locked -> Latch.Off
         }
-        return copy(latches = latches + (mod to next), tappedAt = tappedAt + (mod to now))
+        return when (mod) {
+            Mod.Shift -> copy(shift = next, shiftAt = now)
+            Mod.Ctrl -> copy(ctrl = next, ctrlAt = now)
+            Mod.Alt -> copy(alt = next, altAt = now)
+        }
     }
 
     /** After a key: the modifiers that were on for it alone are off again. */
-    fun consume(): KeyModifiers =
-        if (latches.values.none { it == Latch.Once }) this
-        else copy(latches = latches.mapValues { (_, latch) -> if (latch == Latch.Once) Latch.Off else latch })
+    fun consume(): KeyModifiers {
+        val s = if (shift == Latch.Once) Latch.Off else shift
+        val c = if (ctrl == Latch.Once) Latch.Off else ctrl
+        val a = if (alt == Latch.Once) Latch.Off else alt
+        return if (s == shift && c == ctrl && a == alt) this else copy(shift = s, ctrl = c, alt = a)
+    }
 
     /** A non-key IME commit consumes one-shot modifiers, but empty input is not a key. */
     fun afterTextCommit(text: String): KeyModifiers = if (text.isEmpty()) this else consume()
@@ -53,22 +93,27 @@ data class KeyModifiers(
      * character: shifted, with shift marked as used for it, when shift is on.
      */
     fun event(press: KeyPress, own: Set<Mod> = emptySet()): KeyEvent {
-        val active = buildSet {
-            if (press.shifted) add(Mod.Shift)
-            for ((mod, latch) in latches) if (latch != Latch.Off) add(mod)
-            addAll(own)
+        var mask = 0
+        if (press.shifted || shift != Latch.Off) mask = mask or 1
+        if (ctrl != Latch.Off) mask = mask or 2
+        if (alt != Latch.Off) mask = mask or 4
+        if (own.isNotEmpty()) {
+            if (Mod.Shift in own) mask = mask or 1
+            if (Mod.Ctrl in own) mask = mask or 2
+            if (Mod.Alt in own) mask = mask or 4
         }
-        val shift = Mod.Shift in active
-        val mods = formatModsWire(active)
+        val shifted = (mask and 1) != 0
+        val mods = MODS_WIRE[mask]
         val base = press.text.lowercase()
-        val text = if (base.isEmpty()) "" else if (shift) shiftPrintable(base) else base
-        val consumed = if (shift && text.isNotEmpty()) Mod.Shift.wire else ""
+        val text = if (base.isEmpty()) "" else if (shifted) shiftPrintable(base) else base
+        val consumed = if (shifted && text.isNotEmpty()) Mod.Shift.wire else ""
         return KeyEvent(press.code, mods, consumed, text, press.codepoint)
     }
 
     private companion object {
         /** Two taps closer than this hold the modifier, as the platform's double tap does. */
         const val DOUBLE_TAP_MS = 320L
+        const val NO_TAP = Long.MIN_VALUE / 2
     }
 }
 
@@ -85,16 +130,32 @@ data class KeyEvent(val code: String, val mods: String, val consumedMods: String
 internal fun shiftPrintable(base: String): String {
     if (base.length != 1) return base
     val c = base[0]
-    return if (c in 'a'..'z') c.uppercase() else SHIFTED[c]?.toString() ?: base
+    if (c in 'a'..'z') return c.uppercase()
+    val idx = UNSHIFTED_SYMBOLS.indexOf(c)
+    return if (idx >= 0) SHIFTED_SYMBOLS[idx].toString() else base
 }
 
-private val SHIFTED = mapOf(
-    '1' to '!', '2' to '@', '3' to '#', '4' to '$', '5' to '%', '6' to '^', '7' to '&', '8' to '*', '9' to '(', '0' to ')',
-    '-' to '_', '=' to '+', '[' to '{', ']' to '}', '\\' to '|', ';' to ':', '\'' to '"', ',' to '<', '.' to '>', '/' to '?', '`' to '~',
-)
+private const val UNSHIFTED_SYMBOLS = "1234567890-=[]\\;',./`"
+private const val SHIFTED_SYMBOLS = "!@#$%^&*()_+{}|:\"<>?~"
 
-private val REVERSE_SHIFTED: Map<Char, Char> = SHIFTED.entries
-    .associate { (unshifted, shifted) -> shifted to unshifted }
+private fun plainKeyCode(c: Char): String? = when (c) {
+    ' ' -> "space"
+    '\r' -> "enter"
+    '\t' -> "tab"
+    '\u007f' -> "backspace"
+    '-' -> "minus"
+    '=' -> "equal"
+    '[' -> "bracket_left"
+    ']' -> "bracket_right"
+    '\\' -> "backslash"
+    ';' -> "semicolon"
+    '\'' -> "quote"
+    ',' -> "comma"
+    '.' -> "period"
+    '/' -> "slash"
+    '`' -> "backquote"
+    else -> null
+}
 
 /**
  * The key that types [text], when it is one US-layout key: what the phone keyboard sends while a
@@ -109,20 +170,18 @@ fun keyPressFor(text: String): KeyPress? {
         in 'A'..'Z' -> KeyPress("key_${c.lowercaseChar()}", c.lowercaseChar().code, shifted = true, text = text)
         in '0'..'9' -> KeyPress("digit_$c", c.code, text = text)
         // Return, Tab and Backspace print nothing; the key alone says what they are.
-        '\r', '\t', '\u007f' -> PLAIN_KEYS[c]?.let { KeyPress(it, c.code) }
-        else -> PLAIN_KEYS[c]?.let { KeyPress(it, c.code, text = text) }
-            ?: REVERSE_SHIFTED[c]?.let { base ->
+        '\r', '\t', '\u007f' -> plainKeyCode(c)?.let { KeyPress(it, c.code) }
+        else -> plainKeyCode(c)?.let { KeyPress(it, c.code, text = text) }
+            ?: run {
+                val idx = SHIFTED_SYMBOLS.indexOf(c)
+                if (idx < 0) return null
+                val base = UNSHIFTED_SYMBOLS[idx]
                 val unshifted = base.toString()
-                when (base) {
-                    in '0'..'9' -> KeyPress("digit_$base", base.code, shifted = true, text = unshifted)
-                    else -> PLAIN_KEYS[base]?.let { KeyPress(it, base.code, shifted = true, text = unshifted) }
+                if (base in '0'..'9') {
+                    KeyPress("digit_$base", base.code, shifted = true, text = unshifted)
+                } else {
+                    plainKeyCode(base)?.let { KeyPress(it, base.code, shifted = true, text = unshifted) }
                 }
             }
     }
 }
-
-private val PLAIN_KEYS = mapOf(
-    ' ' to "space", '\r' to "enter", '\t' to "tab", '\u007f' to "backspace",
-    '-' to "minus", '=' to "equal", '[' to "bracket_left", ']' to "bracket_right", '\\' to "backslash",
-    ';' to "semicolon", '\'' to "quote", ',' to "comma", '.' to "period", '/' to "slash", '`' to "backquote",
-)

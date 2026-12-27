@@ -8,6 +8,7 @@ import kotlinx.coroutines.Job
 import kotlin.time.Duration.Companion.milliseconds
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import org.json.JSONObject
@@ -18,10 +19,8 @@ import org.json.JSONObject
  */
 internal class ServerActionCoordinator(
     private val state: MutableStateFlow<PocketState>,
+    private val liveClientFlow: StateFlow<RexClient?>,
     private val trace: (String) -> Unit,
-    private val liveClient: () -> RexClient,
-    private val isLiveClient: (RexClient) -> Boolean,
-    private val requireCurrent: (RexClient) -> Unit,
 ) {
     private class PendingActionFocus(val existingBlocks: Set<String>, val expiresAtNanos: Long? = null)
 
@@ -87,7 +86,7 @@ internal class ServerActionCoordinator(
 
     private suspend fun drainKeymapRefresh(client: RexClient) {
         try {
-            while (isLiveClient(client)) {
+            while (liveClientFlow.value === client) {
                 val requestedHash = synchronized(keymapLock) {
                     if (!keymapPending) {
                         if (keymapWorker === client) keymapWorker = null
@@ -114,10 +113,10 @@ internal class ServerActionCoordinator(
                     if (!retryNow) return
                     continue
                 }
-                if (!isLiveClient(client)) return
+                if (liveClientFlow.value !== client) return
                 val snapshot = parseKeymapSnapshot(response)
                 val nextHash = snapshot.hash.takeIf { it.isNotEmpty() }
-                state.update { it.copy(serverActions = snapshot.actions) }
+                state.update { if (it.serverActions == snapshot.actions) it else it.copy(serverActions = snapshot.actions) }
                 val converged = synchronized(keymapLock) {
                     keymapAppliedHash = nextHash
                     if (!keymapPending) {
@@ -138,7 +137,7 @@ internal class ServerActionCoordinator(
     }
 
     suspend fun runServerAction(action: ServerAction, args: Map<String, String> = emptyMap()) {
-        val client = liveClient()
+        val client = liveClientFlow.liveClient()
         val st = state.value
         val sid = st.activeSessionId
         val blockId = st.view?.focusedBlock()?.id
@@ -174,12 +173,12 @@ internal class ServerActionCoordinator(
                 }
             }
         }
-        requireCurrent(client)
+        liveClientFlow.requireCurrent(client)
     }
 
     suspend fun replyPrompt(callId: String, reply: PromptReply) {
         removePrompt(callId)
-        val client = liveClient()
+        val client = liveClientFlow.liveClient()
         val payload = JSONObject()
             .put("call_id", callId)
             .put("result", reply.toJson())
@@ -248,6 +247,7 @@ internal class ServerActionCoordinator(
     }
 
     fun clearAllPrompts() {
+        if (promptJobs.isEmpty()) return
         val jobs = promptJobs.values.toList()
         promptJobs.clear()
         jobs.forEach { it.cancel() }

@@ -139,6 +139,16 @@ class RexModelsTest {
         // A pane that is gone, or no place yet, leaves Rex's choice as it is.
         assertEquals(view, view.placedAt("gone"))
         assertEquals(view, view.placedAt(null))
+        // When already placed at the target pane, returns the exact same instance without copying.
+        org.junit.Assert.assertSame(view, view.placedAt("a"))
+        org.junit.Assert.assertSame(placed, placed.placedAt("d"))
+
+        // withOwner returns the exact same instance when unchanged, and only copies the affected window.
+        val owned = view.withOwner("d", "client:1")
+        org.junit.Assert.assertSame(view.windows[0], owned.windows[0])
+        assertEquals("client:1", owned.windows[1].blocks[1].owner)
+        org.junit.Assert.assertSame(owned, owned.withOwner("d", "client:1"))
+        org.junit.Assert.assertSame(owned, owned.withOwner("missing", "client:2"))
     }
 
     @Test

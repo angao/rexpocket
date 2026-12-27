@@ -2,7 +2,6 @@ package me.leaver.rexpocket.core
 
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
 import kotlin.time.Duration.Companion.milliseconds
 import kotlinx.coroutines.withTimeoutOrNull
@@ -14,12 +13,13 @@ internal class PaneSizeSync {
     private val target = MutableStateFlow<TermSize?>(null)
 
     fun update(cols: Int, rows: Int, cellWidthPx: Int, cellHeightPx: Int) {
-        target.value = TermSize(
-            cols.coerceIn(20, 400),
-            rows.coerceIn(4, 200),
-            cellWidthPx.coerceIn(1, 128),
-            cellHeightPx.coerceIn(1, 128),
-        )
+        val c = cols.coerceIn(20, 400)
+        val r = rows.coerceIn(4, 200)
+        val cw = cellWidthPx.coerceIn(1, 128)
+        val ch = cellHeightPx.coerceIn(1, 128)
+        val cur = target.value
+        if (cur != null && cur.cols == c && cur.rows == r && cur.cellWidthPx == cw && cur.cellHeightPx == ch) return
+        target.value = TermSize(c, r, cw, ch)
     }
 
     /**
@@ -30,11 +30,8 @@ internal class PaneSizeSync {
         var applied: TermSize? = null
         var retryDelayMs = RESIZE_RETRY_MS
         while (true) {
-            val size = target.value ?: target.filterNotNull().first()
-            if (size == applied) {
-                target.first { it != null && it != applied }
-                continue
-            }
+            val size = target.value?.takeIf { it != applied }
+                ?: target.first { it != null && it != applied }!!
             try {
                 sendResize(size)
                 applied = size

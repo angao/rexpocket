@@ -66,11 +66,25 @@ internal class BlockOwnership {
         owners.putAll(snapshot)
     }
 
+    /** Takes the owners of a connection's first snapshot directly from [view] without a temporary map. */
+    @Synchronized
+    fun seed(view: SessionView) {
+        view.forEachBlock { owners[it.id] = it.owner }
+    }
+
     /** Fills in blocks the events have not named yet; a later view never overrides one that they have. */
     @Synchronized
     fun noteOwners(view: Map<String, String?>) {
         for ((block, owner) in view) {
             if (!owners.containsKey(block)) owners[block] = owner
+        }
+    }
+
+    /** Fills in blocks from [view] that events have not named yet without allocating an intermediate map. */
+    @Synchronized
+    fun noteOwners(view: SessionView) {
+        view.forEachBlock { b ->
+            if (!owners.containsKey(b.id)) owners[b.id] = b.owner
         }
     }
 
@@ -103,7 +117,8 @@ internal class BlockOwnership {
         if (owners[blockId] == me) return OwnershipDecision.Owned
         if (released) return OwnershipDecision.Idle
         if (!takeFromOthers && owners[blockId] != null) return OwnershipDecision.Yield
-        return claim(blockId)
+        openClaim(blockId)
+        return OwnershipDecision.Claim
     }
 
     /**
@@ -174,11 +189,6 @@ internal class BlockOwnership {
     fun openClaim(blockId: String) {
         if (pending?.blockId == blockId) return
         pending = PendingClaim(blockId)
-    }
-
-    private fun claim(blockId: String): OwnershipDecision {
-        openClaim(blockId)
-        return OwnershipDecision.Claim
     }
 }
 

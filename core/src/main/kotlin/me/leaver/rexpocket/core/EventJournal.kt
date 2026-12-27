@@ -19,7 +19,8 @@ class EventJournal(
 ) {
     private class OpenSink(val writer: BufferedWriter, var written: Long) {
         var pendingFlushLines = 0
-        var lastFlushNs: Long? = null
+        var hasFlushed = false
+        var lastFlushNs = 0L
     }
 
     private var sink: OpenSink? = null
@@ -50,10 +51,10 @@ class EventJournal(
             open.writer.write('\n'.code)
             open.pendingFlushLines++
             val now = System.nanoTime()
-            val last = open.lastFlushNs
-            if (last == null || open.pendingFlushLines >= FLUSH_LINES || now - last >= FLUSH_INTERVAL_NS) {
+            if (!open.hasFlushed || open.pendingFlushLines >= FLUSH_LINES || now - open.lastFlushNs >= FLUSH_INTERVAL_NS) {
                 open.writer.flush()
                 open.pendingFlushLines = 0
+                open.hasFlushed = true
                 open.lastFlushNs = now
             }
         }.onSuccess { open.written += size }.onFailure { close() }
@@ -67,6 +68,7 @@ class EventJournal(
         runCatching {
             open.writer.flush()
             open.pendingFlushLines = 0
+            open.hasFlushed = true
             open.lastFlushNs = System.nanoTime()
         }.onFailure { close() }
     }
@@ -79,30 +81,27 @@ class EventJournal(
     fun tail(maxLines: Int): List<String> {
         if (maxLines <= 0) return emptyList()
         flush()
-        val chunks = ArrayList<List<String>>(2)
-        var remaining = maxLines
-        fun takeFrom(source: File) {
-            if (remaining <= 0 || !source.exists()) return
-            val ring = ArrayDeque<String>(minOf(remaining, 256))
+        fun readTail(source: File, limit: Int): ArrayDeque<String>? {
+            if (limit <= 0 || !source.exists()) return null
+            val ring = ArrayDeque<String>(minOf(limit, 256))
             runCatching {
                 source.bufferedReader().useLines { seq ->
                     for (line in seq) {
-                        if (ring.size == remaining) ring.removeFirst()
+                        if (ring.size == limit) ring.removeFirst()
                         ring.addLast(line)
                     }
                 }
             }
-            if (ring.isNotEmpty()) {
-                chunks.add(ring.toList())
-                remaining -= ring.size
-            }
+            return ring.takeIf { it.isNotEmpty() }
         }
-        takeFrom(file)
-        takeFrom(backup())
-        if (chunks.isEmpty()) return emptyList()
-        if (chunks.size == 1) return chunks[0]
-        val out = ArrayList<String>(maxLines - remaining)
-        for (i in chunks.lastIndex downTo 0) out.addAll(chunks[i])
+        val current = readTail(file, maxLines)
+        val remaining = maxLines - (current?.size ?: 0)
+        val older = if (remaining > 0) readTail(backup(), remaining) else null
+        if (older == null) return current ?: emptyList()
+        if (current == null) return older
+        val out = ArrayList<String>(older.size + current.size)
+        out.addAll(older)
+        out.addAll(current)
         return out
     }
 

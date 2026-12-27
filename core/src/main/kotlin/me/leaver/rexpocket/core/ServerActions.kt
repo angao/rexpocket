@@ -90,18 +90,17 @@ internal fun parseKeymapSnapshot(obj: JSONObject): KeymapSnapshot {
     val hash = obj.optJSONObject("config")?.optNullableString("hash").orEmpty()
     val actions = buildList {
         obj.optJSONArray("actions").forEachObject { item ->
-            val name = item.optNullableString("name")?.trim()?.takeIf { it.isNotEmpty() } ?: return@forEachObject
+            val name = item.optTrimmedString("name") ?: return@forEachObject
             // Block methods have no title and are meant for key bindings, not the command palette.
-            val title = item.optNullableString("title")?.trim()?.takeIf { it.isNotEmpty() } ?: return@forEachObject
-            val rawKind = item.optNullableString("kind")?.trim()?.ifEmpty { null }
-                ?: if ('.' in name) "block" else "lua"
+            val title = item.optTrimmedString("title") ?: return@forEachObject
+            val rawKind = item.optTrimmedString("kind") ?: if ('.' in name) "block" else "lua"
             val kind = when (rawKind) {
                 "lua" -> ServerActionKind.Lua
                 "block" -> ServerActionKind.Block
                 else -> return@forEachObject
             }
-            val description = item.optNullableString("description")?.trim()?.takeIf { it.isNotEmpty() }
-            val category = item.optNullableString("category")?.trim()?.takeIf { it.isNotEmpty() } ?: DEFAULT_ACTION_CATEGORY
+            val description = item.optTrimmedString("description")
+            val category = item.optTrimmedString("category") ?: DEFAULT_ACTION_CATEGORY
             val keywords = item.optNullableString("keywords")?.trim().orEmpty()
             val requiredArgs = if (kind == ServerActionKind.Lua) parseRequiredArgs(item.optJSONObject("args")) else emptyList()
             add(
@@ -133,7 +132,7 @@ private fun parseRequiredArgs(schema: JSONObject?): List<ServerActionArg> {
             add(
                 ServerActionArg(
                     name = name,
-                    description = prop?.optNullableString("description")?.trim()?.takeIf { it.isNotEmpty() },
+                    description = prop?.optTrimmedString("description"),
                 ),
             )
         }
@@ -141,21 +140,19 @@ private fun parseRequiredArgs(schema: JSONObject?): List<ServerActionArg> {
 }
 
 internal fun parseServerPrompt(payload: JSONObject): ParsedPrompt {
-    val callId = payload.optNullableString("call_id")?.trim()?.takeIf { it.isNotEmpty() }
-        ?: return ParsedPrompt.Invalid
+    val callId = payload.optTrimmedString("call_id") ?: return ParsedPrompt.Invalid
     val prompt = payload.optJSONObject("prompt") ?: return ParsedPrompt.Invalid
-    val rawKind = prompt.optNullableString("kind")?.trim()?.takeIf { it.isNotEmpty() }
-        ?: return ParsedPrompt.Invalid
+    val rawKind = prompt.optTrimmedString("kind") ?: return ParsedPrompt.Invalid
     val kind = when (rawKind) {
         "input" -> PromptKind.Input
         "pick" -> PromptKind.Pick
         else -> return ParsedPrompt.Unsupported(callId, rawKind)
     }
-    val title = prompt.optNullableString("title")?.trim()?.takeIf { it.isNotEmpty() } ?: ""
-    val action = payload.optNullableString("action")?.trim()?.takeIf { it.isNotEmpty() }
+    val title = prompt.optTrimmedString("title").orEmpty()
+    val action = payload.optTrimmedString("action")
     val placeholder = prompt.optNullableString("placeholder")?.takeIf { it.isNotEmpty() }
     val value = prompt.optNullableString("value").orEmpty()
-    val confirm = prompt.optNullableString("confirm")?.trim()?.takeIf { it.isNotEmpty() }
+    val confirm = prompt.optTrimmedString("confirm")
     val multiple = kind == PromptKind.Pick && prompt.optBoolean("multiple", false)
     val allowOther = kind == PromptKind.Pick && !multiple && prompt.optBoolean("allow_other", false)
     val items = if (kind == PromptKind.Pick) parsePromptItems(prompt.optJSONArray("items"), multiple) else emptyList()
@@ -186,7 +183,7 @@ private fun parsePromptItems(array: JSONArray?, multiple: Boolean): List<PromptI
                 id = id,
                 title = title,
                 subtitle = item.optNullableString("subtitle")?.takeIf { it.isNotEmpty() },
-                icon = item.optNullableString("icon")?.trim()?.takeIf { it.isNotEmpty() },
+                icon = item.optTrimmedString("icon"),
                 detail = item.optNullableString("detail")?.takeIf { it.isNotEmpty() },
                 selected = multiple && item.optBoolean("selected", false),
             ),

@@ -164,17 +164,21 @@ data class SessionView(
     fun placedAt(place: String?, windowPlaces: Map<String, String> = emptyMap()): SessionView {
         val activeWindow = place?.let { id -> windows.firstOrNull { w -> w.blocks.any { it.id == id } } }
         if (activeWindow == null && windowPlaces.isEmpty()) return this
-        return copy(
-            activeWindowId = activeWindow?.id ?: activeWindowId,
-            windows = windows.map { window ->
-                val focused = when {
-                    activeWindow != null && window.id == activeWindow.id -> place
-                    else -> windowPlaces[window.id]?.takeIf { id -> window.blocks.any { it.id == id } }
-                }
-                if (focused != null && focused != window.focusedBlockId) window.copy(focusedBlockId = focused)
-                else window
-            },
-        )
+        val nextActiveId = activeWindow?.id ?: activeWindowId
+        var nextWindows: ArrayList<WindowInfo>? = null
+        for (i in windows.indices) {
+            val window = windows[i]
+            val focused = when {
+                activeWindow != null && window.id == activeWindow.id -> place
+                else -> windowPlaces[window.id]?.takeIf { id -> window.blocks.any { it.id == id } }
+            }
+            if (focused != null && focused != window.focusedBlockId) {
+                val copy = nextWindows ?: ArrayList(windows).also { nextWindows = it }
+                copy[i] = window.copy(focusedBlockId = focused)
+            }
+        }
+        if (nextActiveId == activeWindowId && nextWindows == null) return this
+        return copy(activeWindowId = nextActiveId, windows = nextWindows ?: windows)
     }
 
     /**
@@ -206,21 +210,20 @@ data class SessionView(
      * server's to raise, because this is not a new snapshot of the session.
      */
     internal fun withOwner(blockId: String, owner: String?): SessionView {
-        val existing = findBlock(blockId) ?: return this
-        if (existing.owner == owner) return this
-        return copy(
-            windows = windows.map { window ->
-                if (window.blocks.none { it.id == blockId }) {
-                    window
-                } else {
-                    window.copy(
-                        blocks = window.blocks.map { block ->
-                            if (block.id == blockId) block.copy(owner = owner) else block
-                        },
-                    )
+        for (wIdx in windows.indices) {
+            val window = windows[wIdx]
+            val blocks = window.blocks
+            for (bIdx in blocks.indices) {
+                val block = blocks[bIdx]
+                if (block.id == blockId) {
+                    if (block.owner == owner) return this
+                    val nextBlocks = ArrayList(blocks).apply { this[bIdx] = block.copy(owner = owner) }
+                    val nextWindows = ArrayList(windows).apply { this[wIdx] = window.copy(blocks = nextBlocks) }
+                    return copy(windows = nextWindows)
                 }
-            },
-        )
+            }
+        }
+        return this
     }
 }
 
@@ -271,8 +274,23 @@ internal fun parseView(obj: JSONObject): SessionView {
             val blocks = ArrayList<BlockInfo>()
             val placements = ArrayList<PanePlacement>()
             w.optJSONArray("layers").forEachObject { layer ->
-                val bounds = layer.optJSONArray("bounds").asRect() ?: RECT_ALL
-                layer.optJSONObject("layout")?.let { collectPlacements(it, bounds, placements) }
+                val bounds = layer.optJSONArray("bounds")
+                val bx: Float
+                val by: Float
+                val bw: Float
+                val bh: Float
+                if (bounds != null && bounds.length() >= 4) {
+                    bx = bounds.optDouble(0).toFloat()
+                    by = bounds.optDouble(1).toFloat()
+                    bw = bounds.optDouble(2).toFloat()
+                    bh = bounds.optDouble(3).toFloat()
+                } else {
+                    bx = 0f
+                    by = 0f
+                    bw = 1f
+                    bh = 1f
+                }
+                layer.optJSONObject("layout")?.let { collectPlacements(it, bx, by, bw, bh, placements) }
                 layer.optJSONArray("blocks").forEachObject { b ->
                     val id = b.optNullableString("block_id") ?: return@forEachObject
                     blocks.add(
@@ -325,7 +343,7 @@ internal fun parseProgramRecords(obj: JSONObject): List<ProgramRecord> = buildLi
     }
 }
 
-private fun parseProgramRecord(o: JSONObject, id: String) = ProgramRecord(
+internal fun parseProgramRecord(o: JSONObject, id: String) = ProgramRecord(
     id = id,
     state = o.optNullableString("state") ?: "idle",
     kind = o.optNullableString("kind"),
@@ -363,7 +381,7 @@ private fun processLabel(proc: JSONObject): String? {
     if (!script.isNullOrBlank()) return script
     val started = proc.optNullableString("argv0")?.trim()?.removePrefix("-")?.basename()
     if (!started.isNullOrBlank()) return started
-    return proc.optNullableString("name")?.trim()?.takeIf { it.isNotBlank() }
+    return proc.optTrimmedString("name")
 }
 
 private fun isLoginProcess(proc: JSONObject): Boolean =
@@ -419,7 +437,7 @@ internal fun foregroundProgram(process: JSONObject): String? {
  * is kept - `π - rexpocket` from pi, not `( exec -a claude … )` from zsh.
  */
 internal fun programTitle(answer: JSONObject): String? {
-    val title = answer.optNullableString("title")?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+    val title = answer.optTrimmedString("title") ?: return null
     val owner = answer.optJSONObject("owner")?.optNullableString("name")
     return if (programMark(owner) == ProgramMark.Shell) null else title
 }
@@ -449,9 +467,6 @@ enum class ProgramMark {
     Vim, Emacs, Docker, Node, Python, Git, Ssh, Top, Other,
 }
 
-private val SHELLS = setOf("sh", "bash", "zsh", "fish", "nu", "nushell", "dash", "ksh", "tcsh", "csh", "login", "shell")
-private val WHITESPACE = Regex("\\s+")
-
 private fun cleanProgram(program: String?): String? =
     program?.trim()?.removePrefix("-")?.takeIf { it.isNotEmpty() }
 
@@ -459,31 +474,58 @@ private fun String.basename(): String = substringAfterLast('/').substringAfterLa
 
 private fun String.normalizeExe(): String = lowercase().removeSuffix(".exe")
 
+private fun firstWhitespaceIndex(s: String): Int {
+    for (i in s.indices) if (s[i].isWhitespace()) return i
+    return -1
+}
+
+private fun restAfterWhitespace(s: String, wsIdx: Int): String {
+    var i = wsIdx + 1
+    while (i < s.length && s[i].isWhitespace()) i++
+    return if (i < s.length) s.substring(i) else ""
+}
+
+private fun collapseWhitespaceToHyphen(s: String): String = buildString(s.length) {
+    var inWs = false
+    for (i in s.indices) {
+        val c = s[i]
+        if (c.isWhitespace()) {
+            if (!inWs) {
+                append('-')
+                inWs = true
+            }
+        } else {
+            append(c)
+            inWs = false
+        }
+    }
+}
+
 /** The mark for a program name, matching full display names and leading executable words alike. */
 fun programMark(program: String?, reportedApp: String? = null): ProgramMark {
     val trimmed = cleanProgram(program) ?: return ProgramMark.Shell
+    val wsIdx = firstWhitespaceIndex(trimmed)
     // A program name without a path separator is the whole command line: "Claude Code" is a
     // display name, and "claude --resume" names its program in the first word only.
     if ('/' !in trimmed && '\\' !in trimmed) {
-        if (trimmed.none { it.isWhitespace() }) {
+        if (wsIdx < 0) {
             val single = trimmed.normalizeExe()
             if (single.isEmpty()) return ProgramMark.Shell
             return markForName(single, reportedApp) ?: ProgramMark.Other
         }
-        val full = trimmed.normalizeExe().replace(WHITESPACE, "-")
-        val head = trimmed.split(WHITESPACE, limit = 2).first().normalizeExe()
+        val full = collapseWhitespaceToHyphen(trimmed.normalizeExe())
+        val head = trimmed.substring(0, wsIdx).normalizeExe()
         return markForName(full, reportedApp)
             ?: head.takeIf { it != full }?.let { markForName(it, reportedApp) }
             ?: ProgramMark.Other
     }
     // A path is the executable and everything after its last separator; a command line's first
     // word is the program, and the rest only matters when the path itself has spaces in it.
-    val parts = trimmed.split(WHITESPACE, limit = 2)
-    val firstRaw = parts.first()
-    val rest = parts.getOrNull(1).orEmpty()
+    val firstRaw = if (wsIdx < 0) trimmed else trimmed.substring(0, wsIdx)
+    val rest = if (wsIdx < 0) "" else restAfterWhitespace(trimmed, wsIdx)
     val firstToken = firstRaw.basename().normalizeExe()
     val tailBase = if (looksLikeSpacedExecutablePath(firstRaw, rest)) {
-        trimmed.basename().normalizeExe().replace(WHITESPACE, "-")
+        collapseWhitespaceToHyphen(trimmed.basename().normalizeExe())
     } else {
         ""
     }
@@ -496,9 +538,9 @@ fun programMark(program: String?, reportedApp: String? = null): ProgramMark {
 /** The one fallback letter for a program, ignoring its directory and its arguments. */
 fun programInitial(program: String?): String {
     val trimmed = cleanProgram(program) ?: return ""
-    val parts = trimmed.split(WHITESPACE, limit = 2)
-    val firstRaw = parts.first()
-    val rest = parts.getOrNull(1).orEmpty()
+    val wsIdx = firstWhitespaceIndex(trimmed)
+    val firstRaw = if (wsIdx < 0) trimmed else trimmed.substring(0, wsIdx)
+    val rest = if (wsIdx < 0) "" else restAfterWhitespace(trimmed, wsIdx)
     val base = if (looksLikeSpacedExecutablePath(firstRaw, rest)) trimmed.basename() else firstRaw.basename()
     return base.take(1).uppercase()
 }
@@ -514,7 +556,7 @@ private fun looksLikeSpacedExecutablePath(firstRaw: String, rest: String): Boole
 }
 
 private fun markForName(name: String, reportedApp: String?): ProgramMark? = when (name) {
-    in SHELLS -> ProgramMark.Shell
+    "sh", "bash", "zsh", "fish", "nu", "nushell", "dash", "ksh", "tcsh", "csh", "login", "shell" -> ProgramMark.Shell
     "pi" -> ProgramMark.Pi
     "claude", "claude-code" -> ProgramMark.Claude
     "codex" -> ProgramMark.Codex
@@ -560,39 +602,42 @@ internal fun JSONObject.optNullableString(key: String): String? {
     return optString(key)
 }
 
-/** `[x, y, width, height]` as Rex writes it, all four in 0..1 of the window. */
-private typealias Rect = FloatArray
-
-private val RECT_ALL = floatArrayOf(0f, 0f, 1f, 1f)
-
-private fun JSONArray?.asRect(): Rect? {
-    if (this == null || length() < 4) return null
-    return floatArrayOf(optDouble(0).toFloat(), optDouble(1).toFloat(), optDouble(2).toFloat(), optDouble(3).toFloat())
-}
+internal fun JSONObject.optTrimmedString(key: String): String? =
+    optNullableString(key)?.trim()?.takeIf { it.isNotEmpty() }
 
 /**
  * Walks a layer's layout tree: every leaf carries a `block_id` and the rectangle it was given, and
  * every split carries its direction and ratio. Rects are absolute in window space, so a leaf only
  * has to be moved by the layer's own bounds.
  */
-private fun collectPlacements(node: JSONObject, bounds: Rect, into: MutableList<PanePlacement>) {
+private fun collectPlacements(
+    node: JSONObject,
+    bx: Float,
+    by: Float,
+    bw: Float,
+    bh: Float,
+    into: MutableList<PanePlacement>,
+) {
     val blockId = node.optNullableString("block_id")
     if (blockId != null) {
-        val rect = node.optJSONArray("rect").asRect() ?: return
+        val rect = node.optJSONArray("rect") ?: return
+        if (rect.length() < 4) return
         into.add(
             PanePlacement(
                 blockId = blockId,
-                x = bounds[0] + rect[0] * bounds[2],
-                y = bounds[1] + rect[1] * bounds[3],
-                width = rect[2] * bounds[2],
-                height = rect[3] * bounds[3],
+                x = bx + rect.optDouble(0).toFloat() * bw,
+                y = by + rect.optDouble(1).toFloat() * bh,
+                width = rect.optDouble(2).toFloat() * bw,
+                height = rect.optDouble(3).toFloat() * bh,
             ),
         )
         return
     }
     val split = node.optJSONObject("split") ?: return
-    split.optJSONObject("before")?.let { collectPlacements(it, bounds, into) }
-    split.optJSONObject("after")?.let { collectPlacements(it, bounds, into) }
+    split.optJSONObject("before")?.let { collectPlacements(it, bx, by, bw, bh, into) }
+    split.optJSONObject("after")?.let { collectPlacements(it, bx, by, bw, bh, into) }
 }
 
 internal class RexCallException(val code: String, message: String) : Exception(message)
+
+internal fun RexCallException.isNotFound(): Boolean = code == "not_found" || code == "session_not_found"

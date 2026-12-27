@@ -72,18 +72,26 @@ class X25519KeyAgreement : XDH {
     }
 }
 
+private val ED25519_PARAMS: EdDSAParameterSpec = EdDSANamedCurveTable.getByName(EdDSANamedCurveTable.ED_25519)
+private val SECURE_RANDOM = SecureRandom()
+
+private fun readBe32(bytes: ByteArray, at: Int): Int =
+    ((bytes[at].toInt() and 0xff) shl 24) or
+        ((bytes[at + 1].toInt() and 0xff) shl 16) or
+        ((bytes[at + 2].toInt() and 0xff) shl 8) or
+        (bytes[at + 3].toInt() and 0xff)
+
 /**
  * Ed25519 for JSch on Android: JSch's own Java 15 MRJAR classes are ignored by D8/ART, and JCA
  * has no raw 32-byte seed-to-public-key derivation API required by `keypairgen_fromprivate.eddsa`.
  * The signature is RFC 8032 over the pure-Java eddsa library that ships with the app.
  */
 class Ed25519Signature : SignatureEdDSA {
-    private val params: EdDSAParameterSpec = EdDSANamedCurveTable.getByName(EdDSANamedCurveTable.ED_25519)
     private val message = ByteArrayOutputStream()
     private var engine: EdDSAEngine? = null
 
     override fun init() {
-        engine = EdDSAEngine(MessageDigest.getInstance(params.hashAlgorithm)).apply {
+        engine = EdDSAEngine(MessageDigest.getInstance(ED25519_PARAMS.hashAlgorithm)).apply {
             setParameter(EdDSAEngine.ONE_SHOT_MODE)
         }
         message.reset()
@@ -92,13 +100,13 @@ class Ed25519Signature : SignatureEdDSA {
     override fun setPubKey(y: ByteArray) {
         val engine = engine ?: fresh()
         message.reset()
-        engine.initVerify(EdDSAPublicKey(EdDSAPublicKeySpec(y, params)))
+        engine.initVerify(EdDSAPublicKey(EdDSAPublicKeySpec(y, ED25519_PARAMS)))
     }
 
     override fun setPrvKey(bytes: ByteArray) {
         val engine = engine ?: fresh()
         message.reset()
-        engine.initSign(EdDSAPrivateKey(EdDSAPrivateKeySpec(bytes, params)))
+        engine.initSign(EdDSAPrivateKey(EdDSAPrivateKeySpec(bytes, ED25519_PARAMS)))
     }
 
     override fun update(foo: ByteArray) {
@@ -119,25 +127,14 @@ class Ed25519Signature : SignatureEdDSA {
         // SSH wraps a signature in two strings: its algorithm's name, then the raw signature.
         // JSch also calls this with a bare 64-byte signature, so only a well-formed name is unwrapped.
         var raw = sig
-        val nameLength = if (raw.size >= 4) {
-            ((raw[0].toInt() and 0xff) shl 24) or ((raw[1].toInt() and 0xff) shl 16) or
-                ((raw[2].toInt() and 0xff) shl 8) or (raw[3].toInt() and 0xff)
-        } else {
-            -1
-        }
-        if (nameLength in 1..raw.size - 4) {
-            val name = String(raw, 4, nameLength, Charsets.UTF_8)
-            if (name == "ssh-ed25519") {
-                val lengthAt = 4 + nameLength
-                if (lengthAt + 4 > raw.size) return false
-                val length = ((raw[lengthAt].toInt() and 0xff) shl 24) or
-                    ((raw[lengthAt + 1].toInt() and 0xff) shl 16) or
-                    ((raw[lengthAt + 2].toInt() and 0xff) shl 8) or
-                    (raw[lengthAt + 3].toInt() and 0xff)
-                val start = lengthAt + 4
-                if (length < 0 || start + length != raw.size) return false
-                raw = raw.copyOfRange(start, start + length)
-            }
+        val nameLength = if (raw.size >= 4) readBe32(raw, 0) else -1
+        if (nameLength in 1..raw.size - 4 && String(raw, 4, nameLength, Charsets.UTF_8) == "ssh-ed25519") {
+            val lengthAt = 4 + nameLength
+            if (lengthAt + 4 > raw.size) return false
+            val length = readBe32(raw, lengthAt)
+            val start = lengthAt + 4
+            if (length < 0 || start + length != raw.size) return false
+            raw = raw.copyOfRange(start, start + length)
         }
         if (raw.size != 64) return false
         return engine.verifyOneShot(data, raw)
@@ -151,13 +148,12 @@ class Ed25519Signature : SignatureEdDSA {
 
 /** The key half of [Ed25519Signature]: JSch derives a public key from an OpenSSH private key here. */
 class Ed25519KeyPairGen : KeyPairGenEdDSA {
-    private val params: EdDSAParameterSpec = EdDSANamedCurveTable.getByName(EdDSANamedCurveTable.ED_25519)
     private var key: EdDSAPrivateKey? = null
 
     override fun init(name: String, keylen: Int) {
         require(name == "Ed25519") { "Unsupported curve $name" }
         val seed = ByteArray(32)
-        SecureRandom().nextBytes(seed)
+        SECURE_RANDOM.nextBytes(seed)
         derive(seed)
     }
 
@@ -171,7 +167,7 @@ class Ed25519KeyPairGen : KeyPairGenEdDSA {
     override fun getPrv(): ByteArray = key?.seed ?: throw IllegalStateException("No Ed25519 key")
 
     private fun derive(seed: ByteArray) {
-        key = EdDSAPrivateKey(EdDSAPrivateKeySpec(seed, params))
+        key = EdDSAPrivateKey(EdDSAPrivateKeySpec(seed, ED25519_PARAMS))
     }
 }
 

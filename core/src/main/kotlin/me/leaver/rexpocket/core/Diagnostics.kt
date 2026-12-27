@@ -95,7 +95,7 @@ class DiagnosticReport(
 ) {
     private sealed interface SecretRule {
         class Substring(val value: String) : SecretRule
-        class Token(val regex: Regex) : SecretRule
+        class Token(val value: String, val regex: Regex) : SecretRule
     }
 
     private val secretRules: List<SecretRule> = secrets.asSequence()
@@ -110,6 +110,7 @@ class DiagnosticReport(
         .map { secret ->
             if (secret.length < MIN_ASCII_SECRET && secret.all { it.code < 0x80 }) {
                 SecretRule.Token(
+                    secret,
                     Regex("""(?<![A-Za-z0-9])${Regex.escape(secret)}(?![A-Za-z0-9])""", RegexOption.IGNORE_CASE),
                 )
             } else {
@@ -135,7 +136,12 @@ class DiagnosticReport(
             return if (head.length <= bound) head.toString() else head.substring(0, bound)
         }
         if (limit == Int.MAX_VALUE) {
-            return head.append(log(sections)).toString()
+            for (section in sections) {
+                if (section.lines.isEmpty()) continue
+                head.append(section.name).append(":\n")
+                for (line in section.lines) head.append("  ").append(masked(line)).append('\n')
+            }
+            return head.toString()
         }
         // Select and mask only from the tail so megabytes of discarded history are never regex-scanned.
         val room = (bound - head.length).coerceAtLeast(0)
@@ -180,23 +186,15 @@ class DiagnosticReport(
         return if (head.length <= bound) head.toString() else head.substring(0, bound)
     }
 
-    private fun log(list: List<ReportSection>): String = buildString {
-        for (section in list) {
-            if (section.lines.isEmpty()) continue
-            appendLine("${section.name}:")
-            for (line in section.lines) appendLine("  ${masked(line)}")
-        }
-    }
-
     private fun masked(text: String): String {
         var out = text
-        if ('.' in out) {
+        if (mayContainIpv4(out)) {
             out = IPV4.replace(out) { "${it.groups[1]!!.value}.${it.groups[2]!!.value}.x.x" }
         }
         if (mayContainIpv6(out)) {
             out = IPV6.replace(out) { maskedIpv6(it.value) }
         }
-        if ('.' in out) {
+        if (out.contains(".net", ignoreCase = true)) {
             out = TAILNET_NAME.replace(out) { "$PLACEHOLDER.${it.groups[1]!!.value.lowercase()}.net" }
         }
         // Longest first: one host's address can be the start of another's. Replace via a private-use
@@ -204,10 +202,22 @@ class DiagnosticReport(
         for (rule in secretRules) {
             out = when (rule) {
                 is SecretRule.Substring -> out.replace(rule.value, PLACEHOLDER, ignoreCase = true)
-                is SecretRule.Token -> rule.regex.replace(out, PLACEHOLDER)
+                is SecretRule.Token ->
+                    if (out.contains(rule.value, ignoreCase = true)) rule.regex.replace(out, PLACEHOLDER) else out
             }
         }
         return if (PLACEHOLDER in out) out.replace(PLACEHOLDER, HIDDEN) else out
+    }
+
+    private fun mayContainIpv4(text: String): Boolean {
+        var dots = 0
+        val last = text.length - 1
+        for (i in 1 until last) {
+            if (text[i] == '.' && text[i - 1] in '0'..'9' && text[i + 1] in '0'..'9') {
+                if (++dots >= 3) return true
+            }
+        }
+        return false
     }
 
     private fun mayContainIpv6(text: String): Boolean {
