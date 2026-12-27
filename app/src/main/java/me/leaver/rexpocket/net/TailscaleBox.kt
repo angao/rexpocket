@@ -138,22 +138,17 @@ class TailscaleBox(context: Context) {
 
         /** Seeds existing matching networks after registration without reviving lost or stale entries. */
         fun seed() {
-            @Suppress("DEPRECATION")
-            val snapshot = runCatching { manager.allNetworks }.getOrNull().orEmpty()
-            val active = manager.activeNetwork
-            fun add(network: Network) {
-                val caps = runCatching { manager.getNetworkCapabilities(network) }.getOrNull() ?: return
-                if (!request.canBeSatisfiedBy(caps)) return
+            manager.forEachSystemNetwork { network ->
+                val caps = runCatching { manager.getNetworkCapabilities(network) }.getOrNull() ?: return@forEachSystemNetwork
+                if (!request.canBeSatisfiedBy(caps)) return@forEachSystemNetwork
                 val link = runCatching { manager.getLinkProperties(network) }.getOrNull()
                 synchronized(seedLock) {
-                    if (lostDuringSeed?.contains(network) == true) return
+                    if (lostDuringSeed?.contains(network) == true) return@forEachSystemNetwork
                     val state = networks.computeIfAbsent(network) { NetworkState() }
                     if (state.caps == null) state.caps = caps
                     if (state.link == null && link != null) state.link = link
                 }
             }
-            for (network in snapshot) add(network)
-            if (active != null && active !in snapshot) add(active)
             synchronized(seedLock) { lostDuringSeed = null }
         }
     }
@@ -161,16 +156,12 @@ class TailscaleBox(context: Context) {
     @Volatile private var networkTracker: NetworkTracker? = null
 
     /** Reads the node's state off the Go callback, one read at a time, coalescing a burst. */
-    private sealed interface ResetState {
-        data object Idle : ResetState
-        data class Draining(val done: CompletableDeferred<Unit>, val pendingReason: String?) : ResetState
-    }
-
     private val reader = singleThreadExecutor("tailnet-state")
     private val networkResetter = singleThreadExecutor("tailnet-net")
     private val readPending = AtomicBoolean(false)
     private val resetLock = Any()
-    private var resetState: ResetState = ResetState.Idle
+    private var activeReset: CompletableDeferred<Unit>? = null
+    private var pendingResetReason: String? = null
 
     /**
      * Starts the node for [hostname] and [controlUrl] (empty selects Tailscale's default control
@@ -283,14 +274,11 @@ class TailscaleBox(context: Context) {
     fun scheduleNetworkReset(reason: String) {
         val batch = synchronized(resetLock) {
             if (running == null) return
-            when (val cur = resetState) {
-                is ResetState.Draining -> {
-                    resetState = cur.copy(pendingReason = reason)
-                    null
-                }
-                ResetState.Idle -> CompletableDeferred<Unit>().also {
-                    resetState = ResetState.Draining(done = it, pendingReason = reason)
-                }
+            pendingResetReason = reason
+            if (activeReset != null) {
+                null
+            } else {
+                CompletableDeferred<Unit>().also { activeReset = it }
             }
         }
         away.resetIfAway(::networkFingerprint)
@@ -302,23 +290,27 @@ class TailscaleBox(context: Context) {
         try {
             while (true) {
                 val next = synchronized(resetLock) {
-                    val cur = resetState as? ResetState.Draining
-                    if (cur == null || cur.done !== batch) {
-                        null
-                    } else if (cur.pendingReason == null) {
-                        resetState = ResetState.Idle
+                    if (activeReset !== batch) {
                         null
                     } else {
-                        resetState = cur.copy(pendingReason = null)
-                        cur.pendingReason
+                        val reason = pendingResetReason
+                        if (reason == null) {
+                            activeReset = null
+                            null
+                        } else {
+                            pendingResetReason = null
+                            reason
+                        }
                     }
                 } ?: return
                 performNetworkReset(next)
             }
         } finally {
             synchronized(resetLock) {
-                val cur = resetState as? ResetState.Draining
-                if (cur != null && cur.done === batch) resetState = ResetState.Idle
+                if (activeReset === batch) {
+                    activeReset = null
+                    pendingResetReason = null
+                }
             }
             batch.complete(Unit)
         }
@@ -332,7 +324,7 @@ class TailscaleBox(context: Context) {
 
     /** Suspends up to [NETWORK_RESET_TIMEOUT_MS] until any coalesced network reset completes. */
     suspend fun awaitNetworkReset() {
-        val deferred = synchronized(resetLock) { (resetState as? ResetState.Draining)?.done } ?: return
+        val deferred = synchronized(resetLock) { activeReset } ?: return
         withTimeoutOrNull(NETWORK_RESET_TIMEOUT_MS.milliseconds) { deferred.await() }
     }
 
@@ -396,8 +388,9 @@ class TailscaleBox(context: Context) {
         val current = running
         running = null
         synchronized(resetLock) {
-            (resetState as? ResetState.Draining)?.done?.complete(Unit)
-            resetState = ResetState.Idle
+            activeReset?.complete(Unit)
+            activeReset = null
+            pendingResetReason = null
         }
         if (current != null && current.port != 0) TailnetProxyAuth.forget(current.port)
         peers.value = emptyMap()
@@ -541,9 +534,9 @@ class TailscaleBox(context: Context) {
             val link = if (includeLinks) runCatching { manager.getLinkProperties(network) }.getOrNull() else null
             block(network, caps, link)
         }
-        val active = manager.activeNetwork
         val tracker = networkTracker
         if (tracker != null) {
+            val active = manager.activeNetwork
             for ((network, state) in tracker.networks) {
                 val caps = state.caps ?: runCatching { manager.getNetworkCapabilities(network) }.getOrNull()
                 val link = if (includeLinks) {
@@ -556,10 +549,7 @@ class TailscaleBox(context: Context) {
             if (active != null && !tracker.networks.containsKey(active)) queryAndEmit(active)
             return
         }
-        @Suppress("DEPRECATION")
-        val nets = runCatching { manager.allNetworks }.getOrNull().orEmpty()
-        for (network in nets) queryAndEmit(network)
-        if (active != null && active !in nets) queryAndEmit(active)
+        manager.forEachSystemNetwork(::queryAndEmit)
     }
 
     /** The network under any VPN: internet-capable, preferring validated and Wi-Fi/Ethernet. */
@@ -600,6 +590,14 @@ class TailscaleBox(context: Context) {
         /** How long one ping may take; a DERP hop from behind a proxy can be well over a second. */
         private const val PROBE_WAIT_MS = 4_000
     }
+}
+
+private inline fun ConnectivityManager.forEachSystemNetwork(block: (Network) -> Unit) {
+    @Suppress("DEPRECATION")
+    val nets = runCatching { allNetworks }.getOrNull().orEmpty()
+    for (network in nets) block(network)
+    val active = activeNetwork
+    if (active != null && active !in nets) block(active)
 }
 
 private val NON_HOSTNAME_RUN = Regex("[^a-z0-9]+")

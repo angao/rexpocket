@@ -534,7 +534,7 @@ internal class TerminalView(context: Context) : View(context) {
     private val handled = HashSet<Int>()
 
     private enum class Axis { None, Vertical, Horizontal }
-    private enum class TouchOwner { Idle, Selection, DismissedSelection, Pinch, Gesture }
+    private enum class TouchOwner { Idle, Selection, Pinch, Gesture }
 
     private var touchOwner = TouchOwner.Idle
 
@@ -1847,10 +1847,6 @@ internal class TerminalView(context: Context) : View(context) {
         }
         return when (touchOwner) {
             TouchOwner.Idle -> true
-            TouchOwner.DismissedSelection -> {
-                if (isStreamEnd) touchOwner = TouchOwner.Idle
-                true
-            }
 
             TouchOwner.Selection -> {
                 val handledEvent = selectionEvent(event)
@@ -1970,7 +1966,7 @@ internal class TerminalView(context: Context) : View(context) {
                 } else {
                     selectionDrag = false
                     clearSelection()
-                    touchOwner = TouchOwner.DismissedSelection
+                    touchOwner = TouchOwner.Idle
                 }
                 tapCandidate = false
                 tapCount = 0

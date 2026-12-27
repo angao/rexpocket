@@ -611,8 +611,7 @@ class PocketSession(
     /** Closes a pane. Closing a session's last pane destroys the session. */
     suspend fun closeBlock(blockId: String) {
         val sid = requireSession()
-        val blocks = _state.value.views[sid]?.allBlocks()
-        if (blocks != null && blocks.size == 1 && blocks[0].id == blockId) {
+        if (_state.value.views[sid]?.isSoleBlock(blockId) == true) {
             destroySession(sid)
             return
         }

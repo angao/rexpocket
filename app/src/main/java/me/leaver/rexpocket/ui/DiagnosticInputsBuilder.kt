@@ -108,16 +108,13 @@ internal fun buildDiagnosticInputs(
     }
     // What identifies the phone's networks, and nothing about the bug.
     val secrets = buildList {
-        for (known in hosts) {
+        fun addHostSecrets(known: SavedHost) {
             add(known.label)
             add(known.host)
             if (known.sshUser.isNotBlank()) add(known.sshUser)
         }
-        open?.let {
-            add(it.label)
-            add(it.host)
-            if (it.sshUser.isNotBlank()) add(it.sshUser)
-        }
+        hosts.forEach(::addHostSecrets)
+        if (open != null && open !in hosts) addHostSecrets(open)
         add(tailscale.hostname)
         if (tailscale.controlUrl.isNotBlank()) add(tailscale.controlUrl)
     }

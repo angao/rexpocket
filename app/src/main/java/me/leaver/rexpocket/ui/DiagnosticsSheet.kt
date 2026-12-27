@@ -127,8 +127,7 @@ internal fun SheetScope.DiagnosticsBody(
                 starting.value = true
                 Diagnostics.start(context) { started ->
                     starting.value = false
-                    val isRunning = (started ?: Diagnostics.capture(context)) != null
-                    if (active.value && isRunning) toast(context, R.string.diagnostics_started)
+                    if (active.value && started != null) toast(context, R.string.diagnostics_started)
                 }
             }
         }

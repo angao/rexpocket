@@ -146,6 +146,15 @@ data class SessionView(
         }
     }
 
+    internal fun isSoleBlock(id: String): Boolean {
+        var matched = false
+        forEachBlock { b ->
+            if (matched || b.id != id) return false
+            matched = true
+        }
+        return matched
+    }
+
     /**
      * This view as the phone shows it, on its own [place] - the pane it chose - and each tab's
      * remembered pane in [windowPlaces], rather than on the tab and pane Rex has active, which is
@@ -242,12 +251,12 @@ fun programStatusRank(state: String): Int = when (state) {
     else -> 9
 }
 
-internal fun summarizeStatus(records: Collection<ProgramRecord>): ProgramRecord? {
-    if (records.isEmpty()) return null
-    return records.minWith(
-        compareBy<ProgramRecord> { programStatusRank(it.state) }.thenByDescending { it.updatedAtMs },
-    )
-}
+/** Orders [ProgramRecord]s from highest urgency and most recent update to lowest. */
+val PROGRAM_RECORD_PRIORITY: Comparator<ProgramRecord> =
+    compareBy<ProgramRecord> { programStatusRank(it.state) }.thenByDescending { it.updatedAtMs }
+
+internal fun summarizeStatus(records: Collection<ProgramRecord>): ProgramRecord? =
+    records.minWithOrNull(PROGRAM_RECORD_PRIORITY)
 
 inline fun JSONArray?.forEachObject(action: (JSONObject) -> Unit) {
     if (this == null) return

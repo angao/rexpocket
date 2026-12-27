@@ -3,11 +3,11 @@ package me.leaver.rexpocket.ui
 import android.content.res.Resources
 import me.leaver.rexpocket.R
 import me.leaver.rexpocket.core.ListedSession
+import me.leaver.rexpocket.core.PROGRAM_RECORD_PRIORITY
 import me.leaver.rexpocket.core.PocketState
 import me.leaver.rexpocket.core.ProgramRecord
 import me.leaver.rexpocket.core.SessionView
 import me.leaver.rexpocket.core.WindowInfo
-import me.leaver.rexpocket.core.programStatusRank
 import me.leaver.rexpocket.data.SavedHost
 
 internal enum class ActivityGroupBy { Status, Session, Host }
@@ -101,7 +101,7 @@ private fun PocketState.summarizeTabActivity(
             continue
         }
         val currentBest = bestRecord
-        if (currentBest == null || isHigherPriorityRecord(record, currentBest)) {
+        if (currentBest == null || PROGRAM_RECORD_PRIORITY.compare(record, currentBest) < 0) {
             bestBlockId = block.id
             bestRecord = record
         }
@@ -109,16 +109,8 @@ private fun PocketState.summarizeTabActivity(
     return if (bestBlockId != null && bestRecord != null) bestBlockId to bestRecord else null
 }
 
-private fun isHigherPriorityRecord(candidate: ProgramRecord, existing: ProgramRecord): Boolean {
-    val rankDiff = programStatusRank(candidate.state) - programStatusRank(existing.state)
-    if (rankDiff != 0) return rankDiff < 0
-    val candidateTs = candidate.updatedAtMs
-    val existingTs = existing.updatedAtMs
-    return when {
-        candidateTs == null -> false
-        existingTs == null -> true
-        else -> candidateTs > existingTs
-    }
+private val ACTIVITY_ITEM_ORDER = Comparator<ActivityItem> { a, b ->
+    PROGRAM_RECORD_PRIORITY.compare(a.record, b.record)
 }
 
 internal fun collectUnreadActivityStamps(
@@ -234,13 +226,11 @@ internal fun buildActivityGroups(
     }
     if (items.isEmpty()) return emptyList()
 
-    val itemOrder = compareBy<ActivityItem> { programStatusRank(it.record.state) }
-        .thenByDescending { it.record.updatedAtMs }
     return when (groupBy) {
         ActivityGroupBy.Status -> {
             val byBucket = items.groupBy { bucketForState(it.record.state) }
             ActivityBucket.entries.mapNotNull { bucket ->
-                val list = byBucket[bucket]?.sortedWith(itemOrder) ?: return@mapNotNull null
+                val list = byBucket[bucket]?.sortedWith(ACTIVITY_ITEM_ORDER) ?: return@mapNotNull null
                 ActivityGroup(
                     id = "status:${bucket.name}",
                     title = bucketTitle(bucket),
@@ -255,7 +245,7 @@ internal fun buildActivityGroups(
                 bySession.getOrPut("${item.host.id}:${item.session.id}") { ArrayList() }.add(item)
             }
             bySession.entries.map { (key, list) ->
-                val sorted = list.sortedWith(itemOrder)
+                val sorted = list.sortedWith(ACTIVITY_ITEM_ORDER)
                 ActivityGroup(
                     id = "session:$key",
                     title = sorted.first().session.label,
@@ -270,7 +260,7 @@ internal fun buildActivityGroups(
                 byHost.getOrPut(item.host.id) { ArrayList() }.add(item)
             }
             byHost.entries.map { (key, list) ->
-                val sorted = list.sortedWith(itemOrder)
+                val sorted = list.sortedWith(ACTIVITY_ITEM_ORDER)
                 ActivityGroup(
                     id = "host:$key",
                     title = sorted.first().host.label,

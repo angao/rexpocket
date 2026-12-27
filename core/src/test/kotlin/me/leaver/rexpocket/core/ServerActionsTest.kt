@@ -85,7 +85,6 @@ class ServerActionsTest {
 
         val snapshot = parseKeymapSnapshot(raw)
         assertEquals("abc123", snapshot.hash)
-        assertEquals("inst-1", snapshot.instanceId)
         assertEquals(4, snapshot.actions.size)
 
         val open = snapshot.actions[0]

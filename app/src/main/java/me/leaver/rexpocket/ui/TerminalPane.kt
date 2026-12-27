@@ -445,11 +445,15 @@ internal suspend fun collectTerminalFeeds(
 ) {
     var snapshotStartedAt = clockMs()
     var hasSeenSnapshot = false
-    var phase: SnapshotPhase = SnapshotPhase.Idle
+    var activeDecoder: SnapshotStream? = null
+    var decoderShown = false
+    var droppingUntilEnd = false
 
     suspend fun resetSnapshot(dropUntilEnd: Boolean = false) {
-        val abandoned = (phase as? SnapshotPhase.Decoding)?.stream
-        phase = if (dropUntilEnd) SnapshotPhase.DroppingUntilEnd else SnapshotPhase.Idle
+        val abandoned = activeDecoder
+        activeDecoder = null
+        decoderShown = false
+        droppingUntilEnd = dropUntilEnd
         if (abandoned != null) {
             withContext(NonCancellable + ioDispatcher) { abandoned.close() }
         }
@@ -499,13 +503,11 @@ internal suspend fun collectTerminalFeeds(
                             if (hasSeenSnapshot) snapshotStartedAt = clockMs()
                             hasSeenSnapshot = true
                         }
-                        if (phase is SnapshotPhase.DroppingUntilEnd) {
-                            if (feed.end) phase = SnapshotPhase.Idle
+                        if (droppingUntilEnd) {
+                            if (feed.end) droppingUntilEnd = false
                             return@collect
                         }
-                        val decoding = (phase as? SnapshotPhase.Decoding)
-                            ?: SnapshotPhase.Decoding(decoderFactory()).also { phase = it }
-                        val decoder = decoding.stream
+                        val decoder = activeDecoder ?: decoderFactory().also { activeDecoder = it }
                         when (val state = decoder.feed(feed.bytes)) {
                             SnapshotStream.NOT_A_SNAPSHOT -> {
                                 onEvent("pane $blockId: the snapshot could not be read")
@@ -524,14 +526,14 @@ internal suspend fun collectTerminalFeeds(
                             }
 
                             else -> {
-                                if (!decoding.shown) {
+                                if (!decoderShown) {
                                     val restored = decoder.ready()
                                     if (restored == null) {
                                         onEvent("pane $blockId: the snapshot did not restore")
                                         resetSnapshot(dropUntilEnd = !feed.end)
                                         return@collect
                                     }
-                                    phase = decoding.copy(shown = true)
+                                    decoderShown = true
                                     onEvent("pane $blockId: screen after ${clockMs() - snapshotStartedAt}ms")
                                     attach(restored)
                                 }
@@ -569,14 +571,8 @@ internal suspend fun collectTerminalFeeds(
             }
         }
     } finally {
-        withContext(NonCancellable + ioDispatcher) { (phase as? SnapshotPhase.Decoding)?.stream?.close() }
+        withContext(NonCancellable + ioDispatcher) { activeDecoder?.close() }
     }
-}
-
-private sealed interface SnapshotPhase {
-    data object Idle : SnapshotPhase
-    data class Decoding(val stream: SnapshotStream, val shown: Boolean = false) : SnapshotPhase
-    data object DroppingUntilEnd : SnapshotPhase
 }
 
 private const val DEFAULT_EMPTY_COLS = 80

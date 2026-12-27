@@ -34,37 +34,22 @@ internal class UploadController(
     private val _upload = MutableStateFlow<UploadStatus?>(null)
     val upload: StateFlow<UploadStatus?> = _upload
 
-    private class AttemptRef(
+    private class Attempt(
         val epoch: Long,
         val session: PocketSession,
         val target: TerminalTarget,
-        val name: String,
-    )
-
-    private sealed interface Slot {
-        data object Idle : Slot
-        data class Staging(val ref: AttemptRef, val job: Job) : Slot
-        data class Running(
-            val ref: AttemptRef,
-            val file: File,
-            val job: Job,
-            val halfClosed: AtomicBoolean = AtomicBoolean(false),
-        ) : Slot
-        data class Settled(val ref: AttemptRef, val file: File?) : Slot
+        var name: String,
+    ) {
+        var file: File? = null
+        var job: Job? = null
+        val halfClosed = AtomicBoolean(false)
     }
 
-    private var slot: Slot = Slot.Idle
+    private var active: Attempt? = null
 
-    private fun setState(next: Slot, status: UploadStatus?) {
-        slot = next
+    private fun setState(next: Attempt?, status: UploadStatus?) {
+        active = next
         _upload.value = status
-    }
-
-    private fun currentRef(): AttemptRef? = when (val s = slot) {
-        Slot.Idle -> null
-        is Slot.Staging -> s.ref
-        is Slot.Running -> s.ref
-        is Slot.Settled -> s.ref
     }
 
     fun attach(epoch: Long, target: TerminalTarget?, uri: Uri) {
@@ -74,44 +59,39 @@ internal class UploadController(
         if (_upload.value?.running == true) return
         clear()
         val name = uri.lastPathSegment?.substringAfterLast('/')?.takeIf { it.isNotBlank() } ?: "file"
-        val ref = AttemptRef(epoch, s, target, name)
-        lateinit var job: Job
-        job = scope.launch(start = CoroutineStart.LAZY) {
+        val attempt = Attempt(epoch, s, target, name)
+        val job = scope.launch(start = CoroutineStart.LAZY) {
             val staged = try {
                 stageUpload(app, uri)
             } catch (e: CancellationException) {
-                if (currentRef() === ref) setState(Slot.Idle, null)
+                if (active === attempt) setState(null, null)
                 throw e
             } catch (e: Exception) {
-                if (isCurrentUpload(ref)) {
-                    setState(
-                        Slot.Settled(ref, file = null),
-                        UploadStatus(
-                            ref.name,
-                            UploadPhase.Failed,
-                            error = e.message ?: "Could not read this file",
-                            retryable = false,
-                        ),
+                if (isCurrentUpload(attempt)) {
+                    attempt.job = null
+                    _upload.value = UploadStatus(
+                        attempt.name,
+                        UploadPhase.Failed,
+                        error = e.message ?: "Could not read this file",
+                        retryable = false,
                     )
-                } else if (currentRef() === ref) {
-                    setState(Slot.Idle, null)
+                } else if (active === attempt) {
+                    setState(null, null)
                 }
                 return@launch
             }
-            if (!isCurrentUpload(ref)) {
-                if (currentRef() === ref) setState(Slot.Idle, null)
+            if (!isCurrentUpload(attempt)) {
+                if (active === attempt) setState(null, null)
                 withContext(NonCancellable + Dispatchers.IO) { staged.file.delete() }
                 return@launch
             }
-            val readyRef = AttemptRef(epoch, s, target, staged.name)
-            val halfClosed = AtomicBoolean(false)
-            setState(
-                Slot.Running(readyRef, staged.file, job, halfClosed),
-                UploadStatus(readyRef.name, UploadPhase.Preparing),
-            )
-            runUpload(readyRef, staged.file, halfClosed)
+            attempt.name = staged.name
+            attempt.file = staged.file
+            _upload.value = UploadStatus(attempt.name, UploadPhase.Preparing)
+            runUpload(attempt, staged.file)
         }
-        setState(Slot.Staging(ref, job), UploadStatus(name, UploadPhase.Preparing))
+        attempt.job = job
+        setState(attempt, UploadStatus(name, UploadPhase.Preparing))
         job.start()
     }
 
@@ -123,53 +103,46 @@ internal class UploadController(
     // A reconnect temporarily clears the live view, but does not change the selected terminal.
     // Uploads have a separate connection; keep their outcome even if the control link is down.
     // A real selection change increments the epoch and retires the attempt.
-    private fun isCurrentUpload(ref: AttemptRef): Boolean {
+    private fun isCurrentUpload(attempt: Attempt): Boolean {
         val ui = terminalUi.value
-        return currentRef() === ref && currentSession() === ref.session &&
-            ui.epoch == ref.epoch && ui.route == Route.Term && ui.hostId == ref.target.hostId &&
-            ui.pane == (ref.target.sessionId to ref.target.blockId)
+        return active === attempt && currentSession() === attempt.session &&
+            ui.epoch == attempt.epoch && ui.route == Route.Term && ui.hostId == attempt.target.hostId &&
+            ui.pane == (attempt.target.sessionId to attempt.target.blockId)
     }
 
     /** Sends again only to the original pane, and never after an uncertain half-close. */
     fun retry(epoch: Long, target: TerminalTarget?) {
         if (!isCurrentTarget(epoch, target)) return
-        val settled = slot as? Slot.Settled ?: return
-        val file = settled.file ?: return
-        val old = settled.ref
+        val old = active ?: return
+        if (old.job != null) return
+        val file = old.file ?: return
         if (old.session.state.value.phase != Phase.Live) return
         if (!isCurrentUpload(old) ||
             _upload.value?.phase != UploadPhase.Failed || _upload.value?.retryable != true) return
-        val nextRef = AttemptRef(epoch, old.session, old.target, old.name)
-        val halfClosed = AtomicBoolean(false)
-        val job = scope.launch(start = CoroutineStart.LAZY) { runUpload(nextRef, file, halfClosed) }
-        setState(
-            Slot.Running(nextRef, file, job, halfClosed),
-            UploadStatus(nextRef.name, UploadPhase.Preparing),
-        )
+        old.file = null
+        val next = Attempt(epoch, old.session, old.target, old.name).also { it.file = file }
+        val job = scope.launch(start = CoroutineStart.LAZY) { runUpload(next, file) }
+        next.job = job
+        setState(next, UploadStatus(next.name, UploadPhase.Preparing))
         job.start()
     }
 
     private fun canControlUpload(epoch: Long, target: TerminalTarget?): Boolean =
         isCurrentTarget(epoch, target) ||
-            (isCurrentTerminal(epoch) && currentRef()?.let(::isCurrentUpload) == true)
+            (isCurrentTerminal(epoch) && active?.let(::isCurrentUpload) == true)
 
     /** Cancel the captured attempt; late progress or failure must not write into a replacement. */
     fun cancel(epoch: Long, target: TerminalTarget?) {
         if (!canControlUpload(epoch, target)) return
         val current = _upload.value ?: return
-        val old = slot
-        val ref = currentRef()
-        val wasHalfClosed = current.phase == UploadPhase.Finishing ||
-            (old as? Slot.Running)?.halfClosed?.get() == true
-        if (wasHalfClosed && ref != null) {
-            setState(
-                Slot.Settled(ref, file = null),
-                current.copy(phase = UploadPhase.Uncertain, retryable = false),
-            )
+        val old = active
+        val wasHalfClosed = current.phase == UploadPhase.Finishing || old?.halfClosed?.get() == true
+        if (wasHalfClosed && old != null) {
+            setState(old, current.copy(phase = UploadPhase.Uncertain, retryable = false))
         } else {
-            setState(Slot.Idle, null)
+            setState(null, null)
         }
-        teardownSlot(old)
+        teardownAttempt(old)
     }
 
     fun dismiss(epoch: Long, target: TerminalTarget?) {
@@ -181,27 +154,29 @@ internal class UploadController(
         }
     }
 
-    private suspend fun runUpload(ref: AttemptRef, file: File, halfClosed: AtomicBoolean) {
-        if (!isCurrentUpload(ref)) {
-            if (currentRef() === ref) {
-                setState(Slot.Idle, null)
+    private suspend fun runUpload(attempt: Attempt, file: File) {
+        if (!isCurrentUpload(attempt)) {
+            if (active === attempt) {
+                attempt.job = null
+                attempt.file = null
+                setState(null, null)
                 teardown.launch { file.delete() }
             }
             return
         }
         try {
-            val target = ref.target
+            val target = attempt.target
             var finished = false
-            ref.session.upload(
+            attempt.session.upload(
                 file = file,
-                name = ref.name,
+                name = attempt.name,
                 sessionId = target.sessionId,
                 blockId = target.blockId,
-                onHalfClosed = { halfClosed.set(true) },
+                onHalfClosed = { attempt.halfClosed.set(true) },
             ).collect { progress ->
-                if (!isCurrentUpload(ref)) return@collect
+                if (!isCurrentUpload(attempt)) return@collect
                 _upload.value = UploadStatus(
-                    ref.name,
+                    attempt.name,
                     progress.phase,
                     progress.sent,
                     progress.total,
@@ -210,66 +185,67 @@ internal class UploadController(
                 )
                 if (progress.phase == UploadPhase.Done) finished = true
             }
-            if (isCurrentUpload(ref)) {
+            if (isCurrentUpload(attempt)) {
                 val keepForRetry = _upload.value?.let { it.phase == UploadPhase.Failed && it.retryable } == true
-                slot = Slot.Settled(ref, if (keepForRetry) file else null)
-                if (!keepForRetry) teardown.launch { file.delete() }
+                attempt.job = null
+                if (!keepForRetry) {
+                    attempt.file = null
+                    teardown.launch { file.delete() }
+                }
             }
             if (finished) {
                 delay(UPLOAD_DONE_DELAY)
-                if (isCurrentUpload(ref) && _upload.value?.phase == UploadPhase.Done) clear()
+                if (isCurrentUpload(attempt) && _upload.value?.phase == UploadPhase.Done) clear()
             }
         } catch (e: CancellationException) {
-            if ((slot as? Slot.Running)?.ref === ref) {
+            if (active === attempt && attempt.job != null) {
                 val current = _upload.value
-                if (isCurrentUpload(ref) && current != null &&
-                    (current.phase == UploadPhase.Finishing || halfClosed.get())
+                attempt.job = null
+                attempt.file = null
+                if (isCurrentUpload(attempt) && current != null &&
+                    (current.phase == UploadPhase.Finishing || attempt.halfClosed.get())
                 ) {
-                    setState(
-                        Slot.Settled(ref, file = null),
-                        current.copy(phase = UploadPhase.Uncertain, retryable = false),
-                    )
+                    _upload.value = current.copy(phase = UploadPhase.Uncertain, retryable = false)
                 } else {
-                    setState(Slot.Idle, null)
+                    setState(null, null)
                 }
                 teardown.launch { file.delete() }
             }
             throw e
         } catch (e: Exception) {
-            if (isCurrentUpload(ref)) {
+            if (isCurrentUpload(attempt)) {
+                attempt.job = null
+                attempt.file = null
                 teardown.launch { file.delete() }
                 // An unexpected transport exception does not prove the server rejected the upload.
-                setState(
-                    Slot.Settled(ref, file = null),
-                    UploadStatus(
-                        ref.name,
-                        UploadPhase.Uncertain,
-                        error = e.message ?: "Upload outcome unknown",
-                        retryable = false,
-                    ),
+                _upload.value = UploadStatus(
+                    attempt.name,
+                    UploadPhase.Uncertain,
+                    error = e.message ?: "Upload outcome unknown",
+                    retryable = false,
                 )
             }
         }
     }
 
     fun clear() {
-        val old = slot
-        setState(Slot.Idle, null)
-        teardownSlot(old)
+        val old = active
+        setState(null, null)
+        teardownAttempt(old)
     }
 
-    private fun teardownSlot(old: Slot) {
-        when (old) {
-            Slot.Idle -> Unit
-            is Slot.Staging -> old.job.cancel()
-            is Slot.Running -> {
-                old.job.cancel()
-                teardown.launch {
-                    old.job.join()
-                    old.file.delete()
-                }
+    private fun teardownAttempt(old: Attempt?) {
+        if (old == null) return
+        val job = old.job
+        val file = old.file
+        old.job = null
+        old.file = null
+        job?.cancel()
+        if (file != null) {
+            teardown.launch {
+                job?.join()
+                file.delete()
             }
-            is Slot.Settled -> old.file?.let { f -> teardown.launch { f.delete() } }
         }
     }
 

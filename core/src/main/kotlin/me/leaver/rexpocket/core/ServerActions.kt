@@ -32,11 +32,10 @@ data class ServerAction(
     val requiredArgs: List<ServerActionArg> = emptyList(),
 )
 
-/** Parsed result of `client.keymap`: the palette-visible actions and the config identity they came from. */
+/** Parsed result of `client.keymap`: the palette-visible actions and the config hash they came from. */
 internal data class KeymapSnapshot(
     val actions: List<ServerAction>,
     val hash: String,
-    val instanceId: String,
 )
 
 enum class PromptKind { Input, Pick }
@@ -88,9 +87,7 @@ internal sealed interface ParsedPrompt {
 }
 
 internal fun parseKeymapSnapshot(obj: JSONObject): KeymapSnapshot {
-    val config = obj.optJSONObject("config")
-    val hash = config?.optNullableString("hash").orEmpty()
-    val instanceId = config?.optNullableString("instance_id").orEmpty()
+    val hash = obj.optJSONObject("config")?.optNullableString("hash").orEmpty()
     val actions = buildList {
         obj.optJSONArray("actions").forEachObject { item ->
             val name = item.optNullableString("name")?.trim()?.takeIf { it.isNotEmpty() } ?: return@forEachObject
@@ -120,7 +117,7 @@ internal fun parseKeymapSnapshot(obj: JSONObject): KeymapSnapshot {
             )
         }
     }
-    return KeymapSnapshot(actions = actions, hash = hash, instanceId = instanceId)
+    return KeymapSnapshot(actions = actions, hash = hash)
 }
 
 private fun parseRequiredArgs(schema: JSONObject?): List<ServerActionArg> {

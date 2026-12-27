@@ -33,7 +33,6 @@ import kotlinx.coroutines.flow.channelFlow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
-import kotlinx.coroutines.flow.distinctUntilChangedBy
 import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.flow.filter
@@ -67,7 +66,6 @@ import me.leaver.rexpocket.core.PairingLinkParser
 import me.leaver.rexpocket.core.PocketSession
 import me.leaver.rexpocket.core.PocketState
 import me.leaver.rexpocket.core.Problem
-import me.leaver.rexpocket.core.ProgramRecord
 import me.leaver.rexpocket.core.PromptReply
 import me.leaver.rexpocket.core.RexClient
 import me.leaver.rexpocket.core.SshCredentials
@@ -1024,28 +1022,16 @@ class RexViewModel(app: Application) : AndroidViewModel(app) {
             .map { it.hostId == hostId && it.route == Route.Term }
             .distinctUntilChanged()
         combine(s.state, onThisHostFlow, foregroundState, alertOnFinished) { st, onThisHost, visible, onFinished ->
-            val showingThisHost = onThisHost && visible
-            val knownBlocks = HashSet<String>().apply { st.views.values.forEach { v -> v.forEachBlock { add(it.id) } } }
-            AlertCheck(st, showingThisHost, visible, knownBlocks, onFinished)
-        }.distinctUntilChangedBy { (st, showingThisHost, visible, knownBlocks, onFinished) ->
-            AlertKey(
-                live = st.phase == Phase.Live,
-                sessionIds = st.sessions.map { it.id },
-                viewKeys = st.views.keys,
-                viewBlocks = knownBlocks,
-                statusKnown = st.statusKnown,
-                blockStatus = st.blockStatus,
-                shownPane = if (showingThisHost) shownPane(st) else null,
-                visible = visible,
-                alertOnFinished = onFinished,
-            )
-        }.collect { (st, showingThisHost, visible, known, onFinished) ->
+            AlertInputs(st, onThisHost && visible, visible, onFinished)
+        }.distinctUntilChanged(::sameAlertInputs)
+            .collect { (st, showingThisHost, visible, onFinished) ->
             if (!connections.isCurrent(c)) return@collect
             if (st.phase != Phase.Live) {
                 // The last notification is not a current status while this host is offline.
                 Alerts.clearHost(app, hostId)
                 return@collect
             }
+            val known = st.views.values.collectBlockIds()
             val completeViews = st.sessions.all { it.id in st.views }
             if (completeViews) {
                 _activityReadStamps.update { pruneActivityReadStamps(it, hostId, known) }
@@ -2116,27 +2102,42 @@ class RexViewModel(app: Application) : AndroidViewModel(app) {
             Alerts.clearHost(getApplication(), hostId)
         }
     }
+
+    private fun sameAlertInputs(a: AlertInputs, b: AlertInputs): Boolean {
+        if (a.visible != b.visible ||
+            a.showingThisHost != b.showingThisHost ||
+            a.alertOnFinished != b.alertOnFinished
+        ) return false
+        val sa = a.state
+        val sb = b.state
+        val live = sa.phase == Phase.Live
+        if (live != (sb.phase == Phase.Live)) return false
+        if (!live) return true
+        if ((if (a.showingThisHost) shownPane(sa) else null) !=
+            (if (b.showingThisHost) shownPane(sb) else null)
+        ) return false
+        if (sa.blockStatus != sb.blockStatus || sa.statusKnown != sb.statusKnown) return false
+        if (sa.sessions !== sb.sessions &&
+            (sa.sessions.size != sb.sessions.size ||
+                sa.sessions.indices.any { sa.sessions[it].id != sb.sessions[it].id })
+        ) return false
+        if (sa.views !== sb.views &&
+            (sa.views.keys != sb.views.keys ||
+                sa.views.values.collectBlockIds() != sb.views.values.collectBlockIds())
+        ) return false
+        return true
+    }
 }
 
-private data class AlertCheck(
+private data class AlertInputs(
     val state: PocketState,
     val showingThisHost: Boolean,
     val visible: Boolean,
-    val knownBlocks: Set<String>,
     val alertOnFinished: Boolean,
 )
 
-private data class AlertKey(
-    val live: Boolean,
-    val sessionIds: List<String>,
-    val viewKeys: Set<String>,
-    val viewBlocks: Set<String>,
-    val statusKnown: Set<String>,
-    val blockStatus: Map<String, ProgramRecord>,
-    val shownPane: Pair<String, String>?,
-    val visible: Boolean,
-    val alertOnFinished: Boolean,
-)
+private fun Collection<me.leaver.rexpocket.core.SessionView>.collectBlockIds(): HashSet<String> =
+    HashSet<String>().also { ids -> forEach { v -> v.forEachBlock { ids.add(it.id) } } }
 
 private fun SavedHost.endpoint(): Endpoint =
     if (viaPairing) {

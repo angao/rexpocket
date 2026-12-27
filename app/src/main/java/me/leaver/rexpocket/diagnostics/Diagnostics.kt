@@ -76,6 +76,27 @@ object Diagnostics {
     private fun snapshotCapture(s: DiagnosticsSession): Capture =
         Capture(s.startedAtMillis, s.lines)
 
+    private fun retireExpiredSession(
+        expired: DiagnosticsSession,
+        app: Context? = appContext,
+        asyncPrefs: Boolean,
+    ) {
+        synchronized(sessionLock) {
+            if (!session.compareAndSet(expired, null)) return
+            _captureState.value = null
+            if (app == null) return
+            if (asyncPrefs) {
+                ioExecutor.execute {
+                    synchronized(sessionLock) {
+                        if (session.get() == null) setRecording(app, false)
+                    }
+                }
+            } else {
+                setRecording(app, false)
+            }
+        }
+    }
+
     /** Adds a line for the report: to the journal, and to the recording when one is running. */
     fun event(tag: String, message: String) {
         val j = journal
@@ -86,12 +107,7 @@ object Diagnostics {
                 val current = session.get()
                 if (current != null) {
                     if (!current.line(line)) {
-                        synchronized(sessionLock) {
-                            if (session.compareAndSet(current, null)) {
-                                _captureState.value = null
-                                appContext?.let { setRecording(it, false) }
-                            }
-                        }
+                        retireExpiredSession(current, asyncPrefs = false)
                     } else if (session.get() === current) {
                         val nowMs = SystemClock.uptimeMillis()
                         if (current.lines <= 1 || nowMs - lastCaptureEmitMs >= CAPTURE_UI_THROTTLE_MS) {
@@ -122,17 +138,7 @@ object Diagnostics {
         val current = session.get() ?: return null
         if (!current.running) {
             // It ended by itself - full, or out of time - and says so in the file.
-            val app = context.applicationContext
-            synchronized(sessionLock) {
-                if (session.compareAndSet(current, null)) {
-                    _captureState.value = null
-                    ioExecutor.execute {
-                        synchronized(sessionLock) {
-                            if (session.get() == null) setRecording(app, false)
-                        }
-                    }
-                }
-            }
+            retireExpiredSession(current, app = context.applicationContext, asyncPrefs = true)
             return null
         }
         return snapshotCapture(current).also { _captureState.value = it }
