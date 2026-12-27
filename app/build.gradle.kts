@@ -34,8 +34,8 @@ android {
         applicationId = "me.leaver.rexpocket"
         minSdk = 35
         targetSdk = 36
-        versionCode = 60
-        versionName = "0.4.11"
+        versionCode = 61
+        versionName = "0.4.12"
         buildConfigField("boolean", "SELF_UPDATE", "true")
 
         // The tailnet and Ghostty libraries are built for arm64 only, so the APK must not claim the other ABIs either.
