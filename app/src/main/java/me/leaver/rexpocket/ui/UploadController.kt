@@ -2,9 +2,6 @@ package me.leaver.rexpocket.ui
 
 import android.app.Application
 import android.net.Uri
-import java.io.File
-import java.util.concurrent.atomic.AtomicBoolean
-import kotlin.time.Duration.Companion.milliseconds
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
@@ -19,6 +16,9 @@ import kotlinx.coroutines.withContext
 import me.leaver.rexpocket.core.Phase
 import me.leaver.rexpocket.core.PocketSession
 import me.leaver.rexpocket.core.UploadPhase
+import java.io.File
+import java.util.concurrent.atomic.AtomicBoolean
+import kotlin.time.Duration.Companion.milliseconds
 
 /**
  * Coordinates staging, uploading, retrying, and cleaning up files sent to the shown terminal pane.
@@ -34,12 +34,7 @@ internal class UploadController(
     private val _upload = MutableStateFlow<UploadStatus?>(null)
     val upload: StateFlow<UploadStatus?> = _upload
 
-    private class Attempt(
-        val epoch: Long,
-        val session: PocketSession,
-        val target: TerminalTarget,
-        var name: String,
-    ) {
+    private class Attempt(val epoch: Long, val session: PocketSession, val target: TerminalTarget, var name: String) {
         var file: File? = null
         var job: Job? = null
         val halfClosed = AtomicBoolean(false)
@@ -118,7 +113,10 @@ internal class UploadController(
         val file = old.file ?: return
         if (old.session.state.value.phase != Phase.Live) return
         if (!isCurrentUpload(old) ||
-            _upload.value?.phase != UploadPhase.Failed || _upload.value?.retryable != true) return
+            _upload.value?.phase != UploadPhase.Failed || _upload.value?.retryable != true
+        ) {
+            return
+        }
         old.file = null
         val next = Attempt(epoch, old.session, old.target, old.name).also { it.file = file }
         val job = scope.launch(start = CoroutineStart.LAZY) { runUpload(next, file) }
@@ -127,9 +125,8 @@ internal class UploadController(
         job.start()
     }
 
-    private fun canControlUpload(epoch: Long, target: TerminalTarget?): Boolean =
-        isCurrentTarget(epoch, target) ||
-            (isCurrentTerminal(epoch) && active?.let(::isCurrentUpload) == true)
+    private fun canControlUpload(epoch: Long, target: TerminalTarget?): Boolean = isCurrentTarget(epoch, target) ||
+        (isCurrentTerminal(epoch) && active?.let(::isCurrentUpload) == true)
 
     /** Cancel the captured attempt; late progress or failure must not write into a replacement. */
     fun cancel(epoch: Long, target: TerminalTarget?) {

@@ -38,10 +38,7 @@ import me.leaver.rexpocket.core.Phase
 import me.leaver.rexpocket.core.PocketState
 import me.leaver.rexpocket.data.SavedHost
 
-internal data class AddMenuSessionGroup(
-    val host: SavedHost,
-    val sessions: List<ListedSession>,
-)
+internal data class AddMenuSessionGroup(val host: SavedHost, val sessions: List<ListedSession>)
 
 internal fun buildAddMenuSessionGroups(
     hosts: List<SavedHost>,
@@ -331,12 +328,7 @@ private fun AddMenuChooseHostPage(
 }
 
 @Composable
-private fun AddMenuChoiceRow(
-    @DrawableRes icon: Int,
-    iconTint: Color,
-    label: String,
-    onClick: () -> Unit,
-) {
+private fun AddMenuChoiceRow(@DrawableRes icon: Int, iconTint: Color, label: String, onClick: () -> Unit) {
     val interaction = remember { MutableInteractionSource() }
     Row(
         Modifier

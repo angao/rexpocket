@@ -50,15 +50,27 @@ enum class BuiltinKey(
     Delete("delete", KeyBarCategory.Navigation, "Del", KeyPress("delete", 0)),
 
     // Common control chords
-    CtrlD("ctrl_d", KeyBarCategory.Shortcuts, "C-d", KeyPress("key_d", 'd'.code, text = "d"), ownMods = setOf(Mod.Ctrl)),
-    CtrlZ("ctrl_z", KeyBarCategory.Shortcuts, "C-z", KeyPress("key_z", 'z'.code, text = "z"), ownMods = setOf(Mod.Ctrl)),
-    CtrlR("ctrl_r", KeyBarCategory.Shortcuts, "C-r", KeyPress("key_r", 'r'.code, text = "r"), ownMods = setOf(Mod.Ctrl)),
-    CtrlL("ctrl_l", KeyBarCategory.Shortcuts, "C-l", KeyPress("key_l", 'l'.code, text = "l"), ownMods = setOf(Mod.Ctrl)),
-    CtrlA("ctrl_a", KeyBarCategory.Shortcuts, "C-a", KeyPress("key_a", 'a'.code, text = "a"), ownMods = setOf(Mod.Ctrl)),
-    CtrlE("ctrl_e", KeyBarCategory.Shortcuts, "C-e", KeyPress("key_e", 'e'.code, text = "e"), ownMods = setOf(Mod.Ctrl)),
-    CtrlW("ctrl_w", KeyBarCategory.Shortcuts, "C-w", KeyPress("key_w", 'w'.code, text = "w"), ownMods = setOf(Mod.Ctrl)),
-    CtrlU("ctrl_u", KeyBarCategory.Shortcuts, "C-u", KeyPress("key_u", 'u'.code, text = "u"), ownMods = setOf(Mod.Ctrl)),
-    CtrlB("ctrl_b", KeyBarCategory.Shortcuts, "C-b", KeyPress("key_b", 'b'.code, text = "b"), ownMods = setOf(Mod.Ctrl)),
+    CtrlA(
+        "ctrl_a",
+        KeyBarCategory.Shortcuts,
+        "C-a",
+        KeyPress("key_a", 'a'.code, text = "a"),
+        ownMods = setOf(Mod.Ctrl),
+    ),
+    CtrlW(
+        "ctrl_w",
+        KeyBarCategory.Shortcuts,
+        "C-w",
+        KeyPress("key_w", 'w'.code, text = "w"),
+        ownMods = setOf(Mod.Ctrl),
+    ),
+    CtrlE(
+        "ctrl_e",
+        KeyBarCategory.Shortcuts,
+        "C-e",
+        KeyPress("key_e", 'e'.code, text = "e"),
+        ownMods = setOf(Mod.Ctrl),
+    ),
 
     // Common terminal symbols
     Slash("slash", KeyBarCategory.Symbols, "/", KeyPress("slash", '/'.code, text = "/")),
@@ -79,13 +91,13 @@ enum class BuiltinKey(
         "brace_left",
         KeyBarCategory.Symbols,
         "{",
-        KeyPress("bracket_left", '['.code, shifted = true, text = "[")
+        KeyPress("bracket_left", '['.code, shifted = true, text = "["),
     ),
     BraceRight(
         "brace_right",
         KeyBarCategory.Symbols,
         "}",
-        KeyPress("bracket_right", ']'.code, shifted = true, text = "]")
+        KeyPress("bracket_right", ']'.code, shifted = true, text = "]"),
     ),
     LessThan("less_than", KeyBarCategory.Symbols, "<", KeyPress("comma", ','.code, shifted = true, text = ",")),
     GreaterThan("greater_than", KeyBarCategory.Symbols, ">", KeyPress("period", '.'.code, shifted = true, text = ".")),
@@ -107,12 +119,7 @@ enum class BuiltinKey(
 }
 
 /** Named non-printable and function keys selectable in the custom shortcut editor. */
-enum class ShortcutSpecialKey(
-    val code: String,
-    val label: String,
-    val codepoint: Int = 0,
-    val text: String = "",
-) {
+enum class ShortcutSpecialKey(val code: String, val label: String, val codepoint: Int = 0, val text: String = "") {
     Escape("escape", "Esc"),
     Tab("tab", "Tab"),
     Enter("enter", "↵"),
@@ -173,11 +180,7 @@ sealed interface KeyBarItem {
         override val id: String = "builtin:${key.wireId}"
     }
 
-    data class Custom(
-        override val id: String,
-        val label: String,
-        val action: CustomKeyAction,
-    ) : KeyBarItem
+    data class Custom(override val id: String, val label: String, val action: CustomKeyAction) : KeyBarItem
 }
 
 private val DEFAULT_KEY_BAR_ITEMS: List<KeyBarItem> = listOf(
@@ -201,8 +204,7 @@ fun defaultKeyBarItems(): List<KeyBarItem> = DEFAULT_KEY_BAR_ITEMS
 fun List<KeyBarItem>.activeModifiers(): Set<Mod> =
     mapNotNullTo(LinkedHashSet()) { (it as? KeyBarItem.Builtin)?.key?.modifier }
 
-fun List<KeyBarItem>.hasBuiltin(key: BuiltinKey): Boolean =
-    any { it is KeyBarItem.Builtin && it.key == key }
+fun List<KeyBarItem>.hasBuiltin(key: BuiltinKey): Boolean = any { it is KeyBarItem.Builtin && it.key == key }
 
 fun List<KeyBarItem>.moveItem(fromIndex: Int, toIndex: Int): List<KeyBarItem> {
     if (fromIndex !in indices || toIndex !in indices || fromIndex == toIndex) return this
@@ -212,12 +214,11 @@ fun List<KeyBarItem>.moveItem(fromIndex: Int, toIndex: Int): List<KeyBarItem> {
     return copy
 }
 
-fun List<KeyBarItem>.toggleBuiltin(key: BuiltinKey): List<KeyBarItem> =
-    if (hasBuiltin(key)) {
-        filterNot { it is KeyBarItem.Builtin && it.key == key }
-    } else {
-        this + KeyBarItem.Builtin(key)
-    }
+fun List<KeyBarItem>.toggleBuiltin(key: BuiltinKey): List<KeyBarItem> = if (hasBuiltin(key)) {
+    filterNot { it is KeyBarItem.Builtin && it.key == key }
+} else {
+    this + KeyBarItem.Builtin(key)
+}
 
 fun List<KeyBarItem>.upsertCustom(item: KeyBarItem.Custom): List<KeyBarItem> {
     val index = indexOfFirst { it.id == item.id }
@@ -308,7 +309,13 @@ fun shortcutKeyDisplayName(action: CustomKeyAction.Key): String {
         return action.code.substring(6)
     }
     val base = action.text.lowercase()
-    val display = if (base.isEmpty()) "" else if (action.shifted) shiftPrintable(base) else base
+    val display = if (base.isEmpty()) {
+        ""
+    } else if (action.shifted) {
+        shiftPrintable(base)
+    } else {
+        base
+    }
     return display.ifEmpty { action.text.ifEmpty { action.code } }
 }
 
@@ -362,13 +369,17 @@ object KeyBarCodec {
             arr.forEachObject { o ->
                 when (o.optNullableString("type")) {
                     "builtin" -> {
-                        val key = BuiltinKey.fromWireId(o.optNullableString("key") ?: return@forEachObject) ?: return@forEachObject
+                        val key =
+                            BuiltinKey.fromWireId(o.optNullableString("key") ?: return@forEachObject)
+                                ?: return@forEachObject
                         val item = KeyBarItem.Builtin(key)
                         if (seenIds.add(item.id)) add(item)
                     }
 
                     "text" -> {
-                        val id = o.optNullableString("id")?.takeIf { it.isNotBlank() && !it.startsWith(BUILTIN_ID_PREFIX) } ?: return@forEachObject
+                        val id =
+                            o.optNullableString("id")?.takeIf { it.isNotBlank() && !it.startsWith(BUILTIN_ID_PREFIX) }
+                                ?: return@forEachObject
                         val text = o.optNullableString("text").orEmpty()
                         if (text.isEmpty() || !seenIds.add(id)) return@forEachObject
                         val label = o.optTrimmedString("label") ?: defaultCustomTextLabel(text)
@@ -376,7 +387,9 @@ object KeyBarCodec {
                     }
 
                     "shortcut" -> {
-                        val id = o.optNullableString("id")?.takeIf { it.isNotBlank() && !it.startsWith(BUILTIN_ID_PREFIX) } ?: return@forEachObject
+                        val id =
+                            o.optNullableString("id")?.takeIf { it.isNotBlank() && !it.startsWith(BUILTIN_ID_PREFIX) }
+                                ?: return@forEachObject
                         val code = o.optTrimmedString("code") ?: return@forEachObject
                         if (!seenIds.add(id)) return@forEachObject
                         val mods = parseModSet(o.optNullableString("mods").orEmpty())

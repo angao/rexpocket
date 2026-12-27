@@ -3,23 +3,23 @@ package me.leaver.rexpocket.alerts
 import android.Manifest
 import android.app.Notification
 import android.app.NotificationChannel
-import android.content.pm.PackageManager
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
 import android.content.Context
 import android.content.Intent
 import android.content.SharedPreferences
+import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
 import android.net.Uri
 import android.os.IBinder
 import androidx.core.content.edit
-import java.util.UUID
 import kotlinx.coroutines.flow.MutableStateFlow
 import me.leaver.rexpocket.MainActivity
 import me.leaver.rexpocket.R
 import me.leaver.rexpocket.data.HostStore
 import org.json.JSONObject
+import java.util.UUID
 
 // Background alerts: a quiet notification that keeps the app connected while it is away, and a
 // loud one when a program in a pane needs the person.
@@ -31,10 +31,7 @@ data class AlertTarget(val hostId: String, val sessionId: String, val blockId: S
 data class Alert(val target: AlertTarget, val title: String, val text: String, val host: String)
 
 /** Persisted bounded one-use token store so notification taps work across >64 alerts and process restarts. */
-internal class AlertTokenStore(
-    private val prefs: SharedPreferences,
-    private val limit: Int = 512,
-) {
+internal class AlertTokenStore(private val prefs: SharedPreferences, private val limit: Int = 512) {
     private var cache: LinkedHashMap<String, AlertTarget>? = null
 
     private fun loadedLocked(): LinkedHashMap<String, AlertTarget> {
@@ -84,7 +81,7 @@ internal class AlertTokenStore(
     fun issue(target: AlertTarget, revokeWhere: ((AlertTarget) -> Boolean)? = null): String {
         val map = loadedLocked()
         if (revokeWhere != null) map.entries.removeAll { revokeWhere(it.value) }
-        while (map.size >= limit) map.remove(map.keys.first())
+        while (map.size >= limit) map.pollFirstEntry()
         val token = UUID.randomUUID().toString()
         map[token] = target
         persistLocked(map)
@@ -121,6 +118,7 @@ object Alerts {
     val enabled = MutableStateFlow(false)
 
     @Volatile internal var watchServiceActive = false
+
     @Volatile private var tokenStore: AlertTokenStore? = null
     private val storeLock = Any()
 
@@ -135,6 +133,7 @@ object Alerts {
 
     // All notification changes and intent consumption run on the main dispatcher.
     private val postedTags = mutableSetOf<String>()
+
     @Volatile private var channelsLocaleTag: String? = null
 
     /** Notifications are on for the app and the person has allowed them. */
@@ -148,7 +147,7 @@ object Alerts {
     /** Starts watching [host]; called while the app is on screen, which is when Android allows it. */
     fun watch(context: Context, host: String) {
         context.startForegroundService(
-            Intent(context, WatchService::class.java).putExtra(EXTRA_HOST, host)
+            Intent(context, WatchService::class.java).putExtra(EXTRA_HOST, host),
         )
     }
 
@@ -171,7 +170,7 @@ object Alerts {
             context,
             token.hashCode(),
             open,
-            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
         )
         val notification = Notification.Builder(context, CHANNEL_ATTENTION)
             .setSmallIcon(R.drawable.ic_notifications)
@@ -246,7 +245,7 @@ object Alerts {
             NotificationChannel(
                 CHANNEL_WATCH,
                 app.getString(R.string.alerts_channel_watch),
-                NotificationManager.IMPORTANCE_MIN
+                NotificationManager.IMPORTANCE_MIN,
             )
                 .apply {
                     description = app.getString(R.string.alerts_channel_watch_body)
@@ -257,7 +256,7 @@ object Alerts {
             NotificationChannel(
                 CHANNEL_ATTENTION,
                 app.getString(R.string.alerts_channel_attention),
-                NotificationManager.IMPORTANCE_HIGH
+                NotificationManager.IMPORTANCE_HIGH,
             )
                 .apply {
                     description = app.getString(R.string.alerts_channel_attention_body)
@@ -336,7 +335,10 @@ class WatchService : Service() {
 
     private fun buildWatchNotification(host: String): Notification {
         val stop = PendingIntent.getService(
-            this, 0, Intent(this, WatchService::class.java).setAction(Alerts.ACTION_STOP), PendingIntent.FLAG_IMMUTABLE,
+            this,
+            0,
+            Intent(this, WatchService::class.java).setAction(Alerts.ACTION_STOP),
+            PendingIntent.FLAG_IMMUTABLE,
         )
         val open = PendingIntent.getActivity(
             this,

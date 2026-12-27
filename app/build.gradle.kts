@@ -1,6 +1,6 @@
+import org.gradle.api.tasks.TaskProvider
 import java.io.File
 import java.util.Properties
-import org.gradle.api.tasks.TaskProvider
 
 plugins {
     alias(libs.plugins.android.application)
@@ -18,10 +18,9 @@ val localProperties: Properties = Properties().apply {
         .asText.orNull?.reader()?.use { load(it) }
 }
 
-fun signingSetting(name: String): String? =
-    providers.gradleProperty(name).orNull
-        ?: providers.environmentVariable(name).orNull
-        ?: localProperties.getProperty(name)
+fun signingSetting(name: String): String? = providers.gradleProperty(name).orNull
+    ?: providers.environmentVariable(name).orNull
+    ?: localProperties.getProperty(name)
 
 android {
     namespace = "me.leaver.rexpocket"
@@ -83,14 +82,18 @@ android {
     }
 
     compileOptions {
-        sourceCompatibility = JavaVersion.VERSION_17
-        targetCompatibility = JavaVersion.VERSION_17
+        sourceCompatibility = JavaVersion.VERSION_21
+        targetCompatibility = JavaVersion.VERSION_21
     }
 
     testOptions {
         // The unit tests run the real libghostty-vt on this computer; the Android classes the
         // session touches (a Handler for its debounce) only need to exist.
         unitTests.isReturnDefaultValues = true
+    }
+
+    lint {
+        checkDependencies = true
     }
 
     packaging {
@@ -106,7 +109,7 @@ android {
 
 kotlin {
     compilerOptions {
-        jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17)
+        jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_21)
     }
 }
 
@@ -136,8 +139,11 @@ val buildGhosttyHost: TaskProvider<Exec> = tasks.register<Exec>("buildGhosttyHos
     group = "build"
     description = "Builds libghostty_jni for this computer, for the JVM unit tests."
     commandLine(
-        "python3", rootProject.file("tools/build-ghostty.py").absolutePath,
-        "--host", "--jdk", providers.systemProperty("java.home").get(),
+        "python3",
+        rootProject.file("tools/build-ghostty.py").absolutePath,
+        "--host",
+        "--jdk",
+        providers.systemProperty("java.home").get(),
     )
     inputs.dir(rootProject.file("native/ghostty"))
     inputs.file(rootProject.file("tools/build-ghostty.py"))
@@ -156,8 +162,12 @@ gradle.taskGraph.whenReady {
     val releasePackaging = Regex("(package|bundle|sign)Release(Bundle)?")
     if (allTasks.none { it.project == project && releasePackaging.matches(it.name) }) return@whenReady
     val release = android.signingConfigs.getByName("release")
-    if (release.storeFile == null || release.storePassword == null || release.keyAlias == null || release.keyPassword == null) {
-        throw GradleException("Release builds need REXPOCKET_KEYSTORE, REXPOCKET_KEYSTORE_PASSWORD, REXPOCKET_KEY_ALIAS and REXPOCKET_KEY_PASSWORD (Gradle properties, environment or local.properties); see the README.")
+    if (release.storeFile == null || release.storePassword == null || release.keyAlias == null ||
+        release.keyPassword == null
+    ) {
+        throw GradleException(
+            "Release builds need REXPOCKET_KEYSTORE, REXPOCKET_KEYSTORE_PASSWORD, REXPOCKET_KEY_ALIAS and REXPOCKET_KEY_PASSWORD (Gradle properties, environment or local.properties); see the README.",
+        )
     }
 }
 
@@ -175,6 +185,7 @@ dependencies {
     implementation(platform(libs.androidx.compose.bom))
     implementation(libs.androidx.compose.ui)
     implementation(libs.androidx.compose.foundation)
+    lintChecks(libs.compose.lint.checks)
     implementation(libs.kyant.backdrop)
     implementation(libs.androidx.activity.compose)
     implementation(libs.androidx.lifecycle.viewmodel)

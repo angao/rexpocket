@@ -41,7 +41,10 @@ internal class TerminalFontController(
     private val baseHttp: () -> OkHttpClient,
 ) {
     private val fontRoot = File(app.filesDir, "terminal-fonts")
-    private val fontFiles = FontCatalog.fonts.filterNot { it.bundled }.associate { it.id to FontFiles(fontRoot, it, baseHttp) }
+    private val fontFiles = FontCatalog.fonts.filterNot { it.bundled }.associate {
+        it.id to
+            FontFiles(fontRoot, it, baseHttp)
+    }
     private val importedFonts = ImportedFonts(File(fontRoot, "imported"))
     private val fontFaces = mutableMapOf<String, Typeface>()
     private val opMutex = Mutex()
@@ -73,8 +76,14 @@ internal class TerminalFontController(
                         val face = runCatching {
                             when {
                                 savedImport != null -> importedFonts.load(savedImport)
+
                                 font != null && font.bundled -> bundledTypeface(app.assets, font)
-                                font != null && savedDownloaded -> downloadedTypeface(fontFiles.getValue(saved).directory, font)
+
+                                font != null && savedDownloaded -> downloadedTypeface(
+                                    fontFiles.getValue(saved).directory,
+                                    font,
+                                )
+
                                 else -> null
                             }
                         }.getOrNull()
@@ -94,8 +103,11 @@ internal class TerminalFontController(
                     val font = FontCatalog.find(saved)
                     val error = when {
                         saved == SYSTEM_FONT || initial.face != null -> null
+
                         saved.startsWith(IMPORTED_FONT_PREFIX) || font?.bundled == true -> TerminalFontError.Unreadable
+
                         font != null -> TerminalFontError.DownloadFailed
+
                         // A family dropped from the catalog falls back to system monospace silently.
                         else -> null
                     }
@@ -130,7 +142,13 @@ internal class TerminalFontController(
         val font = FontCatalog.find(id)
         val imported = state.imported.firstOrNull { it.id == id }
         if (font == null && imported == null) return
-        val failure = if (font != null && !font.bundled) TerminalFontError.DownloadFailed else TerminalFontError.Unreadable
+        val failure = if (font != null &&
+            !font.bundled
+        ) {
+            TerminalFontError.DownloadFailed
+        } else {
+            TerminalFontError.Unreadable
+        }
         val activity = font?.id
             ?.takeIf { !font.bundled && it !in state.available }
             ?.let { TerminalFontActivity.Downloading(it) }
@@ -139,12 +157,16 @@ internal class TerminalFontController(
             val face = fontFaces[id] ?: withContext(Dispatchers.IO) {
                 when {
                     font == null -> importedFonts.load(checkNotNull(imported))
+
                     font.bundled -> bundledTypeface(app.assets, font)
+
                     else -> {
                         val store = fontFiles.getValue(id)
                         val onProgress: (Float) -> Unit = { progress ->
                             // A previously available family may be downloaded again if its files are damaged.
-                            terminalFont.update { it.copy(activity = TerminalFontActivity.Downloading(font.id, progress)) }
+                            terminalFont.update {
+                                it.copy(activity = TerminalFontActivity.Downloading(font.id, progress))
+                            }
                         }
                         val wasAvailable = store.available()
                         val files = store.install(progress = onProgress)

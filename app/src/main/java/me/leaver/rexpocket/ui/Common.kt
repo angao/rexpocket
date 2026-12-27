@@ -119,8 +119,6 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.core.net.toUri
-import kotlin.math.abs
-import kotlin.time.Duration.Companion.milliseconds
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.delay
@@ -130,6 +128,8 @@ import me.leaver.rexpocket.core.Phase
 import me.leaver.rexpocket.core.PocketState
 import me.leaver.rexpocket.core.Problem
 import me.leaver.rexpocket.core.Trouble
+import kotlin.math.abs
+import kotlin.time.Duration.Companion.milliseconds
 
 // Shared UI primitives and platform helpers: buttons, fields, clipboard, links, and error text.
 
@@ -445,21 +445,17 @@ internal fun SheetSearchBar(
 
 /** Top-centered floating Liquid Glass undo pill shown briefly after closing a tab. */
 @Composable
-internal fun TabClosedUndoPill(
-    visible: Boolean,
-    onUndo: () -> Unit,
-    modifier: Modifier = Modifier,
-) {
+internal fun TabClosedUndoPill(visible: Boolean, onUndo: () -> Unit, modifier: Modifier = Modifier) {
     val undoLabel = stringResource(R.string.action_undo)
     AnimatedVisibility(
         visible = visible,
         modifier = modifier,
         enter = fadeIn(tween(180, easing = SheetEaseOut)) +
-                scaleIn(initialScale = 0.88f, animationSpec = spring(dampingRatio = 0.80f, stiffness = 380f)) +
-                slideInVertically(animationSpec = spring(dampingRatio = 0.82f, stiffness = 380f)) { -it / 2 },
+            scaleIn(initialScale = 0.88f, animationSpec = spring(dampingRatio = 0.80f, stiffness = 380f)) +
+            slideInVertically(animationSpec = spring(dampingRatio = 0.82f, stiffness = 380f)) { -it / 2 },
         exit = fadeOut(tween(150, easing = SheetEaseOut)) +
-                scaleOut(targetScale = 0.92f, animationSpec = tween(150, easing = SheetEaseOut)) +
-                slideOutVertically(animationSpec = tween(150, easing = SheetEaseOut)) { -it / 2 },
+            scaleOut(targetScale = 0.92f, animationSpec = tween(150, easing = SheetEaseOut)) +
+            slideOutVertically(animationSpec = tween(150, easing = SheetEaseOut)) { -it / 2 },
     ) {
         Row(
             Modifier
@@ -500,10 +496,10 @@ internal fun RenameDialog(
     title: String,
     currentLabel: String,
     key: Any,
-    placeholder: String? = null,
-    allowBlank: Boolean = false,
     onDismiss: () -> Unit,
     onSave: (String) -> Unit,
+    placeholder: String? = null,
+    allowBlank: Boolean = false,
 ) {
     var text by remember(key) { mutableStateOf(currentLabel) }
     val canConfirm = allowBlank || text.trim().isNotEmpty()
@@ -559,11 +555,7 @@ internal fun RenameDialog(
  * Resolves the currently visible connection problem without a 1-frame post-composition lag on
  * immediate recovery ([problem] == null / [Phase.Live]) or fatal failure ([Phase.Failed]).
  */
-internal fun resolveSettledProblem(
-    phase: Phase,
-    problem: Problem?,
-    delayedProblem: Problem?,
-): Problem? = when {
+internal fun resolveSettledProblem(phase: Phase, problem: Problem?, delayedProblem: Problem?): Problem? = when {
     problem == null || phase == Phase.Live -> null
     phase == Phase.Failed -> problem
     else -> delayedProblem.takeIf { it == problem }
@@ -817,9 +809,7 @@ internal val LocalSwipeDismissController = compositionLocalOf<SwipeDismissContro
 
 /** Closes any open swipe row registered in [controller] on tap outside its action buttons. */
 @Composable
-internal fun Modifier.dismissSwipeOnTapOutside(
-    controller: SwipeDismissController,
-): Modifier {
+internal fun Modifier.dismissSwipeOnTapOutside(controller: SwipeDismissController): Modifier {
     val coordsRef = remember { MutableRef<LayoutCoordinates?>(null) }
     return this
         .onGloballyPositioned { coordsRef.value = it }
@@ -916,12 +906,7 @@ internal fun rememberSwipeDismissHandle(
     }
 }
 
-private fun swipeCornerRadius(
-    split: Float,
-    progress: Float,
-    cardRadiusPx: Float,
-    pillRadiusPx: Float,
-): Float {
+private fun swipeCornerRadius(split: Float, progress: Float, cardRadiusPx: Float, pillRadiusPx: Float): Float {
     val base = cardRadiusPx * split
     return base + (pillRadiusPx - base) * progress
 }
@@ -963,14 +948,14 @@ internal fun <T> SwipeableCardGroup(
     surfaceColor: Color,
     rimBrush: Brush,
     dividerStart: Dp,
+    primaryAction: @Composable (T) -> SwipeAction,
+    secondaryAction: @Composable (T) -> SwipeAction,
+    restingContainerModifier: Modifier = Modifier,
     dividerEnd: Dp = 0.dp,
     swipeEnabled: Boolean = true,
     alwaysDetached: Boolean = false,
     maskActionsUnderRow: Boolean = false,
-    restingContainerModifier: Modifier = Modifier,
     rowEnabled: (T) -> Boolean = { true },
-    primaryAction: @Composable (T) -> SwipeAction,
-    secondaryAction: @Composable (T) -> SwipeAction,
     content: @Composable (T) -> Unit,
 ) {
     val actionsWidthPx = with(LocalDensity.current) { SWIPE_ACTIONS_WIDTH.toPx() }
@@ -1292,9 +1277,9 @@ internal fun Modifier.horizontalSwipeReveal(
     maxSwipePx: Float,
     offsetX: Animatable<Float, AnimationVector1D>,
     scope: CoroutineScope,
-    onDragStart: () -> Unit = {},
     onDragCancel: () -> Unit,
     onDragEnd: (exposedPx: Float) -> Unit,
+    onDragStart: () -> Unit = {},
 ): Modifier {
     val currentOnDragStart by rememberUpdatedState(onDragStart)
     val currentOnDragCancel by rememberUpdatedState(onDragCancel)

@@ -60,7 +60,12 @@ internal fun buildDiagnosticInputs(
         add(ReportedFact("sessions", "${state.sessions.size} listed · ${state.views.size} open"))
         state.view?.let { session ->
             val tab = session.activeWindow()
-            add(ReportedFact("tabs", "${session.windows.size} in the session · ${tab?.blocks?.size ?: 0} panes in the shown one"))
+            add(
+                ReportedFact(
+                    "tabs",
+                    "${session.windows.size} in the session · ${tab?.blocks?.size ?: 0} panes in the shown one",
+                ),
+            )
         }
         state.programs.values.toSortedSet().takeIf { it.isNotEmpty() }?.let {
             add(ReportedFact("programs", it.joinToString(", ")))
@@ -89,9 +94,14 @@ internal fun buildDiagnosticInputs(
                 "tailnet",
                 when {
                     tailscale.mode == TailscaleMode.External -> "external"
+
                     !tailscale.enabled -> "off"
+
                     tailnetError != null -> "failed · $tailnetError"
-                    else -> "${tailscaleStatus.backendState.ifBlank { "starting" }} · node ${tailscale.hostname.ifBlank { "default" }}"
+
+                    else -> "${tailscaleStatus.backendState.ifBlank {
+                        "starting"
+                    }} · node ${tailscale.hostname.ifBlank { "default" }}"
                 },
             ),
         )
@@ -103,7 +113,14 @@ internal fun buildDiagnosticInputs(
         if (lastReturn.isNotEmpty()) add(ReportedFact("last return", lastReturn))
         add(ReportedFact("font", formatFontSizeSp(fontSizeSp)))
         upload?.let { file ->
-            add(ReportedFact("upload", "${file.phase} ${file.sent}/${file.total}${file.error?.let { " · $it" }.orEmpty()}"))
+            add(
+                ReportedFact(
+                    "upload",
+                    "${file.phase} ${file.sent}/${file.total}${file.error?.let {
+                        " · $it"
+                    }.orEmpty()}",
+                ),
+            )
         }
     }
     // What identifies the phone's networks, and nothing about the bug.

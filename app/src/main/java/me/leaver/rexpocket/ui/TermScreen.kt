@@ -2,7 +2,6 @@ package me.leaver.rexpocket.ui
 
 import android.os.SystemClock
 import android.view.View
-import android.view.WindowInsets as AndroidWindowInsets
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -90,6 +89,7 @@ import me.leaver.rexpocket.terminal.TerminalFrameCache
 import me.leaver.rexpocket.terminal.TerminalLink
 import me.leaver.rexpocket.terminal.TerminalLinks
 import me.leaver.rexpocket.terminal.TerminalSession
+import android.view.WindowInsets as AndroidWindowInsets
 
 // The terminal, built like the reference: a floating top bar that says what this is and who holds
 // it, the pane edge to edge on its own paper, and a floating dock under the thumb.
@@ -98,8 +98,11 @@ import me.leaver.rexpocket.terminal.TerminalSession
 internal sealed interface Rename {
     val current: String
     val placeholder: String get() = ""
+
     @get:StringRes val titleRes: Int
+
     @get:StringRes val closeLabelRes: Int
+
     @get:DrawableRes val closeIconRes: Int get() = R.drawable.ic_close
     val allowBlank: Boolean get() = true
 
@@ -120,11 +123,7 @@ internal sealed interface Rename {
         override val closeLabelRes: Int get() = R.string.menu_close_tab
     }
 
-    data class Pane(
-        val id: String,
-        override val current: String,
-        override val placeholder: String = "",
-    ) : Rename {
+    data class Pane(val id: String, override val current: String, override val placeholder: String = "") : Rename {
         override val titleRes: Int get() = R.string.menu_rename_pane
         override val closeLabelRes: Int get() = R.string.menu_close_pane
     }
@@ -133,13 +132,18 @@ internal sealed interface Rename {
 @Composable
 private fun SheetScope.RenameCloseItems(
     rename: Rename,
-    allowClose: Boolean = true,
     onRename: (Rename) -> Unit,
     onClose: () -> Unit,
+    allowClose: Boolean = true,
 ) {
     SheetItem(stringResource(rename.titleRes), icon = R.drawable.ic_edit) { onRename(rename) }
     if (allowClose) {
-        SheetItem(stringResource(rename.closeLabelRes), color = Colors.danger, icon = rename.closeIconRes, onClick = onClose)
+        SheetItem(
+            stringResource(rename.closeLabelRes),
+            color = Colors.danger,
+            icon = rename.closeIconRes,
+            onClick = onClose,
+        )
     }
 }
 
@@ -224,8 +228,6 @@ internal fun TermScreen(
     /** True when the key bar is kept even with a keyboard on the desk. */
     keyBarWithKeyboard: Boolean,
     keyBarItems: List<KeyBarItem>,
-    /** True when double-tapping the terminal raises the soft keyboard instead of a single tap. */
-    keyboardDoubleTap: Boolean = false,
     /** True while the side host list is collapsed in two-pane mode so the terminal takes the full width. */
     sidebarCollapsed: Boolean,
     /** Collapses or expands the side host list in two-pane mode; null in single-column layouts (shows Back instead). */
@@ -234,6 +236,14 @@ internal fun TermScreen(
     hostLabel: String?,
     /** Icon of the host this terminal belongs to, shown in the session grid switcher. */
     hostIcon: HostIcon,
+    /** True just after the shown pane changed: draw where the pane sits in its tab for a moment. */
+    paneHint: Boolean,
+    /** Renders the app settings sheet inside the terminal's shared modal window so transitions never flash. */
+    settingsSheet: @Composable (onDismiss: () -> Unit) -> Unit,
+    /** Interaction generation for the active pane; passed to [TerminalPane] so views stay mounted across switches. */
+    epoch: Long,
+    /** True when double-tapping the terminal raises the soft keyboard instead of a single tap. */
+    keyboardDoubleTap: Boolean = false,
     /** Host ID of this terminal for filtering any pending undo-able tab close. */
     hostId: String? = null,
     hosts: List<SavedHost> = emptyList(),
@@ -244,12 +254,6 @@ internal fun TermScreen(
     /** Fallback session/pane IDs so a brief reconnect with a null view never disposes TerminalPane. */
     targetSessionId: String? = null,
     targetBlockId: String? = null,
-    /** True just after the shown pane changed: draw where the pane sits in its tab for a moment. */
-    paneHint: Boolean,
-    /** Renders the app settings sheet inside the terminal's shared modal window so transitions never flash. */
-    settingsSheet: @Composable (onDismiss: () -> Unit) -> Unit,
-    /** Interaction generation for the active pane; passed to [TerminalPane] so views stay mounted across switches. */
-    epoch: Long,
 ) {
     val onFont = actions.onFont
     val onBack = actions.onBack
@@ -335,7 +339,9 @@ internal fun TermScreen(
         keyboard?.pane?.clearEchoPrediction()
         if (e.code == "enter" || e.mods.contains("ctrl")) echoProbeTrigger++
         sendFollowed(termSession) {
-            onAct { sendKey(e.code, mods = e.mods, text = e.text, codepoint = e.codepoint, consumedMods = e.consumedMods) }
+            onAct {
+                sendKey(e.code, mods = e.mods, text = e.text, codepoint = e.codepoint, consumedMods = e.consumedMods)
+            }
         }
         mods = mods.consume()
     }
@@ -613,7 +619,13 @@ internal fun TermScreen(
         val currentPanes by rememberUpdatedState(panes)
         val currentFocusedId by rememberUpdatedState(focused?.id)
         val currentDismissKeyboard by rememberUpdatedState(::dismissTerminalKeyboard)
-        val currentTyped by rememberUpdatedState<(ByteArray, () -> Unit, Boolean) -> Boolean> { bytes, flushFirst, fromComposing ->
+        val currentTyped by rememberUpdatedState<
+            (
+                ByteArray,
+                () -> Unit,
+                Boolean,
+            ) -> Boolean,
+            > { bytes, flushFirst, fromComposing ->
             typed(bytes, flushFirst, fromComposing)
         }
         val paneOnTyped = remember {
@@ -719,154 +731,160 @@ internal fun TermScreen(
         // combinations (e.g. Light app + Dracula terminal) stay crisp without altering sidebars or modals.
         RexSurfaceAppearance(dark = termDark) {
             CompositionLocalProvider(LocalGlassBackdrop provides terminalBackdrop) {
-            SessionTopBar(
-                state = visibleState,
-                onBack = onBack,
-                sidebarCollapsed = sidebarCollapsed,
-                onToggleSidebar = onToggleSidebar,
-                onNavigate = {
-                    if (visibleView != null) {
-                        dismissTerminalKeyboard()
-                        sheet = Sheet.Navigator
-                    }
-                },
-                onMore = {
-                    dismissTerminalKeyboard()
-                    sheet = Sheet.Actions
-                },
-                modifier = Modifier.align(Alignment.TopCenter),
-            )
-            Column(
-                Modifier
-                    .align(Alignment.TopCenter)
-                    .fillMaxWidth()
-                    .padding(top = topBarHeight),
-                horizontalAlignment = Alignment.CenterHorizontally,
-            ) {
-                TermBanner(state, onRetry = onRetry, onDismiss = onDismissNotice)
-                OtherHolderNotice(
-                    visible = state.phase == Phase.Live && !state.owning,
-                    onClick = { onAct { takeOver() } },
-                )
-                TabClosedUndoPill(
-                    visible = showTabClosedUndo && pendingTabClose?.canUndo == true,
-                    onUndo = onUndoCloseTab,
-                    modifier = Modifier.padding(top = 6.dp),
-                )
-            }
-            PaneLayoutHint(
-                placements = tab?.placements.orEmpty(),
-                shown = shown,
-                visible = paneHint,
-                onSelect = { blockId -> if (blockId != shown) onAct { focusBlock(blockId) } },
-                modifier = Modifier.align(Alignment.TopEnd).padding(top = topBarHeight),
-            )
-            // The bottom of the screen, on its own: the pane's size is measured above against the
-            // resting dock, so the keyboard and transient bars can lift or expand this stack without
-            // re-measuring the terminal or the dock on every IME frame.
-            val composeTarget =
-                if (view != null && tab != null) tabTitle(view, tab, state).fullText else stringResource(R.string.app_name)
-            val keyBarContent: @Composable (Boolean, (() -> Unit)?) -> Unit = { keyBarImeUp, onAttachFile ->
-                // The dock is one hand's reach wide, whatever the window is: a tablet or a desk
-                // window keeps the keys together in the middle instead of spreading them across
-                // the bottom edge.
-                ReachableWidth {
-                    KeyBar(
-                        mods = mods,
-                        busy = status?.isActive == true,
-                        imeUp = keyBarImeUp,
-                        composeOpen = composeOpen,
-                        onCommandPalette = {
+                SessionTopBar(
+                    state = visibleState,
+                    onBack = onBack,
+                    sidebarCollapsed = sidebarCollapsed,
+                    onToggleSidebar = onToggleSidebar,
+                    onNavigate = {
+                        if (visibleView != null) {
                             dismissTerminalKeyboard()
-                            sheet = Sheet.CommandPalette
-                        },
-                        onComposeToggle = { toggleCompose() },
-                        onMod = {
-                            keyboard?.finishInput()
-                            mods = mods.tap(it, SystemClock.uptimeMillis())
-                        },
-                        onKey = { key, own -> press(key, own) },
-                        onText = { sendCustomText(it) },
-                        items = keyBarItems,
-                        onPaste = { pasteClipboard() },
-                        onAttach = onAttachFile,
-                        onKeyboard = { toggleKeyboard() },
+                            sheet = Sheet.Navigator
+                        }
+                    },
+                    onMore = {
+                        dismissTerminalKeyboard()
+                        sheet = Sheet.Actions
+                    },
+                    modifier = Modifier.align(Alignment.TopCenter),
+                )
+                Column(
+                    Modifier
+                        .align(Alignment.TopCenter)
+                        .fillMaxWidth()
+                        .padding(top = topBarHeight),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                ) {
+                    TermBanner(state, onRetry = onRetry, onDismiss = onDismissNotice)
+                    OtherHolderNotice(
+                        visible = state.phase == Phase.Live && !state.owning,
+                        onClick = { onAct { takeOver() } },
+                    )
+                    TabClosedUndoPill(
+                        visible = showTabClosedUndo && pendingTabClose?.canUndo == true,
+                        onUndo = onUndoCloseTab,
+                        modifier = Modifier.padding(top = 6.dp),
                     )
                 }
-            }
-            AnimatedVisibility(
-                visible = scrolledBack && termSession != null,
-                enter = fadeIn(tween(200, easing = SheetEaseOut)) + scaleIn(
-                    initialScale = 0.90f,
-                    animationSpec = spring(dampingRatio = 0.84f, stiffness = 380f),
-                ),
-                exit = fadeOut(tween(150, easing = SheetEaseOut)) + scaleOut(
-                    targetScale = 0.92f,
-                    animationSpec = tween(150, easing = SheetEaseOut),
-                ),
-                modifier = Modifier
-                    .align(Alignment.BottomEnd)
-                    .windowInsetsPadding(navigationBars.only(WindowInsetsSides.Bottom))
-                    .graphicsLayer {
-                        val visualDockPx = dockVisualHeight.value?.invoke(this) ?: liveDockPx.toFloat()
-                        translationY = -(
-                            dockImeLiftPx(
+                PaneLayoutHint(
+                    placements = tab?.placements.orEmpty(),
+                    shown = shown,
+                    visible = paneHint,
+                    onSelect = { blockId -> if (blockId != shown) onAct { focusBlock(blockId) } },
+                    modifier = Modifier.align(Alignment.TopEnd).padding(top = topBarHeight),
+                )
+                // The bottom of the screen, on its own: the pane's size is measured above against the
+                // resting dock, so the keyboard and transient bars can lift or expand this stack without
+                // re-measuring the terminal or the dock on every IME frame.
+                val composeTarget =
+                    if (view != null &&
+                        tab != null
+                    ) {
+                        tabTitle(view, tab, state).fullText
+                    } else {
+                        stringResource(R.string.app_name)
+                    }
+                val keyBarContent: @Composable (Boolean, (() -> Unit)?) -> Unit = { keyBarImeUp, onAttachFile ->
+                    // The dock is one hand's reach wide, whatever the window is: a tablet or a desk
+                    // window keeps the keys together in the middle instead of spreading them across
+                    // the bottom edge.
+                    ReachableWidth {
+                        KeyBar(
+                            mods = mods,
+                            busy = status?.isActive == true,
+                            imeUp = keyBarImeUp,
+                            composeOpen = composeOpen,
+                            onCommandPalette = {
+                                dismissTerminalKeyboard()
+                                sheet = Sheet.CommandPalette
+                            },
+                            onComposeToggle = { toggleCompose() },
+                            onMod = {
+                                keyboard?.finishInput()
+                                mods = mods.tap(it, SystemClock.uptimeMillis())
+                            },
+                            onKey = { key, own -> press(key, own) },
+                            onText = { sendCustomText(it) },
+                            items = keyBarItems,
+                            onPaste = { pasteClipboard() },
+                            onAttach = onAttachFile,
+                            onKeyboard = { toggleKeyboard() },
+                        )
+                    }
+                }
+                AnimatedVisibility(
+                    visible = scrolledBack && termSession != null,
+                    enter = fadeIn(tween(200, easing = SheetEaseOut)) + scaleIn(
+                        initialScale = 0.90f,
+                        animationSpec = spring(dampingRatio = 0.84f, stiffness = 380f),
+                    ),
+                    exit = fadeOut(tween(150, easing = SheetEaseOut)) + scaleOut(
+                        targetScale = 0.92f,
+                        animationSpec = tween(150, easing = SheetEaseOut),
+                    ),
+                    modifier = Modifier
+                        .align(Alignment.BottomEnd)
+                        .windowInsetsPadding(navigationBars.only(WindowInsetsSides.Bottom))
+                        .graphicsLayer {
+                            val visualDockPx = dockVisualHeight.value?.invoke(this) ?: liveDockPx.toFloat()
+                            translationY = -(
+                                dockImeLiftPx(
+                                    imePx = imeInsets.getBottom(this),
+                                    navBarPx = navigationBars.getBottom(this),
+                                ).toFloat() + visualDockPx
+                                )
+                        }
+                        .padding(end = 16.dp, bottom = 10.dp),
+                ) {
+                    RoundButton(
+                        icon = R.drawable.ic_arrow_down,
+                        spoken = stringResource(R.string.command_scroll_bottom),
+                        onClick = { termSession?.scrollToBottom() },
+                        floating = true,
+                        size = 44.dp,
+                    )
+                }
+                Box(
+                    Modifier.align(Alignment.BottomCenter)
+                        .windowInsetsPadding(navigationBars.only(WindowInsetsSides.Bottom))
+                        .graphicsLayer {
+                            translationY = -dockImeLiftPx(
                                 imePx = imeInsets.getBottom(this),
                                 navBarPx = navigationBars.getBottom(this),
-                            ).toFloat() + visualDockPx
-                            )
-                    }
-                    .padding(end = 16.dp, bottom = 10.dp),
-            ) {
-                RoundButton(
-                    icon = R.drawable.ic_arrow_down,
-                    spoken = stringResource(R.string.command_scroll_bottom),
-                    onClick = { termSession?.scrollToBottom() },
-                    floating = true,
-                    size = 44.dp,
-                )
-            }
-            Box(
-                Modifier.align(Alignment.BottomCenter)
-                    .windowInsetsPadding(navigationBars.only(WindowInsetsSides.Bottom))
-                    .graphicsLayer {
-                        translationY = -dockImeLiftPx(
-                            imePx = imeInsets.getBottom(this),
-                            navBarPx = navigationBars.getBottom(this),
-                        ).toFloat()
-                    },
-            ) {
-                TerminalBottomDock(
-                    composeOpen = composeOpen,
-                    composeTarget = composeTarget,
-                    composeDraft = composeDraft,
-                    composeFocusRequester = composeFocus,
-                    onComposeSend = { sendComposed() },
-                    quickCommands = quickCommands,
-                    onQuickCommand = { runQuickCommand(it, fromCompose = true) },
-                    tab = tab,
-                    phase = state.phase,
-                    blockStatus = state.blockStatus,
-                    programs = state.programs,
-                    dock = dock,
-                    keyBarWithKeyboard = keyBarWithKeyboard,
-                    upload = upload,
-                    onAttach = launchFilePicker,
-                    onCancelUpload = onCancelUpload,
-                    onDismissUpload = onDismissUpload,
-                    onRetryUpload = onRetryUpload,
-                    onSelectPane = { block -> if (block.id != shown) onAct { focusBlock(block.id) } },
-                    onPaneActions = { block ->
-                        dismissTerminalKeyboard()
-                        sheet = Sheet.PaneActions(block.id)
-                    },
-                    onSplit = { onAct { split(vertical = false) } },
-                    onKeyboard = { toggleKeyboard() },
-                    onDockHeightChanged = { liveDockPx = it },
-                    onDockVisualHeightProvider = { dockVisualHeight.value = it },
-                    keyBarContent = keyBarContent,
-                )
-            }
+                            ).toFloat()
+                        },
+                ) {
+                    TerminalBottomDock(
+                        composeOpen = composeOpen,
+                        composeTarget = composeTarget,
+                        composeDraft = composeDraft,
+                        composeFocusRequester = composeFocus,
+                        onComposeSend = { sendComposed() },
+                        quickCommands = quickCommands,
+                        onQuickCommand = { runQuickCommand(it, fromCompose = true) },
+                        tab = tab,
+                        phase = state.phase,
+                        blockStatus = state.blockStatus,
+                        programs = state.programs,
+                        dock = dock,
+                        keyBarWithKeyboard = keyBarWithKeyboard,
+                        upload = upload,
+                        onAttach = launchFilePicker,
+                        onCancelUpload = onCancelUpload,
+                        onDismissUpload = onDismissUpload,
+                        onRetryUpload = onRetryUpload,
+                        onSelectPane = { block -> if (block.id != shown) onAct { focusBlock(block.id) } },
+                        onPaneActions = { block ->
+                            dismissTerminalKeyboard()
+                            sheet = Sheet.PaneActions(block.id)
+                        },
+                        onSplit = { onAct { split(vertical = false) } },
+                        onKeyboard = { toggleKeyboard() },
+                        onDockHeightChanged = { liveDockPx = it },
+                        onDockVisualHeightProvider = { dockVisualHeight.value = it },
+                        keyBarContent = keyBarContent,
+                    )
+                }
             }
         }
     }
@@ -882,12 +900,21 @@ internal fun TermScreen(
     }
     val modalSheet = when (val open = sheet) {
         null -> null
+
         Sheet.Navigator -> if (visibleState.view != null) open else null
+
         is Sheet.SessionActions -> if (
             visibleState.sessions.any { it.id == open.sessionId } || visibleState.views.containsKey(open.sessionId)
-        ) open else null
+        ) {
+            open
+        } else {
+            null
+        }
+
         is Sheet.TabActions -> if (tabActionView != null && tabActionWindow != null) open else null
+
         is Sheet.PaneActions -> if (paneActionBlock != null) open else null
+
         else -> open
     }
     LaunchedEffect(sheet, modalSheet) {
@@ -950,7 +977,11 @@ internal fun TermScreen(
                                 }
                                 val tabPlaceholder = defaultTabTitle(visibleView, visibleTab, visibleState).fullText
                                 RenameCloseItems(
-                                    rename = Rename.Tab(visibleTab.id, customTabLabel(visibleTab.label), placeholder = tabPlaceholder),
+                                    rename = Rename.Tab(
+                                        visibleTab.id,
+                                        customTabLabel(visibleTab.label),
+                                        placeholder = tabPlaceholder,
+                                    ),
                                     onRename = { sheet = Sheet.RenameTarget(it) },
                                     onClose = { onCloseTab(visibleView.sessionId, visibleTab.id) },
                                 )
@@ -991,7 +1022,7 @@ internal fun TermScreen(
                                 if (showPasteAction) {
                                     SheetItem(
                                         stringResource(R.string.key_paste),
-                                        icon = R.drawable.ic_paste
+                                        icon = R.drawable.ic_paste,
                                     ) { pasteClipboard() }
                                 }
                                 if (showAttachAction) {
@@ -1009,7 +1040,10 @@ internal fun TermScreen(
                 Sheet.CommandPalette -> {
                     val uploadRunning by upload.collectSelectedAsState { it?.running == true }
                     val visibleView = visibleState.view
-                    val tabTitles = visibleView?.windows?.associate { it.id to tabTitle(visibleView, it, visibleState).fullText }.orEmpty()
+                    val tabTitles = visibleView?.windows?.associate {
+                        it.id to
+                            tabTitle(visibleView, it, visibleState).fullText
+                    }.orEmpty()
                     val commands = remember(
                         context,
                         resources,
@@ -1303,5 +1337,4 @@ internal fun filterPendingClosedTab(
     )
 }
 
-internal fun View.isImeVisibleCompat(): Boolean =
-    rootWindowInsets?.isVisible(AndroidWindowInsets.Type.ime()) == true
+internal fun View.isImeVisibleCompat(): Boolean = rootWindowInsets?.isVisible(AndroidWindowInsets.Type.ime()) == true

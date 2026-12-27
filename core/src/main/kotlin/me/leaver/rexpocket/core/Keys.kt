@@ -105,7 +105,13 @@ data class KeyModifiers private constructor(
         val shifted = (mask and 1) != 0
         val mods = MODS_WIRE[mask]
         val base = press.text.lowercase()
-        val text = if (base.isEmpty()) "" else if (shifted) shiftPrintable(base) else base
+        val text = if (base.isEmpty()) {
+            ""
+        } else if (shifted) {
+            shiftPrintable(base)
+        } else {
+            base
+        }
         val consumed = if (shifted && text.isNotEmpty()) Mod.Shift.wire else ""
         return KeyEvent(press.code, mods, consumed, text, press.codepoint)
     }
@@ -164,13 +170,16 @@ private fun plainKeyCode(c: Char): String? = when (c) {
  */
 fun keyPressFor(text: String): KeyPress? {
     if (text.length != 1) return null
-    val c = text[0]
-    return when (c) {
+    return when (val c = text[0]) {
         in 'a'..'z' -> KeyPress("key_$c", c.code, text = text)
+
         in 'A'..'Z' -> KeyPress("key_${c.lowercaseChar()}", c.lowercaseChar().code, shifted = true, text = text)
+
         in '0'..'9' -> KeyPress("digit_$c", c.code, text = text)
+
         // Return, Tab and Backspace print nothing; the key alone says what they are.
         '\r', '\t', '\u007f' -> plainKeyCode(c)?.let { KeyPress(it, c.code) }
+
         else -> plainKeyCode(c)?.let { KeyPress(it, c.code, text = text) }
             ?: run {
                 val idx = SHIFTED_SYMBOLS.indexOf(c)

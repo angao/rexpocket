@@ -59,10 +59,19 @@ class HostDialogTest {
 
     @Test
     fun formatHostAddressKeepsExistingBracketsAndHostnameUnchanged() {
-        val bracketed = SavedHost(id = "h3", label = "v6", host = "[::1]", port = 7297, plaintext = true, viaTailscale = false)
+        val bracketed =
+            SavedHost(id = "h3", label = "v6", host = "[::1]", port = 7297, plaintext = true, viaTailscale = false)
         assertEquals("ws://[::1]:7297", formatHostAddress(bracketed))
 
-        val named = SavedHost(id = "h4", label = "mac", host = "studio.local", port = 7297, plaintext = true, viaTailscale = false)
+        val named =
+            SavedHost(
+                id = "h4",
+                label = "mac",
+                host = "studio.local",
+                port = 7297,
+                plaintext = true,
+                viaTailscale = false,
+            )
         assertEquals("ws://studio.local:7297", formatHostAddress(named))
         assertTrue(sameHostLiteral("::1", "[::1]"))
         assertFalse(sameHostLiteral("::1", "::2"))

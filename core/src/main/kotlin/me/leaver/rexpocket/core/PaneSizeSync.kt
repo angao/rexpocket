@@ -3,8 +3,8 @@ package me.leaver.rexpocket.core
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
-import kotlin.time.Duration.Companion.milliseconds
 import kotlinx.coroutines.withTimeoutOrNull
+import kotlin.time.Duration.Companion.milliseconds
 
 /**
  * Tracks the phone's terminal grid dimensions and pushes resize RPCs for a single ownership span.

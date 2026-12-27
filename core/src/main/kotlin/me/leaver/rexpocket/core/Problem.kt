@@ -78,10 +78,15 @@ fun Throwable.toProblem(): Problem {
     while (cur != null) {
         when (cur) {
             is SshHostKeyException -> if (sshHostKey == null) sshHostKey = cur
+
             is SshAuthException -> if (sshAuth == null) sshAuth = cur
+
             is SshCommandException -> if (sshCommand == null) sshCommand = cur
+
             is RexCallException -> if (rexCall == null) rexCall = cur
+
             is RexTimeoutException, is java.net.SocketTimeoutException -> timedOut = true
+
             // EOF during the handshake: the port took the connection and closed it, nothing is listening.
             is java.net.ConnectException,
             is java.net.UnknownHostException,

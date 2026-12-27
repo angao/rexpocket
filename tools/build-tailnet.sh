@@ -7,10 +7,10 @@
 # The versions are pinned by tailnet/go.mod and tailnet/go.sum, so the same checkout builds the
 # same library.
 #
-# Requires: Go (go.mod's toolchain is fetched when GOTOOLCHAIN allows it), JDK 17, an Android NDK
+# Requires: Go (go.mod's toolchain is fetched when GOTOOLCHAIN allows it), JDK 21, an Android NDK
 # and the Android SDK. gomobile is installed into GOBIN by this script.
 #
-#   ANDROID_HOME=/path/to/sdk ANDROID_NDK_HOME=/path/to/ndk JAVA_HOME=/path/to/jdk17 \
+#   ANDROID_HOME=/path/to/sdk ANDROID_NDK_HOME=/path/to/ndk JAVA_HOME=/path/to/jdk21 \
 #       tools/build-tailnet.sh
 set -eu
 
@@ -18,7 +18,7 @@ ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 
 : "${ANDROID_HOME:?set ANDROID_HOME}"
 : "${ANDROID_NDK_HOME:?set ANDROID_NDK_HOME}"
-: "${JAVA_HOME:?set JAVA_HOME to a JDK 17}"
+: "${JAVA_HOME:?set JAVA_HOME to a JDK 21}"
 
 cd "$ROOT/tailnet"
 export GOTOOLCHAIN="${GOTOOLCHAIN:-auto}"

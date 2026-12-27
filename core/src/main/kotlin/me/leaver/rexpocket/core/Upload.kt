@@ -3,7 +3,6 @@ package me.leaver.rexpocket.core
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.currentCoroutineContext
-import kotlin.time.Duration.Companion.milliseconds
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withTimeoutOrNull
@@ -18,6 +17,7 @@ import org.json.JSONObject
 import java.io.File
 import java.util.Base64
 import java.util.UUID
+import kotlin.time.Duration.Companion.milliseconds
 
 /** How far one file has got on its way to a Rex pane. */
 enum class UploadPhase {
@@ -49,12 +49,7 @@ enum class UploadPhase {
     Canceled,
 }
 
-data class UploadProgress(
-    val phase: UploadPhase,
-    val sent: Long = 0,
-    val total: Long = 0,
-    val error: String? = null,
-)
+data class UploadProgress(val phase: UploadPhase, val sent: Long = 0, val total: Long = 0, val error: String? = null)
 
 /**
  * One file to one pane, using Rex's native upload: a dedicated control connection asks
@@ -123,12 +118,19 @@ class FileUpload(
                 return when (e.code) {
                     "method_not_found", "revision_too_low", "unsupported" ->
                         progress(UploadPhase.Unsupported, error = UPDATE_REX)
+
                     "too_large" ->
                         progress(UploadPhase.Failed, error = "This file exceeds the Rex server's upload limit")
+
                     "conflict" ->
-                        progress(UploadPhase.Failed, error = "Rex cannot take another upload right now. Try again shortly")
+                        progress(
+                            UploadPhase.Failed,
+                            error = "Rex cannot take another upload right now. Try again shortly",
+                        )
+
                     "not_found", "session_not_found" ->
                         progress(UploadPhase.Failed, error = "The pane is no longer available")
+
                     else -> throw e
                 }
             }
@@ -136,7 +138,11 @@ class FileUpload(
                 ?: throw IllegalStateException("Rex did not issue an upload ticket")
             val ticketBytes = runCatching { Base64.getUrlDecoder().decode(ticket) }
                 .getOrElse { throw IllegalStateException("Rex issued an invalid upload ticket") }
-            if (ticketBytes.size != TerminalStream.TOKEN_BYTES) throw IllegalStateException("Rex issued an invalid upload ticket")
+            if (ticketBytes.size !=
+                TerminalStream.TOKEN_BYTES
+            ) {
+                throw IllegalStateException("Rex issued an invalid upload ticket")
+            }
 
             val stream = openData(ticketBytes).also { data = it.webSocket }
             progress(UploadPhase.Sending)
@@ -165,7 +171,9 @@ class FileUpload(
                 progress(
                     UploadPhase.Uncertain,
                     sent,
-                    "Rex closed the upload (${close.code}${close.reason.takeIf { it.isNotBlank() }?.let { ": $it" }.orEmpty()}). $UNCERTAIN",
+                    "Rex closed the upload (${close.code}${close.reason.takeIf {
+                        it.isNotBlank()
+                    }?.let { ": $it" }.orEmpty()}). $UNCERTAIN",
                 )
             }
         } catch (e: CancellationException) {
@@ -217,17 +225,29 @@ class FileUpload(
                 }
 
                 override fun onMessage(webSocket: WebSocket, text: String) {
-                    if (!welcome.isCompleted) welcome.completeExceptionally(IllegalStateException("Rex refused the upload stream"))
+                    if (!welcome.isCompleted) {
+                        welcome.completeExceptionally(
+                            IllegalStateException("Rex refused the upload stream"),
+                        )
+                    }
                 }
 
                 override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
-                    if (!welcome.isCompleted) welcome.completeExceptionally(IllegalStateException("The upload stream closed before it started"))
+                    if (!welcome.isCompleted) {
+                        welcome.completeExceptionally(
+                            IllegalStateException("The upload stream closed before it started"),
+                        )
+                    }
                     closed.complete(Close(code, reason))
                     webSocket.close(code, reason)
                 }
 
                 override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
-                    if (!welcome.isCompleted) welcome.completeExceptionally(IllegalStateException("The upload stream closed before it started"))
+                    if (!welcome.isCompleted) {
+                        welcome.completeExceptionally(
+                            IllegalStateException("The upload stream closed before it started"),
+                        )
+                    }
                     closed.complete(Close(code, reason))
                 }
 
@@ -306,6 +326,7 @@ class FileUpload(
         const val MAX_BYTES = 100L * 1024 * 1024
 
         private const val CHUNK = 16 * 1024
+
         /** How much may wait in OkHttp's queue before the reader is paused. */
         private const val IN_FLIGHT = 4L * 1024 * 1024
         private const val PROGRESS_STEP = 64L * 1024

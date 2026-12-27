@@ -53,7 +53,6 @@ import com.google.zxing.PlanarYUVLuminanceSource
 import com.google.zxing.common.GlobalHistogramBinarizer
 import com.google.zxing.common.HybridBinarizer
 import com.google.zxing.qrcode.QRCodeReader
-import kotlin.time.Duration.Companion.milliseconds
 import kotlinx.coroutines.delay
 import me.leaver.rexpocket.R
 import me.leaver.rexpocket.core.PairingLink
@@ -61,6 +60,7 @@ import me.leaver.rexpocket.core.PairingLinkParser
 import java.util.EnumMap
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
+import kotlin.time.Duration.Companion.milliseconds
 
 private const val QR_LOG_TAG = "RexPocketQR"
 private val ScannerPreviewShape = RoundedCornerShape(24.dp)
@@ -211,8 +211,11 @@ internal fun QrScannerSheetContent(
                     Glyph(R.drawable.ic_qr_scan, Colors.muted, size = 36.dp)
                     Text(
                         text = stringResource(
-                            if (cameraPermission != CameraPermission.Granted) R.string.qr_scanner_camera_denied
-                            else R.string.qr_scanner_camera_unavailable,
+                            if (cameraPermission != CameraPermission.Granted) {
+                                R.string.qr_scanner_camera_denied
+                            } else {
+                                R.string.qr_scanner_camera_unavailable
+                            },
                         ),
                         color = Colors.muted,
                         fontSize = TextStyles.body,
@@ -220,6 +223,7 @@ internal fun QrScannerSheetContent(
                     )
                     when (cameraPermission) {
                         CameraPermission.Granted -> Unit
+
                         CameraPermission.PermanentlyDenied -> FooterPillButton(
                             label = stringResource(R.string.qr_scanner_open_settings),
                             icon = R.drawable.ic_settings,
@@ -280,11 +284,7 @@ internal fun QrScannerSheetContent(
 }
 
 @Composable
-private fun FooterPillButton(
-    label: String,
-    icon: Int,
-    onClick: () -> Unit,
-) {
+private fun FooterPillButton(label: String, icon: Int, onClick: () -> Unit) {
     val interaction = remember { MutableInteractionSource() }
     Row(
         modifier = Modifier

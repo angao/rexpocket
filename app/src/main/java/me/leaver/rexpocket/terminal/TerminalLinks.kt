@@ -58,7 +58,7 @@ internal object TerminalLinks {
 
     /**
      * The web address, `file://` URI, or printed document path (such as Markdown or PDF) over the
-     * cell at [column],[row]. An address the terminal wrapped onto the next row is one address; a
+     * cell at [column], [row]. An address the terminal wrapped onto the next row is one address; a
      * stray full stop, comma or closing bracket after it is not part of it.
      */
     fun targetAt(frame: TerminalFrame, column: Int, row: Int): TerminalLink? {

@@ -177,7 +177,7 @@ App 会把最近几小时的日志留在手机上，所以问题发生之后再�
 
 ## 构建
 
-需要 JDK 17、Android SDK（platform 37.2）和 NDK，以及 python3 与 curl。
+需要 JDK 21、Android SDK（platform 37.2）和 NDK，以及 python3 与 curl。
 
 ```sh
 ./gradlew :core:test :app:testDebugUnitTest :app:assembleDebug

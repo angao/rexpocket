@@ -60,6 +60,7 @@ class X25519KeyAgreement : XDH {
 
     private companion object {
         private const val KEY_LEN = 32
+
         // RFC 8410 SubjectPublicKeyInfo header for id-X25519 (OID 1.3.101.110), 32-byte BIT STRING.
         private val SPKI_PREFIX = byteArrayOf(
             0x30, 0x2a, 0x30, 0x05, 0x06, 0x03, 0x2b, 0x65, 0x6e, 0x03, 0x21, 0x00,
@@ -75,11 +76,10 @@ class X25519KeyAgreement : XDH {
 private val ED25519_PARAMS: EdDSAParameterSpec = EdDSANamedCurveTable.getByName(EdDSANamedCurveTable.ED_25519)
 private val SECURE_RANDOM = SecureRandom()
 
-private fun readBe32(bytes: ByteArray, at: Int): Int =
-    ((bytes[at].toInt() and 0xff) shl 24) or
-        ((bytes[at + 1].toInt() and 0xff) shl 16) or
-        ((bytes[at + 2].toInt() and 0xff) shl 8) or
-        (bytes[at + 3].toInt() and 0xff)
+private fun readBe32(bytes: ByteArray, at: Int): Int = ((bytes[at].toInt() and 0xff) shl 24) or
+    ((bytes[at + 1].toInt() and 0xff) shl 16) or
+    ((bytes[at + 2].toInt() and 0xff) shl 8) or
+    (bytes[at + 3].toInt() and 0xff)
 
 /**
  * Ed25519 for JSch on Android: JSch's own Java 15 MRJAR classes are ignored by D8/ART, and JCA

@@ -83,7 +83,13 @@ class PocketSessionConcurrencyTest {
                     assertTrue(rex.resizeCalls.isEmpty())
 
                     // Ownership granted externally should still wake sizeLoop.
-                    rex.sendOwnerChanged("session:1", "block:1", owner = "client:test", previous = null, reason = "take")
+                    rex.sendOwnerChanged(
+                        "session:1",
+                        "block:1",
+                        owner = "client:test",
+                        previous = null,
+                        reason = "take",
+                    )
                     withTimeout(5_000) { session.state.first { it.owning } }
                     withTimeout(5_000) { while ((110 to 32) !in rex.resizeCalls) delay(20) }
                 } finally {
@@ -282,7 +288,10 @@ class PocketSessionConcurrencyTest {
                 withTimeout(5_000) { session.awaitReady() }
                 rex.dropControl()
                 withTimeout(5_000) {
-                    session.state.first { resets.get() >= 1 && it.phase == Phase.Live && rex.controlConnectionCount.get() >= 2 }
+                    session.state.first {
+                        resets.get() >= 1 && it.phase == Phase.Live &&
+                            rex.controlConnectionCount.get() >= 2
+                    }
                 }
                 assertTrue(resets.get() >= 1)
             } finally {
@@ -394,6 +403,7 @@ private class FakeRexServer(
                         .put("client", JSONObject().put("id", "client:test").put("reconnect_token", "tok:test"))
                         .toString(),
                 )
+
                 "request" -> handleRequest(webSocket, message)
             }
         }
@@ -416,11 +426,13 @@ private class FakeRexServer(
                     ),
                 )
             }
+
             "session.attach_all" -> {
                 val snapshot = response(id, JSONObject().put("sessions", sessionsArray()), seq = 5)
                 val release: () -> Unit = { webSocket.send(snapshot) }
                 if (!holdNextAttachAll || !heldAttachAllReply.complete(release)) release()
             }
+
             "session.create" -> {
                 createCalls.incrementAndGet()
                 val sid = "session:${sessionOrder.size + 1}"
@@ -431,6 +443,7 @@ private class FakeRexServer(
                 sessionOrder += sid
                 webSocket.send(response(id, JSONObject().put("session_id", sid), seq = 6))
             }
+
             "session.attach" -> {
                 val sid = payload.getString("session_id")
                 val reply = response(id, JSONObject().put("view", viewJson(sid)), seq = 10)
@@ -438,10 +451,12 @@ private class FakeRexServer(
                 val hold = nextAttachHold.getAndSet(null)
                 if (hold == null || !hold.complete(release)) release()
             }
+
             "session.view" -> {
                 val sid = payload.getString("session_id")
                 webSocket.send(response(id, viewJson(sid)))
             }
+
             "session.own_block" -> {
                 val sid = payload.getString("session_id")
                 val ids = payload.optJSONArray("block_ids") ?: JSONArray()
@@ -449,8 +464,10 @@ private class FakeRexServer(
                 ownCalls += blockId
                 val reply = when {
                     ownNotFound -> error(id, "not_found", 404, "block $blockId not found")
+
                     remainingOwnFailures.getAndUpdate { if (it > 0) it - 1 else 0 } > 0 ->
                         error(id, "unavailable", 503, "busy")
+
                     else -> null
                 }
                 val release: () -> Unit = {
@@ -466,12 +483,15 @@ private class FakeRexServer(
                 val hold = nextOwnHold.getAndSet(null)
                 if (hold == null || !hold.complete(release)) release()
             }
+
             "session.disown_block" -> {
                 val sid = payload.getString("session_id")
                 val requested = payload.optJSONArray("block_ids")
                 val ids = if (requested == null || requested.length() == 0) {
                     JSONArray(liveBlocks[sid].orEmpty())
-                } else requested
+                } else {
+                    requested
+                }
                 for (i in 0 until ids.length()) {
                     val blockId = ids.getString(i)
                     if (owners.remove(blockId, "client:test")) {
@@ -480,17 +500,23 @@ private class FakeRexServer(
                 }
                 webSocket.send(response(id, JSONObject()))
             }
+
             "data.connect" -> webSocket.send(response(id, JSONObject().put("ticket", ticketText)))
+
             "com.superlogical.terminal.resize" -> {
                 val args = payload.getJSONObject("args")
                 resizeCalls += args.getInt("columns") to args.getInt("rows")
                 webSocket.send(response(id, JSONObject()))
             }
+
             "com.superlogical.terminal.program_status" ->
                 webSocket.send(response(id, JSONObject().put("records", JSONArray())))
+
             "com.superlogical.terminal.pwd",
             "com.superlogical.terminal.process",
-            "com.superlogical.terminal.title" -> webSocket.send(response(id, JSONObject()))
+            "com.superlogical.terminal.title",
+            -> webSocket.send(response(id, JSONObject()))
+
             else -> webSocket.send(error(id, "method_not_found", 404, "unknown method $method"))
         }
     }

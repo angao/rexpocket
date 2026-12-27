@@ -144,12 +144,14 @@ internal fun SheetScope.FontSettingsBody(
             val downloaded = font.id in state.available
             val detail = when {
                 font.bundled -> stringResource(R.string.terminal_font_bundled)
+
                 downloading?.fontId == font.id -> stringResource(
                     R.string.terminal_font_downloading,
                     (downloading.progress * 100).toInt(),
                 )
 
                 downloaded -> stringResource(R.string.terminal_font_saved)
+
                 else -> stringResource(R.string.terminal_font_download, font.downloadMb)
             }
             FontRow(

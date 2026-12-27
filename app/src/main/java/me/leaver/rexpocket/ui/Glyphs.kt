@@ -113,10 +113,14 @@ internal fun RoundButton(
         Box(
             Modifier
                 .then(
-                    if (plate != null && !floating) Modifier.glassPressScale(
-                        interaction,
-                        pressedScale = 0.93f
-                    ) else Modifier
+                    if (plate != null && !floating) {
+                        Modifier.glassPressScale(
+                            interaction,
+                            pressedScale = 0.93f,
+                        )
+                    } else {
+                        Modifier
+                    },
                 )
                 .size(size)
                 .then(
@@ -141,11 +145,7 @@ internal fun RoundButton(
  * borderless circular tonal button inside the sidebar header.
  */
 @Composable
-internal fun SidebarToggleButton(
-    collapsed: Boolean,
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier,
-) {
+internal fun SidebarToggleButton(collapsed: Boolean, onClick: () -> Unit, modifier: Modifier = Modifier) {
     val spoken = stringResource(if (collapsed) R.string.action_show_sidebar else R.string.action_hide_sidebar)
     if (collapsed) {
         RoundButton(

@@ -38,7 +38,11 @@ class DiagnosticsSession(
     @Synchronized
     fun line(text: String): Boolean {
         val sink = out ?: return false
-        if (clock() - startedAtMillis > limitMillis) return refuse("the session ran its ${limitMillis / 60_000} minutes")
+        if (clock() - startedAtMillis >
+            limitMillis
+        ) {
+            return refuse("the session ran its ${limitMillis / 60_000} minutes")
+        }
         val size = text.utf8Size() + 1L
         if (written + size > limitBytes) return refuse("the session filled ${limitBytes / (1024 * 1024)} MB")
         val writtenOk = runCatching {
@@ -202,6 +206,7 @@ class DiagnosticReport(
         for (rule in secretRules) {
             out = when (rule) {
                 is SecretRule.Substring -> out.replace(rule.value, PLACEHOLDER, ignoreCase = true)
+
                 is SecretRule.Token ->
                     if (out.contains(rule.value, ignoreCase = true)) rule.regex.replace(out, PLACEHOLDER) else out
             }

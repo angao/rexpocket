@@ -93,10 +93,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Popup
 import androidx.compose.ui.window.PopupPositionProvider
 import androidx.compose.ui.window.PopupProperties
-import kotlin.math.abs
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.coroutineScope
-import kotlin.time.Duration.Companion.milliseconds
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
@@ -109,6 +107,8 @@ import me.leaver.rexpocket.core.KeyPress
 import me.leaver.rexpocket.core.Latch
 import me.leaver.rexpocket.core.Mod
 import me.leaver.rexpocket.data.QuickCommand
+import kotlin.math.abs
+import kotlin.time.Duration.Companion.milliseconds
 
 // The bar under the terminal: the keys a phone keyboard does not have, in floating groups.
 
@@ -153,7 +153,9 @@ internal fun KeyBar(
     ) {
         // Left utility capsule: Command Palette + Compose Input toggle (Android-native Material icons).
         Row(
-            Modifier.height(BAR_HEIGHT).liquidGlass(CapsuleShape, touch = GlassTouch.Ripple).padding(horizontal = PILL_PAD),
+            Modifier.height(
+                BAR_HEIGHT,
+            ).liquidGlass(CapsuleShape, touch = GlassTouch.Ripple).padding(horizontal = PILL_PAD),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Key(
@@ -251,7 +253,10 @@ internal fun KeyBar(
                                         modifier = keyMod,
                                         onTap = { onMod(Mod.Ctrl) },
                                     ) { letter ->
-                                        onKey(KeyPress("key_$letter", letter.code, text = letter.toString()), setOf(Mod.Ctrl))
+                                        onKey(
+                                            KeyPress("key_$letter", letter.code, text = letter.toString()),
+                                            setOf(Mod.Ctrl),
+                                        )
                                     }
 
                                     else -> {
@@ -275,10 +280,16 @@ internal fun KeyBar(
                                             },
                                             plate = if (latch != null) modPlate(latch) else Colors.clear,
                                             icon = icon,
-                                            onLongClick = if (b == BuiltinKey.Enter) ({
-                                                haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                                                onKey(KeyPress("enter", 0), setOf(Mod.Shift))
-                                            }) else null,
+                                            onLongClick = if (b == BuiltinKey.Enter) {
+                                                (
+                                                    {
+                                                        haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                                        onKey(KeyPress("enter", 0), setOf(Mod.Shift))
+                                                    }
+                                                    )
+                                            } else {
+                                                null
+                                            },
                                         ) {
                                             when {
                                                 mod != null -> onMod(mod)
@@ -308,7 +319,9 @@ internal fun KeyBar(
 
         // Right control capsule: directional stick + keyboard toggle.
         Row(
-            Modifier.height(BAR_HEIGHT).liquidGlass(CapsuleShape, touch = GlassTouch.Ripple).padding(horizontal = PILL_PAD),
+            Modifier.height(
+                BAR_HEIGHT,
+            ).liquidGlass(CapsuleShape, touch = GlassTouch.Ripple).padding(horizontal = PILL_PAD),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             ArrowStick(
@@ -519,7 +532,7 @@ private fun aboveAnchorPositionProvider(
 }
 
 @Composable
-private fun ArrowStick(modifier: Modifier, dismissKey: Any, onArrow: (String) -> Unit) {
+private fun ArrowStick(dismissKey: Any, modifier: Modifier = Modifier, onArrow: (String) -> Unit) {
     var gesture by remember { mutableStateOf<StickGesture>(StickGesture.Idle) }
     var pinned by remember { mutableStateOf(false) }
     LaunchedEffect(dismissKey) {
@@ -544,9 +557,15 @@ private fun ArrowStick(modifier: Modifier, dismissKey: Any, onArrow: (String) ->
                 contentDescription = label
                 stateDescription = pinnedState
                 role = Role.Button
-                onClick { pinned = !pinned; true }
+                onClick {
+                    pinned = !pinned
+                    true
+                }
                 customActions = ARROW_KEYS.map { key ->
-                    CustomAccessibilityAction(key.shortLabel) { arrow(key.press!!.code); true }
+                    CustomAccessibilityAction(key.shortLabel) {
+                        arrow(key.press!!.code)
+                        true
+                    }
                 }
             }
             .pointerInput(deadZone) {
@@ -568,7 +587,7 @@ private fun ArrowStick(modifier: Modifier, dismissKey: Any, onArrow: (String) ->
                                     // A press that never became a slide is a tap: it pins the pad,
                                     // or puts it away.
                                     val inside = change.position.x in 0f..size.width.toFloat() &&
-                                            change.position.y in 0f..size.height.toFloat()
+                                        change.position.y in 0f..size.height.toFloat()
                                     tapped = gesture !is StickGesture.Steering && inside
                                     break
                                 }
@@ -614,7 +633,7 @@ private fun ArrowStick(modifier: Modifier, dismissKey: Any, onArrow: (String) ->
         if (gesture is StickGesture.Steering) {
             Popup(
                 popupPositionProvider = above,
-                properties = PopupProperties(focusable = false, clippingEnabled = false)
+                properties = PopupProperties(focusable = false, clippingEnabled = false),
             ) {
                 CompositionLocalProvider(LocalGlassBackdrop provides null) {
                     Box(Modifier.padding(10.dp)) {
@@ -685,7 +704,14 @@ private fun PadKey(key: BuiltinKey, onArrow: (String) -> Unit) {
             }
             .size(PAD_KEY).clip(RoundedCornerShape(Radius.chip))
             .background(if (pressed) Colors.keyOn else Colors.key)
-            .semantics { contentDescription = label; role = Role.Button; onClick { arrow(code); true } }
+            .semantics {
+                contentDescription = label
+                role = Role.Button
+                onClick {
+                    arrow(code)
+                    true
+                }
+            }
             .pointerInput(code) {
                 coroutineScope {
                     awaitEachGesture {
@@ -773,9 +799,15 @@ private fun StickFace(direction: () -> String?, knob: () -> Offset, deadZone: Fl
         val repeating = currentDirection != null && distance >= rim
         drawCircle(edge, reach, style = rimStroke)
         drawCircle(
-            if (repeating) lit else if (currentDirection != null) lit.copy(alpha = 0.7f) else ink,
+            if (repeating) {
+                lit
+            } else if (currentDirection != null) {
+                lit.copy(alpha = 0.7f)
+            } else {
+                ink
+            },
             r * 0.18f,
-            center + travel
+            center + travel,
         )
     }
 }
@@ -858,7 +890,7 @@ private class CtrlKeyBounds {
  * control chords; sliding onto one and lifting sends it, lifting anywhere else sends nothing.
  */
 @Composable
-private fun CtrlKey(latch: Latch, modifier: Modifier, onTap: () -> Unit, onChord: (Char) -> Unit) {
+private fun CtrlKey(latch: Latch, onTap: () -> Unit, modifier: Modifier = Modifier, onChord: (Char) -> Unit) {
     var open by remember { mutableStateOf(false) }
     var pressed by remember { mutableStateOf(false) }
     var highlighted by remember { mutableIntStateOf(-1) }
@@ -922,8 +954,14 @@ private fun CtrlKey(latch: Latch, modifier: Modifier, onTap: () -> Unit, onChord
                 contentDescription = label
                 stateDescription = state
                 role = Role.Button
-                onClick { tap(); true }
-                onLongClick(label = chordsLabel) { open = true; true }
+                onClick {
+                    tap()
+                    true
+                }
+                onLongClick(label = chordsLabel) {
+                    open = true
+                    true
+                }
             }
             .pointerInput(pad, gap) {
                 awaitEachGesture {
@@ -969,7 +1007,11 @@ private fun CtrlKey(latch: Latch, modifier: Modifier, onTap: () -> Unit, onChord
                             // dock lift or off-screen pre-mounting) are reflected without relayout.
                             val anchor = bounds.coords?.takeIf { it.isAttached }?.boundsInWindow() ?: Rect.Zero
                             val at = hit(change.position.x + anchor.left, change.position.y + anchor.top)
-                            if (at != highlighted && at >= 0) haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            if (at != highlighted &&
+                                at >= 0
+                            ) {
+                                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            }
                             highlighted = at
                             if (!change.pressed) {
                                 released = true
@@ -1020,7 +1062,7 @@ private fun CtrlKey(latch: Latch, modifier: Modifier, onTap: () -> Unit, onChord
                         for (row in 0 until 3) {
                             Row(
                                 Modifier.fillMaxWidth().height(KEY_HEIGHT),
-                                horizontalArrangement = Arrangement.spacedBy(CHORD_GAP)
+                                horizontalArrangement = Arrangement.spacedBy(CHORD_GAP),
                             ) {
                                 for (col in 0 until 3) {
                                     val index = row * 3 + col

@@ -84,9 +84,6 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
-import androidx.lifecycle.Lifecycle
-import androidx.lifecycle.compose.LocalLifecycleOwner
-import androidx.lifecycle.repeatOnLifecycle
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.Role
@@ -101,14 +98,16 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
+import com.kyant.backdrop.backdrops.layerBackdrop
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
-import kotlin.time.Duration.Companion.milliseconds
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.filterIsInstance
 import kotlinx.coroutines.launch
-import com.kyant.backdrop.backdrops.layerBackdrop
 import me.leaver.rexpocket.R
 import me.leaver.rexpocket.core.ListedSession
 import me.leaver.rexpocket.core.Phase
@@ -117,6 +116,7 @@ import me.leaver.rexpocket.core.ProgramRecord
 import me.leaver.rexpocket.core.SessionView
 import me.leaver.rexpocket.core.WindowInfo
 import me.leaver.rexpocket.data.SavedHost
+import kotlin.time.Duration.Companion.milliseconds
 
 // The hosts, each with its sessions under it and their tabs under those: one list to search, one
 // place to connect from.
@@ -167,7 +167,7 @@ private val HostFilterSaver = Saver<HostFilter, List<String>>(
     save = {
         listOf(
             it.mode.name,
-            if (it.selectedHostIds == null) "all" else "selected"
+            if (it.selectedHostIds == null) "all" else "selected",
         ) + it.selectedHostIds.orEmpty()
     },
     restore = {
@@ -210,8 +210,12 @@ private sealed interface HomeOverlay {
     data class HostError(val host: SavedHost) : HomeOverlay
     data class SessionMenu(val hostId: String, val sessionId: String) : HomeOverlay
     data class RenameSession(val hostId: String, val sessionId: String, val currentLabel: String) : HomeOverlay
-    data class CloseSession(val hostId: String, val sessionId: String, val label: String, val anchor: AnchorBounds? = null) :
-        HomeOverlay
+    data class CloseSession(
+        val hostId: String,
+        val sessionId: String,
+        val label: String,
+        val anchor: AnchorBounds? = null,
+    ) : HomeOverlay
 
     data class RenameTab(
         val hostId: String,
@@ -250,7 +254,9 @@ internal fun HomeScreen(
     var hostFilter by rememberSaveable(stateSaver = HostFilterSaver) { mutableStateOf(HostFilter()) }
     var collapsedHosts by rememberSaveable(stateSaver = StringSetSaver) { mutableStateOf(emptySet<String>()) }
     var collapsedSessions by rememberSaveable(stateSaver = StringSetSaver) { mutableStateOf(emptySet<String>()) }
-    var collapsedActivitySections by rememberSaveable(stateSaver = StringSetSaver) { mutableStateOf(emptySet<String>()) }
+    var collapsedActivitySections by rememberSaveable(stateSaver = StringSetSaver) {
+        mutableStateOf(emptySet<String>())
+    }
     val resources = LocalResources.current
     val keyboard = LocalSoftwareKeyboardController.current
     val closeSearch: () -> Unit = {
@@ -422,7 +428,7 @@ internal fun HomeScreen(
                                             sessionId,
                                             windowId,
                                             currentLabel,
-                                            defaultTitle
+                                            defaultTitle,
                                         )
                                     },
                                     onResetFilters = {
@@ -455,7 +461,13 @@ internal fun HomeScreen(
                                     },
                                     onToggleSessionCollapse = { key ->
                                         collapsedSessions =
-                                            if (key in collapsedSessions) collapsedSessions - key else collapsedSessions + key
+                                            if (key in
+                                                collapsedSessions
+                                            ) {
+                                                collapsedSessions - key
+                                            } else {
+                                                collapsedSessions + key
+                                            }
                                     },
                                     overlay = overlay,
                                     popoverOverlay = popoverOverlay,
@@ -469,7 +481,9 @@ internal fun HomeScreen(
                                     actions = actions,
                                 )
                             }
-                            val pullVisible by remember(pull) { derivedStateOf { pull.offsetPx > 0.5f || pull.refreshing } }
+                            val pullVisible by remember(pull) {
+                                derivedStateOf { pull.offsetPx > 0.5f || pull.refreshing }
+                            }
                             if (!searchOpen && pullVisible) {
                                 PullToRefreshPill(pull, Modifier.align(Alignment.TopCenter))
                             }
@@ -628,10 +642,10 @@ private fun HomeTopHeader(
         targetState = topHeader,
         transitionSpec = {
             fadeIn(tween(200, easing = SheetEaseOut)) togetherWith
-                    fadeOut(tween(150, easing = SheetEaseOut)) using
-                    SizeTransform(clip = true) { _, _ ->
-                        spring(dampingRatio = 0.90f, stiffness = 360f)
-                    }
+                fadeOut(tween(150, easing = SheetEaseOut)) using
+                SizeTransform(clip = true) { _, _ ->
+                    spring(dampingRatio = 0.90f, stiffness = 360f)
+                }
         },
         contentAlignment = Alignment.TopCenter,
         label = "homeTopHeader",
@@ -863,11 +877,17 @@ private fun HomeHostList(
                             }
                         },
                         onError = if (settledProblem != null) {
-                            { actions.onBrowse(); onOverlay(HomeOverlay.HostError(host)) }
+                            {
+                                actions.onBrowse()
+                                onOverlay(HomeOverlay.HostError(host))
+                            }
                         } else {
                             null
                         },
-                        onMenu = { actions.onBrowse(); onOverlay(HomeOverlay.HostMenu(host)) },
+                        onMenu = {
+                            actions.onBrowse()
+                            onOverlay(HomeOverlay.HostMenu(host))
+                        },
                     )
                     if (state != null) HostNotice(state) { actions.onDismissHostNotice(host.id, it) }
                 }
@@ -935,8 +955,8 @@ private fun HomeHostList(
                                                 HomeOverlay.RenameSession(
                                                     host.id,
                                                     row.session.id,
-                                                    row.session.label
-                                                )
+                                                    row.session.label,
+                                                ),
                                             )
                                         },
                                     )
@@ -981,7 +1001,9 @@ private fun HomeHostList(
                                         view = view,
                                         state = state,
                                         opening = sessionOpening,
-                                        open = detail && showViews && selectedHostId == host.id && state.activeSessionId == row.session.id,
+                                        open =
+                                        detail && showViews && selectedHostId == host.id &&
+                                            state.activeSessionId == row.session.id,
                                         swipeEnabled = live && !searchOpen,
                                         onOpen = { windowId ->
                                             actions.onOpenTab(host, row.session.id, windowId, null)
@@ -993,8 +1015,8 @@ private fun HomeHostList(
                                                     row.session.id,
                                                     windowId,
                                                     label,
-                                                    defaultTitle
-                                                )
+                                                    defaultTitle,
+                                                ),
                                             )
                                         },
                                         onCloseTab = { windowId ->
@@ -1014,8 +1036,12 @@ private fun HomeHostList(
                 NotFound(
                     text = stringResource(
                         when {
-                            visibleHostsEmpty && hostFilterMode == HostFilterMode.Online -> R.string.host_filter_no_online
-                            visibleHostsEmpty && hostFilterMode == HostFilterMode.Selected -> R.string.host_filter_no_selected
+                            visibleHostsEmpty && hostFilterMode == HostFilterMode.Online ->
+                                R.string.host_filter_no_online
+
+                            visibleHostsEmpty && hostFilterMode == HostFilterMode.Selected ->
+                                R.string.host_filter_no_selected
+
                             else -> R.string.search_none
                         },
                     ),
@@ -1080,6 +1106,7 @@ private fun HomeOverlays(
 ) {
     when (overlay) {
         null, HomeOverlay.AddMenu, HomeOverlay.EyeMenu, is HomeOverlay.SessionMenu -> Unit
+
         HomeOverlay.HostFilter -> HostFilterSheet(
             hosts = hosts,
             hostStates = hostStates,
@@ -1301,10 +1328,7 @@ private fun HostConnectingSpinner(modifier: Modifier = Modifier) {
 
 /** A recent action failure on a connected host (e.g. a server-rejected session or tab action). */
 @Composable
-private fun HostNotice(
-    state: PocketState,
-    onDismiss: (Long) -> Unit,
-) {
+private fun HostNotice(state: PocketState, onDismiss: (Long) -> Unit) {
     val notice = state.notice ?: return
     Row(
         Modifier.fillMaxWidth().heightIn(min = 48.dp).clip(RoundedCornerShape(Radius.chip))
@@ -1359,8 +1383,14 @@ private fun SessionHeader(
             .semantics {
                 if (live) {
                     customActions = listOf(
-                        CustomAccessibilityAction(renameLabel) { onRename(); true },
-                        CustomAccessibilityAction(closeLabel) { onClose(); true },
+                        CustomAccessibilityAction(renameLabel) {
+                            onRename()
+                            true
+                        },
+                        CustomAccessibilityAction(closeLabel) {
+                            onClose()
+                            true
+                        },
                     )
                 }
             }
@@ -1383,7 +1413,7 @@ private fun SessionHeader(
                     detail,
                     color = if (opening) Colors.accent else Colors.muted,
                     fontSize = TextStyles.label,
-                    maxLines = 1
+                    maxLines = 1,
                 )
             }
         }
@@ -1595,7 +1625,7 @@ private fun EmptyTabs(text: String, canOpen: Boolean, onOpen: () -> Unit) {
                 stringResource(R.string.session_tap_open),
                 color = Colors.accent,
                 fontSize = TextStyles.subhead,
-                fontWeight = FontWeight.Medium
+                fontWeight = FontWeight.Medium,
             )
         }
     }
@@ -1692,12 +1722,7 @@ private fun FloatingControls(
 
 /** The platform's search bar: a 50 dp pill, back on the left, clear on the right. */
 @Composable
-private fun SearchBar(
-    query: String,
-    onQuery: (String) -> Unit,
-    onClose: () -> Unit,
-    horizontalPadding: Dp,
-) {
+private fun SearchBar(query: String, onQuery: (String) -> Unit, onClose: () -> Unit, horizontalPadding: Dp) {
     Field(
         value = query,
         modifier = Modifier.padding(horizontal = horizontalPadding, vertical = 8.dp),
@@ -1735,7 +1760,7 @@ private fun EmptyHome(onAdd: () -> Unit, contentMaxWidth: Dp) {
                 stringResource(R.string.home_no_hosts),
                 color = Colors.ink,
                 fontSize = TextStyles.display,
-                fontWeight = FontWeight.SemiBold
+                fontWeight = FontWeight.SemiBold,
             )
             Spacer(Modifier.height(8.dp))
             Text(

@@ -46,7 +46,7 @@ class RexModelsTest {
             listOf(
                 "b1" to listOf(0f, 0f, 0.5f, 1f),
                 "b2" to listOf(0.5f, 0f, 0.5f, 0.5f),
-                "b3" to listOf(0.5f, 0.5f, 0.5f, 0.5f)
+                "b3" to listOf(0.5f, 0.5f, 0.5f, 0.5f),
             ),
             window.placements.map { it.blockId to listOf(it.x, it.y, it.width, it.height) },
         )
@@ -396,7 +396,6 @@ class RexModelsTest {
         val view = view(active = "w1", window("w1", focused = "a", "a", "b"), window("w2", focused = "c", "c"))
         assertEquals(3, view.allBlocks().size)
     }
-
 
     @Test
     fun aSessionListedTwiceKeepsOneRow() {

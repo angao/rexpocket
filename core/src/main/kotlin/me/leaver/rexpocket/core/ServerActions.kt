@@ -11,10 +11,7 @@ import org.json.JSONObject
 const val SERVER_ACTIONS_API_REVISION = 17
 
 /** One required argument declared by a configuration-file action's JSON Schema. */
-data class ServerActionArg(
-    val name: String,
-    val description: String?,
-)
+data class ServerActionArg(val name: String, val description: String?)
 
 enum class ServerActionKind { Lua, Block }
 
@@ -33,10 +30,7 @@ data class ServerAction(
 )
 
 /** Parsed result of `client.keymap`: the palette-visible actions and the config hash they came from. */
-internal data class KeymapSnapshot(
-    val actions: List<ServerAction>,
-    val hash: String,
-)
+internal data class KeymapSnapshot(val actions: List<ServerAction>, val hash: String)
 
 enum class PromptKind { Input, Pick }
 
@@ -102,7 +96,13 @@ internal fun parseKeymapSnapshot(obj: JSONObject): KeymapSnapshot {
             val description = item.optTrimmedString("description")
             val category = item.optTrimmedString("category") ?: DEFAULT_ACTION_CATEGORY
             val keywords = item.optNullableString("keywords")?.trim().orEmpty()
-            val requiredArgs = if (kind == ServerActionKind.Lua) parseRequiredArgs(item.optJSONObject("args")) else emptyList()
+            val requiredArgs = if (kind ==
+                ServerActionKind.Lua
+            ) {
+                parseRequiredArgs(item.optJSONObject("args"))
+            } else {
+                emptyList()
+            }
             add(
                 ServerAction(
                     name = name,

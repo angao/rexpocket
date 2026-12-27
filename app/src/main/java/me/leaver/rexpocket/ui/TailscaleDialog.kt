@@ -44,7 +44,8 @@ internal fun tailnetState(status: TailscaleStatus): String = when (status.backen
 }
 
 @Composable
-internal fun TailscaleEditorHost(model: RexViewModel, onDismiss: () -> Unit) {
+internal fun TailscaleEditorHost(onDismiss: () -> Unit) {
+    val model = rexViewModel()
     val tailscale by model.tailscale.collectAsStateWithLifecycle()
     val tailscaleStatus by model.tailscaleStatus.collectAsStateWithLifecycle()
     val tailnetError by model.tailnetError.collectAsStateWithLifecycle()
@@ -90,128 +91,130 @@ private fun TailscaleEditor(
     val confirmLabel = stringResource(
         if (mode == TailscaleMode.BuiltIn && !builtInJoined) R.string.tailscale_join else R.string.action_save,
     )
-    SheetActionHeader(
-        title = stringResource(R.string.tailscale_title),
-        canConfirm = canConfirm,
-        onCancel = onCancel,
-        onConfirm = {
-            if (mode == TailscaleMode.BuiltIn) {
-                normalizedUrl?.let { onJoin(hostname, it) }
-            } else {
-                onUseExternal()
-            }
-        },
-        confirmLabel = confirmLabel,
-    )
-
-    Spacer(Modifier.height(12.dp))
-    GlassSegmentedControl(
-        options = listOf(
-            TailscaleMode.BuiltIn to stringResource(R.string.tailscale_mode_built_in),
-            TailscaleMode.External to stringResource(R.string.tailscale_mode_external),
-        ),
-        selected = mode,
-        onSelect = { mode = it },
-        modifier = Modifier.fillMaxWidth(),
-    )
-
-    Spacer(Modifier.height(16.dp))
-    if (mode == TailscaleMode.BuiltIn) {
-        Field(
-            hint = stringResource(R.string.tailscale_hostname),
-            value = hostname,
-            placeholder = defaultNodeName,
-            onChange = { hostname = it },
+    Column(Modifier.fillMaxWidth()) {
+        SheetActionHeader(
+            title = stringResource(R.string.tailscale_title),
+            canConfirm = canConfirm,
+            onCancel = onCancel,
+            onConfirm = {
+                if (mode == TailscaleMode.BuiltIn) {
+                    normalizedUrl?.let { onJoin(hostname, it) }
+                } else {
+                    onUseExternal()
+                }
+            },
+            confirmLabel = confirmLabel,
         )
-        Spacer(Modifier.height(10.dp))
-        Field(
-            hint = stringResource(R.string.tailscale_control_url),
-            value = controlUrl,
-            placeholder = "https://headscale.example.com",
-            onChange = { controlUrl = it },
+
+        Spacer(Modifier.height(12.dp))
+        GlassSegmentedControl(
+            options = listOf(
+                TailscaleMode.BuiltIn to stringResource(R.string.tailscale_mode_built_in),
+                TailscaleMode.External to stringResource(R.string.tailscale_mode_external),
+            ),
+            selected = mode,
+            onSelect = { mode = it },
+            modifier = Modifier.fillMaxWidth(),
         )
-        Column(
-            Modifier.padding(start = 16.dp, end = 16.dp, top = 10.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            if (controlUrl.isNotBlank() && normalizedUrl == null) {
-                Text(
-                    stringResource(R.string.tailscale_control_url_invalid),
-                    color = Colors.danger,
-                    fontSize = TextStyles.label,
-                )
-            }
-            if (builtInJoined) {
-                Text(
-                    listOfNotNull(
-                        state.ifBlank { null },
-                        status.networkName.ifBlank { null },
-                    ).joinToString(" · ").ifBlank { stringResource(R.string.tailscale_state_starting) },
-                    color = if (status.backendState == "Running") Colors.accent else Colors.amber,
-                    fontSize = TextStyles.label,
-                )
-            }
-            error?.let { Text(it, color = Colors.danger, fontSize = TextStyles.label) }
-            if (status.loginLinkRejected) {
-                Text(
-                    stringResource(R.string.tailscale_login_link_rejected),
-                    color = Colors.danger,
-                    fontSize = TextStyles.label,
-                )
-            }
-            if (status.authUrl.isNotBlank()) {
-                Box(
-                    Modifier
-                        .heightIn(min = 48.dp)
-                        .clip(RoundedCornerShape(Radius.chip))
-                        .combinedClickable(
-                            role = Role.Button,
-                            onClick = {
-                                openLink(
-                                    context,
-                                    status.authUrl,
-                                    copied = R.string.tailscale_login_copied,
-                                )
-                            },
-                            onLongClick = {
-                                clipboardSet(context, status.authUrl)
-                                toast(context, R.string.tailscale_login_copied)
-                            },
-                        )
-                        .padding(vertical = 4.dp),
-                    contentAlignment = Alignment.CenterStart,
-                ) {
+
+        Spacer(Modifier.height(16.dp))
+        if (mode == TailscaleMode.BuiltIn) {
+            Field(
+                hint = stringResource(R.string.tailscale_hostname),
+                value = hostname,
+                placeholder = defaultNodeName,
+                onChange = { hostname = it },
+            )
+            Spacer(Modifier.height(10.dp))
+            Field(
+                hint = stringResource(R.string.tailscale_control_url),
+                value = controlUrl,
+                placeholder = "https://headscale.example.com",
+                onChange = { controlUrl = it },
+            )
+            Column(
+                Modifier.padding(start = 16.dp, end = 16.dp, top = 10.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                if (controlUrl.isNotBlank() && normalizedUrl == null) {
                     Text(
-                        status.authUrl,
-                        color = Colors.accent,
+                        stringResource(R.string.tailscale_control_url_invalid),
+                        color = Colors.danger,
                         fontSize = TextStyles.label,
-                        fontFamily = FontFamily.Monospace,
                     )
                 }
+                if (builtInJoined) {
+                    Text(
+                        listOfNotNull(
+                            state.ifBlank { null },
+                            status.networkName.ifBlank { null },
+                        ).joinToString(" · ").ifBlank { stringResource(R.string.tailscale_state_starting) },
+                        color = if (status.backendState == "Running") Colors.accent else Colors.amber,
+                        fontSize = TextStyles.label,
+                    )
+                }
+                error?.let { Text(it, color = Colors.danger, fontSize = TextStyles.label) }
+                if (status.loginLinkRejected) {
+                    Text(
+                        stringResource(R.string.tailscale_login_link_rejected),
+                        color = Colors.danger,
+                        fontSize = TextStyles.label,
+                    )
+                }
+                if (status.authUrl.isNotBlank()) {
+                    Box(
+                        Modifier
+                            .heightIn(min = 48.dp)
+                            .clip(RoundedCornerShape(Radius.chip))
+                            .combinedClickable(
+                                role = Role.Button,
+                                onClick = {
+                                    openLink(
+                                        context,
+                                        status.authUrl,
+                                        copied = R.string.tailscale_login_copied,
+                                    )
+                                },
+                                onLongClick = {
+                                    clipboardSet(context, status.authUrl)
+                                    toast(context, R.string.tailscale_login_copied)
+                                },
+                            )
+                            .padding(vertical = 4.dp),
+                        contentAlignment = Alignment.CenterStart,
+                    ) {
+                        Text(
+                            status.authUrl,
+                            color = Colors.accent,
+                            fontSize = TextStyles.label,
+                            fontFamily = FontFamily.Monospace,
+                        )
+                    }
+                    Text(
+                        stringResource(R.string.tailscale_login_hint),
+                        color = Colors.muted,
+                        fontSize = TextStyles.label,
+                        lineHeight = labelLeading,
+                    )
+                }
+                val hint = if (controlUrl.isBlank()) R.string.tailscale_hint else R.string.tailscale_headscale_hint
                 Text(
-                    stringResource(R.string.tailscale_login_hint),
+                    stringResource(hint),
                     color = Colors.muted,
                     fontSize = TextStyles.label,
                     lineHeight = labelLeading,
                 )
             }
-            val hint = if (controlUrl.isBlank()) R.string.tailscale_hint else R.string.tailscale_headscale_hint
-            Text(
-                stringResource(hint),
-                color = Colors.muted,
-                fontSize = TextStyles.label,
-                lineHeight = labelLeading,
-            )
+            if (builtInJoined) {
+                Spacer(Modifier.height(16.dp))
+                SheetCapsuleButton(
+                    label = stringResource(R.string.tailscale_leave),
+                    icon = R.drawable.ic_close,
+                    onClick = onLeave,
+                )
+            }
+        } else {
+            SheetFooter(stringResource(R.string.tailscale_external_hint), verticalPadding = 0.dp)
         }
-        if (builtInJoined) {
-            Spacer(Modifier.height(16.dp))
-            SheetCapsuleButton(
-                label = stringResource(R.string.tailscale_leave),
-                icon = R.drawable.ic_close,
-                onClick = onLeave,
-            )
-        }
-    } else {
-        SheetFooter(stringResource(R.string.tailscale_external_hint), verticalPadding = 0.dp)
     }
 }

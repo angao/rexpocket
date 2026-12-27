@@ -16,10 +16,8 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.first
-import kotlin.time.Duration.Companion.milliseconds
 import kotlinx.coroutines.withTimeoutOrNull
 import me.leaver.rexpocket.BuildConfig
-import me.leaver.rexpocket.singleThreadExecutor
 import me.leaver.rexpocket.core.AwayCheck
 import me.leaver.rexpocket.core.TailnetPath
 import me.leaver.rexpocket.core.forEachObject
@@ -28,12 +26,14 @@ import me.leaver.rexpocket.diagnostics.Diagnostics
 import me.leaver.rexpocket.go.tailnet.Node
 import me.leaver.rexpocket.go.tailnet.Platform
 import me.leaver.rexpocket.go.tailnet.Tailnet
+import me.leaver.rexpocket.singleThreadExecutor
 import org.json.JSONArray
 import org.json.JSONObject
 import java.net.Authenticator
 import java.net.PasswordAuthentication
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
+import kotlin.time.Duration.Companion.milliseconds
 
 /** Android's SOCKS Socket implementation asks the process authenticator for RFC 1929 credentials. */
 internal object TailnetProxyAuth : Authenticator() {
@@ -82,15 +82,11 @@ const val LOG_TAG = "RexPocketTS"
 class TailscaleBox(context: Context) {
     private val context: Context = context.applicationContext
     private val _status = MutableStateFlow(TailscaleStatus())
+
     /** Live node state, so the home screen can say whether it still needs a login. */
     val status: StateFlow<TailscaleStatus> = _status
 
-    private class RunningNode(
-        val node: Node,
-        val hostname: String,
-        val controlUrl: String,
-        val port: Int,
-    )
+    private class RunningNode(val node: Node, val hostname: String, val controlUrl: String, val port: Int)
 
     @Volatile private var running: RunningNode? = null
 
@@ -139,7 +135,8 @@ class TailscaleBox(context: Context) {
         /** Seeds existing matching networks after registration without reviving lost or stale entries. */
         fun seed() {
             manager.forEachSystemNetwork { network ->
-                val caps = runCatching { manager.getNetworkCapabilities(network) }.getOrNull() ?: return@forEachSystemNetwork
+                val caps =
+                    runCatching { manager.getNetworkCapabilities(network) }.getOrNull() ?: return@forEachSystemNetwork
                 if (!request.canBeSatisfiedBy(caps)) return@forEachSystemNetwork
                 val link = runCatching { manager.getLinkProperties(network) }.getOrNull()
                 synchronized(seedLock) {
@@ -172,11 +169,21 @@ class TailscaleBox(context: Context) {
     fun start(hostname: String, controlUrl: String = ""): Int {
         val current = running
         if (current != null && current.hostname == hostname && current.controlUrl == controlUrl) {
-            Diagnostics.event(LOG_TAG, "reusing the node on port ${current.port} (hostname=${hostname.ifBlank { "default" }})")
+            Diagnostics.event(
+                LOG_TAG,
+                "reusing the node on port ${current.port} (hostname=${hostname.ifBlank {
+                    "default"
+                }})",
+            )
             return current.port
         }
         if (current != null) {
-            Diagnostics.event(LOG_TAG, "restarting the node: settings changed (hostname=${hostname.ifBlank { "default" }})")
+            Diagnostics.event(
+                LOG_TAG,
+                "restarting the node: settings changed (hostname=${hostname.ifBlank {
+                    "default"
+                }})",
+            )
         }
         Diagnostics.event(LOG_TAG, "starting the node (hostname=${hostname.ifBlank { "default" }})")
         stopLocked()
@@ -264,7 +271,9 @@ class TailscaleBox(context: Context) {
     private fun performNetworkReset(reason: String) {
         val current = running?.node ?: return
         Diagnostics.event(LOG_TAG, "resetting the node's paths: $reason")
-        runCatching { current.networkChanged() }.onFailure { Diagnostics.event(LOG_TAG, "network reset failed: ${it.message}") }
+        runCatching {
+            current.networkChanged()
+        }.onFailure { Diagnostics.event(LOG_TAG, "network reset failed: ${it.message}") }
     }
 
     /**
@@ -346,8 +355,13 @@ class TailscaleBox(context: Context) {
         if (running == null) return
         val network = networkFingerprint()
         when (away.returned(network)) {
-            AwayCheck.Verdict.Unchanged -> Diagnostics.event(LOG_TAG, "app back on the same network: the node's paths stay")
+            AwayCheck.Verdict.Unchanged -> Diagnostics.event(
+                LOG_TAG,
+                "app back on the same network: the node's paths stay",
+            )
+
             AwayCheck.Verdict.Changed -> scheduleNetworkReset("app back on a different network (${networkLabel()})")
+
             AwayCheck.Verdict.Offline -> Diagnostics.event(LOG_TAG, "app back with no network: waiting for one")
         }
     }
@@ -414,7 +428,8 @@ class TailscaleBox(context: Context) {
                 val found = HashMap<String, String>()
                 val list = o.optJSONArray("peers")
                 list.forEachObject { peer ->
-                    val first = peer.optJSONArray("ips")?.optString(0)?.takeIf { it.isNotEmpty() } ?: return@forEachObject
+                    val first =
+                        peer.optJSONArray("ips")?.optString(0)?.takeIf { it.isNotEmpty() } ?: return@forEachObject
                     peer.optString("dnsName").lowercase().takeIf { it.isNotEmpty() }?.let { found[it] = first }
                     peer.optString("hostName").lowercase().takeIf { it.isNotEmpty() }?.let { found[it] = first }
                 }
@@ -479,7 +494,8 @@ class TailscaleBox(context: Context) {
             forEachNetwork(manager, includeLinks = true) { network, caps, link ->
                 if (link == null || caps == null) return@forEachNetwork
                 val name = link.interfaceName ?: return@forEachNetwork
-                val java = runCatching { java.net.NetworkInterface.getByName(name) }.getOrNull() ?: return@forEachNetwork
+                val java =
+                    runCatching { java.net.NetworkInterface.getByName(name) }.getOrNull() ?: return@forEachNetwork
                 out.put(
                     JSONObject()
                         .put("name", name)
@@ -562,7 +578,9 @@ class TailscaleBox(context: Context) {
             if (caps == null ||
                 !caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) ||
                 caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)
-            ) return@forEachNetwork
+            ) {
+                return@forEachNetwork
+            }
             var s = if (caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)) 100 else 0
             s += when {
                 caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET) -> 30
@@ -627,11 +645,7 @@ fun defaultHostname(context: Context): String {
     return resolveDefaultHostname(deviceName, Build.MANUFACTURER, Build.MODEL)
 }
 
-internal fun resolveDefaultHostname(
-    deviceName: String?,
-    manufacturer: String?,
-    model: String?,
-): String {
+internal fun resolveDefaultHostname(deviceName: String?, manufacturer: String?, model: String?): String {
     val asciiDeviceName = deviceName?.trim()?.takeIf { name ->
         name.isNotEmpty() && name.none { it.code > 127 && it.isLetter() }
     }

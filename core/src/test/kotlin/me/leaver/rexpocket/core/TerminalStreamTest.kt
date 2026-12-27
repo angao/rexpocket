@@ -58,11 +58,11 @@ class TerminalStreamTest {
         MockWebServer().use { server ->
             server.enqueue(
                 MockResponse().withWebSocketUpgrade(listener(1))
-                    .setHeader("Sec-WebSocket-Protocol", TerminalStream.PROTOCOL)
+                    .setHeader("Sec-WebSocket-Protocol", TerminalStream.PROTOCOL),
             )
             server.enqueue(
                 MockResponse().withWebSocketUpgrade(listener(2))
-                    .setHeader("Sec-WebSocket-Protocol", TerminalStream.PROTOCOL)
+                    .setHeader("Sec-WebSocket-Protocol", TerminalStream.PROTOCOL),
             )
             val tickets = AtomicInteger(0)
             var dropped = false
@@ -146,15 +146,15 @@ class TerminalStreamTest {
         MockWebServer().use { server ->
             server.enqueue(
                 MockResponse().withWebSocketUpgrade(listener(1))
-                    .setHeader("Sec-WebSocket-Protocol", TerminalStream.PROTOCOL)
+                    .setHeader("Sec-WebSocket-Protocol", TerminalStream.PROTOCOL),
             )
             server.enqueue(
                 MockResponse().withWebSocketUpgrade(listener(2))
-                    .setHeader("Sec-WebSocket-Protocol", TerminalStream.PROTOCOL)
+                    .setHeader("Sec-WebSocket-Protocol", TerminalStream.PROTOCOL),
             )
             server.enqueue(
                 MockResponse().withWebSocketUpgrade(listener(3))
-                    .setHeader("Sec-WebSocket-Protocol", TerminalStream.PROTOCOL)
+                    .setHeader("Sec-WebSocket-Protocol", TerminalStream.PROTOCOL),
             )
             val stream = TerminalStream(
                 Endpoint(server.hostName, server.port, plaintext = true),
@@ -202,7 +202,7 @@ class TerminalStreamTest {
             repeat(8) {
                 server.enqueue(
                     MockResponse().withWebSocketUpgrade(listener())
-                        .setHeader("Sec-WebSocket-Protocol", TerminalStream.PROTOCOL)
+                        .setHeader("Sec-WebSocket-Protocol", TerminalStream.PROTOCOL),
                 )
             }
             val stream = TerminalStream(
@@ -268,8 +268,16 @@ class TerminalStreamTest {
         }
 
         MockWebServer().use { server ->
-            server.enqueue(MockResponse().withWebSocketUpgrade(listener(1)).setHeader("Sec-WebSocket-Protocol", TerminalStream.PROTOCOL))
-            server.enqueue(MockResponse().withWebSocketUpgrade(listener(2)).setHeader("Sec-WebSocket-Protocol", TerminalStream.PROTOCOL))
+            server.enqueue(
+                MockResponse().withWebSocketUpgrade(
+                    listener(1),
+                ).setHeader("Sec-WebSocket-Protocol", TerminalStream.PROTOCOL),
+            )
+            server.enqueue(
+                MockResponse().withWebSocketUpgrade(
+                    listener(2),
+                ).setHeader("Sec-WebSocket-Protocol", TerminalStream.PROTOCOL),
+            )
             val stream = TerminalStream(
                 Endpoint(server.hostName, server.port, plaintext = true),
                 { RexClient.defaultHttp() },
@@ -295,7 +303,11 @@ class TerminalStreamTest {
             }
             try {
                 withTimeout(10_000) { freshOutput.await() }
-                assertEquals("overflow must reconnect with HELLO (0x01), not RESUME (0x02)", listOf(0x01, 0x01), opcodes)
+                assertEquals(
+                    "overflow must reconnect with HELLO (0x01), not RESUME (0x02)",
+                    listOf(0x01, 0x01),
+                    opcodes,
+                )
                 assertEquals(2, tickets.get())
                 assertEquals(listOf("fresh"), outputs)
             } finally {
@@ -330,8 +342,16 @@ class TerminalStreamTest {
             }
         }
         MockWebServer().use { server ->
-            server.enqueue(MockResponse().withWebSocketUpgrade(listener).setHeader("Sec-WebSocket-Protocol", TerminalStream.PROTOCOL))
-            server.enqueue(MockResponse().withWebSocketUpgrade(listener).setHeader("Sec-WebSocket-Protocol", TerminalStream.PROTOCOL))
+            server.enqueue(
+                MockResponse().withWebSocketUpgrade(
+                    listener,
+                ).setHeader("Sec-WebSocket-Protocol", TerminalStream.PROTOCOL),
+            )
+            server.enqueue(
+                MockResponse().withWebSocketUpgrade(
+                    listener,
+                ).setHeader("Sec-WebSocket-Protocol", TerminalStream.PROTOCOL),
+            )
             val stream = TerminalStream(
                 Endpoint(server.hostName, server.port, plaintext = true),
                 { RexClient.defaultHttp() },
@@ -401,8 +421,16 @@ class TerminalStreamTest {
             }
         }
         MockWebServer().use { server ->
-            server.enqueue(MockResponse().withWebSocketUpgrade(listener).setHeader("Sec-WebSocket-Protocol", TerminalStream.PROTOCOL))
-            server.enqueue(MockResponse().withWebSocketUpgrade(listener).setHeader("Sec-WebSocket-Protocol", TerminalStream.PROTOCOL))
+            server.enqueue(
+                MockResponse().withWebSocketUpgrade(
+                    listener,
+                ).setHeader("Sec-WebSocket-Protocol", TerminalStream.PROTOCOL),
+            )
+            server.enqueue(
+                MockResponse().withWebSocketUpgrade(
+                    listener,
+                ).setHeader("Sec-WebSocket-Protocol", TerminalStream.PROTOCOL),
+            )
             val stream = TerminalStream(
                 Endpoint(server.hostName, server.port, plaintext = true),
                 { RexClient.defaultHttp() },

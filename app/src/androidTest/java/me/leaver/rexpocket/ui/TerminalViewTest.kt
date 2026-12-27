@@ -33,8 +33,11 @@ class TerminalViewTest {
         selection = 0xFFFFCC00.toInt(),
     )
     private val sent = StringBuilder()
+
     @Volatile private var resized: List<Int>? = null
+
     @Volatile private var cellWidthPx = 0
+
     @Volatile private var cellHeightPx = 0
     private lateinit var session: TerminalSession
     private lateinit var view: TerminalView
@@ -86,7 +89,7 @@ class TerminalViewTest {
 
     private fun frame(): TerminalFrame = requireNotNull(session.frame())
 
-    /** Whether anything but [color] was drawn in the probe block at the top left of cell [column],[row]. */
+    /** Whether anything but [color] was drawn in the probe block at the top left of cell [column], [row]. */
     private fun Bitmap.cellHas(column: Int, row: Int, other: Int): Boolean {
         for (y in row * CELL_PROBE_H until (row + 1) * CELL_PROBE_H) {
             for (x in column * CELL_PROBE_W until (column + 1) * CELL_PROBE_W) if (getPixel(x, y) != other) return true
@@ -114,7 +117,15 @@ class TerminalViewTest {
         assertEquals(2, cursorColumn)
         // The cursor is a block in the theme's cursor colour just after the text.
         var cursorPixels = 0
-        for (y in 0 until CELL_PROBE_H) for (x in 0 until WIDTH) if (picture.getPixel(x, y) == theme.cursor) cursorPixels++
+        for (y in 0 until CELL_PROBE_H) {
+            for (x in 0 until WIDTH) {
+                if (picture.getPixel(x, y) ==
+                    theme.cursor
+                ) {
+                    cursorPixels++
+                }
+            }
+        }
         assertTrue("cursor pixels: $cursorPixels", cursorPixels > 20)
     }
 
@@ -126,10 +137,12 @@ class TerminalViewTest {
         val red = 0xFFC80000.toInt()
         var redSeen = false
         var inkSeen = false
-        for (y in 0 until CELL_PROBE_H) for (x in 0 until WIDTH / 4) {
-            val px = picture.getPixel(x, y)
-            if (px == red) redSeen = true
-            if (px == theme.foreground) inkSeen = true
+        for (y in 0 until CELL_PROBE_H) {
+            for (x in 0 until WIDTH / 4) {
+                val px = picture.getPixel(x, y)
+                if (px == red) redSeen = true
+                if (px == theme.foreground) inkSeen = true
+            }
         }
         assertTrue("the program's own background colour", redSeen)
         assertTrue("reverse video fills the cell with the foreground", inkSeen)
@@ -158,7 +171,10 @@ class TerminalViewTest {
         feed("\u001b[?1000h\u001b[?1006h")
         tap(40f, 40f)
         assertEquals(2, tapped)
-        assertTrue("an SGR press and release: $sent", sent.toString().matches(Regex("\u001b\\[<0;\\d+;\\d+M\u001b\\[<0;\\d+;\\d+m")))
+        assertTrue(
+            "an SGR press and release: $sent",
+            sent.toString().matches(Regex("\u001b\\[<0;\\d+;\\d+M\u001b\\[<0;\\d+;\\d+m")),
+        )
     }
 
     @Test
@@ -207,7 +223,7 @@ class TerminalViewTest {
         longPress(x = 12.5f * cellWidthPx, y = 0.5f * cellHeightPx)
 
         assertEquals(
-            "cell=${cellWidthPx}x${cellHeightPx}, resized=$resized, selected=${onMainResult { view.selectedText() }}",
+            "cell=${cellWidthPx}x$cellHeightPx, resized=$resized, selected=${onMainResult { view.selectedText() }}",
             "https://example.com/pull/7",
             link,
         )
@@ -222,7 +238,15 @@ class TerminalViewTest {
         assertEquals("alpha", onMainResult { view.selectedText() })
         val picture = render()
         var highlighted = 0
-        for (y in 0 until CELL_PROBE_H) for (x in 0 until WIDTH) if (picture.getPixel(x, y) == theme.selection) highlighted++
+        for (y in 0 until CELL_PROBE_H) {
+            for (x in 0 until WIDTH) {
+                if (picture.getPixel(x, y) ==
+                    theme.selection
+                ) {
+                    highlighted++
+                }
+            }
+        }
         assertTrue("selection highlight pixels: $highlighted", highlighted > 50)
     }
 
@@ -242,10 +266,12 @@ class TerminalViewTest {
         val withCursor = render()
         var cursorBgPixels = 0
         var cursorTextPixels = 0
-        for (y in 0 until CELL_PROBE_H * 4) for (x in 0 until CELL_PROBE_W * 4) {
-            when (withCursor.getPixel(x, y)) {
-                draculaLike.cursor -> cursorBgPixels++
-                draculaLike.cursorText -> cursorTextPixels++
+        for (y in 0 until CELL_PROBE_H * 4) {
+            for (x in 0 until CELL_PROBE_W * 4) {
+                when (withCursor.getPixel(x, y)) {
+                    draculaLike.cursor -> cursorBgPixels++
+                    draculaLike.cursorText -> cursorTextPixels++
+                }
             }
         }
         assertTrue("cursor fill pixels: $cursorBgPixels", cursorBgPixels > 10)
@@ -256,10 +282,12 @@ class TerminalViewTest {
         val withSelection = render()
         var selectionBgPixels = 0
         var selectionFgPixels = 0
-        for (y in 0 until CELL_PROBE_H * 4) for (x in 0 until WIDTH / 2) {
-            when (withSelection.getPixel(x, y)) {
-                draculaLike.selection -> selectionBgPixels++
-                draculaLike.selectionForeground -> selectionFgPixels++
+        for (y in 0 until CELL_PROBE_H * 4) {
+            for (x in 0 until WIDTH / 2) {
+                when (withSelection.getPixel(x, y)) {
+                    draculaLike.selection -> selectionBgPixels++
+                    draculaLike.selectionForeground -> selectionFgPixels++
+                }
             }
         }
         assertTrue("selection bg pixels: $selectionBgPixels", selectionBgPixels > 50)
@@ -268,9 +296,17 @@ class TerminalViewTest {
 
     @Test
     fun theKeyboardsKeysReachTheProgramWhoseModesTheyFollow() {
-        onMain { assertTrue(view.onKeyDown(android.view.KeyEvent.KEYCODE_DPAD_UP, key(android.view.KeyEvent.KEYCODE_DPAD_UP))) }
+        onMain {
+            assertTrue(
+                view.onKeyDown(android.view.KeyEvent.KEYCODE_DPAD_UP, key(android.view.KeyEvent.KEYCODE_DPAD_UP)),
+            )
+        }
         feed("\u001b[?1h")
-        onMain { assertTrue(view.onKeyDown(android.view.KeyEvent.KEYCODE_DPAD_UP, key(android.view.KeyEvent.KEYCODE_DPAD_UP))) }
+        onMain {
+            assertTrue(
+                view.onKeyDown(android.view.KeyEvent.KEYCODE_DPAD_UP, key(android.view.KeyEvent.KEYCODE_DPAD_UP)),
+            )
+        }
 
         assertEquals("\u001b[A\u001bOA", sent.toString())
     }
@@ -323,6 +359,7 @@ class TerminalViewTest {
     private companion object {
         const val WIDTH = 720
         const val HEIGHT = 900
+
         // 12sp at the density of a test device is some 30-50 px wide; a probe this size sits inside one.
         const val CELL_PROBE_W = 6
         const val CELL_PROBE_H = 12

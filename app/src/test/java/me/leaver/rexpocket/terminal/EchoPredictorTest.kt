@@ -132,7 +132,13 @@ class EchoPredictorTest {
         val frame = frameOf(cursorX = 2, cursorY = 0)
         assertTrue(predictor.onInput("a".toByteArray(), frame, nowMs = 1_000L, srttMs = 150L))
         // Trigger a mismatch cooldown on pane A.
-        assertTrue(predictor.reconcile(frameOf(cursorX = 3, cursorY = 0, cells = mapOf((2 to 0) to 'x')), nowMs = 1_050L, srttMs = 150L))
+        assertTrue(
+            predictor.reconcile(
+                frameOf(cursorX = 3, cursorY = 0, cells = mapOf((2 to 0) to 'x')),
+                nowMs = 1_050L,
+                srttMs = 150L,
+            ),
+        )
         // Switching to pane B resets echo trust (never echoes passwords before probe) and cooldown.
         predictor.reset()
         assertFalse(predictor.isRemoteEchoEnabled)

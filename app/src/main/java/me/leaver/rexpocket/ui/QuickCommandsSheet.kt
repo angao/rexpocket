@@ -183,11 +183,7 @@ internal fun SheetScope.QuickCommandsList(
 }
 
 @Composable
-private fun QuickCommandRow(
-    cmd: QuickCommand,
-    onTap: () -> Unit,
-    onRequestDelete: (AnchorBounds) -> Unit,
-) {
+private fun QuickCommandRow(cmd: QuickCommand, onTap: () -> Unit, onRequestDelete: (AnchorBounds) -> Unit) {
     val deleteAnchor = rememberAnchorBounds()
     val deleteSpoken = stringResource(R.string.quick_command_delete, cmd.label)
 

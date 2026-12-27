@@ -12,7 +12,8 @@ import java.util.Locale
 enum class AppLanguage(val tag: String) {
     System(""),
     English("en"),
-    SimplifiedChinese("zh-CN");
+    SimplifiedChinese("zh-CN"),
+    ;
 
     companion object {
         fun fromTag(tag: String?): AppLanguage {

@@ -116,15 +116,14 @@ internal class TerminalFrame(
      * [other]. Cursor-only frames reuse [rowData] and [images] by reference, letting `TerminalView`
      * skip `gridNode` re-recording and Liquid Glass backdrop invalidation.
      */
-    fun hasSameGridAs(other: TerminalFrame?): Boolean =
-        other != null &&
-            rowData === other.rowData &&
-            images === other.images &&
-            background == other.background &&
-            columns == other.columns &&
-            rows == other.rows &&
-            cellWidthPx == other.cellWidthPx &&
-            cellHeightPx == other.cellHeightPx
+    fun hasSameGridAs(other: TerminalFrame?): Boolean = other != null &&
+        rowData === other.rowData &&
+        images === other.images &&
+        background == other.background &&
+        columns == other.columns &&
+        rows == other.rows &&
+        cellWidthPx == other.cellWidthPx &&
+        cellHeightPx == other.cellHeightPx
 
     /** Whether a cell draws anything visible on top of the terminal's default background. */
     private fun hasVisibleCell(r: Row, column: Int): Boolean {
@@ -263,37 +262,48 @@ internal class TerminalFrame(
             val canReuse = previous != null &&
                 previous.columns == columns && previous.rows == rows &&
                 previous.foreground == foreground && previous.background == background
-            require(dirty == DIRTY_FULL || canReuse) { "incremental frame (dirty=$dirty) without compatible previous frame" }
+            require(dirty == DIRTY_FULL || canReuse) {
+                "incremental frame (dirty=$dirty) without compatible previous frame"
+            }
             require(imageCount >= 0 || previous != null) { "reused images without previous frame" }
             var at = HEADER
 
             val rowData: Array<Row>
             var hasBlink: Boolean
             val rescanBlink: Boolean
-            val prevForPartial = if (dirty == DIRTY_PARTIAL) checkNotNull(previous) else null
-            if (dirty == DIRTY_NONE) {
-                require(cellCount == 0) { "clean frame (dirty=0) with non-zero cell count $cellCount" }
-                val prev = checkNotNull(previous)
-                rowData = prev.rowData
-                hasBlink = prev.hasBlinkingCells
-                rescanBlink = false
-            } else if (dirty == DIRTY_PARTIAL) {
-                val prev = checkNotNull(prevForPartial)
-                require(at < wordCount) { "partial frame missing dirty row count" }
-                val dirtyRows = words[at++]
-                require(dirtyRows >= 0 && dirtyRows <= wordCount - at) { "invalid dirty row count $dirtyRows" }
-                rowData = prev.rowData.copyOf()
-                repeat(dirtyRows) {
-                    val y = words[at++]
-                    require(y in 0 until rows) { "dirty row $y outside $rows" }
-                    rowData[y] = BLANK_SENTINEL
+            val prevForPartial: TerminalFrame?
+            when (dirty) {
+                DIRTY_NONE -> {
+                    require(cellCount == 0) { "clean frame (dirty=0) with non-zero cell count $cellCount" }
+                    val prev = checkNotNull(previous)
+                    prevForPartial = null
+                    rowData = prev.rowData
+                    hasBlink = prev.hasBlinkingCells
+                    rescanBlink = false
                 }
-                hasBlink = false
-                rescanBlink = prev.hasBlinkingCells
-            } else {
-                rowData = Array(rows) { BLANK_SENTINEL }
-                hasBlink = false
-                rescanBlink = false
+
+                DIRTY_PARTIAL -> {
+                    val prev = checkNotNull(previous)
+                    prevForPartial = prev
+                    require(at < wordCount) { "partial frame missing dirty row count" }
+                    val dirtyRows = words[at++]
+                    require(dirtyRows >= 0 && dirtyRows <= wordCount - at) { "invalid dirty row count $dirtyRows" }
+                    rowData = prev.rowData.copyOf()
+                    repeat(dirtyRows) {
+                        val y = words[at++]
+                        require(y in 0 until rows) { "dirty row $y outside $rows" }
+                        rowData[y] = BLANK_SENTINEL
+                    }
+                    hasBlink = false
+                    rescanBlink = prev.hasBlinkingCells
+                }
+
+                else -> {
+                    prevForPartial = null
+                    rowData = Array(rows) { BLANK_SENTINEL }
+                    hasBlink = false
+                    rescanBlink = false
+                }
             }
 
             repeat(cellCount) {
@@ -466,6 +476,7 @@ internal class TerminalFrame(
         }
 
         private val EMPTY_INTS = IntArray(0)
+
         // Placeholder for untouched dirty rows during parse; never escapes into a returned TerminalFrame.
         private val BLANK_SENTINEL = Row.blank(0, 0, 0)
         private val IMAGE_ORDER = compareBy<TerminalImage>({ it.layer }, { it.z })

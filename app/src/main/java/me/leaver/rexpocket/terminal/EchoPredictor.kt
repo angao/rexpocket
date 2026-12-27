@@ -10,12 +10,7 @@ package me.leaver.rexpocket.terminal
  * (`com.superlogical.terminal.input_mode`).
  */
 internal class EchoPredictor {
-    data class Cell(
-        val column: Int,
-        val row: Int,
-        val ch: Char,
-        val createdAtMs: Long,
-    )
+    data class Cell(val column: Int, val row: Int, val ch: Char, val createdAtMs: Long)
 
     private val pending = ArrayList<Cell>(16)
 
@@ -29,8 +24,10 @@ internal class EchoPredictor {
     private class CellTransient {
         /** Code points locally backspaced at this cell while still in flight. */
         val chars = HashMap<Int, CharTransient>(2)
+
         /** Ambiguous code point currently visible awaiting either BS blank or confirmation, or -1. */
         var sawAmbiguousCode: Int = -1
+
         /** True while locally backspaced and not yet overwritten by a retyped prediction. */
         var openBackspace: Boolean = false
 
@@ -169,7 +166,9 @@ internal class EchoPredictor {
      */
     fun reconcile(frame: TerminalFrame, nowMs: Long, srttMs: Long): Boolean {
         if (pending.isEmpty()) {
-            if (transients.isNotEmpty() && (!remoteEchoEnabled || !canPredictFrame(frame) || nowMs > transientUntilMs)) {
+            if (transients.isNotEmpty() &&
+                (!remoteEchoEnabled || !canPredictFrame(frame) || nowMs > transientUntilMs)
+            ) {
                 clearTransients()
             }
             return false
@@ -297,17 +296,15 @@ internal class EchoPredictor {
         return frame.row(row).singleCodePoint(col) in cell.chars
     }
 
-    private fun cellKey(column: Int, row: Int): Long =
-        (row.toLong() shl 32) or (column.toLong() and 0xFFFFFFFFL)
+    private fun cellKey(column: Int, row: Int): Long = (row.toLong() shl 32) or (column.toLong() and 0xFFFFFFFFL)
 
-    private fun canPredictFrame(frame: TerminalFrame): Boolean =
-        !frame.alternateScreen &&
-            !frame.mouseTracking &&
-            frame.atBottom &&
-            frame.columns > 1 &&
-            frame.rows > 0 &&
-            frame.cursorX in 0 until frame.columns &&
-            frame.cursorY in 0 until frame.rows
+    private fun canPredictFrame(frame: TerminalFrame): Boolean = !frame.alternateScreen &&
+        !frame.mouseTracking &&
+        frame.atBottom &&
+        frame.columns > 1 &&
+        frame.rows > 0 &&
+        frame.cursorX in 0 until frame.columns &&
+        frame.cursorY in 0 until frame.rows
 
     companion object {
         /** Below this SRTT, remote echo is already snappy; stay dormant on LAN/fast links. */

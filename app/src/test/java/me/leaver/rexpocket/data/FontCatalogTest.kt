@@ -1,6 +1,10 @@
 package me.leaver.rexpocket.data
 
-import org.junit.Assert.*
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.File
 import java.security.MessageDigest
@@ -69,7 +73,10 @@ class FontCatalogTest {
             "fcdac2729fab750009af0046b23c5bb6f3a351658adb76ef6f28fdf57037d1c2",
             sha256(cjkFont),
         )
-        assertTrue("missing LXGW WenKai license at ${cjkLicense.absolutePath}", cjkLicense.isFile && cjkLicense.length() > 0L)
+        assertTrue(
+            "missing LXGW WenKai license at ${cjkLicense.absolutePath}",
+            cjkLicense.isFile && cjkLicense.length() > 0L,
+        )
         for (font in FontCatalog.fonts.filter { it.bundled }) {
             val dir = File(assetsRoot, checkNotNull(font.bundledAssetDir))
             for (asset in font.assets) {

@@ -167,7 +167,8 @@ class HostStoreTest {
     fun badKeySecretsAreTreatedAsMissingAndNotRetained() {
         val prefs = FakeSharedPreferences(
             mutableMapOf(
-                "hosts" to """[{"id":"1","label":"H","host":"10.0.0.1","port":22,"plaintext":true,"pairingAddress":"bad-cipher"}]""",
+                "hosts" to
+                    """[{"id":"1","label":"H","host":"10.0.0.1","port":22,"plaintext":true,"pairingAddress":"bad-cipher"}]""",
                 "ssh_key" to """{"label":"Old","privateKey":"bad-cipher","passphrase":""}""",
             ),
         )
@@ -228,7 +229,8 @@ class HostStoreTest {
     fun badKeyOnPairedHostPreservesPairedFlagWithoutCredentials() {
         val prefs = FakeSharedPreferences(
             mutableMapOf(
-                "hosts" to """[{"id":"p1","label":"Mac","host":"rex.paired","port":80,"plaintext":true,"viaPairing":true,"pairingAddress":"bad","pairingClientKey":"bad"}]""",
+                "hosts" to
+                    """[{"id":"p1","label":"Mac","host":"rex.paired","port":80,"plaintext":true,"viaPairing":true,"pairingAddress":"bad","pairingClientKey":"bad"}]""",
             ),
         )
         val store = newStore(prefs)
@@ -295,9 +297,7 @@ class HostStoreTest {
     }
 }
 
-internal class FakeSharedPreferences(
-    private val values: MutableMap<String, Any?> = HashMap(),
-) : SharedPreferences {
+internal class FakeSharedPreferences(private val values: MutableMap<String, Any?> = HashMap()) : SharedPreferences {
     val appliedBatches = mutableListOf<Set<String>>()
     val applyCount: Int get() = synchronized(this) { appliedBatches.size }
 
@@ -321,8 +321,7 @@ internal class FakeSharedPreferences(
     }
 
     @Synchronized
-    override fun getInt(key: String?, defValue: Int): Int =
-        (if (key != null) values[key] as? Int else null) ?: defValue
+    override fun getInt(key: String?, defValue: Int): Int = (if (key != null) values[key] as? Int else null) ?: defValue
 
     @Synchronized
     override fun getLong(key: String?, defValue: Long): Long =
@@ -405,6 +404,10 @@ internal class FakeSharedPreferences(
         }
     }
 
-    override fun registerOnSharedPreferenceChangeListener(listener: SharedPreferences.OnSharedPreferenceChangeListener?) = Unit
-    override fun unregisterOnSharedPreferenceChangeListener(listener: SharedPreferences.OnSharedPreferenceChangeListener?) = Unit
+    override fun registerOnSharedPreferenceChangeListener(
+        listener: SharedPreferences.OnSharedPreferenceChangeListener?,
+    ) = Unit
+    override fun unregisterOnSharedPreferenceChangeListener(
+        listener: SharedPreferences.OnSharedPreferenceChangeListener?,
+    ) = Unit
 }

@@ -13,8 +13,8 @@ import android.view.inputmethod.InputConnectionWrapper
 import android.view.inputmethod.InputMethodManager
 import android.view.inputmethod.TextAttribute
 import android.widget.EditText
-import kotlin.math.abs
 import me.leaver.rexpocket.terminal.TerminalView
+import kotlin.math.abs
 
 /**
  * The editor behind the pane. Android keeps the IME's surrounding text, selection and composing
@@ -32,7 +32,11 @@ internal class TerminalImeView(context: Context, private val flushInput: ((Strin
             }
             field = value
             value?.onSessionChanged = { previous ->
-                if (previous != null) resetEditor() else if (!inBatch) syncTerminal()
+                if (previous != null) {
+                    resetEditor()
+                } else if (!inBatch) {
+                    syncTerminal()
+                }
             }
             value?.beforeTerminalGesture = ::finishInput
             if (value?.session != null) syncTerminal()
@@ -117,14 +121,21 @@ internal class TerminalImeView(context: Context, private val flushInput: ((Strin
             override fun setComposingText(text: CharSequence?, newCursorPosition: Int): Boolean =
                 modifiedKey(text, fromComposing = true) || super.setComposingText(text, newCursorPosition)
 
-            override fun setComposingText(text: CharSequence, newCursorPosition: Int, textAttribute: TextAttribute?): Boolean =
-                modifiedKey(text, fromComposing = true) || super.setComposingText(text, newCursorPosition, textAttribute)
+            override fun setComposingText(
+                text: CharSequence,
+                newCursorPosition: Int,
+                textAttribute: TextAttribute?,
+            ): Boolean = modifiedKey(text, fromComposing = true) ||
+                super.setComposingText(text, newCursorPosition, textAttribute)
 
             override fun commitText(text: CharSequence?, newCursorPosition: Int): Boolean =
                 modifiedKey(text) || super.commitText(text, newCursorPosition)
 
-            override fun commitText(text: CharSequence, newCursorPosition: Int, textAttribute: TextAttribute?): Boolean =
-                modifiedKey(text) || super.commitText(text, newCursorPosition, textAttribute)
+            override fun commitText(
+                text: CharSequence,
+                newCursorPosition: Int,
+                textAttribute: TextAttribute?,
+            ): Boolean = modifiedKey(text) || super.commitText(text, newCursorPosition, textAttribute)
 
             override fun finishComposingText(): Boolean {
                 val buffer = editableText
@@ -236,7 +247,11 @@ internal class TerminalImeView(context: Context, private val flushInput: ((Strin
             (left - before).coerceAtLeast(0)
         }
         var to = if (byCodePoint) {
-            Character.offsetByCodePoints(buffer, right, minOf(after, Character.codePointCount(buffer, right, buffer.length)))
+            Character.offsetByCodePoints(
+                buffer,
+                right,
+                minOf(after, Character.codePointCount(buffer, right, buffer.length)),
+            )
         } else {
             right + minOf(after, buffer.length - right)
         }
@@ -257,8 +272,16 @@ internal class TerminalImeView(context: Context, private val flushInput: ((Strin
             // Android's initial surrounding-text size and stop bulk corrections at a clipped edge.
             val singleKey = (before == 1 && after == 0) || (before == 0 && after == 1)
             if (!line.clipped || singleKey) {
-                if (before in 1..MAX_SURROUNDING_TEXT) repeat(maxOf(0, before - removedBefore)) { key(KeyEvent.KEYCODE_DEL) }
-                if (after in 1..MAX_SURROUNDING_TEXT) repeat(maxOf(0, after - removedAfter)) { key(KeyEvent.KEYCODE_FORWARD_DEL) }
+                if (before in
+                    1..MAX_SURROUNDING_TEXT
+                ) {
+                    repeat(maxOf(0, before - removedBefore)) { key(KeyEvent.KEYCODE_DEL) }
+                }
+                if (after in
+                    1..MAX_SURROUNDING_TEXT
+                ) {
+                    repeat(maxOf(0, after - removedAfter)) { key(KeyEvent.KEYCODE_FORWARD_DEL) }
+                }
             }
         }
         return true
@@ -268,7 +291,9 @@ internal class TerminalImeView(context: Context, private val flushInput: ((Strin
     fun finishInput() {
         BaseInputConnection.removeComposingSpans(editableText)
         committedInBatch = null
-        val pending = if (pane?.session == null) editableText.toString() else {
+        val pending = if (pane?.session == null) {
+            editableText.toString()
+        } else {
             syncTerminal()
             ""
         }
@@ -343,9 +368,8 @@ internal class TerminalImeView(context: Context, private val flushInput: ((Strin
         return pane?.onKeyDown(keyCode, event) == true
     }
 
-    override fun onKeyUp(keyCode: Int, event: KeyEvent): Boolean =
-        pane?.onKeyUp(keyCode, event) == true || event.hasNoModifiers() &&
-            (keyCode == KeyEvent.KEYCODE_DEL || keyCode == KeyEvent.KEYCODE_FORWARD_DEL)
+    override fun onKeyUp(keyCode: Int, event: KeyEvent): Boolean = pane?.onKeyUp(keyCode, event) == true ||
+        (event.hasNoModifiers() && (keyCode == KeyEvent.KEYCODE_DEL || keyCode == KeyEvent.KEYCODE_FORWARD_DEL))
 
     private fun key(keyCode: Int) {
         val target = pane ?: return

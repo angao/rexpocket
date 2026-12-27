@@ -58,10 +58,7 @@ sealed interface UpdateState {
  * Nothing is downloaded until it is asked for, and the APK is then checked against the size and the
  * SHA-256 the feed gives before Android's installer is offered it.
  */
-class Updater(
-    context: Context,
-    private val baseHttp: () -> OkHttpClient = { OkHttpClient() },
-) {
+class Updater(context: Context, private val baseHttp: () -> OkHttpClient = { OkHttpClient() }) {
     private val app = context.applicationContext
     private val prefs = app.getSharedPreferences("rexpocket", Context.MODE_PRIVATE)
     private val dir = File(app.cacheDir, "updates")
@@ -242,7 +239,13 @@ class Updater(
                                 }
                                 out.write(buffer, 0, read)
                                 digest.update(buffer, 0, read)
-                                val percent = if (total <= 0L) 0 else ((received * 100L) / total).toInt().coerceIn(0, 100)
+                                val percent = if (total <=
+                                    0L
+                                ) {
+                                    0
+                                } else {
+                                    ((received * 100L) / total).toInt().coerceIn(0, 100)
+                                }
                                 if (percent != lastPercent) {
                                     lastPercent = percent
                                     commitIfActive { _state.value = UpdateState.Downloading(tag, percent) }

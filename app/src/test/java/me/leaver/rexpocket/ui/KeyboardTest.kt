@@ -329,7 +329,7 @@ class KeyboardTest {
         assertEquals(
             0.8f,
             imeTravelProgress(imePx = 900, imeSourcePx = 900, imeTargetPx = 1100, navBarPx = 100),
-            0.001f
+            0.001f,
         )
         assertEquals(1f, keyBarFadeAlpha(0.8f), 0.001f)
 

@@ -356,15 +356,9 @@
     <string name="keybar_hint_ctrl">点按生效 · 长按呼出快捷面板</string>
     <string name="keybar_hint_ctrl_c">中断进程</string>
     <string name="keybar_hint_enter">长按插入换行</string>
-    <string name="keybar_hint_ctrl_d">结束输入</string>
-    <string name="keybar_hint_ctrl_z">挂起进程</string>
-    <string name="keybar_hint_ctrl_r">历史搜索</string>
-    <string name="keybar_hint_ctrl_l">清屏</string>
     <string name="keybar_hint_ctrl_a">行首</string>
-    <string name="keybar_hint_ctrl_e">行尾</string>
     <string name="keybar_hint_ctrl_w">删除前词</string>
-    <string name="keybar_hint_ctrl_u">清空至行首</string>
-    <string name="keybar_hint_ctrl_b">tmux 前缀键</string>
+    <string name="keybar_hint_ctrl_e">行尾</string>
     <string name="keybar_custom_add">添加自定义按键</string>
     <string name="keybar_custom_edit">编辑自定义按键</string>
     <string name="keybar_custom_delete">删除自定义按键</string>

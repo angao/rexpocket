@@ -1,8 +1,6 @@
 package me.leaver.rexpocket.terminal
 
 import android.view.KeyEvent
-import java.nio.IntBuffer
-import java.util.Base64
 import org.junit.After
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
@@ -14,6 +12,8 @@ import org.junit.Assert.assertSame
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.nio.IntBuffer
+import java.util.Base64
 
 /**
  * The real libghostty-vt, built for this computer by tools/build-ghostty.py --host, driven through
@@ -122,7 +122,10 @@ class TerminalSessionTest {
 
         // Change ONLY palette (identical fg/bg): dirty.palette must redraw cells while preserving OSC 4.
         val palette = listOf(
-            0xFF21222C.toInt(), 0xFFFF5555.toInt(), 0xFF50FA7B.toInt(), 0xFFFFCB6B.toInt(),
+            0xFF21222C.toInt(),
+            0xFFFF5555.toInt(),
+            0xFF50FA7B.toInt(),
+            0xFFFFCB6B.toInt(),
         )
         session.theme = TerminalTheme(fg, bg, 0xFFECEFF4.toInt(), 0xFFF8F8F2.toInt(), palette = palette)
         val afterPalette = session.frameOf()
@@ -413,8 +416,14 @@ class TerminalSessionTest {
         assertArrayEquals("\u007f".toByteArray(), plain.encodeKey(KeyEvent.KEYCODE_DEL, false, 0, null))
         assertArrayEquals("\u001b[A".toByteArray(), plain.encodeKey(KeyEvent.KEYCODE_DPAD_UP, false, 0, null))
         assertArrayEquals("a".toByteArray(), plain.encodeKey(KeyEvent.KEYCODE_A, false, 0, "a"))
-        assertArrayEquals("\u0003".toByteArray(), plain.encodeKey(KeyEvent.KEYCODE_C, false, KeyEvent.META_CTRL_ON, "c"))
-        assertArrayEquals("\u001bb".toByteArray(), plain.encodeKey(KeyEvent.KEYCODE_B, false, KeyEvent.META_ALT_ON, "b"))
+        assertArrayEquals(
+            "\u0003".toByteArray(),
+            plain.encodeKey(KeyEvent.KEYCODE_C, false, KeyEvent.META_CTRL_ON, "c"),
+        )
+        assertArrayEquals(
+            "\u001bb".toByteArray(),
+            plain.encodeKey(KeyEvent.KEYCODE_B, false, KeyEvent.META_ALT_ON, "b"),
+        )
 
         val application = terminal(10, 3, "\u001b[?1h")
         assertArrayEquals("\u001bOA".toByteArray(), application.encodeKey(KeyEvent.KEYCODE_DPAD_UP, false, 0, null))
@@ -429,10 +438,16 @@ class TerminalSessionTest {
     fun keyTextEncodesSupplementaryPairsAndReplacesUnpairedSurrogates() {
         val plain = terminal(10, 3)
         // Standard 4-byte RFC-3629 UTF-8 for U+1F680 (not JNI's 6-byte Modified UTF-8 surrogates).
-        assertArrayEquals("\uD83D\uDE80".toByteArray(Charsets.UTF_8), plain.encodeKey(KeyEvent.KEYCODE_A, false, 0, "\uD83D\uDE80"))
+        assertArrayEquals(
+            "\uD83D\uDE80".toByteArray(Charsets.UTF_8),
+            plain.encodeKey(KeyEvent.KEYCODE_A, false, 0, "\uD83D\uDE80"),
+        )
         // Unpaired UTF-16 surrogates become U+FFFD rather than invalid CESU-8 surrogate bytes.
         assertArrayEquals("\uFFFD".toByteArray(Charsets.UTF_8), plain.encodeKey(KeyEvent.KEYCODE_A, false, 0, "\uD83D"))
-        assertArrayEquals("\uFFFDa".toByteArray(Charsets.UTF_8), plain.encodeKey(KeyEvent.KEYCODE_A, false, 0, "\uDC00a"))
+        assertArrayEquals(
+            "\uFFFDa".toByteArray(Charsets.UTF_8),
+            plain.encodeKey(KeyEvent.KEYCODE_A, false, 0, "\uDC00a"),
+        )
     }
 
     @Test
@@ -470,7 +485,8 @@ class TerminalSessionTest {
 
     /** A Kitty graphics transmit-and-place of raw RGBA pixels, the shape `kitten icat` sends. */
     private fun kittyImage(id: Int, width: Int, height: Int, rgba: ByteArray, extra: String = ""): String =
-        "\u001b_Ga=T,f=32,q=2,i=$id,s=$width,v=$height$extra;" + java.util.Base64.getEncoder().encodeToString(rgba) + "\u001b\\"
+        "\u001b_Ga=T,f=32,q=2,i=$id,s=$width,v=$height$extra;" + java.util.Base64.getEncoder().encodeToString(rgba) +
+            "\u001b\\"
 
     @Test
     fun aKittyImageIsPlacedAtTheCursorAndItsPixelsCanBeRead() {
@@ -561,7 +577,9 @@ class TerminalSessionTest {
         session.applyRemoteResize(10, 8, 8, 16)
         // 1x40px image placed at row 1 covers rows 1..3 (16..56px -> bottom row 3), with cursor hidden at row 0.
         val pixels = ByteArray(1 * 40 * 4) { -1 }
-        session.feedOutput(("\u001b[?25l\u001b[2;1H" + kittyImage(9, 1, 40, pixels, ",C=1") + "\u001b[1;1H").toByteArray())
+        session.feedOutput(
+            ("\u001b[?25l\u001b[2;1H" + kittyImage(9, 1, 40, pixels, ",C=1") + "\u001b[1;1H").toByteArray(),
+        )
         assertEquals(3, session.frameOf().contentBottomRow())
     }
 
@@ -761,13 +779,57 @@ class TerminalSessionTest {
 
     @Test
     fun frameScaleFitsOversizedServerGridWithoutClippingAndStaysNativeWhenFitting() {
-        assertEquals(1f, frameScaleFor(viewWidth = 800, viewHeight = 600, columns = 80, rows = 30, cellWidth = 10f, cellHeight = 20f), 0.001f)
+        assertEquals(
+            1f,
+            frameScaleFor(
+                viewWidth = 800,
+                viewHeight = 600,
+                columns = 80,
+                rows = 30,
+                cellWidth = 10f,
+                cellHeight = 20f,
+            ),
+            0.001f,
+        )
         // Width exceeds view (1600 > 800) -> scales by 0.5.
-        assertEquals(0.5f, frameScaleFor(viewWidth = 800, viewHeight = 600, columns = 160, rows = 30, cellWidth = 10f, cellHeight = 20f), 0.001f)
+        assertEquals(
+            0.5f,
+            frameScaleFor(
+                viewWidth = 800,
+                viewHeight = 600,
+                columns = 160,
+                rows = 30,
+                cellWidth = 10f,
+                cellHeight = 20f,
+            ),
+            0.001f,
+        )
         // Height exceeds view more than width -> height ratio wins (600 / 1200 = 0.5).
-        assertEquals(0.5f, frameScaleFor(viewWidth = 800, viewHeight = 600, columns = 100, rows = 60, cellWidth = 10f, cellHeight = 20f), 0.001f)
+        assertEquals(
+            0.5f,
+            frameScaleFor(
+                viewWidth = 800,
+                viewHeight = 600,
+                columns = 100,
+                rows = 60,
+                cellWidth = 10f,
+                cellHeight = 20f,
+            ),
+            0.001f,
+        )
         // Extreme grid clamps to minimum scale rather than collapsing to zero.
-        assertEquals(0.1f, frameScaleFor(viewWidth = 100, viewHeight = 100, columns = 400, rows = 200, cellWidth = 20f, cellHeight = 40f), 0.001f)
+        assertEquals(
+            0.1f,
+            frameScaleFor(
+                viewWidth = 100,
+                viewHeight = 100,
+                columns = 400,
+                rows = 200,
+                cellWidth = 20f,
+                cellHeight = 40f,
+            ),
+            0.001f,
+        )
     }
 
     @Test
@@ -817,7 +879,9 @@ class TerminalSessionTest {
 
     @Test
     fun selectOutputAtUsesOsc133SemanticCommandOutputAcrossScrollback() {
-        val osc = "\u001b]133;A\u0007$ cmd\u001b]133;C\u0007out-1\r\nout-2\r\nout-3\r\nout-4\r\nout-5\u001b]133;D;0\u0007\r\n\u001b]133;A\u0007$ "
+        val osc = "\u001b]133;A\u0007$ cmd\u001b]133;C\u0007" +
+            "out-1\r\nout-2\r\nout-3\r\nout-4\r\nout-5" +
+            "\u001b]133;D;0\u0007\r\n\u001b]133;A\u0007$ "
         val session = terminal(20, 4, osc)
         val frame = session.frameOf()
         // Row 2 on the 4-row viewport holds "out-5" (part of the OSC 133 command output).
@@ -826,7 +890,8 @@ class TerminalSessionTest {
         val output = session.formatSelection(bounds!![0], bounds[1], bounds[2], bounds[3])
         assertEquals("out-1\nout-2\nout-3\nout-4\nout-5", output)
 
-        // Calling selectOutputAt again on the returned start (which lies in scrollback above the viewport) is idempotent.
+        // Calling selectOutputAt again on the returned start (which lies in scrollback above the
+        // viewport) is idempotent.
         assertTrue(bounds[1] < frame.scrollOffset)
         val repeated = session.selectOutputAt(bounds[0], bounds[1])
         assertArrayEquals(bounds, repeated)
@@ -879,15 +944,23 @@ class TerminalSessionTest {
     @Test
     fun scrollPromptJumpsAcrossOsc133Markers() {
         val session = terminal(40, 4)
-        session.feedOutput("\u001b]133;A\u0007\$ first\r\nl1\r\nl2\r\nl3\r\nl4\r\nl5\r\n\u001b]133;A\u0007\$ second".toByteArray())
+        session.feedOutput(
+            "\u001b]133;A\u0007\$ first\r\nl1\r\nl2\r\nl3\r\nl4\r\nl5\r\n\u001b]133;A\u0007\$ second".toByteArray(),
+        )
         val bottom = session.frameOf()
         assertTrue(bottom.scrollOffset > 0)
         session.scrollPrompt(-1)
         val jumpedUp = session.frameOf()
-        assertTrue("expected scrollOffset to decrease: ${jumpedUp.scrollOffset} < ${bottom.scrollOffset}", jumpedUp.scrollOffset < bottom.scrollOffset)
+        assertTrue(
+            "expected scrollOffset to decrease: ${jumpedUp.scrollOffset} < ${bottom.scrollOffset}",
+            jumpedUp.scrollOffset < bottom.scrollOffset,
+        )
         session.scrollPrompt(1)
         val jumpedDown = session.frameOf()
-        assertTrue("expected scrollOffset to increase: ${jumpedDown.scrollOffset} > ${jumpedUp.scrollOffset}", jumpedDown.scrollOffset > jumpedUp.scrollOffset)
+        assertTrue(
+            "expected scrollOffset to increase: ${jumpedDown.scrollOffset} > ${jumpedUp.scrollOffset}",
+            jumpedDown.scrollOffset > jumpedUp.scrollOffset,
+        )
     }
 
     @Test
@@ -920,7 +993,14 @@ class TerminalSessionTest {
     fun paletteUnderlineColorIsResolved() {
         val session = terminal(20, 2)
         val palette = List(16) { idx -> if (idx == 1) 0xFF112233.toInt() else 0xFF000000.toInt() }
-        session.theme = TerminalTheme(0xFF000000.toInt(), 0xFFFFFFFF.toInt(), 0xFFFFFFFF.toInt(), 0xFF333333.toInt(), palette = palette)
+        session.theme =
+            TerminalTheme(
+                0xFF000000.toInt(),
+                0xFFFFFFFF.toInt(),
+                0xFFFFFFFF.toInt(),
+                0xFF333333.toInt(),
+                palette = palette,
+            )
         session.feedOutput("\u001b[4;58;5;1mX\u001b[0m".toByteArray())
         val frame = session.frameOf()
         assertEquals(TerminalFrame.UNDERLINE_SINGLE, frame.row(0).underlineStyle(0))
@@ -937,14 +1017,18 @@ class TerminalSessionTest {
         val combined = (0 until afterChunked.rows).joinToString("") { afterChunked.rowText(it) }
         assertTrue("expected END-MARKER after chunked write, got: $combined", combined.contains("END-MARKER"))
 
-        // Repeated partial overwrites replace only the dirty row, keeping textUsed bounded without accumulating stale text.
+        // Repeated partial overwrites replace only the dirty row, keeping textUsed bounded without
+        // accumulating stale text.
         repeat(400) { idx ->
             session.feedOutput("\u001b[1;1H\u001b[2Kline-$idx".toByteArray())
             session.frameOf()
         }
         val compacted = session.frameOf()
         val textUsed = (0 until compacted.rows).sumOf { compacted.row(it).textUsed }
-        assertTrue("expected compacted textUsed <= 2 * cells + 160, got $textUsed", textUsed <= compacted.columns * compacted.rows * 2 + 160)
+        assertTrue(
+            "expected compacted textUsed <= 2 * cells + 160, got $textUsed",
+            textUsed <= compacted.columns * compacted.rows * 2 + 160,
+        )
     }
 
     @Test
@@ -1047,8 +1131,12 @@ class TerminalSessionTest {
         var changedCalls = 0
         var scrollJumpCalls = 0
         session.transport = object : TerminalSession.Transport {
-            override fun sendInput(data: ByteArray) { transportCalls++ }
-            override fun sendResize(columns: Int, rows: Int, cellWidthPx: Int, cellHeightPx: Int) { transportCalls++ }
+            override fun sendInput(data: ByteArray) {
+                transportCalls++
+            }
+            override fun sendResize(columns: Int, rows: Int, cellWidthPx: Int, cellHeightPx: Int) {
+                transportCalls++
+            }
         }
         session.clipboard = object : TerminalSession.Clipboard {
             override fun write(text: String) = Unit
@@ -1251,7 +1339,10 @@ class TerminalSessionTest {
         expectMarker.set(true)
         session.setFrameBuildsEnabled(true)
         session.feedOutput("FINAL_OK".toByteArray())
-        assertTrue("framePending wedged after disable/re-enable race", finalReady.await(2, java.util.concurrent.TimeUnit.SECONDS))
+        assertTrue(
+            "framePending wedged after disable/re-enable race",
+            finalReady.await(2, java.util.concurrent.TimeUnit.SECONDS),
+        )
     }
 
     @Test fun x10MouseDropsNonUtf8HighColumnsWhileSgrEncodesThem() {
@@ -1264,7 +1355,9 @@ class TerminalSessionTest {
         assertEquals("\u001b[M \u007f!\u001b[M#\u007f!", ok94.decodeToString())
         // Column 95 -> 32 + 95 + 1 = 128 (0x80, invalid UTF-8) must be dropped instead of corrupted to U+FFFD.
         assertTrue(session.encodeClick(95, 0, 10, 20).isEmpty())
-        assertTrue(session.encodeWheel(down = true, column = 95, row = 0, cellWidthPx = 10, cellHeightPx = 20).isEmpty())
+        assertTrue(
+            session.encodeWheel(down = true, column = 95, row = 0, cellWidthPx = 10, cellHeightPx = 20).isEmpty(),
+        )
 
         // Enabling SGR 1006 produces pure-ASCII coordinates at any column.
         session.feedOutput("\u001b[?1006h".toByteArray())
@@ -1278,15 +1371,14 @@ class TerminalSessionTest {
 }
 
 /** Restores a complete `GHOSTSNP` snapshot synchronously for tests, or returns null if unreadable. */
-internal fun restoreSnapshot(snapshot: ByteArray): TerminalSession? =
-    SnapshotStream().use { stream ->
-        val state = stream.feed(snapshot)
-        if (state != SnapshotStream.SCREEN_IN && state != SnapshotStream.WHOLE) return null
-        val session = stream.ready() ?: return null
-        if (state == SnapshotStream.WHOLE) {
-            while (stream.history() >= 0) {
-                // Drain all scrollback pages synchronously.
-            }
+internal fun restoreSnapshot(snapshot: ByteArray): TerminalSession? = SnapshotStream().use { stream ->
+    val state = stream.feed(snapshot)
+    if (state != SnapshotStream.SCREEN_IN && state != SnapshotStream.WHOLE) return null
+    val session = stream.ready() ?: return null
+    if (state == SnapshotStream.WHOLE) {
+        while (stream.history() >= 0) {
+            // Drain all scrollback pages synchronously.
         }
-        session
     }
+    session
+}

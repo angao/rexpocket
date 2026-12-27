@@ -17,7 +17,8 @@ import org.junit.Test
 class HomeActivityTest {
 
     private val mac = SavedHost(id = "h-mac", label = "MacBook Pro", host = "mac.local", port = 7297, plaintext = true)
-    private val devbox = SavedHost(id = "h-dev", label = "devbox-cn", host = "devbox.local", port = 7297, plaintext = true)
+    private val devbox =
+        SavedHost(id = "h-dev", label = "devbox-cn", host = "devbox.local", port = 7297, plaintext = true)
 
     private fun bucketTitle(bucket: ActivityBucket): String = when (bucket) {
         ActivityBucket.NeedsAttention -> "Needs Attention"

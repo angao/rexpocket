@@ -56,13 +56,13 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.setValue
 import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -102,14 +102,14 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.util.lerp
-import kotlin.math.roundToInt
+import com.kyant.backdrop.backdrops.layerBackdrop
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
-import com.kyant.backdrop.backdrops.layerBackdrop
 import me.leaver.rexpocket.R
 import me.leaver.rexpocket.core.PocketState
 import me.leaver.rexpocket.terminal.TerminalLink
+import kotlin.math.roundToInt
 
 // Bottom sheets: the session switcher and the grouped action menus.
 
@@ -118,12 +118,7 @@ import me.leaver.rexpocket.terminal.TerminalLink
  * there last time; the tab bar and pane strip take over from there.
  */
 @Composable
-internal fun SessionSheet(
-    state: PocketState,
-    onDismiss: () -> Unit,
-    onOpen: (String) -> Unit,
-    onCreate: () -> Unit,
-) {
+internal fun SessionSheet(state: PocketState, onDismiss: () -> Unit, onOpen: (String) -> Unit, onCreate: () -> Unit) {
     ActionSheet(onDismiss = onDismiss, title = stringResource(R.string.sessions)) {
         Group(icons = false) {
             state.sessions.forEach { session ->
@@ -141,7 +136,7 @@ internal fun SessionSheet(
                 stringResource(R.string.session_new),
                 color = Colors.accent,
                 icon = R.drawable.ic_add,
-                onClick = onCreate
+                onClick = onCreate,
             )
         }
     }
@@ -170,7 +165,7 @@ internal fun LinkSheet(
                             stringResource(R.string.link_open_in_leaf),
                             color = Colors.accent,
                             icon = R.drawable.ic_bolt,
-                            onClick = onOpenInLeaf
+                            onClick = onOpenInLeaf,
                         )
                     }
                     SheetItem(stringResource(R.string.link_copy), icon = R.drawable.ic_copy, onClick = onCopy)
@@ -181,13 +176,13 @@ internal fun LinkSheet(
                         stringResource(R.string.link_open),
                         color = Colors.accent,
                         icon = R.drawable.ic_open_in_new,
-                        onClick = onOpen
+                        onClick = onOpen,
                     )
                     if (onOpenInLeaf != null) {
                         SheetItem(
                             stringResource(R.string.link_open_in_leaf),
                             icon = R.drawable.ic_bolt,
-                            onClick = onOpenInLeaf
+                            onClick = onOpenInLeaf,
                         )
                     }
                     SheetItem(stringResource(R.string.link_copy), icon = R.drawable.ic_copy, onClick = onCopy)
@@ -408,15 +403,22 @@ internal fun RexModalSheet(
                                             if (dismissing) return@detectVerticalDragGestures
                                             dragging = true
                                             dragY = dragOffset.value.coerceAtLeast(0f)
-                                            scope.launch(start = CoroutineStart.UNDISPATCHED) { dragOffset.snapTo(dragY) }
+                                            scope.launch(start = CoroutineStart.UNDISPATCHED) {
+                                                dragOffset.snapTo(dragY)
+                                            }
                                             velocityTracker.resetTracking()
                                         },
                                         onDragEnd = {
                                             dragging = false
                                             if (dismissing) return@detectVerticalDragGestures
                                             val velocityY = velocityTracker.calculateVelocity().y
-                                            if (dragY >= dismissThresholdPx || (dragY > 0f && velocityY >= flingThresholdPx)) dismissAnimated()
-                                            else snapBack()
+                                            if (dragY >= dismissThresholdPx ||
+                                                (dragY > 0f && velocityY >= flingThresholdPx)
+                                            ) {
+                                                dismissAnimated()
+                                            } else {
+                                                snapBack()
+                                            }
                                         },
                                         onDragCancel = {
                                             dragging = false
@@ -428,9 +430,11 @@ internal fun RexModalSheet(
                                             dragY = (dragY + dragAmount).coerceAtLeast(0f)
                                             velocityTracker.addPosition(
                                                 change.uptimeMillis,
-                                                androidx.compose.ui.geometry.Offset(0f, dragY)
+                                                androidx.compose.ui.geometry.Offset(0f, dragY),
                                             )
-                                            scope.launch(start = CoroutineStart.UNDISPATCHED) { dragOffset.snapTo(dragY) }
+                                            scope.launch(start = CoroutineStart.UNDISPATCHED) {
+                                                dragOffset.snapTo(dragY)
+                                            }
                                         },
                                     )
                                 } finally {
@@ -530,7 +534,9 @@ private data object SmoothSheetHeightElement : ModifierNodeElement<SmoothSheetHe
     }
 }
 
-private class SmoothSheetHeightNode : Modifier.Node(), LayoutModifierNode {
+private class SmoothSheetHeightNode :
+    Modifier.Node(),
+    LayoutModifierNode {
     override val shouldAutoInvalidate: Boolean = false
     private var anim: Animatable<Float, AnimationVector1D>? = null
     private var lastMaxHeight: Int = -1
@@ -676,11 +682,7 @@ internal fun SheetGlassCircleButton(
 
 /** Multi-page sheet header: optional Liquid Glass back orb on the left, centred title, close orb on the right. */
 @Composable
-internal fun SheetHeader(
-    title: String,
-    onClose: () -> Unit,
-    onBack: (() -> Unit)? = null,
-) {
+internal fun SheetHeader(title: String, onClose: () -> Unit, onBack: (() -> Unit)? = null) {
     val currentOnBack by rememberUpdatedState(onBack)
     Box(
         Modifier
@@ -708,10 +710,12 @@ internal fun SheetHeader(
         AnimatedContent(
             targetState = title,
             transitionSpec = {
-                (fadeIn(tween(220, delayMillis = 30, easing = SheetEaseOut)) + slideInVertically(
-                    animationSpec = tween(240, easing = SheetEaseOut),
-                    initialOffsetY = { it / 6 },
-                )) togetherWith fadeOut(tween(130, easing = SheetEaseOut))
+                (
+                    fadeIn(tween(220, delayMillis = 30, easing = SheetEaseOut)) + slideInVertically(
+                        animationSpec = tween(240, easing = SheetEaseOut),
+                        initialOffsetY = { it / 6 },
+                    )
+                    ) togetherWith fadeOut(tween(130, easing = SheetEaseOut))
             },
             label = "sheetHeaderTitle",
             modifier = Modifier
@@ -905,11 +909,8 @@ private class DividerOffsets {
     }
 }
 
-private data class GroupDividersElement(
-    val offsets: DividerOffsets,
-    val inset: Dp,
-    val lineColor: Color,
-) : ModifierNodeElement<GroupDividersNode>() {
+private data class GroupDividersElement(val offsets: DividerOffsets, val inset: Dp, val lineColor: Color) :
+    ModifierNodeElement<GroupDividersNode>() {
     override fun create() = GroupDividersNode(offsets, inset, lineColor)
     override fun update(node: GroupDividersNode) = node.update(offsets, inset, lineColor)
     override fun InspectorInfo.inspectableProperties() {
@@ -921,7 +922,8 @@ private class GroupDividersNode(
     private var offsets: DividerOffsets,
     private var inset: Dp,
     private var lineColor: Color,
-) : Modifier.Node(), DrawModifierNode {
+) : Modifier.Node(),
+    DrawModifierNode {
     override val shouldAutoInvalidate: Boolean = false
     private val invalidator = { if (isAttached) invalidateDraw() }
 

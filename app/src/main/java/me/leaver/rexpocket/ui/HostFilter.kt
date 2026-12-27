@@ -22,7 +22,9 @@ internal data class HostFilter(
         mode = next,
         selectedHostIds = if (next == HostFilterMode.Selected && selectedHostIds == null) {
             savedHostIds.toSet()
-        } else selectedHostIds,
+        } else {
+            selectedHostIds
+        },
     )
 
     fun toggle(hostId: String, savedHostIds: Collection<String>): HostFilter {

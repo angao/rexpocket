@@ -1,13 +1,12 @@
 package me.leaver.rexpocket.core
 
-import java.io.File
-
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
+import java.io.File
 
 class DiagnosticsTest {
     @get:Rule val temp = TemporaryFolder()
@@ -181,7 +180,6 @@ class DiagnosticsTest {
         assertFalse(text.contains("left out"))
     }
 }
-
 
 class EventJournalTest {
     @get:Rule val temp = TemporaryFolder()

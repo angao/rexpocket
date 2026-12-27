@@ -4,12 +4,7 @@ package me.leaver.rexpocket.core
  * One `block_owner_changed` payload: who owns [blockId] now, if anyone, who did before, and
  * whether the change was an involuntary loss (`lost` or `disconnect`).
  */
-internal data class OwnerChange(
-    val blockId: String,
-    val owner: String?,
-    val previous: String?,
-    val isLoss: Boolean,
-)
+internal data class OwnerChange(val blockId: String, val owner: String?, val previous: String?, val isLoss: Boolean)
 
 /** What the session should do about the shown pane after an ownership change. */
 internal enum class OwnershipDecision {
@@ -107,12 +102,7 @@ internal class BlockOwnership {
      * the fight that a yield ends. A pane nobody owns is still taken, as when it was shown.
      */
     @Synchronized
-    fun onShown(
-        me: String,
-        blockId: String,
-        released: Boolean,
-        takeFromOthers: Boolean = true,
-    ): OwnershipDecision {
+    fun onShown(me: String, blockId: String, released: Boolean, takeFromOthers: Boolean = true): OwnershipDecision {
         if (pending?.blockId == blockId) return OwnershipDecision.Idle
         if (owners[blockId] == me) return OwnershipDecision.Owned
         if (released) return OwnershipDecision.Idle

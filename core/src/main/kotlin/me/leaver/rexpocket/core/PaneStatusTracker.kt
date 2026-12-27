@@ -1,10 +1,5 @@
 package me.leaver.rexpocket.core
 
-import java.net.URI
-import java.net.URISyntaxException
-import java.util.concurrent.ConcurrentHashMap
-import java.util.concurrent.atomic.AtomicBoolean
-import kotlin.time.Duration.Companion.milliseconds
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.async
 import kotlinx.coroutines.channels.Channel
@@ -19,6 +14,11 @@ import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONObject
+import java.net.URI
+import java.net.URISyntaxException
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicBoolean
+import kotlin.time.Duration.Companion.milliseconds
 
 /**
  * Tracks each pane's program status, working directory, foreground process, and title: reads a
@@ -97,6 +97,7 @@ internal class PaneStatusTracker(
                     if (rec == null) e.records.remove(id) else e.records[id] = parseProgramRecord(rec, id)
                     reported?.programRecordIds?.add(id)
                 }
+
                 "program_status_removed" -> {
                     val ids = body.optJSONArray("ids") ?: return
                     val e = paneStatus[block]
@@ -109,7 +110,9 @@ internal class PaneStatusTracker(
                     }
                     if (!anyRemoved) return
                 }
+
                 "pwd_changed" -> entry().pwd = reportedPwd(body)
+
                 "process_changed" -> {
                     val e = entry()
                     e.foreground = foregroundProgram(body)
@@ -118,7 +121,9 @@ internal class PaneStatusTracker(
                         reported?.processCwdChanged = true
                     }
                 }
+
                 "title_changed" -> entry().title = programTitle(body)
+
                 else -> return
             }
             reported?.events?.add(name)
@@ -243,7 +248,8 @@ internal class PaneStatusTracker(
             val nextTitles = st.titles.withOrWithout(block, title)
             val knownUnchanged = known == (block in st.statusKnown)
             if (nextStatus === st.blockStatus && nextPrograms === st.programs &&
-                nextDirs === st.directories && nextTitles === st.titles && knownUnchanged) {
+                nextDirs === st.directories && nextTitles === st.titles && knownUnchanged
+            ) {
                 return@update st
             }
             st.copy(
@@ -251,7 +257,14 @@ internal class PaneStatusTracker(
                 directories = nextDirs,
                 programs = nextPrograms,
                 titles = nextTitles,
-                statusKnown = if (knownUnchanged) st.statusKnown else if (known) st.statusKnown + block else st.statusKnown - block,
+                statusKnown = if (knownUnchanged) {
+                    st.statusKnown
+                } else if (known) {
+                    st.statusKnown + block
+                } else {
+                    st.statusKnown -
+                        block
+                },
             )
         }
     }
@@ -279,7 +292,7 @@ internal class PaneStatusTracker(
                 entry.workingDirectory()?.let { directories[block] = it }
                 entry.title?.let { titles[block] = it }
             }
-            val known = HashSet<String>(statusRead.size)
+            val known = HashSet.newHashSet<String>(statusRead.size)
             for (block in statusRead) {
                 if (block in visible) known.add(block)
             }
@@ -323,7 +336,8 @@ internal class PaneStatusTracker(
                 synchronized(statusLock) {
                     // A read started before a pane was removed must not repopulate its cache.
                     if (reportedDuringRead[block] !== reported ||
-                        state.value.views[sid]?.containsBlock(block) != true) {
+                        state.value.views[sid]?.containsBlock(block) != true
+                    ) {
                         return@coroutineScope false
                     }
                     // The event describes one record, not the entire pane snapshot. Preserve
@@ -411,12 +425,11 @@ internal class PaneStatusTracker(
     }
 }
 
-private fun <K, V> Map<K, V>.withOrWithout(key: K, value: V?): Map<K, V> =
-    if (value == null) {
-        if (key in this) this - key else this
-    } else {
-        if (this[key] == value) this else this + (key to value)
-    }
+private fun <K, V> Map<K, V>.withOrWithout(key: K, value: V?): Map<K, V> = if (value == null) {
+    if (key in this) this - key else this
+} else {
+    if (this[key] == value) this else this + (key to value)
+}
 
 internal fun parseReportedPwd(pwd: String?): String? {
     val raw = pwd?.takeIf { it.isNotBlank() } ?: return null
@@ -441,24 +454,39 @@ internal fun parseReportedPwd(pwd: String?): String? {
             for (i in pathStart until raw.length) {
                 when (val c = raw[i]) {
                     ' ' -> append("%20")
+
                     '"' -> append("%22")
+
                     '#' -> append("%23")
+
                     '%' -> if (i + 2 < raw.length && isHexDigit(raw[i + 1]) && isHexDigit(raw[i + 2])) {
                         append('%')
                     } else {
                         append("%25")
                     }
+
                     '<' -> append("%3C")
+
                     '>' -> append("%3E")
+
                     '?' -> append("%3F")
+
                     '[' -> append("%5B")
+
                     '\\' -> append("%5C")
+
                     ']' -> append("%5D")
+
                     '^' -> append("%5E")
+
                     '`' -> append("%60")
+
                     '{' -> append("%7B")
+
                     '|' -> append("%7C")
+
                     '}' -> append("%7D")
+
                     else -> append(c)
                 }
             }
@@ -477,5 +505,4 @@ private fun needsUriEscape(raw: String, i: Int): Boolean = when (raw[i]) {
     else -> false
 }
 
-private fun isHexDigit(c: Char): Boolean =
-    c in '0'..'9' || c in 'a'..'f' || c in 'A'..'F'
+private fun isHexDigit(c: Char): Boolean = c in '0'..'9' || c in 'a'..'f' || c in 'A'..'F'

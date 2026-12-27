@@ -39,10 +39,7 @@ internal data class PaletteCommand(
  * tabs, panes, and sessions without leaving the active pane.
  */
 @Composable
-internal fun CommandPaletteSheet(
-    commands: List<PaletteCommand>,
-    onDismiss: () -> Unit,
-) {
+internal fun CommandPaletteSheet(commands: List<PaletteCommand>, onDismiss: () -> Unit) {
     val keyboard = LocalSoftwareKeyboardController.current
     var query by remember { mutableStateOf("") }
 
@@ -59,10 +56,10 @@ internal fun CommandPaletteSheet(
         } else {
             commands.filter { cmd ->
                 cmd.label.lowercase().contains(needle) ||
-                        cmd.group.lowercase().contains(needle) ||
-                        cmd.subtitle?.lowercase()?.contains(needle) == true ||
-                        cmd.detail?.lowercase()?.contains(needle) == true ||
-                        cmd.keywords.lowercase().contains(needle)
+                    cmd.group.lowercase().contains(needle) ||
+                    cmd.subtitle?.lowercase()?.contains(needle) == true ||
+                    cmd.detail?.lowercase()?.contains(needle) == true ||
+                    cmd.keywords.lowercase().contains(needle)
             }
         }
     }

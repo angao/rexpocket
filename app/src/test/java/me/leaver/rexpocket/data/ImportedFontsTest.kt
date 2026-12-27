@@ -1,11 +1,11 @@
 package me.leaver.rexpocket.data
 
-import java.io.File
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertThrows
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
+import java.io.File
 
 class ImportedFontsTest {
     @get:Rule val temp = TemporaryFolder()

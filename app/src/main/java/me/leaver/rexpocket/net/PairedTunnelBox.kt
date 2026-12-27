@@ -32,10 +32,7 @@ sealed interface PairingProgress {
 }
 
 /** One active interactive pairing handshake backed by Go's [PairSession]. */
-class ActivePairing internal constructor(
-    private val session: PairSession,
-    val progress: StateFlow<PairingProgress>,
-) {
+class ActivePairing internal constructor(private val session: PairSession, val progress: StateFlow<PairingProgress>) {
     fun cancel() {
         runCatching { session.cancel() }
     }
@@ -45,9 +42,7 @@ class ActivePairing internal constructor(
  * One connected paired host's persistent WireGuard+PSK Tailcat tunnel and loopback SOCKS5 proxy.
  * Closing the tunnel unregisters the loopback SOCKS5 password and tears down the Go client.
  */
-class PairedHostTunnel internal constructor(
-    private val tunnel: PairedTunnel,
-) : Closeable {
+class PairedHostTunnel internal constructor(private val tunnel: PairedTunnel) : Closeable {
     val socksPort: Int = tunnel.proxyPort()
     private val closed = AtomicBoolean(false)
 
@@ -73,10 +68,7 @@ class PairedHostTunnel internal constructor(
 }
 
 /** Factory for Rex Pairing handshakes and persistent paired host tunnels. */
-class PairedTunnelBox(
-    context: Context,
-    private val tailscaleBox: TailscaleBox,
-) {
+class PairedTunnelBox(context: Context, private val tailscaleBox: TailscaleBox) {
     private val context: Context = context.applicationContext
 
     private fun stateDir(): File = File(context.filesDir, "pairing")
@@ -106,11 +98,7 @@ class PairedTunnelBox(
         return ActivePairing(session, state)
     }
 
-    fun openTunnel(
-        rexAddress: String,
-        clientKey: String,
-        onRelaysUpdated: (String) -> Unit,
-    ): PairedHostTunnel {
+    fun openTunnel(rexAddress: String, clientKey: String, onRelaysUpdated: (String) -> Unit): PairedHostTunnel {
         val callback = object : PairedTunnelCallback {
             override fun onRelaysUpdated(newRexAddr: String) {
                 Diagnostics.event(PAIRING_LOG_TAG, "paired host updated relay list")
@@ -140,17 +128,23 @@ class PairedTunnelBox(
             val o = JSONObject(json)
             when (o.optString("state")) {
                 "connecting" -> PairingProgress.Connecting
+
                 "waiting" -> PairingProgress.Waiting(o.optString("code"))
+
                 "allowed" -> PairingProgress.Allowed(
                     address = o.optString("address"),
                     clientKey = o.optString("clientKey"),
                 )
+
                 "refused" -> PairingProgress.Refused
+
                 "closed" -> PairingProgress.Closed
+
                 "error" -> PairingProgress.Failed(
                     reason = o.optString("reason"),
                     detail = o.optString("error"),
                 )
+
                 else -> null
             }
         }.getOrNull()

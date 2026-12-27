@@ -77,8 +77,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import kotlinx.coroutines.launch
 import com.kyant.backdrop.backdrops.layerBackdrop
+import kotlinx.coroutines.launch
 import me.leaver.rexpocket.R
 import me.leaver.rexpocket.core.ListedSession
 import me.leaver.rexpocket.core.Phase
@@ -101,11 +101,8 @@ internal fun resolveSessionGridPageIndex(
     return if (trackedIndex >= 0) trackedIndex else fallbackIndex.coerceIn(0, pages.lastIndex)
 }
 
-internal fun sessionGridViewFor(
-    state: PocketState,
-    fallbackView: SessionView,
-    sessionId: String,
-): SessionView? = state.views[sessionId] ?: fallbackView.takeIf { it.sessionId == sessionId }
+internal fun sessionGridViewFor(state: PocketState, fallbackView: SessionView, sessionId: String): SessionView? =
+    state.views[sessionId] ?: fallbackView.takeIf { it.sessionId == sessionId }
 
 /**
  * Full-screen Liquid Glass multitasking tab switcher inspired by Rex iOS:
@@ -119,9 +116,7 @@ internal fun SessionGridSheet(
     view: SessionView,
     hostId: String?,
     hosts: List<SavedHost>,
-    hostStates: Map<String, PocketState> = emptyMap(),
     hostLabel: String,
-    hostIcon: HostIcon = HostIcon.Desktop,
     onDismiss: () -> Unit,
     onSelectTab: (sessionId: String, windowId: String) -> Unit,
     onTabActions: (sessionId: String, windowId: String) -> Unit,
@@ -130,6 +125,8 @@ internal fun SessionGridSheet(
     onSelectHost: (SavedHost) -> Unit,
     onAddHost: () -> Unit,
     onOpenActions: (sessionId: String) -> Unit,
+    hostStates: Map<String, PocketState> = emptyMap(),
+    hostIcon: HostIcon = HostIcon.Desktop,
 ) {
     var hostMenuOpen by remember { mutableStateOf(false) }
     val popoverOverlay = remember { SheetOverlayState() }
@@ -681,7 +678,8 @@ private fun TabPreviewCard(
     }
     val paneLines = remember(window, state.programs, state.directories, state.blockStatus) {
         window.blocks.take(3).map { block ->
-            paneTitle(block, state.programs[block.id], state.directories[block.id]?.displayPath) to state.blockStatus[block.id]
+            paneTitle(block, state.programs[block.id], state.directories[block.id]?.displayPath) to
+                state.blockStatus[block.id]
         }
     }
     val dark = Colors.isDark

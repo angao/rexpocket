@@ -28,7 +28,10 @@ class RexClientTest {
     @Test
     fun chunkPastePreservesEscapedCharactersAndSurrogatePairs() {
         val client = RexClient()
-        val template = JSONObject().put("event", JSONObject().put("type", "paste").put("payload", JSONObject().put("text", "")))
+        val template = JSONObject().put(
+            "event",
+            JSONObject().put("type", "paste").put("payload", JSONObject().put("text", "")),
+        )
         // Mix ASCII, control chars (escaped as \u0001), slashes (escaped as \/), and surrogate-pair emoji.
         val text = ("a/\u0001\uD83D\uDE80").repeat(8_000)
         val chunks = client.chunkPaste(template, text)
@@ -156,10 +159,12 @@ class RexClientTest {
                                 "attach_all",
                                 JSONObject().put("sessions", org.json.JSONArray()),
                             )
+
                             "session.list" -> {
                                 listCalls.incrementAndGet()
                                 JSONObject().put("sessions", org.json.JSONArray())
                             }
+
                             else -> JSONObject()
                         }
                         webSocket.send(

@@ -20,7 +20,7 @@ import kotlin.math.floor
 internal fun rememberHardwareKeyboard(): Boolean {
     val configuration = LocalConfiguration.current
     return configuration.keyboard == Configuration.KEYBOARD_QWERTY &&
-            configuration.hardKeyboardHidden == Configuration.HARDKEYBOARDHIDDEN_NO
+        configuration.hardKeyboardHidden == Configuration.HARDKEYBOARDHIDDEN_NO
 }
 
 /**
@@ -89,36 +89,24 @@ internal fun overlayShift(
  * Resting height of the terminal's bottom chrome when no transient overlay (IME, compose input,
  * upload pill, or expanded multi-pane key bar) is active.
  */
-internal fun restingDockDp(
-    splitPanes: Boolean,
-    dock: Boolean,
-    keyBarWithKeyboard: Boolean,
-    live: Boolean,
-): Dp = dockChromeDp(
-    splitPanes = splitPanes,
-    keyBarVisible = dock && keyBarWithKeyboard,
-    hasSinglePaneControls = dock || live,
-)
+internal fun restingDockDp(splitPanes: Boolean, dock: Boolean, keyBarWithKeyboard: Boolean, live: Boolean): Dp =
+    dockChromeDp(
+        splitPanes = splitPanes,
+        keyBarVisible = dock && keyBarWithKeyboard,
+        hasSinglePaneControls = dock || live,
+    )
 
 /**
  * Target height of the terminal's bottom chrome when the soft keyboard is raised (excluding
  * transient compose input / upload pills).
  */
-internal fun imeDockDp(
-    splitPanes: Boolean,
-    dock: Boolean,
-    live: Boolean,
-): Dp = dockChromeDp(
+internal fun imeDockDp(splitPanes: Boolean, dock: Boolean, live: Boolean): Dp = dockChromeDp(
     splitPanes = splitPanes,
     keyBarVisible = dock,
     hasSinglePaneControls = dock || live,
 )
 
-private fun dockChromeDp(
-    splitPanes: Boolean,
-    keyBarVisible: Boolean,
-    hasSinglePaneControls: Boolean,
-): Dp = when {
+private fun dockChromeDp(splitPanes: Boolean, keyBarVisible: Boolean, hasSinglePaneControls: Boolean): Dp = when {
     splitPanes -> if (keyBarVisible) 108.dp else 62.dp
     hasSinglePaneControls -> 64.dp
     else -> 0.dp
@@ -176,12 +164,10 @@ internal fun imeTravelProgress(
 }
 
 /** Opacity for the single-pane resting controls (`+` / keyboard) synced to [imeProgress]. */
-internal fun restingControlsAlpha(imeProgress: Float): Float =
-    (1f - imeProgress / 0.4f).coerceIn(0f, 1f)
+internal fun restingControlsAlpha(imeProgress: Float): Float = (1f - imeProgress / 0.4f).coerceIn(0f, 1f)
 
 /** Opacity for the KeyBar synced to [imeProgress]. */
-internal fun keyBarFadeAlpha(imeProgress: Float): Float =
-    ((imeProgress - 0.2f) / 0.55f).coerceIn(0f, 1f)
+internal fun keyBarFadeAlpha(imeProgress: Float): Float = ((imeProgress - 0.2f) / 0.55f).coerceIn(0f, 1f)
 
 /**
  * Smooth vertical shift for the terminal pane during IME animations and bottom overlay changes.

@@ -1,5 +1,20 @@
 package me.leaver.rexpocket.data
 
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertThrows
+import org.junit.Assert.assertTrue
+import org.junit.Assert.fail
+import org.junit.Rule
+import org.junit.Test
+import org.junit.rules.TemporaryFolder
 import java.io.BufferedReader
 import java.io.File
 import java.io.IOException
@@ -10,26 +25,23 @@ import java.security.MessageDigest
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
-import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.cancel
-import kotlinx.coroutines.launch
-import kotlinx.coroutines.runBlocking
-import kotlinx.coroutines.withTimeout
-import org.junit.Assert.*
-import org.junit.Rule
-import org.junit.Test
-import org.junit.rules.TemporaryFolder
 
 class FontFilesTest {
     @get:Rule val temp = TemporaryFolder()
     private val contents = mapOf("regular.ttf" to "regular font", "bold.ttf" to "bold font")
     private val assets = contents.map { (name, body) ->
-        FontAsset(name, MessageDigest.getInstance("SHA-256").digest(body.toByteArray()).joinToString("") { "%02x".format(it) })
+        FontAsset(
+            name,
+            MessageDigest.getInstance("SHA-256").digest(body.toByteArray()).joinToString("") {
+                "%02x".format(it)
+            },
+        )
     }
     private val font get() = FontCatalog.fonts.first().copy(assets = assets)
     private fun store() = FontFiles(temp.root, font)
-    private fun fetch(asset: FontAsset, file: File) { file.writeText(contents.getValue(asset.name)) }
+    private fun fetch(asset: FontAsset, file: File) {
+        file.writeText(contents.getValue(asset.name))
+    }
 
     @Test fun completeFamilyIsVerifiedAndReusedOffline(): Unit = runBlocking {
         val files = store()
@@ -127,7 +139,9 @@ class FontFilesTest {
         java.io.RandomAccessFile(oversized, "rw").use { it.setLength(16_777_217L) }
         val replacement = FontFiles(
             temp.root,
-            font.copy(assets = listOf(FontAsset("regular.ttf", "0".repeat(64)), FontAsset("italic.ttf", "0".repeat(64)))),
+            font.copy(
+                assets = listOf(FontAsset("regular.ttf", "0".repeat(64)), FontAsset("italic.ttf", "0".repeat(64))),
+            ),
         )
         assertThrows(IllegalStateException::class.java) {
             runBlocking { replacement.install(fetch = { _, file -> oversized.copyTo(file) }) }
@@ -166,7 +180,9 @@ class FontFilesTest {
                     val reader = BufferedReader(InputStreamReader(socket.getInputStream()))
                     while (!reader.readLine().isNullOrEmpty()) {}
                     val out = socket.getOutputStream()
-                    out.write("HTTP/1.1 200 OK\r\nContent-Length: ${body.size}\r\nConnection: close\r\n\r\n".toByteArray())
+                    out.write(
+                        "HTTP/1.1 200 OK\r\nContent-Length: ${body.size}\r\nConnection: close\r\n\r\n".toByteArray(),
+                    )
                     out.write(body, 0, 1024)
                     out.flush()
                     chunkSent.countDown()

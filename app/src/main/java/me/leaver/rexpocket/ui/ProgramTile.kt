@@ -52,11 +52,7 @@ private val PlateTopSheenBrush = Brush.verticalGradient(
 
 /** The tile for [program], a name such as `pi` or `zsh`; null is a pane with nothing reported yet. */
 @Composable
-internal fun ProgramTile(
-    program: String?,
-    size: Dp = 36.dp,
-    reportedApp: String? = null,
-) {
+internal fun ProgramTile(program: String?, size: Dp = 36.dp, reportedApp: String? = null) {
     val mark = programMark(program, reportedApp)
     if (mark == ProgramMark.Shell) {
         TerminalTile(size = size)
@@ -68,16 +64,20 @@ internal fun ProgramTile(
     Box(
         Modifier.size(size).clip(shape)
             .then(
-                if (fullBleed) Modifier
-                else Modifier
-                    .background(Colors.tile)
-                    .background(PlateTopSheenBrush),
+                if (fullBleed) {
+                    Modifier
+                } else {
+                    Modifier
+                        .background(Colors.tile)
+                        .background(PlateTopSheenBrush)
+                },
             )
             .border(0.5.dp, if (Colors.isDark) Color(0x14FFFFFF) else Color(0x1F0E1A16), shape),
         contentAlignment = Alignment.Center,
     ) {
         when {
             icon != null -> Glyph(icon.id, Color.Unspecified, size = if (fullBleed) size else size * 0.62f)
+
             mark == ProgramMark.Other -> Text(
                 programInitial(program),
                 color = Colors.tileInk,
@@ -85,6 +85,7 @@ internal fun ProgramTile(
                 fontFamily = FontFamily.Monospace,
                 fontWeight = FontWeight.Bold,
             )
+
             else -> {
                 val ink = Colors.tileInk
                 val accent = mark.toolAccent()
@@ -96,12 +97,7 @@ internal fun ProgramTile(
 
 /** The pane icons on a tab, staying within [size] so single- and multi-pane tabs share one keyline. */
 @Composable
-internal fun TabPaneIcons(
-    window: WindowInfo?,
-    state: PocketState,
-    size: Dp,
-    outline: Color,
-) {
+internal fun TabPaneIcons(window: WindowInfo?, state: PocketState, size: Dp, outline: Color) {
     @Composable
     fun paneTile(blockId: String?, tileSize: Dp) {
         ProgramTile(
@@ -169,31 +165,55 @@ private data class MarkIcon(@DrawableRes val id: Int, val fullBleed: Boolean = f
 // Exhaustive dispatch guarantees every ProgramMark maps to a drawable, a drawn tool mark, shell, or initial.
 private fun ProgramMark.drawableIcon(): MarkIcon? = when (this) {
     ProgramMark.Pi -> MarkIcon(R.drawable.ic_agent_pi)
+
     ProgramMark.Claude -> MarkIcon(R.drawable.ic_agent_claude)
+
     ProgramMark.Codex -> MarkIcon(R.drawable.ic_agent_codex)
+
     ProgramMark.Gemini -> MarkIcon(R.drawable.ic_agent_gemini)
+
     ProgramMark.Cursor -> MarkIcon(R.drawable.ic_agent_cursor)
+
     ProgramMark.OpenCode -> MarkIcon(R.drawable.ic_agent_opencode)
+
     ProgramMark.Copilot -> MarkIcon(R.drawable.ic_agent_copilot)
+
     ProgramMark.Antigravity -> MarkIcon(R.drawable.ic_agent_antigravity)
+
     ProgramMark.Devin -> MarkIcon(R.drawable.ic_agent_devin)
+
     ProgramMark.Droid -> MarkIcon(R.drawable.ic_agent_droid, fullBleed = true)
+
     ProgramMark.OhMyPi -> MarkIcon(R.drawable.ic_agent_oh_my_pi)
+
     ProgramMark.Crush -> MarkIcon(R.drawable.ic_agent_crush)
+
     ProgramMark.Grok -> MarkIcon(R.drawable.ic_agent_grok)
+
     ProgramMark.Amp -> MarkIcon(R.drawable.ic_agent_amp)
+
     ProgramMark.Cline -> MarkIcon(R.drawable.ic_agent_cline)
+
     ProgramMark.Qoder -> MarkIcon(R.drawable.ic_agent_qoder)
+
     ProgramMark.Qwen -> MarkIcon(R.drawable.ic_agent_qwen)
+
     ProgramMark.Kimi -> MarkIcon(R.drawable.ic_agent_kimi)
+
     ProgramMark.Muse -> MarkIcon(R.drawable.ic_agent_muse)
+
     ProgramMark.CodeBuddy -> MarkIcon(R.drawable.ic_agent_codebuddy)
+
     ProgramMark.Trae -> MarkIcon(R.drawable.ic_agent_trae, fullBleed = true)
+
     ProgramMark.MiniMax -> MarkIcon(R.drawable.ic_agent_minimax)
+
     ProgramMark.Fx -> MarkIcon(R.drawable.ic_agent_fx)
+
     ProgramMark.Shell, ProgramMark.Other,
     ProgramMark.Vim, ProgramMark.Emacs, ProgramMark.Docker, ProgramMark.Node,
-    ProgramMark.Python, ProgramMark.Git, ProgramMark.Ssh, ProgramMark.Top -> null
+    ProgramMark.Python, ProgramMark.Git, ProgramMark.Ssh, ProgramMark.Top,
+    -> null
 }
 
 /** The one colour a drawn tool mark may carry beside its ink; most carry none. */
@@ -233,6 +253,7 @@ private fun CacheDrawScope.cacheToolMark(mark: ProgramMark, ink: Color, accent: 
                 drawPath(vee, ink, style = stroke)
             }
         }
+
         // An E in a ring.
         ProgramMark.Emacs -> {
             val center = p(12f, 12f)
@@ -251,6 +272,7 @@ private fun CacheDrawScope.cacheToolMark(mark: ProgramMark, ink: Color, accent: 
                 drawLine(ink, barStart, barEnd, strokePx, StrokeCap.Round)
             }
         }
+
         // Containers stacked on a hull.
         ProgramMark.Docker -> {
             val boxes = arrayOf(p(5f, 10f), p(9f, 10f), p(13f, 10f), p(9f, 6f))
@@ -269,6 +291,7 @@ private fun CacheDrawScope.cacheToolMark(mark: ProgramMark, ink: Color, accent: 
                 drawPath(hull, tint, style = stroke)
             }
         }
+
         // A hexagon.
         ProgramMark.Node -> {
             val hex = Path().apply {
@@ -282,6 +305,7 @@ private fun CacheDrawScope.cacheToolMark(mark: ProgramMark, ink: Color, accent: 
             }
             onDrawBehind { drawPath(hex, tint, style = stroke) }
         }
+
         // Two interlocking hooks.
         ProgramMark.Python -> {
             val hookA = Path().apply {
@@ -312,6 +336,7 @@ private fun CacheDrawScope.cacheToolMark(mark: ProgramMark, ink: Color, accent: 
                 drawPath(hookB, ink, style = stroke)
             }
         }
+
         // A branch leaving its trunk.
         ProgramMark.Git -> {
             val trunkStart = p(7f, 4f)
@@ -330,6 +355,7 @@ private fun CacheDrawScope.cacheToolMark(mark: ProgramMark, ink: Color, accent: 
                 drawCircle(tint, r, trunkEnd)
             }
         }
+
         // A remote machine: a screen with a prompt and a link.
         ProgramMark.Ssh -> {
             val screenPos = p(3f, 4f)
@@ -351,12 +377,17 @@ private fun CacheDrawScope.cacheToolMark(mark: ProgramMark, ink: Color, accent: 
                 drawLine(ink, baseStart, baseEnd, strokePx, StrokeCap.Round)
             }
         }
+
         // Bars of a meter.
         ProgramMark.Top -> {
-            val b1s = p(6f, 19f); val b1e = p(6f, 13f)
-            val b2s = p(10f, 19f); val b2e = p(10f, 7f)
-            val b3s = p(14f, 19f); val b3e = p(14f, 10f)
-            val b4s = p(18f, 19f); val b4e = p(18f, 5f)
+            val b1s = p(6f, 19f)
+            val b1e = p(6f, 13f)
+            val b2s = p(10f, 19f)
+            val b2e = p(10f, 7f)
+            val b3s = p(14f, 19f)
+            val b3e = p(14f, 10f)
+            val b4s = p(18f, 19f)
+            val b4e = p(18f, 5f)
             onDrawBehind {
                 drawLine(ink, b1s, b1e, strokePx, StrokeCap.Round)
                 drawLine(ink, b2s, b2e, strokePx, StrokeCap.Round)
@@ -364,6 +395,7 @@ private fun CacheDrawScope.cacheToolMark(mark: ProgramMark, ink: Color, accent: 
                 drawLine(ink, b4s, b4e, strokePx, StrokeCap.Round)
             }
         }
+
         else -> error("Unhandled tool mark: $mark")
     }
 }

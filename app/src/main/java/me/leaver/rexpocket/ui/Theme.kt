@@ -176,122 +176,195 @@ object Colors {
     private fun current(): Palette = LocalPalette.current
 
     /** The page. */
-    val bg: Color @Composable @ReadOnlyComposable get() = current().bg
+    val bg: Color
+        @Composable @ReadOnlyComposable
+        get() = current().bg
 
     /** Solid base tone for a card, a sheet, or a row. */
-    val surface: Color @Composable @ReadOnlyComposable get() = current().surface
+    val surface: Color
+        @Composable @ReadOnlyComposable
+        get() = current().surface
 
     /** Translucent frosted glass fill for grouped cards and sections. */
-    val cardGlass: Color @Composable @ReadOnlyComposable get() = current().cardGlass
+    val cardGlass: Color
+        @Composable @ReadOnlyComposable
+        get() = current().cardGlass
 
     /** Frosted card fill inside already-frosted sheets where backdrop blur is omitted. */
-    val sheetCard: Color @Composable @ReadOnlyComposable get() = current().sheetCard
+    val sheetCard: Color
+        @Composable @ReadOnlyComposable
+        get() = current().sheetCard
 
     /** Translucent tint layered over a real-time blurred Liquid Glass backdrop. */
-    val glassFill: Color @Composable @ReadOnlyComposable get() = current().glassFill
+    val glassFill: Color
+        @Composable @ReadOnlyComposable
+        get() = current().glassFill
 
     /** Higher-opacity glass tint when real-time backdrop blur is unavailable. */
-    val glassFillSolid: Color @Composable @ReadOnlyComposable get() = current().glassFillSolid
+    val glassFillSolid: Color
+        @Composable @ReadOnlyComposable
+        get() = current().glassFillSolid
 
     /** Translucent fill for circular Liquid Glass navigation orbs inside modal sheets. */
-    val glassOrb: Color @Composable @ReadOnlyComposable get() = current().glassOrb
+    val glassOrb: Color
+        @Composable @ReadOnlyComposable
+        get() = current().glassOrb
 
     /** Translucent fill for in-window Liquid Glass popover menus over a live sheet backdrop. */
-    val glassPopover: Color @Composable @ReadOnlyComposable get() = current().glassPopover
+    val glassPopover: Color
+        @Composable @ReadOnlyComposable
+        get() = current().glassPopover
 
     /** Translucent glass container for sheets when system window blur is active. */
-    val glassSheet: Color @Composable @ReadOnlyComposable get() = current().glassSheet
+    val glassSheet: Color
+        @Composable @ReadOnlyComposable
+        get() = current().glassSheet
 
     /** Translucent glass container for compact alert dialogs when system window blur is active. */
-    val glassAlert: Color @Composable @ReadOnlyComposable get() = current().glassAlert
+    val glassAlert: Color
+        @Composable @ReadOnlyComposable
+        get() = current().glassAlert
 
     /** High-opacity glass sheet fallback when system window blur is disabled or unsupported. */
-    val glassSheetOpaque: Color @Composable @ReadOnlyComposable get() = current().glassSheetOpaque
+    val glassSheetOpaque: Color
+        @Composable @ReadOnlyComposable
+        get() = current().glassSheetOpaque
 
     /** Recessed tonal input well inside compact alert dialogs. */
-    val dialogWell: Color @Composable @ReadOnlyComposable get() = current().dialogWell
+    val dialogWell: Color
+        @Composable @ReadOnlyComposable
+        get() = current().dialogWell
 
     /** A key in the dock, the plus, an inactive plate. */
-    val key: Color @Composable @ReadOnlyComposable get() = current().key
+    val key: Color
+        @Composable @ReadOnlyComposable
+        get() = current().key
 
     /** The armed plate behind a latched key such as Ctrl. */
-    val keyOn: Color @Composable @ReadOnlyComposable get() = current().keyOn
+    val keyOn: Color
+        @Composable @ReadOnlyComposable
+        get() = current().keyOn
 
     /** Hairlines and inactive edges. Decoration only, never a control boundary. */
-    val line: Color @Composable @ReadOnlyComposable get() = current().line
+    val line: Color
+        @Composable @ReadOnlyComposable
+        get() = current().line
 
     /** Rim fallback for controls that do not use directional glass specular borders. */
-    val edge: Color @Composable @ReadOnlyComposable get() = current().edge
+    val edge: Color
+        @Composable @ReadOnlyComposable
+        get() = current().edge
 
     /** Soft depth shadow under floating glass controls and dialogs in both appearances. */
-    val shadow: Color @Composable @ReadOnlyComposable get() = current().shadow
+    val shadow: Color
+        @Composable @ReadOnlyComposable
+        get() = current().shadow
 
     /** Titles and body text. */
-    val ink: Color @Composable @ReadOnlyComposable get() = current().ink
+    val ink: Color
+        @Composable @ReadOnlyComposable
+        get() = current().ink
 
     /** Labels, captions, secondary detail, and the key labels. */
-    val muted: Color @Composable @ReadOnlyComposable get() = current().muted
+    val muted: Color
+        @Composable @ReadOnlyComposable
+        get() = current().muted
 
     /** The one action colour: links, buttons, the live tab. */
-    val accent: Color @Composable @ReadOnlyComposable get() = current().accent
+    val accent: Color
+        @Composable @ReadOnlyComposable
+        get() = current().accent
 
     /** Solid filled primary-action surface carrying [onAccent] ink at WCAG AA+ contrast. */
-    val accentFill: Color @Composable @ReadOnlyComposable get() = current().accentFill
+    val accentFill: Color
+        @Composable @ReadOnlyComposable
+        get() = current().accentFill
 
     /** Text and icons drawn on [accentFill]. */
-    val onAccent: Color @Composable @ReadOnlyComposable get() = current().onAccent
+    val onAccent: Color
+        @Composable @ReadOnlyComposable
+        get() = current().onAccent
 
     /** Running, online, joined, a direct path. */
-    val ok: Color @Composable @ReadOnlyComposable get() = current().ok
+    val ok: Color
+        @Composable @ReadOnlyComposable
+        get() = current().ok
 
     /** Solid filled positive-action surface carrying [onOkFill] ink at WCAG AA+ contrast. */
-    val okFill: Color @Composable @ReadOnlyComposable get() = current().okFill
+    val okFill: Color
+        @Composable @ReadOnlyComposable
+        get() = current().okFill
 
     /** Text and icons drawn on [okFill]. */
-    val onOkFill: Color @Composable @ReadOnlyComposable get() = current().onOkFill
+    val onOkFill: Color
+        @Composable @ReadOnlyComposable
+        get() = current().onOkFill
 
     /** Waiting on a person, a warning. */
-    val amber: Color @Composable @ReadOnlyComposable get() = current().amber
+    val amber: Color
+        @Composable @ReadOnlyComposable
+        get() = current().amber
 
     /** Something failed, or an action that removes. */
-    val danger: Color @Composable @ReadOnlyComposable get() = current().danger
+    val danger: Color
+        @Composable @ReadOnlyComposable
+        get() = current().danger
 
     /** Solid filled destructive-action surface carrying [onDangerFill] ink at WCAG AA+ contrast. */
-    val dangerFill: Color @Composable @ReadOnlyComposable get() = current().dangerFill
+    val dangerFill: Color
+        @Composable @ReadOnlyComposable
+        get() = current().dangerFill
 
     /** Text and icons drawn on [dangerFill]. */
-    val onDangerFill: Color @Composable @ReadOnlyComposable get() = current().onDangerFill
+    val onDangerFill: Color
+        @Composable @ReadOnlyComposable
+        get() = current().onDangerFill
 
     /** The tile behind a terminal glyph. */
-    val badge: Color @Composable @ReadOnlyComposable get() = current().badge
+    val badge: Color
+        @Composable @ReadOnlyComposable
+        get() = current().badge
 
     /** The glyph on [badge]. */
-    val badgeInk: Color @Composable @ReadOnlyComposable get() = current().badgeInk
+    val badgeInk: Color
+        @Composable @ReadOnlyComposable
+        get() = current().badgeInk
 
     /**
      * The light plate behind a program's mark - an agent, an editor - as the desktop's sidebar draws
      * it. Light in both appearances, so a mark reads the same. Shells use [badge].
      */
-    val tile: Color @Composable @ReadOnlyComposable get() = current().tile
+    val tile: Color
+        @Composable @ReadOnlyComposable
+        get() = current().tile
 
     /** A program's mark on [tile]. */
-    val tileInk: Color @Composable @ReadOnlyComposable get() = current().tileInk
+    val tileInk: Color
+        @Composable @ReadOnlyComposable
+        get() = current().tileInk
 
     /** Behind a sheet. */
-    val scrim: Color @Composable @ReadOnlyComposable get() = current().scrim
+    val scrim: Color
+        @Composable @ReadOnlyComposable
+        get() = current().scrim
 
     /** Nothing drawn; the far end of an edge fade. A token rather than a literal at the call site. */
     val clear: Color = Color(0x00000000)
 
     /** True while the active surface palette (scoped or app-wide) is dark. */
-    val isDark: Boolean @Composable @ReadOnlyComposable get() = current().dark
+    val isDark: Boolean
+        @Composable @ReadOnlyComposable
+        get() = current().dark
 
     /** True while the app-wide [DesignMode] resolves to dark, ignoring scoped surface overrides. */
-    val appIsDark: Boolean @Composable @ReadOnlyComposable get() = LocalAppPalette.current.dark
+    val appIsDark: Boolean
+        @Composable @ReadOnlyComposable
+        get() = LocalAppPalette.current.dark
 
     /** Selected terminal color preset read synchronously from composition. */
     val activeTerminalPreset: TerminalThemePreset
-        @Composable @ReadOnlyComposable get() = LocalTerminalPreset.current
+        @Composable @ReadOnlyComposable
+        get() = LocalTerminalPreset.current
 }
 
 /**
@@ -573,10 +646,7 @@ internal fun TerminalThemePreset.colors(dark: Boolean): TerminalThemeColors = wh
     TerminalThemePreset.Dracula -> DRACULA_COLORS
 }
 
-internal fun terminalTheme(
-    dark: Boolean,
-    preset: TerminalThemePreset,
-): TerminalTheme = when (preset) {
+internal fun terminalTheme(dark: Boolean, preset: TerminalThemePreset): TerminalTheme = when (preset) {
     TerminalThemePreset.Auto -> if (dark) AUTO_DARK_THEME else AUTO_LIGHT_THEME
     TerminalThemePreset.SlateDark -> SLATE_DARK_THEME
     TerminalThemePreset.Dracula -> DRACULA_THEME

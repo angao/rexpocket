@@ -23,7 +23,8 @@ enum class HostIcon {
     MacBook,
     MacMini,
     MacStudio,
-    Desktop;
+    Desktop,
+    ;
 
     companion object {
         fun fromName(name: String?): HostIcon =
@@ -52,19 +53,15 @@ data class SavedHost(
     val icon: HostIcon = HostIcon.Desktop,
 ) {
     val viaSsh: Boolean get() = sshUser.isNotBlank()
-    val hasPairingCredentials: Boolean get() = viaPairing && pairingAddress.isNotBlank() && pairingClientKey.isNotBlank()
+    val hasPairingCredentials: Boolean get() = viaPairing && pairingAddress.isNotBlank() &&
+        pairingClientKey.isNotBlank()
 
-    override fun toString(): String =
-        "SavedHost(id=$id, label=$label, host=$host, port=$port, plaintext=$plaintext, " +
-            "viaTailscale=$viaTailscale, sshUser=$sshUser, sshHostKey=$sshHostKey, viaPairing=$viaPairing, icon=$icon)"
+    override fun toString(): String = "SavedHost(id=$id, label=$label, host=$host, port=$port, plaintext=$plaintext, " +
+        "viaTailscale=$viaTailscale, sshUser=$sshUser, sshHostKey=$sshHostKey, viaPairing=$viaPairing, icon=$icon)"
 }
 
 /** The app's SSH private key stored encrypted in [HostStore], shared across SSH hosts. */
-data class SavedSshKey(
-    val label: String,
-    val privateKey: String,
-    val passphrase: String = "",
-) {
+data class SavedSshKey(val label: String, val privateKey: String, val passphrase: String = "") {
     override fun toString(): String =
         "SavedSshKey(label=$label, privateKey=${if (privateKey.isEmpty()) "" else "[REDACTED]"}, " +
             "passphrase=${if (passphrase.isEmpty()) "" else "[REDACTED]"})"
@@ -79,12 +76,7 @@ data class TailscaleSettings(
 )
 
 /** User-defined shortcut snippet sent to the active terminal pane. */
-data class QuickCommand(
-    val id: String,
-    val label: String,
-    val command: String,
-    val submit: Boolean = true,
-) {
+data class QuickCommand(val id: String, val label: String, val command: String, val submit: Boolean = true) {
     companion object {
         fun defaultLabel(command: String): String =
             command.lineSequence().map(String::trim).firstOrNull { it.isNotEmpty() }.orEmpty()
@@ -171,11 +163,10 @@ class HostStore internal constructor(
         null
     }
 
-    private fun readJsonArray(key: String): JSONArray? =
-        prefs.getString(key, null)?.let { parseJsonArray(key, it) }
+    private fun readJsonArray(key: String): JSONArray? = prefs.getString(key, null)?.let { parseJsonArray(key, it) }
 
     private fun indexById(arr: JSONArray): LinkedHashMap<String, JSONObject> =
-        LinkedHashMap<String, JSONObject>(arr.length()).apply {
+        LinkedHashMap.newLinkedHashMap<String, JSONObject>(arr.length()).apply {
             arr.forEachObject { o ->
                 val id = o.optString("id").takeIf { it.isNotBlank() } ?: return@forEachObject
                 put(id, o)
@@ -262,10 +253,14 @@ class HostStore internal constructor(
         cachedSessionsByHost[hostId]?.let { return it }
         val raw = statePrefs.getString(sessionsKey(hostId), null)
         val arr = raw?.let { parseJsonArray(sessionsKey(hostId), it) }
-        val parsed = if (arr == null) emptyList() else buildList(arr.length()) {
-            arr.forEachObject { o ->
-                val id = o.optString("id").takeIf { it.isNotBlank() } ?: return@forEachObject
-                add(ListedSession(id, o.optString("label")))
+        val parsed = if (arr == null) {
+            emptyList()
+        } else {
+            buildList(arr.length()) {
+                arr.forEachObject { o ->
+                    val id = o.optString("id").takeIf { it.isNotBlank() } ?: return@forEachObject
+                    add(ListedSession(id, o.optString("label")))
+                }
             }
         }
         cachedSessionsByHost[hostId] = parsed
@@ -310,36 +305,38 @@ class HostStore internal constructor(
     }
 
     /** Updates last session and last pane in one `statePrefs` write, skipping when unchanged. */
-    fun setLastSessionAndPane(
-        hostId: String,
-        sessionId: String,
-        blockId: String,
-        alive: Collection<String>,
-    ) = synchronized(lock) {
-        val aliveSet = if (alive is Set<*>) alive else alive.toHashSet()
-        val current = panes(hostId)
-        val next = JSONObject()
-        var panesChanged = false
-        current.keys().forEach { key ->
-            if (key in aliveSet) {
-                val value = current.optString(key)
-                if (value.isNotEmpty()) next.put(key, value) else panesChanged = true
-            } else if (key != sessionId) {
-                panesChanged = true
+    fun setLastSessionAndPane(hostId: String, sessionId: String, blockId: String, alive: Collection<String>) =
+        synchronized(lock) {
+            val aliveSet = if (alive is Set<*>) alive else alive.toHashSet()
+            val current = panes(hostId)
+            val next = JSONObject()
+            var panesChanged = false
+            current.keys().forEach { key ->
+                if (key in aliveSet) {
+                    val value = current.optString(key)
+                    if (value.isNotEmpty()) next.put(key, value) else panesChanged = true
+                } else if (key != sessionId) {
+                    panesChanged = true
+                }
+            }
+            if (current.optString(sessionId) != blockId) panesChanged = true
+            next.put(sessionId, blockId)
+            val normalizedSession = sessionId.ifBlank { null }
+            val sessionChanged = statePrefs.getString(lastKey(hostId), null) != normalizedSession
+            if (!sessionChanged && !panesChanged) return@synchronized
+            editState {
+                if (sessionChanged) {
+                    if (normalizedSession ==
+                        null
+                    ) {
+                        remove(lastKey(hostId))
+                    } else {
+                        putString(lastKey(hostId), normalizedSession)
+                    }
+                }
+                if (panesChanged) putString(panesKey(hostId), next.toString())
             }
         }
-        if (current.optString(sessionId) != blockId) panesChanged = true
-        next.put(sessionId, blockId)
-        val normalizedSession = sessionId.ifBlank { null }
-        val sessionChanged = statePrefs.getString(lastKey(hostId), null) != normalizedSession
-        if (!sessionChanged && !panesChanged) return@synchronized
-        editState {
-            if (sessionChanged) {
-                if (normalizedSession == null) remove(lastKey(hostId)) else putString(lastKey(hostId), normalizedSession)
-            }
-            if (panesChanged) putString(panesKey(hostId), next.toString())
-        }
-    }
 
     private fun panes(hostId: String): JSONObject =
         runCatching { JSONObject(statePrefs.getString(panesKey(hostId), null) ?: "{}") }.getOrElse { JSONObject() }
@@ -410,12 +407,14 @@ class HostStore internal constructor(
     fun setSidebarCollapsed(collapsed: Boolean) = edit { putBoolean(KEY_SIDEBAR_COLLAPSED, collapsed) }
 
     /** User-resized tablet sidebar width in dp, or null to use the adaptive default. */
-    fun sidebarWidthDp(): Float? =
-        prefs.getFloat(KEY_SIDEBAR_WIDTH_DP, -1f).takeIf { it.isFinite() && it > 0f }
+    fun sidebarWidthDp(): Float? = prefs.getFloat(KEY_SIDEBAR_WIDTH_DP, -1f).takeIf { it.isFinite() && it > 0f }
 
     fun setSidebarWidthDp(widthDp: Float?) = edit {
-        if (widthDp == null || !widthDp.isFinite() || widthDp <= 0f) remove(KEY_SIDEBAR_WIDTH_DP)
-        else putFloat(KEY_SIDEBAR_WIDTH_DP, widthDp)
+        if (widthDp == null || !widthDp.isFinite() || widthDp <= 0f) {
+            remove(KEY_SIDEBAR_WIDTH_DP)
+        } else {
+            putFloat(KEY_SIDEBAR_WIDTH_DP, widthDp)
+        }
     }
 
     fun fontSizeSp(): Float = clampFontSizeSp(prefs.getFloat(KEY_FONT_SIZE_SP, DEFAULT_FONT_SIZE_SP))
@@ -473,22 +472,31 @@ class HostStore internal constructor(
 
     private fun openSshSecret(encoded: String): String? = when (val result = openSecret(encoded)) {
         is SecretBox.OpenResult.Ok -> result.plain
+
         SecretBox.OpenResult.BadKey -> ""
+
         SecretBox.OpenResult.Transient -> {
             sshKeyState = VaultState.Unloaded
             null
         }
     }
 
-    private fun sealSshSecret(value: String, priorValue: String?, oldSealed: String, allowEmpty: Boolean, fieldName: String): String? =
-        when {
-            allowEmpty && value.isEmpty() -> ""
-            priorValue == value && oldSealed.isNotEmpty() -> oldSealed
-            else -> sealSecret(value) ?: run {
-                Log.e(TAG, "Could not seal $fieldName; keeping previous SSH key")
-                null
-            }
+    private fun sealSshSecret(
+        value: String,
+        priorValue: String?,
+        oldSealed: String,
+        allowEmpty: Boolean,
+        fieldName: String,
+    ): String? = when {
+        allowEmpty && value.isEmpty() -> ""
+
+        priorValue == value && oldSealed.isNotEmpty() -> oldSealed
+
+        else -> sealSecret(value) ?: run {
+            Log.e(TAG, "Could not seal $fieldName; keeping previous SSH key")
+            null
         }
+    }
 
     /**
      * Stores [key] (sealing private key and passphrase) or removes it when `null`.
@@ -572,7 +580,9 @@ class HostStore internal constructor(
                 if (id.isBlank() || host.isBlank()) return@forEachObject
                 fun openField(field: String): String = when (val result = openSecret(o.optString(field, ""))) {
                     is SecretBox.OpenResult.Ok -> result.plain
+
                     SecretBox.OpenResult.BadKey -> ""
+
                     SecretBox.OpenResult.Transient -> {
                         nextTransient += id
                         ""
@@ -603,10 +613,7 @@ class HostStore internal constructor(
     }
 
     /** Caller holds [lock]. */
-    private fun writeHostsLocked(
-        hosts: List<SavedHost>,
-        priorById: Map<String, SavedHost>,
-    ): Boolean {
+    private fun writeHostsLocked(hosts: List<SavedHost>, priorById: Map<String, SavedHost>): Boolean {
         if (hostsState is VaultState.Corrupt) {
             Log.e(TAG, "Refusing to overwrite corrupt $KEY_HOSTS store")
             return false
@@ -642,7 +649,9 @@ class HostStore internal constructor(
                             ""
                         }
                     }
+
                     priorValue != null && priorValue == value && oldSealed.isNotEmpty() -> oldSealed
+
                     else -> sealSecret(value) ?: run {
                         Log.e(TAG, "Could not seal $field for host ${h.id}; keeping previous stored hosts")
                         null
@@ -650,7 +659,8 @@ class HostStore internal constructor(
                 }
             }
             val sealedPairingAddr = sealField("pairingAddress", h.pairingAddress, prior?.pairingAddress) ?: return false
-            val sealedPairingKey = sealField("pairingClientKey", h.pairingClientKey, prior?.pairingClientKey) ?: return false
+            val sealedPairingKey =
+                sealField("pairingClientKey", h.pairingClientKey, prior?.pairingClientKey) ?: return false
             arr.put(
                 JSONObject()
                     .put("id", h.id)
@@ -667,7 +677,8 @@ class HostStore internal constructor(
                     .put("icon", h.icon.name),
             )
         }
-        hostsState = if (nextTransient.isEmpty()) VaultState.Ready(hosts.toList()) else VaultState.Partial(nextTransient)
+        hostsState =
+            if (nextTransient.isEmpty()) VaultState.Ready(hosts.toList()) else VaultState.Partial(nextTransient)
         edit { putString(KEY_HOSTS, arr.toString()) }
         return true
     }

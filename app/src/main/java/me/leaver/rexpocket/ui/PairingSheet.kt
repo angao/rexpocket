@@ -54,11 +54,11 @@ import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import kotlin.time.Duration.Companion.milliseconds
 import kotlinx.coroutines.delay
 import me.leaver.rexpocket.R
 import me.leaver.rexpocket.core.PairingLink
 import me.leaver.rexpocket.net.PairingProgress
+import kotlin.time.Duration.Companion.milliseconds
 
 private enum class ConnectChooserStep { Choose, ScanQr }
 
@@ -89,9 +89,8 @@ private fun ConnectHostFlowContent(
     onRequestCameraPermission: ((Boolean) -> Unit) -> Unit,
 ) {
     val context = LocalContext.current
-    fun hasCameraPermissionNow(): Boolean =
-        ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) ==
-            PackageManager.PERMISSION_GRANTED
+    fun hasCameraPermissionNow(): Boolean = ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) ==
+        PackageManager.PERMISSION_GRANTED
 
     var step by remember { mutableStateOf(ConnectChooserStep.Choose) }
     var cameraPermission by remember {
@@ -163,10 +162,7 @@ private fun ConnectHostFlowContent(
 }
 
 @Composable
-private fun ConnectHostChooserContent(
-    onManual: () -> Unit,
-    onPairQr: () -> Unit,
-) {
+private fun ConnectHostChooserContent(onManual: () -> Unit, onPairQr: () -> Unit) {
     val manualInteraction = remember { MutableInteractionSource() }
     val qrInteraction = remember { MutableInteractionSource() }
 
@@ -252,7 +248,8 @@ private fun ConnectHostChooserContent(
 }
 
 @Composable
-internal fun ExternalPairingConfirmHost(model: RexViewModel) {
+internal fun ExternalPairingConfirmHost() {
+    val model = rexViewModel()
     val pending by model.pendingExternalPairing.collectAsStateWithLifecycle()
     val link = pending ?: return
     val name = link.name.ifBlank { "Rex" }
@@ -266,7 +263,8 @@ internal fun ExternalPairingConfirmHost(model: RexViewModel) {
 }
 
 @Composable
-internal fun PairingSheetHost(model: RexViewModel) {
+internal fun PairingSheetHost() {
+    val model = rexViewModel()
     val state by model.pairingUi.collectAsStateWithLifecycle()
     val active = state ?: return
 
@@ -287,11 +285,7 @@ internal fun PairingSheetHost(model: RexViewModel) {
 }
 
 @Composable
-private fun PairingSheetContent(
-    state: PairingUiState,
-    onDismiss: () -> Unit,
-    onRetry: () -> Unit,
-) {
+private fun PairingSheetContent(state: PairingUiState, onDismiss: () -> Unit, onRetry: () -> Unit) {
     val label = state.label
     val progress = state.progress
 
@@ -402,7 +396,9 @@ private fun PairingSheetContent(
             is PairingProgress.Failed -> {
                 val message = when (progress.reason) {
                     "not_pairing" -> stringResource(R.string.pairing_failed_not_pairing)
+
                     "busy" -> stringResource(R.string.pairing_failed_busy, label)
+
                     else -> stringResource(
                         R.string.pairing_failed_generic,
                         progress.detail.ifBlank {

@@ -51,17 +51,17 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.Dispatchers
-import kotlin.time.Duration.Companion.milliseconds
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import java.io.ByteArrayOutputStream
-import java.io.InputStream
 import me.leaver.rexpocket.R
 import me.leaver.rexpocket.core.SshKeyPair
 import me.leaver.rexpocket.core.SshKeySummary
 import me.leaver.rexpocket.data.SavedHost
 import me.leaver.rexpocket.data.SavedSshKey
+import java.io.ByteArrayOutputStream
+import java.io.InputStream
+import kotlin.time.Duration.Companion.milliseconds
 
 private sealed interface SshKeysConfirm {
     val anchor: AnchorBounds
@@ -106,6 +106,7 @@ internal fun SheetScope.SshKeysBody(
 
     when (val confirm = pendingConfirm) {
         null -> Unit
+
         is SshKeysConfirm.DeleteKey -> {
             val affectedHosts = hosts.filter { it.viaSsh }
             ConfirmDialog(
@@ -123,7 +124,12 @@ internal fun SheetScope.SshKeysBody(
                     Text(stringResource(R.string.ssh_key_delete_body), color = Colors.muted)
                     if (affectedHosts.isNotEmpty()) {
                         Text(
-                            stringResource(R.string.ssh_key_delete_affected, affectedHosts.joinToString(", ") { it.label }),
+                            stringResource(
+                                R.string.ssh_key_delete_affected,
+                                affectedHosts.joinToString(", ") {
+                                    it.label
+                                },
+                            ),
                             color = Colors.amber,
                             fontSize = TextStyles.label,
                             lineHeight = labelLeading,
@@ -277,11 +283,7 @@ private fun SheetScope.SshKeyOverviewContent(
 }
 
 @Composable
-private fun TrustedHostSwipeRow(
-    hostTitle: String,
-    fingerprint: String,
-    onForget: (anchor: AnchorBounds) -> Unit,
-) {
+private fun TrustedHostSwipeRow(hostTitle: String, fingerprint: String, onForget: (anchor: AnchorBounds) -> Unit) {
     val scope = rememberCoroutineScope()
     val density = LocalDensity.current
     val isRtl = LocalLayoutDirection.current == LayoutDirection.Rtl
@@ -356,7 +358,9 @@ private fun TrustedHostSwipeRow(
                                 settle(open = false)
                                 currentOnForget(rowAnchor)
                             }
+
                             exposed >= actionWidthPx * 0.45f -> settle(open = true)
+
                             else -> settle(open = false)
                         }
                     },
@@ -429,9 +433,7 @@ private fun TrustedHostSwipeRow(
 }
 
 @Composable
-internal fun SshKeyImportContent(
-    onImported: (SavedSshKey) -> Unit,
-) {
+internal fun SshKeyImportContent(onImported: (SavedSshKey) -> Unit) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var label by remember { mutableStateOf("") }
@@ -471,64 +473,66 @@ internal fun SshKeyImportContent(
 
     val current = inspection
     val canSave = !inspecting && current != null && current.passphraseValid && !current.publicKey.isNullOrBlank()
-    Spacer(Modifier.height(Space.s))
-    Field(
-        hint = stringResource(R.string.ssh_key_name),
-        value = label,
-        placeholder = defaultName,
-        onChange = { label = it },
-    )
-    Spacer(Modifier.height(Space.m))
-    Field(
-        hint = stringResource(R.string.ssh_private_key),
-        value = privateKey,
-        password = true,
-        singleLine = false,
-        minLines = 3,
-        onChange = { privateKey = it },
-    )
-    Row(verticalAlignment = Alignment.CenterVertically) {
-        GlassTextButton(onClick = { pickKey.launch(arrayOf("*/*")) }) {
-            Text(stringResource(R.string.ssh_key_file), color = Colors.accent)
+    Column(Modifier.fillMaxWidth()) {
+        Spacer(Modifier.height(Space.s))
+        Field(
+            hint = stringResource(R.string.ssh_key_name),
+            value = label,
+            placeholder = defaultName,
+            onChange = { label = it },
+        )
+        Spacer(Modifier.height(Space.m))
+        Field(
+            hint = stringResource(R.string.ssh_private_key),
+            value = privateKey,
+            password = true,
+            singleLine = false,
+            minLines = 3,
+            onChange = { privateKey = it },
+        )
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            GlassTextButton(onClick = { pickKey.launch(arrayOf("*/*")) }) {
+                Text(stringResource(R.string.ssh_key_file), color = Colors.accent)
+            }
+            val fp = current?.fingerprint
+            if (current != null && !fp.isNullOrBlank()) {
+                Text(
+                    "${current.algorithm} · ${shortFingerprint(fp)}",
+                    color = Colors.ok,
+                    fontSize = TextStyles.label,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
         }
-        val fp = current?.fingerprint
-        if (current != null && !fp.isNullOrBlank()) {
-            Text(
-                "${current.algorithm} · ${shortFingerprint(fp)}",
-                color = Colors.ok,
-                fontSize = TextStyles.label,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
+        Field(
+            hint = stringResource(R.string.ssh_passphrase),
+            value = passphrase,
+            password = true,
+            onChange = { passphrase = it },
+        )
+        if (!inspecting && privateKey.isNotBlank() && current == null) {
+            Spacer(Modifier.height(Space.s))
+            Text(stringResource(R.string.ssh_key_invalid), color = Colors.danger, fontSize = TextStyles.label)
+        } else if (!inspecting && current != null && !current.passphraseValid) {
+            Spacer(Modifier.height(Space.s))
+            Text(stringResource(R.string.ssh_key_passphrase_invalid), color = Colors.amber, fontSize = TextStyles.label)
+        }
+        Spacer(Modifier.height(Space.l))
+        PrimaryButton(
+            label = stringResource(R.string.action_save),
+            enabled = canSave,
+        ) {
+            onImported(
+                SavedSshKey(
+                    label = label.trim().ifBlank { defaultName },
+                    privateKey = privateKey,
+                    passphrase = passphrase,
+                ),
             )
         }
+        Spacer(Modifier.height(Space.m))
     }
-    Field(
-        hint = stringResource(R.string.ssh_passphrase),
-        value = passphrase,
-        password = true,
-        onChange = { passphrase = it },
-    )
-    if (!inspecting && privateKey.isNotBlank() && current == null) {
-        Spacer(Modifier.height(Space.s))
-        Text(stringResource(R.string.ssh_key_invalid), color = Colors.danger, fontSize = TextStyles.label)
-    } else if (!inspecting && current != null && !current.passphraseValid) {
-        Spacer(Modifier.height(Space.s))
-        Text(stringResource(R.string.ssh_key_passphrase_invalid), color = Colors.amber, fontSize = TextStyles.label)
-    }
-    Spacer(Modifier.height(Space.l))
-    PrimaryButton(
-        label = stringResource(R.string.action_save),
-        enabled = canSave,
-    ) {
-        onImported(
-            SavedSshKey(
-                label = label.trim().ifBlank { defaultName },
-                privateKey = privateKey,
-                passphrase = passphrase,
-            ),
-        )
-    }
-    Spacer(Modifier.height(Space.m))
 }
 
 private suspend fun generateEd25519OrToast(context: Context): String? {
@@ -543,11 +547,7 @@ internal const val MAX_SSH_KEY_FILE_BYTES = 64 * 1024
 private const val SSH_KEY_INSPECT_DEBOUNCE_MS = 250L
 
 @Composable
-private fun rememberSshKeySummary(
-    privateKey: String,
-    passphrase: String = "",
-    comment: String = "",
-): SshKeySummary? {
+private fun rememberSshKeySummary(privateKey: String, passphrase: String = "", comment: String = ""): SshKeySummary? {
     val summary by produceState<SshKeySummary?>(
         initialValue = null,
         privateKey,

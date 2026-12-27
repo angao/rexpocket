@@ -156,6 +156,7 @@ internal class TerminalBackdrop(initialBaseColor: Color) : Backdrop {
         val pillCoords = coordinates
         if (pillCoords != null && pillCoords.isAttached) {
             val pillVersion = sampledPills.getOrPut(pillCoords) { mutableLongStateOf(0L) }
+
             @Suppress("UNUSED_VARIABLE")
             val localVersion = pillVersion.longValue
         }

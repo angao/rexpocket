@@ -22,14 +22,23 @@ class SettledProblemTest {
     @Test
     fun `surfaces fatal failures immediately without waiting for delay`() {
         assertEquals(authFailed, resolveSettledProblem(Phase.Failed, problem = authFailed, delayedProblem = null))
-        assertEquals(authFailed, resolveSettledProblem(Phase.Failed, problem = authFailed, delayedProblem = unreachable))
+        assertEquals(
+            authFailed,
+            resolveSettledProblem(Phase.Failed, problem = authFailed, delayedProblem = unreachable),
+        )
     }
 
     @Test
     fun `only surfaces transient delayed problem when it matches the active problem`() {
         assertNull(resolveSettledProblem(Phase.Connecting, problem = unreachable, delayedProblem = null))
-        assertEquals(unreachable, resolveSettledProblem(Phase.Connecting, problem = unreachable, delayedProblem = unreachable))
-        assertEquals(unreachable, resolveSettledProblem(Phase.Reconnecting, problem = unreachable, delayedProblem = unreachable))
+        assertEquals(
+            unreachable,
+            resolveSettledProblem(Phase.Connecting, problem = unreachable, delayedProblem = unreachable),
+        )
+        assertEquals(
+            unreachable,
+            resolveSettledProblem(Phase.Reconnecting, problem = unreachable, delayedProblem = unreachable),
+        )
         assertNull(resolveSettledProblem(Phase.Connecting, problem = timedOut, delayedProblem = unreachable))
     }
 }

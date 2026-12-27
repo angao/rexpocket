@@ -39,7 +39,7 @@ class MainActivity : ComponentActivity() {
         if (model.alerts.value) Alerts.channels(this) else Alerts.refreshExistingChannels(this)
         // A tapped alert opens its pane; a recreated activity has already acted on its intent.
         if (savedInstanceState == null) acceptAlert(intent)
-        setContent { RexPocketApp(model) }
+        setContent { RexPocketApp() }
     }
 
     private fun acceptAlert(intent: Intent) {

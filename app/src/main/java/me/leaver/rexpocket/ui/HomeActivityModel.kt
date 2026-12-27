@@ -29,11 +29,7 @@ internal data class ActivityItem(
     val itemKey: String get() = "${host.id}:${session.id}:${window.id}"
 }
 
-internal data class ActivityGroup(
-    val id: String,
-    val title: String,
-    val items: List<ActivityItem>,
-)
+internal data class ActivityGroup(val id: String, val title: String, val items: List<ActivityItem>)
 
 internal fun isActivityReadableState(state: String): Boolean = state == "done" || state == "error"
 
@@ -155,7 +151,7 @@ internal fun hasHomeActivityBadge(
                         host.id,
                         window,
                         showIdleProcesses = false,
-                        readStamps = readStamps
+                        readStamps = readStamps,
                     ) != null
                 ) {
                     return true
@@ -204,9 +200,9 @@ internal fun buildActivityGroups(
                 val title = resolveTabTitle(view, window, state, numberFallback = numberFallback)
                 if (q.isNotEmpty()) {
                     val matches = title.fullText.lowercase().contains(q) ||
-                            session.label.lowercase().contains(q) ||
-                            host.label.lowercase().contains(q) ||
-                            record.msg?.lowercase()?.contains(q) == true
+                        session.label.lowercase().contains(q) ||
+                        host.label.lowercase().contains(q) ||
+                        record.msg?.lowercase()?.contains(q) == true
                     if (!matches) continue
                 }
                 items.add(

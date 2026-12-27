@@ -25,9 +25,17 @@ class HostFilterTest {
         val states = mapOf("host-a" to Phase.Connecting, "host-b" to Phase.Live, "host-c" to Phase.Reconnecting)
 
         assertEquals(listOf("host-b"), visible(filter, states))
-        assertEquals(listOf("host-a", "host-c"), visible(filter, states + mapOf(
-            "host-a" to Phase.Live, "host-b" to Phase.Failed, "host-c" to Phase.Live,
-        )))
+        assertEquals(
+            listOf("host-a", "host-c"),
+            visible(
+                filter,
+                states + mapOf(
+                    "host-a" to Phase.Live,
+                    "host-b" to Phase.Failed,
+                    "host-c" to Phase.Live,
+                ),
+            ),
+        )
         assertEquals(setOf("host-a", "host-c"), filter.selectedHostIds)
     }
 

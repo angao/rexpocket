@@ -45,7 +45,6 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.repeatOnLifecycle
-import kotlin.time.Duration.Companion.milliseconds
 import kotlinx.coroutines.delay
 import me.leaver.rexpocket.R
 import me.leaver.rexpocket.core.HostAddress
@@ -59,6 +58,7 @@ import me.leaver.rexpocket.data.HostIcon
 import me.leaver.rexpocket.data.HostStore
 import me.leaver.rexpocket.data.SavedHost
 import me.leaver.rexpocket.data.TailscaleSettings
+import kotlin.time.Duration.Companion.milliseconds
 
 /**
  * Adding or editing a host in the iOS 26 Liquid Glass sheet layout: circular glass close (`×`)
@@ -68,12 +68,12 @@ import me.leaver.rexpocket.data.TailscaleSettings
  */
 @Composable
 internal fun HostEditorHost(
-    model: RexViewModel,
     initial: SavedHost?,
     initialDraft: HostEditorDraft?,
     onDismiss: () -> Unit,
     onJoinTailnet: (unsavedDraft: HostEditorDraft?) -> Unit,
 ) {
+    val model = rexViewModel()
     val hosts by model.hosts.collectAsStateWithLifecycle()
     val tailscale by model.tailscale.collectAsStateWithLifecycle()
     HostEditor(
@@ -94,10 +94,7 @@ internal fun HostEditorHost(
     )
 }
 
-internal data class PendingHostEdit(
-    val host: SavedHost?,
-    val draft: HostEditorDraft? = null,
-)
+internal data class PendingHostEdit(val host: SavedHost?, val draft: HostEditorDraft? = null)
 
 internal data class HostEditorDraft(
     val label: String,
@@ -150,13 +147,16 @@ private fun HostEditor(
     }
     val ssh = parsed?.viaSsh == true
     val duplicateHost = remember(parsed, existingHosts, initial) {
-        if (parsed == null) null
-        else existingHosts.firstOrNull { existing ->
-            !existing.viaPairing &&
-                existing.id != initial?.id &&
+        if (parsed == null) {
+            null
+        } else {
+            existingHosts.firstOrNull { existing ->
+                !existing.viaPairing &&
+                    existing.id != initial?.id &&
                     sameHostLiteral(existing.host, parsed.host) &&
                     existing.port == parsed.port &&
                     existing.viaSsh == parsed.viaSsh
+            }
         }
     }
     // Sync the username field whenever the address explicitly names a new one; direct edits in the
@@ -170,7 +170,7 @@ private fun HostEditor(
     }
     val user = sshUser.trim().ifBlank { parsed?.sshUser.orEmpty() }
     val sameSshHost = initial != null && initial.viaSsh && parsed != null &&
-            sameHostLiteral(initial.host, parsed.host) && initial.port == parsed.port && initial.sshUser == user
+        sameHostLiteral(initial.host, parsed.host) && initial.port == parsed.port && initial.sshUser == user
     val pinned = if (sameSshHost) initial.sshHostKey else ""
     val identityReady = !ssh || user.isNotBlank()
     val canSave = if (initial != null && initial.viaPairing) {
@@ -206,209 +206,221 @@ private fun HostEditor(
         lastAppliedAddressUser = lastAppliedAddressUser,
     )
 
-    SheetActionHeader(
-        title = if (initial == null) {
-            stringResource(R.string.action_add_host)
-        } else {
-            stringResource(R.string.action_edit_host)
-        },
-        canConfirm = canSave,
-        confirmLabel = if (pairingLink != null) {
-            stringResource(R.string.pairing_action_pair)
-        } else {
-            stringResource(R.string.action_save)
-        },
-        onCancel = onCancel,
-        onConfirm = {
-            if (pairingLink != null) {
-                onPair(pairingLink, label, pickedIcon)
+    Column(Modifier.fillMaxWidth()) {
+        SheetActionHeader(
+            title = if (initial == null) {
+                stringResource(R.string.action_add_host)
             } else {
-                savedHost()?.let(onSave)
-            }
-        },
-    )
-
-    Text(
-        stringResource(if (editingPaired) R.string.pairing_edit_readonly else R.string.host_address_hint),
-        color = Colors.muted,
-        fontSize = TextStyles.label,
-        lineHeight = labelLeading,
-        textAlign = TextAlign.Center,
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(horizontal = 16.dp, vertical = 4.dp),
-    )
-
-    if (editingPaired) {
-        Spacer(Modifier.height(12.dp))
-        SectionHeading(stringResource(R.string.host_connection_section))
-        Row(
-            Modifier
-                .fillMaxWidth()
-                .heightIn(min = 50.dp)
-                .glassCard()
-                .padding(horizontal = 18.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Glyph(R.drawable.ic_verified_user, Colors.muted, size = 21.dp)
-            Spacer(Modifier.width(12.dp))
-            Text(
-                stringResource(R.string.pairing_connected_device),
-                color = Colors.muted,
-                fontSize = TextStyles.body,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-        }
-    } else {
-        Spacer(Modifier.height(12.dp))
-        AddressInputField(
-            address = address,
-            isNew = initial == null,
-            onChange = { address = it },
+                stringResource(R.string.action_edit_host)
+            },
+            canConfirm = canSave,
+            confirmLabel = if (pairingLink != null) {
+                stringResource(R.string.pairing_action_pair)
+            } else {
+                stringResource(R.string.action_save)
+            },
+            onCancel = onCancel,
+            onConfirm = {
+                if (pairingLink != null) {
+                    onPair(pairingLink, label, pickedIcon)
+                } else {
+                    savedHost()?.let(onSave)
+                }
+            },
         )
 
-        val hasAddressFooter = parsed != null || pairingLink != null || address.isNotBlank()
-        if (hasAddressFooter) {
-            Column(
-                Modifier.padding(start = 16.dp, end = 16.dp, top = 8.dp),
-                verticalArrangement = Arrangement.spacedBy(4.dp),
+        Text(
+            stringResource(if (editingPaired) R.string.pairing_edit_readonly else R.string.host_address_hint),
+            color = Colors.muted,
+            fontSize = TextStyles.label,
+            lineHeight = labelLeading,
+            textAlign = TextAlign.Center,
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 4.dp),
+        )
+
+        if (editingPaired) {
+            Spacer(Modifier.height(12.dp))
+            SectionHeading(stringResource(R.string.host_connection_section))
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 50.dp)
+                    .glassCard()
+                    .padding(horizontal = 18.dp),
+                verticalAlignment = Alignment.CenterVertically,
             ) {
-                if (pairingLink != null) {
-                    Text(
-                        stringResource(
-                            R.string.pairing_link_detected,
-                            pairingLink.name.ifBlank { "Rex" },
-                        ),
-                        color = Colors.accent,
-                        fontSize = TextStyles.label,
-                    )
-                } else if (looksLikePair) {
-                    Text(
-                        stringResource(R.string.pairing_link_invalid),
-                        color = Colors.danger,
-                        fontSize = TextStyles.label,
-                    )
-                } else if (parsed != null) {
-                    Text(
-                        listOfNotNull(
-                            if (ssh && user.isNotBlank()) "$user@${parsed.host}:${parsed.port}" else "${parsed.host}:${parsed.port}",
-                            stringResource(
-                                if (ssh) R.string.host_transport_ssh
-                                else if (parsed.plaintext) R.string.host_transport_plain
-                                else R.string.host_transport_tls,
-                            ),
-                            when {
-                                !parsed.viaTailscale -> null
-                                tailscale.mode == TailscaleMode.External -> stringResource(R.string.tailscale_host_external)
-                                else -> stringResource(R.string.tailscale_title)
-                            },
-                        ).joinToString(" · "),
-                        color = Colors.muted,
-                        fontSize = TextStyles.label,
-                    )
-                } else if (address.isNotBlank()) {
-                    Text(
-                        stringResource(R.string.host_address_invalid),
-                        color = Colors.danger,
-                        fontSize = TextStyles.label,
-                    )
-                }
-                if (duplicateHost != null) {
-                    Text(
-                        stringResource(R.string.host_already_saved, duplicateHost.label),
-                        color = Colors.amber,
-                        fontSize = TextStyles.label,
-                    )
-                }
-                if (parsed != null && tailnetRoute(
-                        parsed.viaTailscale,
-                        tailscale.mode,
-                        tailscale.enabled,
-                    ) == TailnetRoute.NeedsBuiltInJoin
+                Glyph(R.drawable.ic_verified_user, Colors.muted, size = 21.dp)
+                Spacer(Modifier.width(12.dp))
+                Text(
+                    stringResource(R.string.pairing_connected_device),
+                    color = Colors.muted,
+                    fontSize = TextStyles.body,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        } else {
+            Spacer(Modifier.height(12.dp))
+            AddressInputField(
+                address = address,
+                isNew = initial == null,
+                onChange = { address = it },
+            )
+
+            val hasAddressFooter = parsed != null || pairingLink != null || address.isNotBlank()
+            if (hasAddressFooter) {
+                Column(
+                    Modifier.padding(start = 16.dp, end = 16.dp, top = 8.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
-                    Box(
-                        Modifier
-                            .heightIn(min = 48.dp)
-                            .clip(RoundedCornerShape(Radius.chip))
-                            .clickable(role = Role.Button) {
-                                val saved = savedHost()
-                                if (saved != null) {
-                                    onSave(saved)
-                                    onJoinTailnet(null)
-                                } else {
-                                    onJoinTailnet(currentDraft())
-                                }
-                            }
-                            .padding(vertical = 4.dp),
-                        contentAlignment = Alignment.CenterStart,
-                    ) {
+                    if (pairingLink != null) {
                         Text(
-                            stringResource(R.string.tailscale_need_join_host),
+                            stringResource(
+                                R.string.pairing_link_detected,
+                                pairingLink.name.ifBlank { "Rex" },
+                            ),
+                            color = Colors.accent,
+                            fontSize = TextStyles.label,
+                        )
+                    } else if (looksLikePair) {
+                        Text(
+                            stringResource(R.string.pairing_link_invalid),
+                            color = Colors.danger,
+                            fontSize = TextStyles.label,
+                        )
+                    } else if (parsed != null) {
+                        Text(
+                            listOfNotNull(
+                                if (ssh &&
+                                    user.isNotBlank()
+                                ) {
+                                    "$user@${parsed.host}:${parsed.port}"
+                                } else {
+                                    "${parsed.host}:${parsed.port}"
+                                },
+                                stringResource(
+                                    if (ssh) {
+                                        R.string.host_transport_ssh
+                                    } else if (parsed.plaintext) {
+                                        R.string.host_transport_plain
+                                    } else {
+                                        R.string.host_transport_tls
+                                    },
+                                ),
+                                when {
+                                    !parsed.viaTailscale -> null
+
+                                    tailscale.mode == TailscaleMode.External -> stringResource(
+                                        R.string.tailscale_host_external,
+                                    )
+
+                                    else -> stringResource(R.string.tailscale_title)
+                                },
+                            ).joinToString(" · "),
+                            color = Colors.muted,
+                            fontSize = TextStyles.label,
+                        )
+                    } else if (address.isNotBlank()) {
+                        Text(
+                            stringResource(R.string.host_address_invalid),
+                            color = Colors.danger,
+                            fontSize = TextStyles.label,
+                        )
+                    }
+                    if (duplicateHost != null) {
+                        Text(
+                            stringResource(R.string.host_already_saved, duplicateHost.label),
+                            color = Colors.amber,
+                            fontSize = TextStyles.label,
+                        )
+                    }
+                    if (parsed != null && tailnetRoute(
+                            parsed.viaTailscale,
+                            tailscale.mode,
+                            tailscale.enabled,
+                        ) == TailnetRoute.NeedsBuiltInJoin
+                    ) {
+                        Box(
+                            Modifier
+                                .heightIn(min = 48.dp)
+                                .clip(RoundedCornerShape(Radius.chip))
+                                .clickable(role = Role.Button) {
+                                    val saved = savedHost()
+                                    if (saved != null) {
+                                        onSave(saved)
+                                        onJoinTailnet(null)
+                                    } else {
+                                        onJoinTailnet(currentDraft())
+                                    }
+                                }
+                                .padding(vertical = 4.dp),
+                            contentAlignment = Alignment.CenterStart,
+                        ) {
+                            Text(
+                                stringResource(R.string.tailscale_need_join_host),
+                                color = Colors.amber,
+                                fontSize = TextStyles.label,
+                            )
+                        }
+                    }
+                    if (parsed?.plaintext == true && !ssh) {
+                        Text(
+                            stringResource(R.string.field_plaintext_warning),
                             color = Colors.amber,
                             fontSize = TextStyles.label,
                         )
                     }
                 }
-                if (parsed?.plaintext == true && !ssh) {
-                    Text(
-                        stringResource(R.string.field_plaintext_warning),
-                        color = Colors.amber,
-                        fontSize = TextStyles.label,
-                    )
-                }
             }
         }
-    }
 
-    Spacer(Modifier.height(16.dp))
-    Field(
-        hint = stringResource(if (editingPaired) R.string.host_details_section else R.string.field_alias),
-        value = label,
-        placeholder = stringResource(R.string.field_name_optional),
-        leading = {
-            HostIconInlineSelector(
-                icon = icon,
-                expanded = iconPickerOpen,
-                onOpen = {
-                    focusManager.clearFocus()
-                    keyboard?.hide()
-                    iconPickerOpen = true
-                },
-                onDismiss = { iconPickerOpen = false },
-                onSelect = { picked ->
-                    pickedIcon = picked
-                    iconPickerOpen = false
-                },
-            )
-        },
-        onChange = { label = it },
-    )
-
-    if (ssh) {
         Spacer(Modifier.height(16.dp))
         Field(
-            hint = stringResource(R.string.ssh_user),
-            value = sshUser,
-            onChange = { sshUser = it },
+            hint = stringResource(if (editingPaired) R.string.host_details_section else R.string.field_alias),
+            value = label,
+            placeholder = stringResource(R.string.field_name_optional),
+            leading = {
+                HostIconInlineSelector(
+                    icon = icon,
+                    expanded = iconPickerOpen,
+                    onOpen = {
+                        focusManager.clearFocus()
+                        keyboard?.hide()
+                        iconPickerOpen = true
+                    },
+                    onDismiss = { iconPickerOpen = false },
+                    onSelect = { picked ->
+                        pickedIcon = picked
+                        iconPickerOpen = false
+                    },
+                )
+            },
+            onChange = { label = it },
         )
-        if (!identityReady) {
-            Text(
-                stringResource(R.string.ssh_user_required),
-                color = Colors.amber,
-                fontSize = TextStyles.label,
-                modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 8.dp),
+
+        if (ssh) {
+            Spacer(Modifier.height(16.dp))
+            Field(
+                hint = stringResource(R.string.ssh_user),
+                value = sshUser,
+                onChange = { sshUser = it },
             )
+            if (!identityReady) {
+                Text(
+                    stringResource(R.string.ssh_user_required),
+                    color = Colors.amber,
+                    fontSize = TextStyles.label,
+                    modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 8.dp),
+                )
+            }
         }
     }
 }
 
 @Composable
-private fun AddressInputField(
-    address: String,
-    isNew: Boolean,
-    onChange: (String) -> Unit,
-) {
+private fun AddressInputField(address: String, isNew: Boolean, onChange: (String) -> Unit) {
     var exampleIndex by remember { mutableIntStateOf(0) }
     if (isNew && address.isEmpty()) {
         val lifecycleOwner = LocalLifecycleOwner.current

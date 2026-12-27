@@ -63,9 +63,9 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.window.DialogWindowProvider
 import androidx.core.view.WindowCompat
-import kotlin.math.roundToInt
 import kotlinx.coroutines.launch
 import me.leaver.rexpocket.R
+import kotlin.math.roundToInt
 
 /** Returns true when system cross-window blur is supported and enabled on this device. */
 @Composable
@@ -169,9 +169,9 @@ private enum class DialogButtonRole { Dismiss, Confirm, Destructive }
 private fun DialogActionButton(
     label: String,
     role: DialogButtonRole,
-    enabled: Boolean = true,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
+    enabled: Boolean = true,
 ) {
     val interaction = remember { MutableInteractionSource() }
     val dark = Colors.isDark
@@ -188,7 +188,15 @@ private fun DialogActionButton(
         role == DialogButtonRole.Destructive -> Colors.onDangerFill
         else -> Colors.ink
     }
-    val shadowColor = Color.Black.copy(alpha = if (dark) 0.34f else if (prominent) 0.14f else 0.10f)
+    val shadowColor = Color.Black.copy(
+        alpha = if (dark) {
+            0.34f
+        } else if (prominent) {
+            0.14f
+        } else {
+            0.10f
+        },
+    )
     Box(
         modifier
             .fillMaxWidth()
@@ -228,7 +236,7 @@ private fun dialogSoftInputMode(imeAware: Boolean): Int = if (imeAware) {
     WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE
 } else {
     WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_HIDDEN or
-            WindowManager.LayoutParams.SOFT_INPUT_ADJUST_NOTHING
+        WindowManager.LayoutParams.SOFT_INPUT_ADJUST_NOTHING
 }
 
 private fun applyDialogSoftInputMode(view: android.view.View, softInputMode: Int) {

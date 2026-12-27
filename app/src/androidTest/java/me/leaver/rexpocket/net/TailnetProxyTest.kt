@@ -43,7 +43,12 @@ class TailnetProxyTest {
 
             val address = InetAddress.getByName("127.0.0.1")
             val credentials = Authenticator.requestPasswordAuthentication(
-                "127.0.0.1", address, port, "SOCKS5", "SOCKS authentication", null,
+                "127.0.0.1",
+                address,
+                port,
+                "SOCKS5",
+                "SOCKS authentication",
+                null,
             )
             assertNotNull(credentials)
             Socket(address, port).use { socket ->

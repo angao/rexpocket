@@ -6,9 +6,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.receiveAsFlow
-import kotlin.time.Duration.Companion.milliseconds
 import kotlinx.coroutines.withTimeoutOrNull
-import kotlin.coroutines.EmptyCoroutineContext
 import okhttp3.Dispatcher
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -22,6 +20,8 @@ import java.net.Proxy
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicLong
+import kotlin.coroutines.EmptyCoroutineContext
+import kotlin.time.Duration.Companion.milliseconds
 
 internal const val TERMINAL_WRITE = "com.superlogical.terminal.write"
 internal const val TERMINAL_INPUT_MODE = "com.superlogical.terminal.input_mode"
@@ -36,16 +36,22 @@ private fun isRttSampleMethod(method: String): Boolean = when (method) {
     "data.connect",
     "com.superlogical.terminal.program_status",
     -> true
+
     else -> false
 }
 
 private fun jsonEscapedUtf8Length(c: Char): Int = when {
     // AOSP org.json.JSONStringer escapes every '/' as '\/' unconditionally, unlike Maven org.json.
     c == '"' || c == '\\' || c == '/' || c == '\b' || c == '\t' || c == '\n' || c == '\r' || c == '\u000C' -> 2
+
     c < ' ' -> 6
+
     c.code in 0x0080..0x009F || c.code in 0x2000..0x20FF -> 6
+
     c.code <= 0x007F -> 1
+
     c.code <= 0x07FF -> 2
+
     else -> 3
 }
 
@@ -82,8 +88,7 @@ private fun terminalChunkEnd(text: String, start: Int, budget: Int): Int {
 data class ControlEvent(val payload: JSONObject, val sequence: Long?)
 internal data class ControlReply(val payload: JSONObject, val sequence: Long?)
 
-private fun JSONObject.controlSequence(): Long? =
-    optLong("seq", Long.MIN_VALUE).takeUnless { it == Long.MIN_VALUE }
+private fun JSONObject.controlSequence(): Long? = optLong("seq", Long.MIN_VALUE).takeUnless { it == Long.MIN_VALUE }
 
 class RexClient(
     private val http: OkHttpClient = defaultHttp(),
@@ -99,11 +104,14 @@ class RexClient(
     private val pending = ConcurrentHashMap<String, CompletableDeferred<JSONObject>>()
     private val opened = CompletableDeferred<Welcome>()
     private val socketLock = Any()
+
     @Volatile private var closed = false
     private var started = false
+
     @Volatile private var socket: WebSocket? = null
 
     private val finished = CompletableDeferred<Throwable?>()
+
     // Single-consumer bounded queue: buffers pre-collect events without retaining old JSON payloads
     // after consumption (unlike SharedFlow replay). Overflow triggers abort/reconnect.
     private val _events = Channel<ControlEvent>(capacity = EVENT_BUFFER_CAPACITY)
@@ -115,8 +123,11 @@ class RexClient(
         private set
 
     private val srttUs = AtomicLong(0L)
+
     @Volatile private var helloSentAtNs = 0L
+
     @Volatile private var lastInboundAtNs = 0L
+
     @Volatile private var lastInboundAtMs = 0L
 
     /** EWMA smoothed control-plane RTT in milliseconds; 0 until the first reply arrives. */
@@ -187,7 +198,11 @@ class RexClient(
     suspend fun call(method: String, payload: JSONObject? = null, timeoutMs: Long = CALL_TIMEOUT_MS): JSONObject =
         callWithSequence(method, payload, timeoutMs).payload
 
-    internal suspend fun callWithSequence(method: String, payload: JSONObject? = null, timeoutMs: Long = CALL_TIMEOUT_MS): ControlReply {
+    internal suspend fun callWithSequence(
+        method: String,
+        payload: JSONObject? = null,
+        timeoutMs: Long = CALL_TIMEOUT_MS,
+    ): ControlReply {
         val id = ids.incrementAndGet().toString()
         return awaitReply(id, method, request(id, method, payload).toString(), timeoutMs)
     }
@@ -278,7 +293,8 @@ class RexClient(
                 val err = response.optJSONObject("error")
                 throw RexCallException(
                     code = err?.optString("code", "internal") ?: "internal",
-                    message = err?.optString("message", "request failed") ?: response.optString("error", "request failed"),
+                    message =
+                    err?.optString("message", "request failed") ?: response.optString("error", "request failed"),
                 )
             }
             return ControlReply(response.optJSONObject("payload") ?: JSONObject(), response.controlSequence())
@@ -370,10 +386,12 @@ class RexClient(
                     welcome = w
                     if (!opened.isCompleted) opened.complete(w)
                 }
+
                 "response" -> {
                     val id = obj.optString("id")
                     pending.remove(id)?.complete(obj)
                 }
+
                 "event" -> {
                     val payload = obj.optJSONObject("payload") ?: return
                     if (!_events.trySend(ControlEvent(payload, obj.controlSequence())).isSuccess) abort()
@@ -447,12 +465,11 @@ class RexClient(
             tunnel: SshTunnel,
             apiRevision: Int = SERVER_ACTIONS_API_REVISION,
             clientVersion: String = "",
-        ): RexClient =
-            RexClient(
-                tunnel.http(),
-                apiRevision = apiRevision,
-                transportFailure = { tunnel.lastFailure() },
-                clientVersion = clientVersion,
-            )
+        ): RexClient = RexClient(
+            tunnel.http(),
+            apiRevision = apiRevision,
+            transportFailure = { tunnel.lastFailure() },
+            clientVersion = clientVersion,
+        )
     }
 }

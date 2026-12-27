@@ -30,6 +30,7 @@ class AttentionLedger {
                     workingBlocks += block
                     false
                 }
+
                 else -> workingBlocks.remove(block)
             }
             val before = stamps[block]
@@ -40,6 +41,7 @@ class AttentionLedger {
                         (raised ?: ArrayList<String>(2).also { raised = it }).add(block)
                     }
                 }
+
                 "done", "idle" -> {
                     if (alertOnFinished && (wasWorking || before === FINISHED_STAMP)) {
                         if (before !== FINISHED_STAMP) {
@@ -51,6 +53,7 @@ class AttentionLedger {
                         (settled ?: ArrayList<String>(2).also { settled = it }).add(block)
                     }
                 }
+
                 else -> {
                     if (before != null) {
                         stamps.remove(block)
@@ -88,10 +91,9 @@ class AttentionLedger {
 
     fun pendingBlocks(): Set<String> = if (stamps.isEmpty()) emptySet() else stamps.keys.toSet()
 
-    private fun sameAttentionRecord(a: ProgramRecord, b: ProgramRecord): Boolean =
-        a.state == b.state &&
-            (a.kind ?: "") == (b.kind ?: "") &&
-            (a.msg ?: "") == (b.msg ?: "")
+    private fun sameAttentionRecord(a: ProgramRecord, b: ProgramRecord): Boolean = a.state == b.state &&
+        (a.kind ?: "") == (b.kind ?: "") &&
+        (a.msg ?: "") == (b.msg ?: "")
 
     private companion object {
         val FINISHED_STAMP = Any()

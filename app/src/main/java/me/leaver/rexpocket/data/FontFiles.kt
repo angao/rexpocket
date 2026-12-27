@@ -1,15 +1,15 @@
 package me.leaver.rexpocket.data
 
-import java.io.File
-import java.io.InputStream
-import java.io.OutputStream
-import java.security.MessageDigest
-import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import me.leaver.rexpocket.net.executeCancellable
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import java.io.File
+import java.io.InputStream
+import java.io.OutputStream
+import java.security.MessageDigest
+import java.util.concurrent.TimeUnit
 
 internal data class FontAsset(
     val name: String,

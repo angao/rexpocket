@@ -62,10 +62,10 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
-import kotlin.time.Duration.Companion.seconds
 import kotlinx.coroutines.delay
 import me.leaver.rexpocket.R
 import me.leaver.rexpocket.core.Phase
+import kotlin.time.Duration.Companion.seconds
 
 private enum class EyeMenuPage { Root, GroupBy }
 
@@ -346,11 +346,7 @@ private fun EyeMenuRow(
 }
 
 @Composable
-private fun EyeGroupChoiceRow(
-    selected: Boolean,
-    label: String,
-    onClick: () -> Unit,
-) {
+private fun EyeGroupChoiceRow(selected: Boolean, label: String, onClick: () -> Unit) {
     val interaction = remember { MutableInteractionSource() }
     Row(
         Modifier
@@ -404,7 +400,13 @@ internal fun HomeActivityList(
     opening: Opening?,
     collapsedSections: Set<String>,
     onToggleSectionCollapse: (String) -> Unit,
-    onRenameTab: (hostId: String, sessionId: String, windowId: String, currentLabel: String, defaultTitle: String) -> Unit,
+    onRenameTab: (
+        hostId: String,
+        sessionId: String,
+        windowId: String,
+        currentLabel: String,
+        defaultTitle: String,
+    ) -> Unit,
     onResetFilters: () -> Unit,
     actions: HomeActions,
 ) {
@@ -483,9 +485,14 @@ internal fun HomeActivityList(
                 NotFound(
                     text = stringResource(
                         when {
-                            visibleHostsEmpty && hostFilterMode == HostFilterMode.Online -> R.string.host_filter_no_online
-                            visibleHostsEmpty && hostFilterMode == HostFilterMode.Selected -> R.string.host_filter_no_selected
+                            visibleHostsEmpty && hostFilterMode == HostFilterMode.Online ->
+                                R.string.host_filter_no_online
+
+                            visibleHostsEmpty && hostFilterMode == HostFilterMode.Selected ->
+                                R.string.host_filter_no_selected
+
                             searchOpen -> R.string.search_none
+
                             else -> R.string.no_activity
                         },
                     ),
@@ -497,11 +504,7 @@ internal fun HomeActivityList(
 }
 
 @Composable
-private fun ActivitySectionHeader(
-    title: String,
-    expanded: Boolean,
-    onToggle: () -> Unit,
-) {
+private fun ActivitySectionHeader(title: String, expanded: Boolean, onToggle: () -> Unit) {
     val folded = stringResource(R.string.state_folded)
     Row(
         Modifier

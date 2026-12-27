@@ -117,7 +117,10 @@ class KeyModifiersTest {
         assertEquals(KeyEvent("key_b", "alt", "", "b", 'b'.code), alt.event(keyPressFor("b")!!))
         assertEquals(KeyEvent("slash", "shift+alt", "shift", "?", '/'.code), alt.event(keyPressFor("?")!!))
         // A chord from the ctrl grid brings its own ctrl.
-        assertEquals(KeyEvent("key_c", "ctrl", "", "c", 'c'.code), KeyModifiers().event(keyPressFor("c")!!, own = setOf(Mod.Ctrl)))
+        assertEquals(
+            KeyEvent("key_c", "ctrl", "", "c", 'c'.code),
+            KeyModifiers().event(keyPressFor("c")!!, own = setOf(Mod.Ctrl)),
+        )
     }
 
     @Test

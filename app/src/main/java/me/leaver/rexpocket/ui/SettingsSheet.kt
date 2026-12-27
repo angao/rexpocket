@@ -48,8 +48,8 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
@@ -70,11 +70,9 @@ import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.repeatOnLifecycle
-import kotlin.time.Duration.Companion.milliseconds
 import kotlinx.coroutines.delay
 import me.leaver.rexpocket.BuildConfig
 import me.leaver.rexpocket.R
-import me.leaver.rexpocket.diagnostics.Diagnostics
 import me.leaver.rexpocket.core.KeyBarItem
 import me.leaver.rexpocket.core.Phase
 import me.leaver.rexpocket.core.PocketState
@@ -87,6 +85,7 @@ import me.leaver.rexpocket.data.ClipboardReadPolicy
 import me.leaver.rexpocket.data.DEFAULT_FONT_SIZE_SP
 import me.leaver.rexpocket.data.DesignMode
 import me.leaver.rexpocket.data.FontCatalog
+import me.leaver.rexpocket.data.ImportedFont
 import me.leaver.rexpocket.data.MAX_FONT_SIZE_SP
 import me.leaver.rexpocket.data.MIN_FONT_SIZE_SP
 import me.leaver.rexpocket.data.QuickCommand
@@ -95,11 +94,12 @@ import me.leaver.rexpocket.data.SavedHost
 import me.leaver.rexpocket.data.TailscaleSettings
 import me.leaver.rexpocket.data.TerminalCursorSettings
 import me.leaver.rexpocket.data.TerminalCursorStyle
-import me.leaver.rexpocket.data.ImportedFont
 import me.leaver.rexpocket.data.TerminalThemePreset
 import me.leaver.rexpocket.data.formatFontSizeSp
+import me.leaver.rexpocket.diagnostics.Diagnostics
 import me.leaver.rexpocket.net.TailscaleStatus
 import me.leaver.rexpocket.update.UpdateState
+import kotlin.time.Duration.Companion.milliseconds
 
 /** Where the credit for the interface goes; the README carries the long version. */
 private const val SOURCE_URL = "https://github.com/angao/rexpocket"
@@ -133,7 +133,6 @@ private sealed interface SettingsDest {
 
 @Composable
 internal fun SettingsSheet(
-    model: RexViewModel,
     appLanguage: AppLanguage,
     onToggleAlerts: (Boolean) -> Unit,
     onAppLanguage: (AppLanguage) -> Unit,
@@ -142,6 +141,7 @@ internal fun SettingsSheet(
     onRequestCameraPermission: ((Boolean) -> Unit) -> Unit,
     onDismiss: () -> Unit,
 ) {
+    val model = rexViewModel()
     val context = LocalContext.current
     val keyboard = LocalSoftwareKeyboardController.current
     var stack by remember { mutableStateOf<List<SettingsDest>>(listOf(SettingsDest.Root)) }
@@ -186,19 +186,16 @@ internal fun SettingsSheet(
                 when (dest) {
                     is SettingsDest.FullEditor -> when (dest) {
                         is SettingsDest.QuickCommandDraft -> SettingsQuickCommandEditor(
-                            model = model,
                             command = dest.command,
                             onClose = ::pop,
                         )
 
                         is SettingsDest.CustomKeyDraft -> SettingsCustomKeyEditor(
-                            model = model,
                             item = dest.item,
                             onClose = ::pop,
                         )
 
                         is SettingsDest.HostDraft -> HostEditorHost(
-                            model = model,
                             initial = dest.edit.host,
                             initialDraft = dest.edit.draft,
                             onDismiss = ::pop,
@@ -215,7 +212,6 @@ internal fun SettingsSheet(
                         )
 
                         SettingsDest.Tailscale -> TailscaleEditorHost(
-                            model = model,
                             onDismiss = ::pop,
                         )
                     }
@@ -249,7 +245,6 @@ internal fun SettingsSheet(
                         val query = search.trim().lowercase()
                         if (dest == SettingsDest.Root && query.isNotEmpty()) {
                             SettingsSearchResults(
-                                model = model,
                                 query = query,
                                 appLanguage = appLanguage,
                                 recording = recording,
@@ -262,13 +257,11 @@ internal fun SettingsSheet(
                         } else {
                             when (dest) {
                                 SettingsDest.Root -> SettingsRootPage(
-                                    model = model,
                                     recording = recording,
                                     onPush = ::push,
                                 )
 
                                 SettingsDest.General -> SettingsGeneralPage(
-                                    model = model,
                                     appLanguage = appLanguage,
                                     onToggleAlerts = onToggleAlerts,
                                     onOpenLanguage = { push(SettingsDest.Language) },
@@ -288,39 +281,33 @@ internal fun SettingsSheet(
                                 }
 
                                 SettingsDest.RemoteHosts -> SettingsRemoteHostsPage(
-                                    model = model,
                                     onEditHost = { push(SettingsDest.HostDraft(PendingHostEdit(it))) },
                                     onAddHost = { showConnectChooser = true },
                                     onOpenSshKeys = { push(SettingsDest.SshKeys) },
                                 )
 
-                                SettingsDest.Appearance -> SettingsAppearancePage(model = model)
+                                SettingsDest.Appearance -> SettingsAppearancePage()
 
-                                SettingsDest.Themes -> SettingsThemesPage(model = model)
+                                SettingsDest.Themes -> SettingsThemesPage()
 
                                 SettingsDest.Terminal -> SettingsTerminalPage(
-                                    model = model,
                                     onOpenFont = { push(SettingsDest.Font) },
                                 )
 
                                 SettingsDest.Keyboard -> SettingsKeyboardPage(
-                                    model = model,
                                     onOpenKeyBar = { push(SettingsDest.KeyBar) },
                                     onOpenQuickCommands = { push(SettingsDest.QuickCommands) },
                                 )
 
                                 SettingsDest.KeyBar -> SettingsKeyBarPage(
-                                    model = model,
                                     onEditCustom = { push(SettingsDest.CustomKeyDraft(it)) },
                                 )
 
                                 SettingsDest.Font -> SettingsFontPage(
-                                    model = model,
                                     onImportFont = onImportFont,
                                 )
 
                                 SettingsDest.SshKeys -> SettingsSshKeysPage(
-                                    model = model,
                                     onImport = { push(SettingsDest.SshKeyImport) },
                                 )
 
@@ -332,7 +319,6 @@ internal fun SettingsSheet(
                                 )
 
                                 SettingsDest.QuickCommands -> SettingsQuickCommandsPage(
-                                    model = model,
                                     onEdit = { push(SettingsDest.QuickCommandDraft(it)) },
                                 )
 
@@ -355,7 +341,6 @@ internal fun SettingsSheet(
                                 }
 
                                 SettingsDest.About -> SettingsAboutPage(
-                                    model = model,
                                     onUpdate = onUpdate,
                                 )
                             }
@@ -427,6 +412,7 @@ private fun resolveTailscaleDetail(
 private fun resolveFontName(resources: Resources, selected: String, imported: List<ImportedFont>): String =
     when (selected) {
         SYSTEM_FONT -> resources.getString(R.string.terminal_font_system)
+
         else -> FontCatalog.find(selected)?.name
             ?: imported.firstOrNull { it.id == selected }?.name
             ?: resources.getString(R.string.terminal_font_system)
@@ -434,13 +420,13 @@ private fun resolveFontName(resources: Resources, selected: String, imported: Li
 
 @Composable
 private fun SheetScope.SettingsSearchResults(
-    model: RexViewModel,
     query: String,
     appLanguage: AppLanguage,
     recording: Boolean,
     onToggleAlerts: (Boolean) -> Unit,
     onPush: (SettingsDest) -> Unit,
 ) {
+    val model = rexViewModel()
     val resources = LocalResources.current
     val hosts by model.hosts.collectAsStateWithLifecycle()
     val sshKey by model.sshKey.collectAsStateWithLifecycle()
@@ -581,8 +567,11 @@ private fun SheetScope.SettingsSearchResults(
                     resources.getString(R.string.keyboard_activation_title),
                     R.drawable.ic_keyboard,
                     detail = resources.getString(
-                        if (keyboardDoubleTap) R.string.keyboard_activation_double_tap
-                        else R.string.keyboard_activation_single_tap,
+                        if (keyboardDoubleTap) {
+                            R.string.keyboard_activation_double_tap
+                        } else {
+                            R.string.keyboard_activation_single_tap
+                        },
                     ),
                     searchTerms = listOf("tap", "double", "keyboard", "双击", "单击"),
                 ),
@@ -609,8 +598,16 @@ private fun SheetScope.SettingsSearchResults(
                     SettingsSearchAction.Navigate(SettingsDest.Diagnostics),
                     resources.getString(R.string.diagnostics),
                     R.drawable.ic_build,
-                    detail = resources.getString(if (recording) R.string.diagnostics_state_on else R.string.diagnostics_state_off),
-                    searchTerms = listOf(resources.getString(R.string.settings_developer), "developer", "log", "开发者", "開發者"),
+                    detail = resources.getString(
+                        if (recording) R.string.diagnostics_state_on else R.string.diagnostics_state_off,
+                    ),
+                    searchTerms = listOf(
+                        resources.getString(R.string.settings_developer),
+                        "developer",
+                        "log",
+                        "开发者",
+                        "開發者",
+                    ),
                 ),
             )
             add(
@@ -701,11 +698,8 @@ private fun SheetScope.SettingsSearchResults(
 }
 
 @Composable
-private fun SheetScope.SettingsRootPage(
-    model: RexViewModel,
-    recording: Boolean,
-    onPush: (SettingsDest) -> Unit,
-) {
+private fun SheetScope.SettingsRootPage(recording: Boolean, onPush: (SettingsDest) -> Unit) {
+    val model = rexViewModel()
     val hosts by model.hosts.collectAsStateWithLifecycle()
     val tailscale by model.tailscale.collectAsStateWithLifecycle()
     val tailscaleStatus by model.tailscaleStatus.collectAsStateWithLifecycle()
@@ -778,11 +772,11 @@ private fun SheetScope.SettingsRootPage(
 
 @Composable
 private fun SheetScope.SettingsGeneralPage(
-    model: RexViewModel,
     appLanguage: AppLanguage,
     onToggleAlerts: (Boolean) -> Unit,
     onOpenLanguage: () -> Unit,
 ) {
+    val model = rexViewModel()
     val alerts by model.alerts.collectAsStateWithLifecycle()
     val alertOnFinished by model.alertOnFinished.collectAsStateWithLifecycle()
     Group {
@@ -802,9 +796,8 @@ private fun SheetScope.SettingsGeneralPage(
                 onClick = { model.setAlertOnFinished(!alertOnFinished) },
             )
             val batteryContext = LocalContext.current
-            fun isIgnoringBattery(): Boolean =
-                batteryContext.getSystemService(PowerManager::class.java)
-                    ?.isIgnoringBatteryOptimizations(batteryContext.packageName) == true
+            fun isIgnoringBattery(): Boolean = batteryContext.getSystemService(PowerManager::class.java)
+                ?.isIgnoringBatteryOptimizations(batteryContext.packageName) == true
             var ignoringBattery by remember(batteryContext) { mutableStateOf(isIgnoringBattery()) }
             LifecycleResumeEffect(batteryContext) {
                 ignoringBattery = isIgnoringBattery()
@@ -814,8 +807,11 @@ private fun SheetScope.SettingsGeneralPage(
                 label = stringResource(R.string.battery_opt_title),
                 icon = R.drawable.ic_bolt,
                 detail = stringResource(
-                    if (ignoringBattery) R.string.battery_opt_unrestricted
-                    else R.string.battery_opt_restricted,
+                    if (ignoringBattery) {
+                        R.string.battery_opt_unrestricted
+                    } else {
+                        R.string.battery_opt_restricted
+                    },
                 ),
                 keepOpen = true,
                 onClick = {
@@ -840,11 +836,11 @@ private fun SheetScope.SettingsGeneralPage(
 
 @Composable
 private fun SheetScope.SettingsRemoteHostsPage(
-    model: RexViewModel,
     onEditHost: (SavedHost) -> Unit,
     onAddHost: () -> Unit,
     onOpenSshKeys: () -> Unit,
 ) {
+    val model = rexViewModel()
     val hosts by model.hosts.collectAsStateWithLifecycle()
     val hostStates by model.hostStates.collectAsStateWithLifecycle()
     val sshKey by model.sshKey.collectAsStateWithLifecycle()
@@ -946,7 +942,8 @@ private fun RemoteHostsCard(
 }
 
 @Composable
-private fun SheetScope.SettingsAppearancePage(model: RexViewModel) {
+private fun SheetScope.SettingsAppearancePage() {
+    val model = rexViewModel()
     val designMode by model.designMode.collectAsStateWithLifecycle()
     Group(icons = false, selectable = true) {
         for (option in DesignMode.entries) {
@@ -961,7 +958,8 @@ private fun SheetScope.SettingsAppearancePage(model: RexViewModel) {
 }
 
 @Composable
-private fun SheetScope.SettingsThemesPage(model: RexViewModel) {
+private fun SheetScope.SettingsThemesPage() {
+    val model = rexViewModel()
     val terminalThemePreset by model.terminalThemePreset.collectAsStateWithLifecycle()
     Group(selectable = true) {
         for (preset in TerminalThemePreset.entries) {
@@ -977,10 +975,8 @@ private fun SheetScope.SettingsThemesPage(model: RexViewModel) {
 }
 
 @Composable
-private fun SheetScope.SettingsTerminalPage(
-    model: RexViewModel,
-    onOpenFont: () -> Unit,
-) {
+private fun SheetScope.SettingsTerminalPage(onOpenFont: () -> Unit) {
+    val model = rexViewModel()
     val resources = LocalResources.current
     val terminalFontSelection by model.terminalFont.collectSelectedAsState { it.selected to it.imported }
     val terminalTypeface by model.terminalTypeface.collectAsStateWithLifecycle()
@@ -1032,11 +1028,8 @@ private fun SheetScope.SettingsTerminalPage(
 }
 
 @Composable
-private fun SheetScope.SettingsKeyboardPage(
-    model: RexViewModel,
-    onOpenKeyBar: () -> Unit,
-    onOpenQuickCommands: () -> Unit,
-) {
+private fun SheetScope.SettingsKeyboardPage(onOpenKeyBar: () -> Unit, onOpenQuickCommands: () -> Unit) {
+    val model = rexViewModel()
     val keyBar by model.keyBar.collectAsStateWithLifecycle()
     val keyboardDoubleTap by model.keyboardDoubleTap.collectAsStateWithLifecycle()
     val keyBarItems by model.keyBarItems.collectAsStateWithLifecycle()
@@ -1053,8 +1046,11 @@ private fun SheetScope.SettingsKeyboardPage(
             label = stringResource(R.string.keyboard_activation_title),
             icon = R.drawable.ic_keyboard,
             detail = stringResource(
-                if (keyboardDoubleTap) R.string.keyboard_activation_double_tap
-                else R.string.keyboard_activation_single_tap,
+                if (keyboardDoubleTap) {
+                    R.string.keyboard_activation_double_tap
+                } else {
+                    R.string.keyboard_activation_single_tap
+                },
             ),
             keepOpen = true,
             onClick = { model.setKeyboardDoubleTap(!keyboardDoubleTap) },
@@ -1075,10 +1071,8 @@ private fun SheetScope.SettingsKeyboardPage(
 }
 
 @Composable
-private fun SheetScope.SettingsKeyBarPage(
-    model: RexViewModel,
-    onEditCustom: (KeyBarItem.Custom) -> Unit,
-) {
+private fun SheetScope.SettingsKeyBarPage(onEditCustom: (KeyBarItem.Custom) -> Unit) {
+    val model = rexViewModel()
     val keyBarItems by model.keyBarItems.collectAsStateWithLifecycle()
     KeyBarCustomizerBody(
         items = keyBarItems,
@@ -1089,10 +1083,8 @@ private fun SheetScope.SettingsKeyBarPage(
 }
 
 @Composable
-private fun SheetScope.SettingsFontPage(
-    model: RexViewModel,
-    onImportFont: () -> Unit,
-) {
+private fun SheetScope.SettingsFontPage(onImportFont: () -> Unit) {
+    val model = rexViewModel()
     val terminalFont by model.terminalFont.collectAsStateWithLifecycle()
     val terminalTypeface by model.terminalTypeface.collectAsStateWithLifecycle()
     val terminalCjkTypeface by model.terminalCjkTypeface.collectAsStateWithLifecycle()
@@ -1111,10 +1103,8 @@ private fun SheetScope.SettingsFontPage(
 }
 
 @Composable
-private fun SheetScope.SettingsSshKeysPage(
-    model: RexViewModel,
-    onImport: () -> Unit,
-) {
+private fun SheetScope.SettingsSshKeysPage(onImport: () -> Unit) {
+    val model = rexViewModel()
     LaunchedEffect(model) { model.refreshSecretsIfTransient() }
     val sshKey by model.sshKey.collectAsStateWithLifecycle()
     val hosts by model.hosts.collectAsStateWithLifecycle()
@@ -1129,10 +1119,8 @@ private fun SheetScope.SettingsSshKeysPage(
 }
 
 @Composable
-private fun SheetScope.SettingsQuickCommandsPage(
-    model: RexViewModel,
-    onEdit: (QuickCommand) -> Unit,
-) {
+private fun SheetScope.SettingsQuickCommandsPage(onEdit: (QuickCommand) -> Unit) {
+    val model = rexViewModel()
     val quickCommands by model.quickCommands.collectAsStateWithLifecycle()
     QuickCommandsList(
         commands = quickCommands,
@@ -1142,10 +1130,8 @@ private fun SheetScope.SettingsQuickCommandsPage(
 }
 
 @Composable
-private fun SheetScope.SettingsAboutPage(
-    model: RexViewModel,
-    onUpdate: (UpdateState) -> Unit,
-) {
+private fun SheetScope.SettingsAboutPage(onUpdate: (UpdateState) -> Unit) {
+    val model = rexViewModel()
     val context = LocalContext.current
     val update by model.update.collectAsStateWithLifecycle()
     val channel by model.updateChannel.collectAsStateWithLifecycle()
@@ -1155,7 +1141,13 @@ private fun SheetScope.SettingsAboutPage(
                 label = stringResource(R.string.update_channel),
                 icon = R.drawable.ic_swap,
                 detail = stringResource(
-                    if (channel == UpdateChannel.Preview) R.string.update_channel_preview else R.string.update_channel_stable,
+                    if (channel ==
+                        UpdateChannel.Preview
+                    ) {
+                        R.string.update_channel_preview
+                    } else {
+                        R.string.update_channel_stable
+                    },
                 ),
                 keepOpen = true,
                 onClick = {
@@ -1204,11 +1196,8 @@ private fun SheetScope.SettingsAboutPage(
 }
 
 @Composable
-private fun SheetScope.SettingsQuickCommandEditor(
-    model: RexViewModel,
-    command: QuickCommand,
-    onClose: () -> Unit,
-) {
+private fun SheetScope.SettingsQuickCommandEditor(command: QuickCommand, onClose: () -> Unit) {
+    val model = rexViewModel()
     val quickCommands by model.quickCommands.collectAsStateWithLifecycle()
     QuickCommandsEditor(
         initial = command,
@@ -1222,11 +1211,8 @@ private fun SheetScope.SettingsQuickCommandEditor(
 }
 
 @Composable
-private fun SettingsCustomKeyEditor(
-    model: RexViewModel,
-    item: KeyBarItem.Custom,
-    onClose: () -> Unit,
-) {
+private fun SettingsCustomKeyEditor(item: KeyBarItem.Custom, onClose: () -> Unit) {
+    val model = rexViewModel()
     val keyBarItems by model.keyBarItems.collectAsStateWithLifecycle()
     CustomKeyEditor(
         initial = item,
@@ -1244,11 +1230,7 @@ private fun SettingsCustomKeyEditor(
 }
 
 @Composable
-private fun RemoteHostRow(
-    host: SavedHost,
-    state: PocketState?,
-    onClick: () -> Unit,
-) {
+private fun RemoteHostRow(host: SavedHost, state: PocketState?, onClick: () -> Unit) {
     Row(
         Modifier
             .fillMaxWidth()
@@ -1297,8 +1279,10 @@ private fun RemoteHostRow(
 @Composable
 private fun remoteHostStatusText(state: PocketState?): String = when (state?.phase) {
     null -> stringResource(R.string.host_not_connected)
+
     // Keep the status compact because the host's address is already shown on the left.
     Phase.Connecting -> stringResource(R.string.status_connecting_short)
+
     else -> phaseText(state)
 }
 
@@ -1379,11 +1363,7 @@ private fun CategoryNavRow(
 }
 
 @Composable
-private fun TerminalPreviewCard(
-    typeface: Typeface,
-    fontSizeSp: Float,
-    cursorSettings: TerminalCursorSettings,
-) {
+private fun TerminalPreviewCard(typeface: Typeface, fontSizeSp: Float, cursorSettings: TerminalCursorSettings) {
     val family = remember(typeface) { FontFamily(typeface) }
     val termColors = Colors.activeTerminalPreset.colors(Colors.appIsDark)
     val fontSize = fontSizeSp.sp
@@ -1409,9 +1389,17 @@ private fun TerminalPreviewCard(
             withStyle(SpanStyle(color = termColors.palette[1], fontStyle = FontStyle.Italic)) { append("italic") }
         }
     }
+
     @Composable
     fun PreviewLine(text: androidx.compose.ui.text.AnnotatedString) {
-        Text(text, fontFamily = family, fontSize = fontSize, lineHeight = lineHeight, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        Text(
+            text,
+            fontFamily = family,
+            fontSize = fontSize,
+            lineHeight = lineHeight,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
     }
     TerminalPreviewSurface(termColors) {
         PreviewLine(line1)
@@ -1454,6 +1442,7 @@ private fun BlinkingPreviewCursor(
     ) {
         when (cursorSettings.style) {
             TerminalCursorStyle.Block -> Box(Modifier.fillMaxSize().background(color))
+
             TerminalCursorStyle.Bar -> Box(
                 Modifier
                     .align(Alignment.CenterStart)
@@ -1474,10 +1463,7 @@ private fun BlinkingPreviewCursor(
 }
 
 @Composable
-internal fun FontSizeControl(
-    fontSizeSp: Float,
-    onFontSizeSp: (Float) -> Unit,
-) {
+internal fun FontSizeControl(fontSizeSp: Float, onFontSizeSp: (Float) -> Unit) {
     Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp)) {
         Row(
             Modifier.fillMaxWidth(),
@@ -1526,12 +1512,7 @@ internal fun FontSizeControl(
 }
 
 @Composable
-private fun FontStepChip(
-    label: String,
-    spoken: String,
-    enabled: Boolean = true,
-    onClick: () -> Unit,
-) {
+private fun FontStepChip(label: String, spoken: String, enabled: Boolean = true, onClick: () -> Unit) {
     val interaction = remember { MutableInteractionSource() }
     Box(
         Modifier
@@ -1566,10 +1547,7 @@ private fun FontStepChip(
 }
 
 @Composable
-private fun CursorStyleRow(
-    selected: TerminalCursorStyle,
-    onSelect: (TerminalCursorStyle) -> Unit,
-) {
+private fun CursorStyleRow(selected: TerminalCursorStyle, onSelect: (TerminalCursorStyle) -> Unit) {
     Row(
         Modifier
             .fillMaxWidth()

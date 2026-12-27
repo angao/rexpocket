@@ -74,14 +74,17 @@ class TailnetProxyAuthTest {
 
     private fun request(protocol: String, address: InetAddress, port: Int): PasswordAuthentication? =
         Authenticator.requestPasswordAuthentication(
-            "127.0.0.1", address, port, protocol, "SOCKS authentication", null,
+            "127.0.0.1",
+            address,
+            port,
+            protocol,
+            "SOCKS authentication",
+            null,
         )
 
     /** A one-connection SOCKS5 server that insists on RFC 1929 and then accepts any CONNECT. */
-    private class MockSocks5Server(
-        private val expectedUser: String,
-        private val expectedPassword: String,
-    ) : Closeable {
+    private class MockSocks5Server(private val expectedUser: String, private val expectedPassword: String) :
+        Closeable {
         private val listener = ServerSocket(0, 1, InetAddress.getByName("127.0.0.1"))
         val port: Int get() = listener.localPort
 
@@ -114,7 +117,9 @@ class TailnetProxyAuthTest {
 
                     check(input.readUnsignedByte() == 1) { "not RFC 1929" }
                     val user = ByteArray(input.readUnsignedByte()).also(input::readFully).toString(Charsets.ISO_8859_1)
-                    val password = ByteArray(input.readUnsignedByte()).also(input::readFully).toString(Charsets.ISO_8859_1)
+                    val password = ByteArray(
+                        input.readUnsignedByte(),
+                    ).also(input::readFully).toString(Charsets.ISO_8859_1)
                     check(user == expectedUser && password == expectedPassword) { "wrong credentials" }
                     output.write(byteArrayOf(1, 0))
                     output.flush()

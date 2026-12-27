@@ -78,8 +78,11 @@ object HostAddressParser {
         val rest = if (at > 0) text.substring(at + 1) else text
         val (rawHost, portText) = splitHostPort(rest) ?: return null
         val host = normalizeHost(rawHost) ?: return null
-        val port = if (portText == null) SSH_PORT
-        else portText.toIntOrNull()?.takeIf { it in 1..65535 } ?: return null
+        val port = if (portText == null) {
+            SSH_PORT
+        } else {
+            portText.toIntOrNull()?.takeIf { it in 1..65535 } ?: return null
+        }
         return HostAddress(
             host,
             port,

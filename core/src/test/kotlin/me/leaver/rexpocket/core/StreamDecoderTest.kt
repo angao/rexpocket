@@ -25,8 +25,7 @@ class StreamDecoderTest {
 
     private fun le32(n: Int) = byteArrayOf(n.toByte(), (n shr 8).toByte(), (n shr 16).toByte(), (n shr 24).toByte())
 
-    private fun rex(json: String, nonce: ULong = this.nonce) =
-        "\u001b_rex1;$nonce;$json\u001b\\".toByteArray()
+    private fun rex(json: String, nonce: ULong = this.nonce) = "\u001b_rex1;$nonce;$json\u001b\\".toByteArray()
 
     @Test
     fun theSnapshotIsSplitOffAndTheOutputAfterItIsKept() {
@@ -43,7 +42,8 @@ class StreamDecoderTest {
     @Test
     fun aStreamSplitAcrossMessagesComesOutTheSame() {
         val stream =
-            snapshot() + "line 1\r\n".toByteArray() + rex("""{"type":"resize","cols":80}""") + "line 2\r\n".toByteArray()
+            snapshot() + "line 1\r\n".toByteArray() + rex("""{"type":"resize","cols":80}""") +
+                "line 2\r\n".toByteArray()
         val decoder = StreamDecoder(nonce)
         val snapOut = java.io.ByteArrayOutputStream()
         val out = java.io.ByteArrayOutputStream()
@@ -60,6 +60,7 @@ class StreamDecoderTest {
                     }
 
                     is TerminalFeed.Output -> out.write(feed.bytes)
+
                     is TerminalFeed.Resize -> Unit
                 }
             }
@@ -152,7 +153,8 @@ class StreamDecoderTest {
 
     @Test
     fun oversizedSnapshotRecordFailsStreamWithRestartInsteadOfWedging() {
-        for (payloadSize in listOf(64 * 1024 * 1024 + 1, -1 /* 0xFFFFFFFFu = 4 GiB */)) {
+        val maxUint32 = -1 // 0xFFFFFFFFu = 4 GiB
+        for (payloadSize in listOf(64 * 1024 * 1024 + 1, maxUint32)) {
             val header = java.io.ByteArrayOutputStream().apply {
                 write("GHOSTSNP".toByteArray())
                 write(byteArrayOf(1, 0))
@@ -170,7 +172,7 @@ class StreamDecoderTest {
     @Test
     fun anUnfinishedRexMessageHoldsBackOnlyItsOwnBytes() {
         val decoder = StreamDecoder(nonce)
-        val first = decoder.feed(snapshot() + "before".toByteArray() + "\u001b_rex1;${nonce};{\"ty".toByteArray())
+        val first = decoder.feed(snapshot() + "before".toByteArray() + "\u001b_rex1;$nonce;{\"ty".toByteArray())
         assertEquals("before", (first.last() as TerminalFeed.Output).bytes.decodeToString())
         val second = decoder.feed("pe\":\"resize\"}\u001b\\after".toByteArray())
         assertEquals("after", (second.single() as TerminalFeed.Output).bytes.decodeToString())
@@ -179,9 +181,11 @@ class StreamDecoderTest {
     @Test
     fun inBandResizeIsEmittedAtExactByteBoundaryBetweenOutputChunks() {
         val stream = snapshot() +
-                "before".toByteArray() +
-                rex("""{"type":"resize","cols":93,"rows":31,"cell_width_px":8,"cell_height_px":16,"owner":"client:a"}""") +
-                "after".toByteArray()
+            "before".toByteArray() +
+            rex(
+                """{"type":"resize","cols":93,"rows":31,"cell_width_px":8,"cell_height_px":16,"owner":"client:a"}""",
+            ) +
+            "after".toByteArray()
         val feeds = StreamDecoder(nonce).feed(stream)
 
         assertEquals(4, feeds.size)
@@ -194,16 +198,20 @@ class StreamDecoderTest {
     @Test
     fun inBandResizeSplitOneByteAtATimePreservesOrderAndDimensions() {
         val stream = snapshot() +
-                "old".toByteArray() +
-                rex("""{"type":"resize","cols":60,"rows":20,"cell_width_px":10,"cell_height_px":22}""") +
-                "new".toByteArray()
+            "old".toByteArray() +
+            rex("""{"type":"resize","cols":60,"rows":20,"cell_width_px":10,"cell_height_px":22}""") +
+            "new".toByteArray()
         val decoder = StreamDecoder(nonce)
         val events = mutableListOf<String>()
         for (b in stream) {
             for (feed in decoder.feed(byteArrayOf(b))) {
                 when (feed) {
                     is TerminalFeed.Snapshot -> if (feed.end) events += "SNAP"
-                    is TerminalFeed.Resize -> events += "RESIZE:${feed.columns}x${feed.rows}@${feed.cellWidthPx}x${feed.cellHeightPx}"
+
+                    is TerminalFeed.Resize ->
+                        events +=
+                            "RESIZE:${feed.columns}x${feed.rows}@${feed.cellWidthPx}x${feed.cellHeightPx}"
+
                     is TerminalFeed.Output -> events += "OUT:${feed.bytes.decodeToString()}"
                 }
             }

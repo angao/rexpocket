@@ -9,10 +9,8 @@ import org.json.JSONObject
  * `0.1.0-rc1`, and the pre-release parts compare name first (`alpha` < `beta`), then number
  * (`alpha1` < `alpha2` < `alpha10`).
  */
-class AppVersion private constructor(
-    private val numbers: IntArray,
-    private val preRelease: List<PreReleasePart>,
-) : Comparable<AppVersion> {
+class AppVersion private constructor(private val numbers: IntArray, private val preRelease: List<PreReleasePart>) :
+    Comparable<AppVersion> {
 
     private class PreReleasePart(val raw: String, val name: String, val digits: String) : Comparable<PreReleasePart> {
         override fun compareTo(other: PreReleasePart): Int {
@@ -129,12 +127,7 @@ data class UpdateApk(
 )
 
 /** A published build of the app. */
-data class AppRelease(
-    val tag: String,
-    val version: AppVersion,
-    val preRelease: Boolean,
-    val apk: UpdateApk?,
-) {
+data class AppRelease(val tag: String, val version: AppVersion, val preRelease: Boolean, val apk: UpdateApk?) {
     companion object {
         /**
          * Reads the GitHub releases feed. A draft is not published, and a release without an APK

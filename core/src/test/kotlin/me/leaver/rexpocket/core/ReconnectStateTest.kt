@@ -130,6 +130,7 @@ private class FakeReconnectRex(
     private val server = MockWebServer()
     val controlConnections = AtomicInteger(0)
     val heldSecondBootstrap = CompletableDeferred<() -> Unit>()
+
     @Volatile private var activeSocket: WebSocket? = null
 
     val endpoint: Endpoint
@@ -168,6 +169,7 @@ private class FakeReconnectRex(
                         .put("resumed", connIndex > 1)
                         .toString(),
                 )
+
                 "request" -> {
                     val id = msg.getString("id")
                     val method = msg.getString("method")
@@ -187,7 +189,10 @@ private class FakeReconnectRex(
                                         "selected_session",
                                         JSONObject()
                                             .put("session", JSONObject().put("session_id", "session:1"))
-                                            .put("view", viewJson("session:1", "One", "win:1", "tab-1", "block:1", rev)),
+                                            .put(
+                                                "view",
+                                                viewJson("session:1", "One", "win:1", "tab-1", "block:1", rev),
+                                            ),
                                     )
                                 respond(webSocket, id, body)
                             }
@@ -197,6 +202,7 @@ private class FakeReconnectRex(
                                 reply()
                             }
                         }
+
                         "session.view" -> {
                             val sid = payload.getString("session_id")
                             val rev = if (connIndex == 1) 5L else secondRevision
@@ -208,6 +214,7 @@ private class FakeReconnectRex(
                             }
                             respond(webSocket, id, body)
                         }
+
                         "com.superlogical.terminal.program_status" -> {
                             val block = payload.optString("block_id")
                             if (connIndex >= 2 && block == "block:1" && failBlock1StatusUnsupportedOnSecondConnect) {
@@ -229,13 +236,21 @@ private class FakeReconnectRex(
                                 respond(webSocket, id, JSONObject().put("records", records))
                             }
                         }
+
                         "com.superlogical.terminal.pwd" -> {
                             respond(webSocket, id, JSONObject().put("pwd", "/tmp/work"))
                         }
+
                         "com.superlogical.terminal.process",
                         "com.superlogical.terminal.title",
                         -> respond(webSocket, id, JSONObject())
-                        "client.keymap" -> respond(webSocket, id, JSONObject().put("hash", "h1").put("actions", JSONArray()))
+
+                        "client.keymap" -> respond(
+                            webSocket,
+                            id,
+                            JSONObject().put("hash", "h1").put("actions", JSONArray()),
+                        )
+
                         else -> respond(webSocket, id, JSONObject())
                     }
                 }

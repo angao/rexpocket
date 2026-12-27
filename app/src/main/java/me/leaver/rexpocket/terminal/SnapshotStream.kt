@@ -22,9 +22,7 @@ import kotlin.concurrent.withLock
  * finishes (or [close] is called); emulator resizes are deferred to in-band server barriers
  * that arrive strictly after `TAG_FINISH`.
  */
-internal open class SnapshotStream(
-    private val maxBytes: Long = MAX_BYTES,
-) : Closeable {
+internal open class SnapshotStream(private val maxBytes: Long = MAX_BYTES) : Closeable {
     private val lock = ReentrantLock()
     private var decoder: Long = GhosttyVt.nativeDecoderNew()
     private var target: TerminalSession? = null

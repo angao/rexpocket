@@ -220,16 +220,21 @@ class TerminalRouteTest {
             ),
         )
 
-        val hideActive = filterPendingClosedTab(state, "host-a", PendingTabClose(undoable = TabCloseTarget("host-a", "s1", "w1")))
+        val hideActive =
+            filterPendingClosedTab(state, "host-a", PendingTabClose(undoable = TabCloseTarget("host-a", "s1", "w1")))
         assertEquals(listOf("w2"), hideActive.views["s1"]?.windows?.map { it.id })
         assertEquals("w2", hideActive.views["s1"]?.activeWindowId)
         assertEquals(listOf("s1", "s2"), hideActive.sessions.map { it.id })
 
-        val hideLastOfS2 = filterPendingClosedTab(state, "host-a", PendingTabClose(undoable = TabCloseTarget("host-a", "s2", "w3")))
+        val hideLastOfS2 =
+            filterPendingClosedTab(state, "host-a", PendingTabClose(undoable = TabCloseTarget("host-a", "s2", "w3")))
         assertNull(hideLastOfS2.views["s2"])
         assertEquals(listOf("s1"), hideLastOfS2.sessions.map { it.id })
 
         // Closing on a different host leaves this host's state untouched.
-        assertEquals(state, filterPendingClosedTab(state, "host-b", PendingTabClose(undoable = TabCloseTarget("host-a", "s1", "w1"))))
+        assertEquals(
+            state,
+            filterPendingClosedTab(state, "host-b", PendingTabClose(undoable = TabCloseTarget("host-a", "s1", "w1"))),
+        )
     }
 }

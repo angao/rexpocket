@@ -2,8 +2,6 @@ package me.leaver.rexpocket.ui
 
 import android.content.Context
 import android.net.Uri
-import java.io.File
-import java.util.UUID
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.currentCoroutineContext
@@ -12,6 +10,8 @@ import kotlinx.coroutines.withContext
 import me.leaver.rexpocket.core.FileUpload
 import me.leaver.rexpocket.core.UploadPhase
 import me.leaver.rexpocket.data.queryDisplayName
+import java.io.File
+import java.util.UUID
 
 /** What the pill under the pane says about the file on its way to the desktop. */
 data class UploadStatus(

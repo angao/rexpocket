@@ -6,8 +6,6 @@ import android.os.SystemClock
 import android.util.Log
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
-import kotlin.time.Duration.Companion.milliseconds
-import kotlin.time.Duration.Companion.seconds
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Deferred
@@ -60,9 +58,9 @@ import me.leaver.rexpocket.core.Endpoint
 import me.leaver.rexpocket.core.KeyBarItem
 import me.leaver.rexpocket.core.ListedSession
 import me.leaver.rexpocket.core.NotReadyException
-import me.leaver.rexpocket.core.Phase
 import me.leaver.rexpocket.core.PairingLink
 import me.leaver.rexpocket.core.PairingLinkParser
+import me.leaver.rexpocket.core.Phase
 import me.leaver.rexpocket.core.PocketSession
 import me.leaver.rexpocket.core.PocketState
 import me.leaver.rexpocket.core.Problem
@@ -103,14 +101,12 @@ import me.leaver.rexpocket.terminal.ClipboardReadScope
 import me.leaver.rexpocket.update.UpdateState
 import me.leaver.rexpocket.update.Updater
 import okhttp3.OkHttpClient
+import kotlin.time.Duration.Companion.milliseconds
+import kotlin.time.Duration.Companion.seconds
 
 // One control connection per monitored host; terminal selection is independent of monitoring.
 
-internal data class TabCloseTarget(
-    val hostId: String,
-    val sessionId: String,
-    val windowId: String,
-) {
+internal data class TabCloseTarget(val hostId: String, val sessionId: String, val windowId: String) {
     fun matches(hostId: String, sessionId: String, windowId: String): Boolean =
         this.hostId == hostId && this.sessionId == sessionId && this.windowId == windowId
 }
@@ -128,7 +124,13 @@ internal data class PendingTabClose(
     fun without(predicate: (TabCloseTarget) -> Boolean): PendingTabClose? {
         val nextUndoable = undoable?.takeUnless(predicate)
         val nextCommitting = committing.filterNotTo(LinkedHashSet(), predicate)
-        return if (nextUndoable == null && nextCommitting.isEmpty()) null else PendingTabClose(nextUndoable, nextCommitting)
+        return if (nextUndoable == null &&
+            nextCommitting.isEmpty()
+        ) {
+            null
+        } else {
+            PendingTabClose(nextUndoable, nextCommitting)
+        }
     }
 }
 
@@ -176,12 +178,7 @@ data class TerminalUi(
     val pane: Pair<String, String>? = null,
 )
 
-data class PairingUiState(
-    val link: PairingLink,
-    val label: String,
-    val icon: HostIcon,
-    val progress: PairingProgress,
-)
+data class PairingUiState(val link: PairingLink, val label: String, val icon: HostIcon, val progress: PairingProgress)
 
 class RexViewModel(app: Application) : AndroidViewModel(app) {
     private val store = HostStore.shared(app)
@@ -195,13 +192,12 @@ class RexViewModel(app: Application) : AndroidViewModel(app) {
 
     private fun hostById(id: String): SavedHost? = hosts.value.firstOrNull { it.id == id }
 
-    private fun logStoreWrite(logMessage: String, block: () -> Boolean): Boolean =
-        block().also { ok ->
-            if (!ok) {
-                Log.e(CONN_TAG, logMessage)
-                Diagnostics.event(CONN_TAG, logMessage)
-            }
+    private fun logStoreWrite(logMessage: String, block: () -> Boolean): Boolean = block().also { ok ->
+        if (!ok) {
+            Log.e(CONN_TAG, logMessage)
+            Diagnostics.event(CONN_TAG, logMessage)
         }
+    }
 
     /** The newer build the app found, from the check through to the downloaded APK. */
     val update: StateFlow<UpdateState> = updater.state
@@ -219,8 +215,11 @@ class RexViewModel(app: Application) : AndroidViewModel(app) {
     /** The node's status while it runs for the current settings, so a replaced node's login link never shows. */
     val tailscaleStatus: StateFlow<TailscaleStatus> =
         combine(tailscaleBox.status, tailscale, tailnetStarted) { status, settings, started ->
-            if (settings.mode == TailscaleMode.BuiltIn && settings.enabled && started == settings) status
-            else TailscaleStatus()
+            if (settings.mode == TailscaleMode.BuiltIn && settings.enabled && started == settings) {
+                status
+            } else {
+                TailscaleStatus()
+            }
         }.stateIn(viewModelScope, SharingStarted.Eagerly, TailscaleStatus())
 
     private val connections = HostConnectionManager(viewModelScope, teardown)
@@ -247,7 +246,8 @@ class RexViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     private val terminalCoordinator = TerminalCoordinator(
-        viewModelScope, CoroutineScope(teardown.coroutineContext + Dispatchers.Main.immediate),
+        viewModelScope,
+        CoroutineScope(teardown.coroutineContext + Dispatchers.Main.immediate),
     )
     private val foregroundState = MutableStateFlow(true)
     private val terminalStreamActive = MutableStateFlow(true)
@@ -257,12 +257,11 @@ class RexViewModel(app: Application) : AndroidViewModel(app) {
     private var tornDown = false
     private var watchLabel: String? = null
 
-    private fun usesBuiltInTailscale(target: SavedHost?): Boolean =
-        target != null && tailnetRoute(
-            target.viaTailscale,
-            tailscale.value.mode,
-            tailscale.value.enabled
-        ) == TailnetRoute.BuiltIn
+    private fun usesBuiltInTailscale(target: SavedHost?): Boolean = target != null && tailnetRoute(
+        target.viaTailscale,
+        tailscale.value.mode,
+        tailscale.value.enabled,
+    ) == TailnetRoute.BuiltIn
 
     private fun probeTailnetPath(hostId: String) {
         val c = connections[hostId] ?: return
@@ -315,8 +314,11 @@ class RexViewModel(app: Application) : AndroidViewModel(app) {
         val key = "$localeTag|$label"
         if (key == watchLabel && (label.isEmpty() || Alerts.watchServiceActive)) return
         try {
-            if (label.isEmpty()) Alerts.unwatch(getApplication())
-            else Alerts.watch(getApplication(), label)
+            if (label.isEmpty()) {
+                Alerts.unwatch(getApplication())
+            } else {
+                Alerts.watch(getApplication(), label)
+            }
             watchLabel = key
         } catch (e: Exception) {
             watchLabel = null
@@ -397,7 +399,9 @@ class RexViewModel(app: Application) : AndroidViewModel(app) {
         val scope = ClipboardReadScope(hostId, sessionId)
         return when (clipboardReadGate.evaluate(scope, clipboardReadPolicy.value)) {
             ClipboardReadDecision.Allow -> true
+
             ClipboardReadDecision.Deny -> false
+
             ClipboardReadDecision.Prompt -> {
                 _clipboardReadPrompt.value = ClipboardReadPrompt(scope, label)
                 false
@@ -457,14 +461,14 @@ class RexViewModel(app: Application) : AndroidViewModel(app) {
     private val _opening = MutableStateFlow<Opening?>(null)
     val opening: StateFlow<Opening?> = _opening
 
-    private val _pendingTabClose = MutableStateFlow<PendingTabClose?>(null)
-    internal val pendingTabClose: StateFlow<PendingTabClose?> = _pendingTabClose
+    private val pendingTabCloseFlow = MutableStateFlow<PendingTabClose?>(null)
+    internal val pendingTabClose: StateFlow<PendingTabClose?> = pendingTabCloseFlow
     private var pendingTabCloseJob: Job? = null
     private var restoreFocusTarget: TabCloseTarget? = null
     private val tabCloseMutex = Mutex()
 
-    private val _activityReadStamps = MutableStateFlow<Map<ActivityBlockKey, String>>(emptyMap())
-    internal val activityReadStamps: StateFlow<Map<ActivityBlockKey, String>> = _activityReadStamps
+    private val activityReadStampsFlow = MutableStateFlow<Map<ActivityBlockKey, String>>(emptyMap())
+    internal val activityReadStamps: StateFlow<Map<ActivityBlockKey, String>> = activityReadStampsFlow
 
     /** Wi-Fi to mobile data and back: pause retries offline and redial once the network returns. */
     private val network = NetworkWatcher(
@@ -598,7 +602,7 @@ class RexViewModel(app: Application) : AndroidViewModel(app) {
         backgroundReleaseJob = null
         pendingTabCloseJob?.cancel()
         pendingTabCloseJob = null
-        _pendingTabClose.value = null
+        pendingTabCloseFlow.value = null
         if (fontPersistJob?.isActive == true) {
             fontPersistJob?.cancel()
             store.setFontSizeSp(fontSizeSp.value)
@@ -746,8 +750,11 @@ class RexViewModel(app: Application) : AndroidViewModel(app) {
             }
             val saved = snapshot.firstOrNull { it.id == host.id } ?: return@launch
             if (previous != saved) {
-                if (store.monitoringEnabled(saved.id)) restartConnection(saved)
-                else stopConnection(saved.id)
+                if (store.monitoringEnabled(saved.id)) {
+                    restartConnection(saved)
+                } else {
+                    stopConnection(saved.id)
+                }
             }
             updateWatchNotification()
         }
@@ -781,7 +788,9 @@ class RexViewModel(app: Application) : AndroidViewModel(app) {
         if (!current.viaSsh || pending.target != current || fingerprint.isBlank() ||
             problem.detail != fingerprint ||
             problem.trouble !in setOf(Trouble.SshHostKeyUnknown, Trouble.SshHostKeyChanged)
-        ) return
+        ) {
+            return
+        }
         val updated = current.copy(sshHostKey = fingerprint)
         saveHost(updated)
     }
@@ -812,10 +821,13 @@ class RexViewModel(app: Application) : AndroidViewModel(app) {
         fun failMissingPairingCredentials(completeReady: Boolean) {
             val msg = getApplication<Application>().getString(R.string.pairing_credentials_missing)
             publish(
-                c, PocketState(
-                    phase = Phase.Failed, endpointLabel = endpoint.label(), sessions = cached,
+                c,
+                PocketState(
+                    phase = Phase.Failed,
+                    endpointLabel = endpoint.label(),
+                    sessions = cached,
                     problem = Problem(Trouble.Other, msg),
-                )
+                ),
             )
             if (completeReady) c.ready.completeExceptionally(IllegalStateException(msg))
         }
@@ -823,24 +835,31 @@ class RexViewModel(app: Application) : AndroidViewModel(app) {
             failMissingPairingCredentials(completeReady = false)
             return c
         }
-        val tailnet = if (target.viaPairing) TailnetRoute.Direct else tailnetRoute(
-            target.viaTailscale,
-            settings.mode,
-            settings.enabled
-        )
+        val tailnet = if (target.viaPairing) {
+            TailnetRoute.Direct
+        } else {
+            tailnetRoute(
+                target.viaTailscale,
+                settings.mode,
+                settings.enabled,
+            )
+        }
         if (tailnet == TailnetRoute.NeedsBuiltInJoin) {
             publish(
-                c, PocketState(
-                    phase = Phase.Failed, endpointLabel = endpoint.label(), sessions = cached,
+                c,
+                PocketState(
+                    phase = Phase.Failed,
+                    endpointLabel = endpoint.label(),
+                    sessions = cached,
                     problem = Problem(Trouble.TailnetNotJoined, null),
-                )
+                ),
             )
             return c
         }
         val useBuiltInTailscale = tailnet == TailnetRoute.BuiltIn
         Diagnostics.event(
             CONN_TAG,
-            "connect ${endpoint.label()} tailnet=${settings.mode} ssh=${target.viaSsh} paired=${target.viaPairing}"
+            "connect ${endpoint.label()} tailnet=${settings.mode} ssh=${target.viaSsh} paired=${target.viaPairing}",
         )
         publish(c, PocketState(phase = Phase.Connecting, endpointLabel = endpoint.label(), sessions = cached))
         c.connectJob = viewModelScope.launch {
@@ -855,10 +874,13 @@ class RexViewModel(app: Application) : AndroidViewModel(app) {
             }
             fun failTailnet(e: Exception) {
                 publish(
-                    c, PocketState(
-                        phase = Phase.Failed, endpointLabel = endpoint.label(), sessions = cached,
+                    c,
+                    PocketState(
+                        phase = Phase.Failed,
+                        endpointLabel = endpoint.label(),
+                        sessions = cached,
                         problem = Problem(Trouble.Tailnet, e.message),
-                    )
+                    ),
                 )
                 c.ready.completeExceptionally(e)
             }
@@ -887,6 +909,7 @@ class RexViewModel(app: Application) : AndroidViewModel(app) {
             // itself is what goes through it. Joining the tailnet takes a moment on the first connect.
             val socksPort = when {
                 pairedTunnel != null -> pairedTunnel.socksPort
+
                 useBuiltInTailscale -> {
                     val port = try {
                         ensureTailnet(settings)
@@ -908,7 +931,7 @@ class RexViewModel(app: Application) : AndroidViewModel(app) {
                     // open showed for a moment. Waiting for the peer costs nothing once it is known.
                     if (settled?.backendState == "Running" && !tailscaleBox.awaitPeer(
                             activeTarget.host,
-                            PEER_READY_MS
+                            PEER_READY_MS,
                         )
                     ) {
                         Diagnostics.event(CONN_TAG, "${activeTarget.host} is not in the netmap yet; dialing anyway")
@@ -946,8 +969,11 @@ class RexViewModel(app: Application) : AndroidViewModel(app) {
             // What `rex client ls` shows for this phone: the build's own version, never a constant.
             val clientVersion = BuildConfig.VERSION_NAME
             val clientFactory: () -> RexClient = {
-                if (ssh != null) RexClient.forSsh(ssh, clientVersion = clientVersion)
-                else RexClient(httpFactory(), clientVersion = clientVersion)
+                if (ssh != null) {
+                    RexClient.forSsh(ssh, clientVersion = clientVersion)
+                } else {
+                    RexClient(httpFactory(), clientVersion = clientVersion)
+                }
             }
             val s = PocketSession(
                 endpoint,
@@ -983,7 +1009,7 @@ class RexViewModel(app: Application) : AndroidViewModel(app) {
             s.state.collect {
                 publish(c, it)
                 if (selectedConnection === c && currentRoute == Route.Term && openingJob == null && shouldLeaveTerminal(
-                        it
+                        it,
                     )
                 ) {
                     showHome()
@@ -1025,34 +1051,34 @@ class RexViewModel(app: Application) : AndroidViewModel(app) {
             AlertInputs(st, onThisHost && visible, visible, onFinished)
         }.distinctUntilChanged(::sameAlertInputs)
             .collect { (st, showingThisHost, visible, onFinished) ->
-            if (!connections.isCurrent(c)) return@collect
-            if (st.phase != Phase.Live) {
-                // The last notification is not a current status while this host is offline.
-                Alerts.clearHost(app, hostId)
-                return@collect
-            }
-            val known = st.views.values.collectBlockIds()
-            val completeViews = st.sessions.all { it.id in st.views }
-            if (completeViews) {
-                _activityReadStamps.update { pruneActivityReadStamps(it, hostId, known) }
-            }
-            val absent = st.statusKnown + if (completeViews) c.attention.pendingBlocks() - known else emptySet()
-            val changes = c.attention.observe(
-                st.blockStatus.filterKeys { it in known },
-                absent,
-                alertOnFinished = onFinished,
-            )
-            changes.settled.forEach { Alerts.settle(app, hostId, it) }
-            if (showingThisHost) {
-                shownPane(st)?.let { (_, block) ->
-                    Alerts.settle(app, hostId, block)
-                    markBlockActivityRead(hostId, block, st)
+                if (!connections.isCurrent(c)) return@collect
+                if (st.phase != Phase.Live) {
+                    // The last notification is not a current status while this host is offline.
+                    Alerts.clearHost(app, hostId)
+                    return@collect
                 }
+                val known = st.views.values.collectBlockIds()
+                val completeViews = st.sessions.all { it.id in st.views }
+                if (completeViews) {
+                    activityReadStampsFlow.update { pruneActivityReadStamps(it, hostId, known) }
+                }
+                val absent = st.statusKnown + if (completeViews) c.attention.pendingBlocks() - known else emptySet()
+                val changes = c.attention.observe(
+                    st.blockStatus.filterKeys { it in known },
+                    absent,
+                    alertOnFinished = onFinished,
+                )
+                changes.settled.forEach { Alerts.settle(app, hostId, it) }
+                if (showingThisHost) {
+                    shownPane(st)?.let { (_, block) ->
+                        Alerts.settle(app, hostId, block)
+                        markBlockActivityRead(hostId, block, st)
+                    }
+                }
+                // Preserve upstream policy: system notifications are background-only.
+                if (visible || !Alerts.enabled.value) return@collect
+                for (block in changes.raised) alertFor(app, st, c.target, block)?.let { Alerts.raise(app, it) }
             }
-            // Preserve upstream policy: system notifications are background-only.
-            if (visible || !Alerts.enabled.value) return@collect
-            for (block in changes.raised) alertFor(app, st, c.target, block)?.let { Alerts.raise(app, it) }
-        }
     }
 
     private fun alertFor(app: Application, st: PocketState, target: SavedHost, block: String): Alert? {
@@ -1135,11 +1161,14 @@ class RexViewModel(app: Application) : AndroidViewModel(app) {
         return cleanup
     }
 
-    private fun isCurrentTerminal(epoch: Long): Boolean =
-        epoch == terminalEpoch && currentRoute == Route.Term
+    private fun isCurrentTerminal(epoch: Long): Boolean = epoch == terminalEpoch && currentRoute == Route.Term
 
     private fun isCurrentTarget(epoch: Long, target: TerminalTarget?): Boolean {
-        if (!isCurrentTerminal(epoch) || openingJob != null || target == null || selectedHostId != target.hostId) return false
+        if (!isCurrentTerminal(epoch) || openingJob != null || target == null ||
+            selectedHostId != target.hostId
+        ) {
+            return false
+        }
         val pane = session?.state?.value?.let(::shownPane) ?: return false
         return pane.first == target.sessionId && pane.second == target.blockId
     }
@@ -1171,8 +1200,7 @@ class RexViewModel(app: Application) : AndroidViewModel(app) {
     fun openSessionOn(target: SavedHost, id: String) =
         enterSession(target, Opening.Existing(target.id, id)) { openSession(id, store.lastPane(target.id, id)) }
 
-    fun createSessionOn(target: SavedHost) =
-        enterSession(target, Opening.New(target.id)) { createShell() }
+    fun createSessionOn(target: SavedHost) = enterSession(target, Opening.New(target.id)) { createShell() }
 
     /** Switches the terminal to [target]'s active, last-used, or first session (or creates one). */
     fun openHost(target: SavedHost) {
@@ -1241,19 +1269,18 @@ class RexViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    fun newTabOn(target: SavedHost, sessionId: String) =
-        enterSession(target, Opening.NewTab(target.id, sessionId)) {
-            openSession(sessionId, store.lastPane(target.id, sessionId))
-            newWindow()
-        }
+    fun newTabOn(target: SavedHost, sessionId: String) = enterSession(target, Opening.NewTab(target.id, sessionId)) {
+        openSession(sessionId, store.lastPane(target.id, sessionId))
+        newWindow()
+    }
 
     fun cachedSessions(hostId: String): List<ListedSession> = store.cachedSessions(hostId)
 
     internal fun markAllActivityRead(hostIds: Set<String>? = null) {
         val targets = if (hostIds == null) hosts.value else hosts.value.filter { it.id in hostIds }
-        val stamps = collectUnreadActivityStamps(targets, hostStates.value, _pendingTabClose.value)
+        val stamps = collectUnreadActivityStamps(targets, hostStates.value, pendingTabCloseFlow.value)
         if (stamps.isEmpty()) return
-        _activityReadStamps.update { it + stamps }
+        activityReadStampsFlow.update { it + stamps }
         val app = getApplication<Application>()
         for (key in stamps.keys) {
             Alerts.settle(app, key.hostId, key.blockId)
@@ -1265,7 +1292,7 @@ class RexViewModel(app: Application) : AndroidViewModel(app) {
         if (!isActivityReadableState(record.state)) return
         val key = ActivityBlockKey(hostId, blockId)
         val stamp = activityReadStamp(record)
-        _activityReadStamps.update { current ->
+        activityReadStampsFlow.update { current ->
             if (current[key] == stamp) current else current + (key to stamp)
         }
     }
@@ -1391,7 +1418,9 @@ class RexViewModel(app: Application) : AndroidViewModel(app) {
             // An alert or a user tap may already have selected a terminal before this startup effect.
             if (selectedHostId != null || !store.terminalWasOpen() ||
                 last == null || !store.monitoringEnabled(last.id)
-            ) return@launch
+            ) {
+                return@launch
+            }
             resumeTerminal(last)
         }
     }
@@ -1418,8 +1447,11 @@ class RexViewModel(app: Application) : AndroidViewModel(app) {
      * asks when the last check is old; the settings row asks every time it is tapped.
      */
     fun checkForUpdates(force: Boolean = false) {
-        if (force) updateJob?.cancel()
-        else if (updateJob?.isActive == true) return
+        if (force) {
+            updateJob?.cancel()
+        } else if (updateJob?.isActive == true) {
+            return
+        }
         updateJob = viewModelScope.launch { updater.check(force) }
     }
 
@@ -1451,7 +1483,9 @@ class RexViewModel(app: Application) : AndroidViewModel(app) {
         val s = c.session ?: return emptyFlow()
         if (!isCurrentTerminal(epoch) || target == null || target.hostId != c.target.id ||
             target.blockId != blockId
-        ) return emptyFlow()
+        ) {
+            return emptyFlow()
+        }
         val pane = target.sessionId to target.blockId
         return channelFlow {
             combine(terminalStreamActive, s.state) { keepStream, st ->
@@ -1463,7 +1497,9 @@ class RexViewModel(app: Application) : AndroidViewModel(app) {
                 ) stream@{
                     if (!isCurrentTarget(epoch, target) || selectedConnection !== c || !terminalStreamActive.value ||
                         s.state.value.phase != Phase.Live
-                    ) return@stream
+                    ) {
+                        return@stream
+                    }
                     s.watchPane(blockId).collect { send(it) }
                 }
                 try {
@@ -1649,7 +1685,9 @@ class RexViewModel(app: Application) : AndroidViewModel(app) {
             ensureConnected(target)
         } else {
             val s = existing.session
-            if (s == null || connections.stateOf(target.id)?.phase == Phase.Failed || existing.sessionJob?.isActive != true) {
+            if (s == null || connections.stateOf(target.id)?.phase == Phase.Failed ||
+                existing.sessionJob?.isActive != true
+            ) {
                 restartConnection(target)
             } else {
                 s.setOnline(true)
@@ -1708,11 +1746,11 @@ class RexViewModel(app: Application) : AndroidViewModel(app) {
 
     /** Closes/destroys a session on [hostId] without switching the active terminal to it. */
     fun destroySessionOnHost(hostId: String, sessionId: String) {
-        if (_pendingTabClose.value?.undoable?.let { it.hostId == hostId && it.sessionId == sessionId } == true) {
+        if (pendingTabCloseFlow.value?.undoable?.let { it.hostId == hostId && it.sessionId == sessionId } == true) {
             pendingTabCloseJob?.cancel()
             pendingTabCloseJob = null
         }
-        _pendingTabClose.update { it?.without { t -> t.hostId == hostId && t.sessionId == sessionId } }
+        pendingTabCloseFlow.update { it?.without { t -> t.hostId == hostId && t.sessionId == sessionId } }
         runOnHost(hostId) { destroySession(sessionId) }
     }
 
@@ -1727,7 +1765,7 @@ class RexViewModel(app: Application) : AndroidViewModel(app) {
      */
     fun scheduleCloseWindowOnHost(hostId: String, sessionId: String, windowId: String) {
         val target = TabCloseTarget(hostId, sessionId, windowId)
-        val previous = _pendingTabClose.value
+        val previous = pendingTabCloseFlow.value
         if (previous?.committing?.contains(target) == true) return
         val previousUndoable = previous?.undoable
         if (previousUndoable != null) {
@@ -1737,15 +1775,15 @@ class RexViewModel(app: Application) : AndroidViewModel(app) {
                 commitTabClose(previousUndoable)
             }
         }
-        val currentPending = _pendingTabClose.value
+        val currentPending = pendingTabCloseFlow.value
         val liveState = connections.stateOf(hostId)
         val activeView = liveState?.view
         val closingDisplayed = currentRoute == Route.Term &&
-                selectedHostId == hostId &&
-                liveState?.activeSessionId == sessionId &&
-                activeView != null &&
-                activeView.sessionId == sessionId &&
-                activeView.activeWindow()?.id == windowId
+            selectedHostId == hostId &&
+            liveState?.activeSessionId == sessionId &&
+            activeView != null &&
+            activeView.sessionId == sessionId &&
+            activeView.activeWindow()?.id == windowId
         var focusShifted = false
         if (closingDisplayed) {
             val visibleBefore = activeView.windows.filterNot { w ->
@@ -1764,7 +1802,7 @@ class RexViewModel(app: Application) : AndroidViewModel(app) {
             }
         }
         restoreFocusTarget = if (focusShifted) target else null
-        _pendingTabClose.update { current ->
+        pendingTabCloseFlow.update { current ->
             PendingTabClose(
                 undoable = target,
                 committing = current?.committing.orEmpty(),
@@ -1772,7 +1810,7 @@ class RexViewModel(app: Application) : AndroidViewModel(app) {
         }
         pendingTabCloseJob = viewModelScope.launch {
             delay(UNDO_TAB_CLOSE_MS.milliseconds)
-            if (_pendingTabClose.value?.undoable == target) {
+            if (pendingTabCloseFlow.value?.undoable == target) {
                 pendingTabCloseJob = null
                 commitTabClose(target)
             }
@@ -1781,7 +1819,7 @@ class RexViewModel(app: Application) : AndroidViewModel(app) {
 
     private fun commitTabClose(target: TabCloseTarget) {
         if (restoreFocusTarget == target) restoreFocusTarget = null
-        _pendingTabClose.update { current ->
+        pendingTabCloseFlow.update { current ->
             PendingTabClose(
                 undoable = current?.undoable?.takeIf { it != target },
                 committing = current?.committing.orEmpty() + target,
@@ -1817,22 +1855,25 @@ class RexViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     private fun clearCommittingTabClose(target: TabCloseTarget) {
-        _pendingTabClose.update { current ->
+        pendingTabCloseFlow.update { current ->
             if (current == null) return@update null
             val remaining = current.committing - target
-            if (current.undoable == null && remaining.isEmpty()) null
-            else current.copy(committing = remaining)
+            if (current.undoable == null && remaining.isEmpty()) {
+                null
+            } else {
+                current.copy(committing = remaining)
+            }
         }
     }
 
     fun undoPendingTabClose() {
         pendingTabCloseJob?.cancel()
         pendingTabCloseJob = null
-        val current = _pendingTabClose.value ?: return
+        val current = pendingTabCloseFlow.value ?: return
         val target = current.undoable ?: return
         val restoreFocus = restoreFocusTarget == target
         restoreFocusTarget = null
-        _pendingTabClose.value = if (current.committing.isEmpty()) {
+        pendingTabCloseFlow.value = if (current.committing.isEmpty()) {
             null
         } else {
             current.copy(undoable = null)
@@ -1906,8 +1947,11 @@ class RexViewModel(app: Application) : AndroidViewModel(app) {
                 hosts.value
                     .filter { it.viaSsh }
                     .forEach { host ->
-                        if (store.monitoringEnabled(host.id)) restartConnection(host)
-                        else stopConnection(host.id)
+                        if (store.monitoringEnabled(host.id)) {
+                            restartConnection(host)
+                        } else {
+                            stopConnection(host.id)
+                        }
                     }
                 updateWatchNotification()
             }
@@ -1942,7 +1986,9 @@ class RexViewModel(app: Application) : AndroidViewModel(app) {
         terminalCoordinator.launchAction action@{
             if (!isCurrentTarget(epoch, target) || session !== s || !foregroundState.value ||
                 s.state.value.phase != Phase.Live
-            ) return@action
+            ) {
+                return@action
+            }
             try {
                 s.block()
             } catch (e: CancellationException) {
@@ -1977,11 +2023,10 @@ class RexViewModel(app: Application) : AndroidViewModel(app) {
         _pendingExternalPairing.value = null
     }
 
-    private fun findPairedHost(serverId: String): SavedHost? =
-        hosts.value.firstOrNull { host ->
-            host.hasPairingCredentials &&
-                    PairingLinkParser.parseAddress(host.pairingAddress)?.serverId == serverId
-        }
+    private fun findPairedHost(serverId: String): SavedHost? = hosts.value.firstOrNull { host ->
+        host.hasPairingCredentials &&
+            PairingLinkParser.parseAddress(host.pairingAddress)?.serverId == serverId
+    }
 
     /** Starts an interactive Rex pairing handshake and saves/connects the host on approval. */
     fun startPairing(link: PairingLink, label: String = "", icon: HostIcon? = null) {
@@ -2085,19 +2130,24 @@ class RexViewModel(app: Application) : AndroidViewModel(app) {
         val c = connections[hostId] ?: return
         val terminalRetired = if (selectedHostId == hostId) {
             invalidateTerminal(nextHostId = null, nextPocket = PocketState())
-        } else null
+        } else {
+            null
+        }
         connections.remove(c, terminalRetired)
         clipboardReadGate.clearHost(hostId)
-        if (_pendingTabClose.value?.undoable?.hostId == hostId) {
+        if (pendingTabCloseFlow.value?.undoable?.hostId == hostId) {
             pendingTabCloseJob?.cancel()
             pendingTabCloseJob = null
         }
-        _pendingTabClose.update { it?.without { t -> t.hostId == hostId } }
+        pendingTabCloseFlow.update { it?.without { t -> t.hostId == hostId } }
         if (_clipboardReadPrompt.value?.scope?.hostId == hostId) _clipboardReadPrompt.value = null
         if (clearAlerts) {
-            _activityReadStamps.update { stamps ->
-                if (stamps.keys.none { it.hostId == hostId }) stamps
-                else stamps.filterKeys { it.hostId != hostId }
+            activityReadStampsFlow.update { stamps ->
+                if (stamps.keys.none { it.hostId == hostId }) {
+                    stamps
+                } else {
+                    stamps.filterKeys { it.hostId != hostId }
+                }
             }
             Alerts.clearHost(getApplication(), hostId)
         }
@@ -2107,7 +2157,9 @@ class RexViewModel(app: Application) : AndroidViewModel(app) {
         if (a.visible != b.visible ||
             a.showingThisHost != b.showingThisHost ||
             a.alertOnFinished != b.alertOnFinished
-        ) return false
+        ) {
+            return false
+        }
         val sa = a.state
         val sb = b.state
         val live = sa.phase == Phase.Live
@@ -2115,16 +2167,26 @@ class RexViewModel(app: Application) : AndroidViewModel(app) {
         if (!live) return true
         if ((if (a.showingThisHost) shownPane(sa) else null) !=
             (if (b.showingThisHost) shownPane(sb) else null)
-        ) return false
+        ) {
+            return false
+        }
         if (sa.blockStatus != sb.blockStatus || sa.statusKnown != sb.statusKnown) return false
         if (sa.sessions !== sb.sessions &&
-            (sa.sessions.size != sb.sessions.size ||
-                sa.sessions.indices.any { sa.sessions[it].id != sb.sessions[it].id })
-        ) return false
+            (
+                sa.sessions.size != sb.sessions.size ||
+                    sa.sessions.indices.any { sa.sessions[it].id != sb.sessions[it].id }
+                )
+        ) {
+            return false
+        }
         if (sa.views !== sb.views &&
-            (sa.views.keys != sb.views.keys ||
-                sa.views.values.collectBlockIds() != sb.views.values.collectBlockIds())
-        ) return false
+            (
+                sa.views.keys != sb.views.keys ||
+                    sa.views.values.collectBlockIds() != sb.views.values.collectBlockIds()
+                )
+        ) {
+            return false
+        }
         return true
     }
 }
@@ -2139,17 +2201,16 @@ private data class AlertInputs(
 private fun Collection<me.leaver.rexpocket.core.SessionView>.collectBlockIds(): HashSet<String> =
     HashSet<String>().also { ids -> forEach { v -> v.forEachBlock { ids.add(it.id) } } }
 
-private fun SavedHost.endpoint(): Endpoint =
-    if (viaPairing) {
-        Endpoint(
-            host = label.ifBlank { Endpoint.PAIRING_HOST },
-            port = Endpoint.PAIRING_PORT,
-            plaintext = true,
-            viaPairing = true,
-        )
-    } else {
-        Endpoint(host, port, plaintext, sshUser = sshUser.takeIf { it.isNotBlank() })
-    }
+private fun SavedHost.endpoint(): Endpoint = if (viaPairing) {
+    Endpoint(
+        host = label.ifBlank { Endpoint.PAIRING_HOST },
+        port = Endpoint.PAIRING_PORT,
+        plaintext = true,
+        viaPairing = true,
+    )
+} else {
+    Endpoint(host, port, plaintext, sshUser = sshUser.takeIf { it.isNotBlank() })
+}
 
 /**
  * Runs a session's teardown after whatever started it is gone. The disown it waits for is one

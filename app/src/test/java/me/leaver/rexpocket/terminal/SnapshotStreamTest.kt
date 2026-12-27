@@ -29,9 +29,9 @@ class SnapshotStreamTest {
         while (at + 10 <= snapshot.size) {
             val tag = (snapshot[at].toInt() and 0xff) or ((snapshot[at + 1].toInt() and 0xff) shl 8)
             val len = (snapshot[at + 2].toInt() and 0xff) or
-                    ((snapshot[at + 3].toInt() and 0xff) shl 8) or
-                    ((snapshot[at + 4].toInt() and 0xff) shl 16) or
-                    ((snapshot[at + 5].toInt() and 0xff) shl 24)
+                ((snapshot[at + 3].toInt() and 0xff) shl 8) or
+                ((snapshot[at + 4].toInt() and 0xff) shl 16) or
+                ((snapshot[at + 5].toInt() and 0xff) shl 24)
             at += 10 + len
             if (tag == 5) return at
         }

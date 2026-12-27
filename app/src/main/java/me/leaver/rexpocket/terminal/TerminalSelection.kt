@@ -42,7 +42,13 @@ internal class TerminalSelection(frame: TerminalFrame, column: Int, viewportRow:
         if (rowData.isBlank(column)) return 0
         val cp = rowData.singleCodePoint(column)
         if (cp < 0) return 1 // grapheme cluster
-        return if (Character.isLetterOrDigit(cp) || cp == '_'.code || cp == '-'.code || cp == '.'.code || cp == '/'.code) 1 else 2
+        return if (Character.isLetterOrDigit(cp) || cp == '_'.code || cp == '-'.code || cp == '.'.code ||
+            cp == '/'.code
+        ) {
+            1
+        } else {
+            2
+        }
     }
 
     /** Selects the run of matching-class cells around the anchor (word, punctuation, or blank). */

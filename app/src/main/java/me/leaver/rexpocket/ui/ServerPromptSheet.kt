@@ -72,7 +72,7 @@ internal fun ServerPromptSheet(
     }
 
     val indexedItems = remember(prompt.callId, prompt.items) {
-        val seen = HashMap<String, Int>(prompt.items.size)
+        val seen = HashMap.newHashMap<String, Int>(prompt.items.size)
         prompt.items.map { item ->
             val count = seen.getOrDefault(item.id, 0)
             seen[item.id] = count + 1
@@ -89,9 +89,9 @@ internal fun ServerPromptSheet(
         } else {
             indexedItems.filter { (_, item) ->
                 item.title.lowercase().contains(needle) ||
-                        item.subtitle?.lowercase()?.contains(needle) == true ||
-                        item.detail?.lowercase()?.contains(needle) == true ||
-                        item.id.lowercase().contains(needle)
+                    item.subtitle?.lowercase()?.contains(needle) == true ||
+                    item.detail?.lowercase()?.contains(needle) == true ||
+                    item.id.lowercase().contains(needle)
             }
         }
     }
@@ -148,8 +148,11 @@ internal fun ServerPromptSheet(
 
             // Input or filter field.
             val placeholder = prompt.placeholder ?: stringResource(
-                if (prompt.kind == PromptKind.Input) R.string.prompt_input_placeholder
-                else R.string.prompt_filter_placeholder,
+                if (prompt.kind == PromptKind.Input) {
+                    R.string.prompt_input_placeholder
+                } else {
+                    R.string.prompt_filter_placeholder
+                },
             )
             val submitFromKeyboard: () -> Unit = {
                 when {
@@ -174,8 +177,11 @@ internal fun ServerPromptSheet(
             when (prompt.kind) {
                 PromptKind.Input -> {
                     val confirmLabel = prompt.confirm
-                        ?: if (text.isNotEmpty()) stringResource(R.string.prompt_use_text, text)
-                        else stringResource(R.string.prompt_submit)
+                        ?: if (text.isNotEmpty()) {
+                            stringResource(R.string.prompt_use_text, text)
+                        } else {
+                            stringResource(R.string.prompt_submit)
+                        }
                     SheetCapsuleButton(
                         label = confirmLabel,
                         icon = R.drawable.ic_return,
@@ -205,8 +211,11 @@ internal fun ServerPromptSheet(
                         ) {
                             Text(
                                 stringResource(
-                                    if (prompt.items.isEmpty()) R.string.prompt_empty
-                                    else R.string.search_none,
+                                    if (prompt.items.isEmpty()) {
+                                        R.string.prompt_empty
+                                    } else {
+                                        R.string.search_none
+                                    },
                                 ),
                                 color = Colors.muted,
                                 fontSize = TextStyles.subhead,

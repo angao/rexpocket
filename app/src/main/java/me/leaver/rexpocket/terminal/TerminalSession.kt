@@ -2,6 +2,7 @@ package me.leaver.rexpocket.terminal
 
 import android.os.Handler
 import android.os.Looper
+import me.leaver.rexpocket.singleThreadExecutor
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.nio.IntBuffer
@@ -10,7 +11,6 @@ import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.locks.ReentrantLock
 import kotlin.concurrent.withLock
-import me.leaver.rexpocket.singleThreadExecutor
 
 /**
  * One pane's terminal: a libghostty-vt emulator that Rex's output is fed into, and the bytes a
@@ -118,13 +118,16 @@ internal class TerminalSession private constructor(
     private var frameInts: IntBuffer? = null
     private var frameScratch: IntArray = EMPTY_INTS
     private val framePending = AtomicBoolean(false)
+
     // While attached to an invisible view (e.g. backgrounded during the terminal grace window),
     // VT bytes still feed the native emulator, but offscreen nativeFrame/parse work is paused.
     @Volatile private var frameBuildsEnabled = true
+
     // Packed scroll state: bit 63 = scrollToBottom flag, low 32 bits = saturating signed line delta.
     private val pendingScroll = AtomicLong(0L)
     private var notifiedFrame: TerminalFrame? = null
     private var forceNextFull = false
+
     @Volatile private var published: Published? = null
 
     private val main = Handler(Looper.getMainLooper())
@@ -358,7 +361,9 @@ internal class TerminalSession private constructor(
             if (columns == requestedColumns && rows == requestedRows &&
                 cw == requestedCellWidthPx && ch == requestedCellHeightPx &&
                 !(immediate && pendingResize != null)
-            ) return
+            ) {
+                return
+            }
             pendingResize?.let(main::removeCallbacks)
             pendingResize = null
             requestedColumns = columns
@@ -485,8 +490,7 @@ internal class TerminalSession private constructor(
     }
 
     /** Encodes a DEC 1004 focus report when focus reporting is active, or null otherwise. */
-    fun encodeFocus(gained: Boolean): ByteArray? =
-        withHandle { GhosttyVt.nativeFocus(it, gained) }
+    fun encodeFocus(gained: Boolean): ByteArray? = withHandle { GhosttyVt.nativeFocus(it, gained) }
 
     /** Sends a DEC 1004 focus report immediately as a protocol reply when focus reporting is active. */
     fun sendFocus(gained: Boolean) {
@@ -547,11 +551,10 @@ internal class TerminalSession private constructor(
     }
 
     /** The link a program attached to a cell with OSC 8, if any. */
-    fun hyperlinkAt(column: Int, row: Int): String? =
-        withHandle { h ->
-            drainPendingScrollLocked(h, bumpVersion = true)
-            GhosttyVt.nativeHyperlinkAt(h, column, row)
-        }?.toString(Charsets.UTF_8)
+    fun hyperlinkAt(column: Int, row: Int): String? = withHandle { h ->
+        drainPendingScrollLocked(h, bumpVersion = true)
+        GhosttyVt.nativeHyperlinkAt(h, column, row)
+    }?.toString(Charsets.UTF_8)
 
     /** Formats plain text across screen coordinates (scrollback + active), unwrapped and trimmed. */
     fun formatSelection(startColumn: Int, startRow: Int, endColumn: Int, endRow: Int): String? =
@@ -601,6 +604,7 @@ internal class TerminalSession private constructor(
     companion object {
         private const val RESIZE_DEBOUNCE_MS = 80L
         private const val WRITE_CHUNK_BYTES = 16_384
+
         // Matches RP_CLIPBOARD_MAX_BYTES in native/ghostty/shim.h.
         private const val CLIPBOARD_MAX_BYTES = 512 * 1024
         private const val IMAGE_REJECTED = -1L
@@ -616,10 +620,7 @@ internal class TerminalSession private constructor(
             GhosttyVt.nativeCreate(columns, rows).takeIf { it != 0L }?.let { TerminalSession(it) }
 
         /** Wraps a terminal restored incrementally from [decoder], sharing [lock] until history finishes. */
-        internal fun restored(
-            handle: Long,
-            decoder: SnapshotStream,
-            lock: ReentrantLock,
-        ): TerminalSession = TerminalSession(handle, lock = lock, historyDecoder = decoder)
+        internal fun restored(handle: Long, decoder: SnapshotStream, lock: ReentrantLock): TerminalSession =
+            TerminalSession(handle, lock = lock, historyDecoder = decoder)
     }
 }

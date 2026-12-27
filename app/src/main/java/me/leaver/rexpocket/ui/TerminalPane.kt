@@ -41,11 +41,6 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
-import java.io.ByteArrayOutputStream
-import java.util.concurrent.atomic.AtomicLong
-import kotlin.coroutines.EmptyCoroutineContext
-import kotlin.time.Duration.Companion.milliseconds
-import kotlin.time.Duration.Companion.seconds
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
@@ -73,6 +68,11 @@ import me.leaver.rexpocket.terminal.TerminalFrameCache
 import me.leaver.rexpocket.terminal.TerminalLink
 import me.leaver.rexpocket.terminal.TerminalSession
 import me.leaver.rexpocket.terminal.TerminalView
+import java.io.ByteArrayOutputStream
+import java.util.concurrent.atomic.AtomicLong
+import kotlin.coroutines.EmptyCoroutineContext
+import kotlin.time.Duration.Companion.milliseconds
+import kotlin.time.Duration.Companion.seconds
 
 /**
  * Terminal surface backed by the official libghostty-vt: [TerminalSession] holds the emulator and
@@ -91,7 +91,6 @@ internal fun TerminalPane(
     onFont: (Float) -> Unit,
     onInput: (ByteArray) -> Unit,
     onResize: (columns: Int, rows: Int, cellWidthPx: Int, cellHeightPx: Int) -> Unit,
-    modifier: Modifier,
     cjkFallbackTypeface: Typeface?,
     cursorSettings: TerminalCursorSettings,
     /** Interaction generation for the active pane; changing it restarts the stream without recreating views. */
@@ -131,13 +130,14 @@ internal fun TerminalPane(
     echoProbeTrigger: Int,
     /** Kyant0 [TerminalBackdrop] bridged to this pane's GPU grid cache without freezing cursor blink. */
     terminalBackdrop: TerminalBackdrop,
+    /** Pre-fetched cached preview frame for [blockId]. */
+    previewFrame: TerminalFrame?,
+    onError: (Exception) -> Unit,
+    modifier: Modifier = Modifier,
     /** Called on the emulator worker thread before fulfilling an OSC 52 / 5522 clipboard read. */
     canReadClipboard: () -> Boolean = { false },
     /** When true, requires a double tap (instead of a single tap) to raise the soft keyboard. */
     keyboardDoubleTap: Boolean = false,
-    /** Pre-fetched cached preview frame for [blockId]. */
-    previewFrame: TerminalFrame?,
-    onError: (Exception) -> Unit,
 ) {
     val context = LocalContext.current
     // Pre-fetch ClipboardManager on the main thread so its internal Handler binds to the main
@@ -747,10 +747,7 @@ private class StreamMeter(private val blockId: String) {
  *   synchronous IME edits atomic without imposing a 16ms per-keystroke latency tax.
  * - [postGesture] batches continuous mouse-wheel reports over a single 16ms display frame.
  */
-private class InputBatcher(
-    private val handler: Handler,
-    private val send: (ByteArray) -> Unit,
-) {
+private class InputBatcher(private val handler: Handler, private val send: (ByteArray) -> Unit) {
     private val buffer = ByteArrayOutputStream()
     private val flushTask = Runnable { flush() }
     private var scheduledMode = Mode.None

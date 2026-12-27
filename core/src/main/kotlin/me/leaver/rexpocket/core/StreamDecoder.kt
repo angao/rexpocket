@@ -9,11 +9,7 @@ sealed interface TerminalFeed {
      * pieces are streamed through immediately instead of being buffered in core: [start] marks the
      * first piece of a snapshot and [end] marks the final piece (ending at `TAG_FINISH`).
      */
-    class Snapshot(
-        val bytes: ByteArray,
-        val start: Boolean = false,
-        val end: Boolean = false,
-    ) : TerminalFeed
+    class Snapshot(val bytes: ByteArray, val start: Boolean = false, val end: Boolean = false) : TerminalFeed
 
     /** Program output, with Rex's own messages taken out. */
     class Output(val bytes: ByteArray) : TerminalFeed
@@ -56,6 +52,7 @@ internal class StreamDecoder(nonce: ULong) {
         class Output : State {
             var buffer = EMPTY
             var size = 0
+
             // Nonces active for buffered prefix spans held across one or more WebSocket resumes.
             val priorNonces = ArrayDeque<NonceSpan>()
         }
@@ -170,7 +167,13 @@ internal class StreamDecoder(nonce: ULong) {
         emitSnapshot(cur, chunk, chunk.size, end = false, out)
     }
 
-    private fun emitSnapshot(cur: State.Snapshot, chunk: ByteArray, length: Int, end: Boolean, out: MutableList<TerminalFeed>) {
+    private fun emitSnapshot(
+        cur: State.Snapshot,
+        chunk: ByteArray,
+        length: Int,
+        end: Boolean,
+        out: MutableList<TerminalFeed>,
+    ) {
         if (length <= 0) return
         val bytes = if (length == chunk.size) chunk else chunk.copyOfRange(0, length)
         val start = !cur.started
@@ -422,10 +425,12 @@ internal class StreamDecoder(nonce: ULong) {
 
     private companion object {
         val EMPTY = ByteArray(0)
+
         // Full v1 snapshot header: 8-byte "GHOSTSNP" magic + little-endian u16 version 1.
         val SNAPSHOT_MAGIC = "GHOSTSNP".toByteArray(Charsets.US_ASCII) + byteArrayOf(1, 0)
         const val RECORD_HEADER_BYTES = 10
         const val TAG_FINISH = 6
+
         /** Matches native/ghostty/shim.c's RP_SNAPSHOT_MAX_RECORD so corrupt headers cannot wedge framing. */
         const val MAX_SNAPSHOT_RECORD_BYTES = 64L * 1024 * 1024
 
@@ -442,10 +447,9 @@ internal class StreamDecoder(nonce: ULong) {
         fun readU16Le(bytes: ByteArray, at: Int): Int =
             (bytes[at].toInt() and 0xff) or ((bytes[at + 1].toInt() and 0xff) shl 8)
 
-        fun readU32Le(bytes: ByteArray, at: Int): Long =
-            (bytes[at].toLong() and 0xffL) or
-                    ((bytes[at + 1].toLong() and 0xffL) shl 8) or
-                    ((bytes[at + 2].toLong() and 0xffL) shl 16) or
-                    ((bytes[at + 3].toLong() and 0xffL) shl 24)
+        fun readU32Le(bytes: ByteArray, at: Int): Long = (bytes[at].toLong() and 0xffL) or
+            ((bytes[at + 1].toLong() and 0xffL) shl 8) or
+            ((bytes[at + 2].toLong() and 0xffL) shl 16) or
+            ((bytes[at + 3].toLong() and 0xffL) shl 24)
     }
 }

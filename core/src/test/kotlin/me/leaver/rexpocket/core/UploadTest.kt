@@ -207,7 +207,10 @@ class UploadTest {
                 }
                 withTimeout(5_000) { firstSending.await() }
                 withTimeout(5_000) { cancelled.await() }
-                assertFalse("cancelled small upload must not send half-close", rex.halfClosed.await(200, TimeUnit.MILLISECONDS))
+                assertFalse(
+                    "cancelled small upload must not send half-close",
+                    rex.halfClosed.await(200, TimeUnit.MILLISECONDS),
+                )
             } finally {
                 file.delete()
             }
@@ -289,12 +292,14 @@ private class MockRex(
                         .put("client", JSONObject().put("id", "client:test"))
                         .toString(),
                 )
+
                 "request" -> {
                     val id = message.getString("id")
                     when (message.getString("method")) {
                         "session.attach" -> webSocket.send(
                             response(id, JSONObject().put("client_id", "client:test").put("view", JSONObject())),
                         )
+
                         FileUpload.UPLOAD_BEGIN -> {
                             began.complete(message.getJSONObject("payload"))
                             if (!holdBeginReply) {
@@ -303,6 +308,7 @@ private class MockRex(
                                 )
                             }
                         }
+
                         else -> webSocket.send(
                             JSONObject().put("type", "response").put("id", id).put(
                                 "error",

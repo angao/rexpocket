@@ -26,7 +26,7 @@ internal fun hostFilterLabel(mode: HostFilterMode): String = stringResource(
         HostFilterMode.All -> R.string.host_filter_all
         HostFilterMode.Online -> R.string.host_filter_online
         HostFilterMode.Selected -> R.string.host_filter_selected
-    }
+    },
 )
 
 @Composable
@@ -60,7 +60,8 @@ internal fun HostFilterSheet(
                         .toggleable(
                             value = filter.isSelected(host.id),
                             role = Role.Checkbox,
-                            onValueChange = { onToggle(host.id) })
+                            onValueChange = { onToggle(host.id) },
+                        )
                         .padding(horizontal = 16.dp, vertical = 10.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {

@@ -5,8 +5,8 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
-import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.yield
 import me.leaver.rexpocket.core.Phase
@@ -60,7 +60,10 @@ class HostConnectionManagerTest {
             yield()
             assertFalse(entered.isCompleted)
             release.complete()
-            withTimeout(1_000) { assertTrue(entered.await()); check.join() }
+            withTimeout(1_000) {
+                assertTrue(entered.await())
+                check.join()
+            }
         } finally {
             scope.cancel()
         }

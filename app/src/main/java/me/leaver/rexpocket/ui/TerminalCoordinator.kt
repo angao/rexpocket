@@ -27,8 +27,7 @@ internal class TerminalCoordinator(
     private var actionsScope: CoroutineScope? = null
     private var retirement: Deferred<Unit>? = null
 
-    fun retire(opening: Job? = null, release: suspend () -> Unit): Deferred<Unit> =
-        retireInternal(opening, release)
+    fun retire(opening: Job? = null, release: suspend () -> Unit): Deferred<Unit> = retireInternal(opening, release)
 
     private fun retireInternal(opening: Job?, fallback: (suspend () -> Unit)?): Deferred<Unit> {
         val old = stream
@@ -66,8 +65,7 @@ internal class TerminalCoordinator(
     }
 
     /** A disposed collector must never retire its replacement. */
-    fun finishStream(job: Job): Deferred<Unit>? =
-        if (stream?.job === job) retireInternal(null, null) else null
+    fun finishStream(job: Job): Deferred<Unit>? = if (stream?.job === job) retireInternal(null, null) else null
 
     fun launchAction(action: suspend () -> Unit): Job {
         val target = actionsScope?.takeIf { it.isActive }

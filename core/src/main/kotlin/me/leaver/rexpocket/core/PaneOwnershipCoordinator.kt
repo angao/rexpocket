@@ -1,7 +1,5 @@
 package me.leaver.rexpocket.core
 
-import java.util.concurrent.ConcurrentHashMap
-import kotlin.time.Duration.Companion.milliseconds
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.coroutineScope
@@ -18,6 +16,8 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import org.json.JSONArray
 import org.json.JSONObject
+import java.util.concurrent.ConcurrentHashMap
+import kotlin.time.Duration.Companion.milliseconds
 
 /**
  * Coordinates pane ownership claims, desktop takeover yields, manual release/takeover, and
@@ -48,24 +48,30 @@ internal class PaneOwnershipCoordinator(
     }
 
     private val sizeSync = PaneSizeSync()
+
     /** Who owns each pane, as Rex's `block_owner_changed` events report it. */
     private val paneOwners = BlockOwnership()
+
     /** The pane this phone holds (or has an in-flight claim on). Updated only under [ownership]. */
     private val trackedClaim = MutableStateFlow<TrackedClaim?>(null)
+
     /**
      * The pane this phone has been showing since the person last chose it. A connection coming
      * back is not a new showing: a desktop that took the pane meanwhile keeps it. Choosing a pane,
      * or leaving the terminal, ends the showing, and showing it again takes it as always.
      */
     @Volatile private var shownPane: Pair<String, String>? = null
+
     /** The panes a `watchPane` flow is collecting: the terminal screen is on one of them. */
     private val watchedPanes: MutableSet<Pair<String, String>> = ConcurrentHashMap.newKeySet()
+
     /**
      * The panes the user handed back to the desktop. A release belongs to the pane, not to the
      * screen: showing that pane again, in this session or another one, must not take it back. Only
      * Take over, closing the pane or the connection ends it.
      */
     private val releasedBlocks: MutableSet<String> = ConcurrentHashMap.newKeySet()
+
     /** Serializes owning and disowning, so a release cannot be undone by a take that is in flight. */
     private val ownership = Mutex()
 
@@ -229,18 +235,21 @@ internal class PaneOwnershipCoordinator(
         applyOwnerToView(sid, change.blockId, change.owner)
         val shown = isShownPane(state.value, sid, change.blockId)
         val decision = paneOwners.onOwnerChanged(
-            me, change.blockId, shown, released = change.blockId in releasedBlocks, change = change,
+            me,
+            change.blockId,
+            shown,
+            released = change.blockId in releasedBlocks,
+            change = change,
         )
         if (!shown) return
         when (decision) {
             OwnershipDecision.Owned -> {
                 connScope.launch {
                     ownership.withLock {
-                        fun stillAdoptable(): Boolean =
-                            liveClientFlow.value === client &&
-                                paneOwners.ownerOf(change.blockId) == me &&
-                                change.blockId !in releasedBlocks &&
-                                isShownPane(state.value, sid, change.blockId)
+                        fun stillAdoptable(): Boolean = liveClientFlow.value === client &&
+                            paneOwners.ownerOf(change.blockId) == me &&
+                            change.blockId !in releasedBlocks &&
+                            isShownPane(state.value, sid, change.blockId)
                         if (!stillAdoptable()) return@withLock
                         try {
                             adoptOwnedLocked(client, sid, change.blockId)
@@ -260,12 +269,15 @@ internal class PaneOwnershipCoordinator(
                     }
                 }
             }
+
             OwnershipDecision.Yield -> {
                 trace("pane ${change.blockId}: ${change.owner} has it (loss=${change.isLoss}); handing it back")
                 yieldPane(sid, change.blockId, client, connScope)
             }
+
             // The pane became free - another client let it go, or this one lost its claim.
             OwnershipDecision.Claim -> claimPane(sid, change.blockId, client, connScope)
+
             OwnershipDecision.Idle -> {
                 // Nobody owns the pane this phone was holding: it lost the claim without a
                 // release, so it must stop showing the pane as its own. Re-check under the
@@ -337,7 +349,10 @@ internal class PaneOwnershipCoordinator(
             if (state.value.activeSessionId != sid) throw NotReadyException("Terminal session changed")
             val me = client.welcome?.clientId ?: throw NotReadyException("Not connected yet")
             val decision = paneOwners.onShown(
-                me, block, released = block in releasedBlocks, takeFromOthers = shownPane != pane,
+                me,
+                block,
+                released = block in releasedBlocks,
+                takeFromOthers = shownPane != pane,
             )
             val result = when (decision) {
                 OwnershipDecision.Owned -> {
@@ -345,11 +360,14 @@ internal class PaneOwnershipCoordinator(
                     markOwned(sid, block)
                     null
                 }
+
                 OwnershipDecision.Claim -> {
                     takePaneLocked(sid, block)
                     null
                 }
+
                 OwnershipDecision.Yield -> client
+
                 // Released, or a claim for this pane is already on the wire: its answer decides.
                 OwnershipDecision.Idle -> null
             }
@@ -488,7 +506,9 @@ internal class PaneOwnershipCoordinator(
                 ownership.withLock {
                     if (liveClientFlow.value !== client || !isShownPane(state.value, sid, block)) return@launch
                     val me = client.welcome?.clientId
-                    if (me != null && trackedClaim.value?.matches(sid, block) == true && paneOwners.ownerOf(block) == me) {
+                    if (me != null && trackedClaim.value?.matches(sid, block) == true &&
+                        paneOwners.ownerOf(block) == me
+                    ) {
                         return@launch
                     }
                     takePaneLocked(sid, block)

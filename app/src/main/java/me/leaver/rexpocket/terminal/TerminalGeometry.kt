@@ -36,6 +36,7 @@ internal class TerminalGeometry(private val density: Float) {
         paint.pathEffect = null
         when (style) {
             TerminalFrame.UNDERLINE_SINGLE -> canvas.drawLine(left, y, right, y, paint)
+
             TerminalFrame.UNDERLINE_DOUBLE -> {
                 val gap = max(2f, thickness * 2f)
                 val y1 = (y - gap * 0.5f).coerceAtLeast(top + baseline)
@@ -43,6 +44,7 @@ internal class TerminalGeometry(private val density: Float) {
                 canvas.drawLine(left, y1, right, y1, paint)
                 canvas.drawLine(left, y2, right, y2, paint)
             }
+
             TerminalFrame.UNDERLINE_CURLY -> {
                 val amp = max(1.2f, thickness * 1.1f)
                 val halfWave = max(3f, 2.5f * density)
@@ -61,11 +63,13 @@ internal class TerminalGeometry(private val density: Float) {
                 }
                 canvas.drawPath(curlyPath, paint)
             }
+
             TerminalFrame.UNDERLINE_DOTTED -> {
                 paint.pathEffect = dotEffect
                 canvas.drawLine(left, y, right, y, paint)
                 paint.pathEffect = null
             }
+
             TerminalFrame.UNDERLINE_DASHED -> {
                 paint.pathEffect = dashEffect
                 canvas.drawLine(left, y, right, y, paint)
@@ -117,25 +121,46 @@ internal class TerminalGeometry(private val density: Float) {
         val mx = (x0 + w * 0.5f).roundToInt().toFloat()
         val my = (y0 + h * 0.5f).roundToInt().toFloat()
         when (cp) {
-            0x2580 -> canvas.drawRect(x0, y0, x1, my, fill) // upper half
+            0x2580 -> canvas.drawRect(x0, y0, x1, my, fill)
+
+            // upper half
             in 0x2581..0x2587 -> {
                 val frac = (cp - 0x2580) / 8f
                 canvas.drawRect(x0, (y1 - h * frac).roundToInt().toFloat(), x1, y1, fill)
             }
-            0x2588 -> canvas.drawRect(x0, y0, x1, y1, fill) // full block
+
+            0x2588 -> canvas.drawRect(x0, y0, x1, y1, fill)
+
+            // full block
             in 0x2589..0x258F -> {
                 val frac = (0x2590 - cp) / 8f
                 canvas.drawRect(x0, y0, (x0 + w * frac).roundToInt().toFloat(), y1, fill)
             }
-            0x2590 -> canvas.drawRect(mx, y0, x1, y1, fill) // right half
+
+            0x2590 -> canvas.drawRect(mx, y0, x1, y1, fill)
+
+            // right half
             0x2591, 0x2592, 0x2593 -> {
                 val prev = fill.alpha
-                fill.alpha = ((prev * when (cp) { 0x2591 -> 64; 0x2592 -> 128; else -> 192 }) / 255)
+                fill.alpha = (
+                    (
+                        prev * when (cp) {
+                            0x2591 -> 64
+                            0x2592 -> 128
+                            else -> 192
+                        }
+                        ) / 255
+                    )
                 canvas.drawRect(x0, y0, x1, y1, fill)
                 fill.alpha = prev
             }
-            0x2594 -> canvas.drawRect(x0, y0, x1, (y0 + h / 8f).roundToInt().toFloat(), fill) // upper 1/8
-            0x2595 -> canvas.drawRect((x1 - w / 8f).roundToInt().toFloat(), y0, x1, y1, fill) // right 1/8
+
+            0x2594 -> canvas.drawRect(x0, y0, x1, (y0 + h / 8f).roundToInt().toFloat(), fill)
+
+            // upper 1/8
+            0x2595 -> canvas.drawRect((x1 - w / 8f).roundToInt().toFloat(), y0, x1, y1, fill)
+
+            // right 1/8
             in 0x2596..0x259F -> {
                 val mask = QUADRANT_MASKS[cp - 0x2596]
                 if (mask and 1 != 0) canvas.drawRect(x0, y0, mx, my, fill) // UL
@@ -143,6 +168,7 @@ internal class TerminalGeometry(private val density: Float) {
                 if (mask and 4 != 0) canvas.drawRect(x0, my, mx, y1, fill) // LL
                 if (mask and 8 != 0) canvas.drawRect(mx, my, x1, y1, fill) // LR
             }
+
             else -> return false
         }
         return true
@@ -243,7 +269,6 @@ internal class TerminalGeometry(private val density: Float) {
 
     private companion object {
         val QUADRANT_MASKS = intArrayOf(4, 8, 1, 13, 9, 7, 11, 2, 6, 14)
-        fun arms(u: Int = 0, d: Int = 0, l: Int = 0, r: Int = 0): Int =
-            u or (d shl 2) or (l shl 4) or (r shl 6)
+        fun arms(u: Int = 0, d: Int = 0, l: Int = 0, r: Int = 0): Int = u or (d shl 2) or (l shl 4) or (r shl 6)
     }
 }

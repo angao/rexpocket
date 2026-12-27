@@ -135,7 +135,13 @@ internal fun SheetScope.KeyBarCustomizerBody(
                     ActiveKeyRow(
                         item = item,
                         onMoveUp = if (index > 0) ({ onChange(items.moveItem(index, index - 1)) }) else null,
-                        onMoveDown = if (index < items.lastIndex) ({ onChange(items.moveItem(index, index + 1)) }) else null,
+                        onMoveDown = if (index <
+                            items.lastIndex
+                        ) {
+                            ({ onChange(items.moveItem(index, index + 1)) })
+                        } else {
+                            null
+                        },
                         onRemove = { onChange(items.removeById(item.id)) },
                         onEdit = (item as? KeyBarItem.Custom)?.let { custom -> { onEditCustom(custom) } },
                     )
@@ -237,10 +243,7 @@ private fun KeyBarPreviewCard(items: List<KeyBarItem>) {
 }
 
 @Composable
-private fun KeyCapBadge(
-    item: KeyBarItem,
-    height: androidx.compose.ui.unit.Dp = 32.dp,
-) {
+private fun KeyCapBadge(item: KeyBarItem, height: androidx.compose.ui.unit.Dp = 32.dp) {
     val icon = (item as? KeyBarItem.Builtin)?.let { builtinKeyIcon(it.key) }
     val text = when (item) {
         is KeyBarItem.Builtin -> builtinKeyCapLabel(item.key)
@@ -285,6 +288,7 @@ private fun ActiveKeyRow(
     }
     val subtitle = when (item) {
         is KeyBarItem.Builtin -> builtinKeyHint(item.key)
+
         is KeyBarItem.Custom -> when (val action = item.action) {
             is CustomKeyAction.Text -> action.text.replace('\n', ' ')
             is CustomKeyAction.Key -> describeShortcutAction(action)
@@ -349,11 +353,7 @@ private fun ActiveKeyRow(
 }
 
 @Composable
-private fun RowIconButton(
-    icon: Int,
-    spoken: String,
-    onClick: (() -> Unit)?,
-) {
+private fun RowIconButton(icon: Int, spoken: String, onClick: (() -> Unit)?) {
     RoundButton(
         icon = icon,
         spoken = spoken,
@@ -401,11 +401,7 @@ private fun KeyToggleChip(
 }
 
 @Composable
-private fun LibraryKeyChip(
-    key: BuiltinKey,
-    active: Boolean,
-    onClick: () -> Unit,
-) {
+private fun LibraryKeyChip(key: BuiltinKey, active: Boolean, onClick: () -> Unit) {
     val icon = builtinKeyIcon(key)
     val capLabel = builtinKeyCapLabel(key)
     val tint = if (active) Colors.accent else Colors.ink
@@ -505,6 +501,7 @@ internal fun CustomKeyEditor(
 
     val defaultLabel = when (mode) {
         CustomKeyMode.Text -> if (textValue.isNotEmpty()) defaultCustomTextLabel(textValue) else ""
+
         CustomKeyMode.Shortcut -> resolvedShortcutAction?.let {
             defaultShortcutLabel(shortcutMods, shortcutKeyDisplayName(it))
         }.orEmpty()
@@ -515,165 +512,172 @@ internal fun CustomKeyEditor(
         CustomKeyMode.Shortcut -> resolvedShortcutAction != null
     }
 
-    SheetActionHeader(
-        title = stringResource(if (initialIsNew) R.string.keybar_custom_add else R.string.keybar_custom_edit),
-        canConfirm = canSave,
-        onCancel = onCancel,
-        onConfirm = {
-            val action: CustomKeyAction = when (mode) {
-                CustomKeyMode.Text -> CustomKeyAction.Text(textValue)
-                CustomKeyMode.Shortcut -> resolvedShortcutAction ?: return@SheetActionHeader
-            }
-            onSave(KeyBarItem.Custom(id = initial.id, label = effectiveLabel, action = action))
-        },
-    )
+    Column(Modifier.fillMaxWidth()) {
+        SheetActionHeader(
+            title = stringResource(if (initialIsNew) R.string.keybar_custom_add else R.string.keybar_custom_edit),
+            canConfirm = canSave,
+            onCancel = onCancel,
+            onConfirm = {
+                val action: CustomKeyAction = when (mode) {
+                    CustomKeyMode.Text -> CustomKeyAction.Text(textValue)
+                    CustomKeyMode.Shortcut -> resolvedShortcutAction ?: return@SheetActionHeader
+                }
+                onSave(KeyBarItem.Custom(id = initial.id, label = effectiveLabel, action = action))
+            },
+        )
 
-    Spacer(Modifier.height(Space.m))
-
-    GlassSegmentedControl(
-        options = listOf(
-            CustomKeyMode.Text to stringResource(R.string.keybar_custom_mode_text),
-            CustomKeyMode.Shortcut to stringResource(R.string.keybar_custom_mode_shortcut),
-        ),
-        selected = mode,
-        onSelect = { mode = it },
-        modifier = Modifier.fillMaxWidth(),
-    )
-
-    if (effectiveLabel.isNotEmpty()) {
         Spacer(Modifier.height(Space.m))
-        Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
-            Box(
-                Modifier
-                    .height(44.dp)
-                    .widthIn(min = 48.dp, max = 96.dp)
-                    .clip(RoundedCornerShape(Radius.chip))
-                    .background(Colors.keyOn)
-                    .padding(horizontal = 12.dp),
-                contentAlignment = Alignment.Center,
-            ) {
-                Text(
-                    effectiveLabel,
-                    color = Colors.accent,
-                    fontSize = TextStyles.label,
-                    fontFamily = FontFamily.Monospace,
-                    fontWeight = FontWeight.SemiBold,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            }
-        }
-    }
 
-    Spacer(Modifier.height(Space.m))
+        GlassSegmentedControl(
+            options = listOf(
+                CustomKeyMode.Text to stringResource(R.string.keybar_custom_mode_text),
+                CustomKeyMode.Shortcut to stringResource(R.string.keybar_custom_mode_shortcut),
+            ),
+            selected = mode,
+            onSelect = { mode = it },
+            modifier = Modifier.fillMaxWidth(),
+        )
 
-    AnimatedContent(
-        targetState = mode,
-        transitionSpec = { sheetPageTransition(forward = targetState == CustomKeyMode.Shortcut) },
-        label = "customKeyMode",
-    ) { activeMode ->
-        Column(Modifier.fillMaxWidth()) {
-            when (activeMode) {
-                CustomKeyMode.Text -> {
-                    Field(
-                        hint = stringResource(R.string.keybar_custom_text_field),
-                        value = textValue,
-                        placeholder = stringResource(R.string.keybar_custom_text_placeholder),
-                        clearable = true,
-                        onChange = { textValue = it },
+        if (effectiveLabel.isNotEmpty()) {
+            Spacer(Modifier.height(Space.m))
+            Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+                Box(
+                    Modifier
+                        .height(44.dp)
+                        .widthIn(min = 48.dp, max = 96.dp)
+                        .clip(RoundedCornerShape(Radius.chip))
+                        .background(Colors.keyOn)
+                        .padding(horizontal = 12.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        effectiveLabel,
+                        color = Colors.accent,
+                        fontSize = TextStyles.label,
+                        fontFamily = FontFamily.Monospace,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
                     )
                 }
+            }
+        }
 
-                CustomKeyMode.Shortcut -> {
-                    SectionHeading(stringResource(R.string.keybar_custom_modifiers))
-                    Row(
-                        Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(Space.s),
-                    ) {
-                        for (mod in SHORTCUT_MODS) {
-                            val active = mod in shortcutMods
-                            val modName = when (mod) {
-                                Mod.Ctrl -> BuiltinKey.Ctrl.shortLabel
-                                Mod.Alt -> BuiltinKey.Alt.shortLabel
-                                Mod.Shift -> BuiltinKey.Shift.shortLabel
-                            }
-                            val modBg by animateColorAsState(
-                                targetValue = if (active) Colors.accentFill else Colors.key,
-                                animationSpec = tween(180),
-                                label = "customModBg",
-                            )
-                            val modInk by animateColorAsState(
-                                targetValue = if (active) Colors.onAccent else Colors.ink,
-                                animationSpec = tween(180),
-                                label = "customModInk",
-                            )
-                            KeyToggleChip(
-                                interactionKey = mod,
-                                active = active,
-                                bg = modBg,
-                                role = Role.Checkbox,
-                                onClick = { shortcutMods = if (active) shortcutMods - mod else shortcutMods + mod },
-                                modifier = Modifier.weight(1f),
-                            ) {
-                                Text(modName, color = modInk, fontSize = TextStyles.subhead, fontWeight = FontWeight.SemiBold)
-                            }
-                        }
-                    }
+        Spacer(Modifier.height(Space.m))
 
-                    val shortcutChar = (shortcutTarget as? ShortcutTarget.Character)?.text.orEmpty()
-                    Spacer(Modifier.height(Space.l))
-                    Field(
-                        hint = stringResource(R.string.keybar_custom_key_field),
-                        value = shortcutChar,
-                        placeholder = stringResource(R.string.keybar_custom_key_placeholder),
-                        clearable = true,
-                        inputTransformation = InputTransformation {
-                            val raw = asCharSequence().toString()
-                            val trimmed = lastCodePointText(raw)
-                            if (trimmed != raw) replace(0, length, trimmed)
-                        },
-                        onChange = { input ->
-                            shortcutTarget = if (input.isNotEmpty()) ShortcutTarget.Character(input) else null
-                        },
-                    )
-                    if (shortcutChar.isNotEmpty() && resolvedShortcutAction == null) {
-                        Spacer(Modifier.height(Space.xs))
-                        Text(
-                            stringResource(R.string.keybar_custom_key_invalid),
-                            color = Colors.danger,
-                            fontSize = TextStyles.label,
-                            modifier = Modifier.padding(horizontal = Space.l),
+        AnimatedContent(
+            targetState = mode,
+            transitionSpec = { sheetPageTransition(forward = targetState == CustomKeyMode.Shortcut) },
+            label = "customKeyMode",
+        ) { activeMode ->
+            Column(Modifier.fillMaxWidth()) {
+                when (activeMode) {
+                    CustomKeyMode.Text -> {
+                        Field(
+                            hint = stringResource(R.string.keybar_custom_text_field),
+                            value = textValue,
+                            placeholder = stringResource(R.string.keybar_custom_text_placeholder),
+                            clearable = true,
+                            onChange = { textValue = it },
                         )
                     }
 
-                    Spacer(Modifier.height(Space.l))
-                    SectionHeading(stringResource(R.string.keybar_custom_special_keys))
-                    Box(Modifier.fillMaxWidth().glassCard().padding(Space.m)) {
-                        FlowRow(
+                    CustomKeyMode.Shortcut -> {
+                        SectionHeading(stringResource(R.string.keybar_custom_modifiers))
+                        Row(
+                            Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.spacedBy(Space.s),
-                            verticalArrangement = Arrangement.spacedBy(Space.s),
                         ) {
-                            for (special in ShortcutSpecialKey.entries) {
-                                val active = (shortcutTarget as? ShortcutTarget.Special)?.key == special
+                            for (mod in SHORTCUT_MODS) {
+                                val active = mod in shortcutMods
+                                val modName = when (mod) {
+                                    Mod.Ctrl -> BuiltinKey.Ctrl.shortLabel
+                                    Mod.Alt -> BuiltinKey.Alt.shortLabel
+                                    Mod.Shift -> BuiltinKey.Shift.shortLabel
+                                }
+                                val modBg by animateColorAsState(
+                                    targetValue = if (active) Colors.accentFill else Colors.key,
+                                    animationSpec = tween(180),
+                                    label = "customModBg",
+                                )
+                                val modInk by animateColorAsState(
+                                    targetValue = if (active) Colors.onAccent else Colors.ink,
+                                    animationSpec = tween(180),
+                                    label = "customModInk",
+                                )
                                 KeyToggleChip(
-                                    interactionKey = special,
+                                    interactionKey = mod,
                                     active = active,
-                                    bg = if (active) Colors.accentFill else Colors.key,
-                                    role = Role.RadioButton,
-                                    onClick = {
-                                        shortcutTarget = if (active) null else ShortcutTarget.Special(special)
-                                    },
-                                    modifier = Modifier.widthIn(min = 48.dp),
+                                    bg = modBg,
+                                    role = Role.Checkbox,
+                                    onClick = { shortcutMods = if (active) shortcutMods - mod else shortcutMods + mod },
+                                    modifier = Modifier.weight(1f),
                                 ) {
                                     Text(
-                                        special.label,
-                                        color = if (active) Colors.onAccent else Colors.ink,
-                                        fontSize = TextStyles.label,
-                                        fontFamily = FontFamily.Monospace,
-                                        fontWeight = FontWeight.Medium,
-                                        maxLines = 1,
-                                        modifier = Modifier.padding(horizontal = 10.dp),
+                                        modName,
+                                        color = modInk,
+                                        fontSize = TextStyles.subhead,
+                                        fontWeight = FontWeight.SemiBold,
                                     )
+                                }
+                            }
+                        }
+
+                        val shortcutChar = (shortcutTarget as? ShortcutTarget.Character)?.text.orEmpty()
+                        Spacer(Modifier.height(Space.l))
+                        Field(
+                            hint = stringResource(R.string.keybar_custom_key_field),
+                            value = shortcutChar,
+                            placeholder = stringResource(R.string.keybar_custom_key_placeholder),
+                            clearable = true,
+                            inputTransformation = InputTransformation {
+                                val raw = asCharSequence().toString()
+                                val trimmed = lastCodePointText(raw)
+                                if (trimmed != raw) replace(0, length, trimmed)
+                            },
+                            onChange = { input ->
+                                shortcutTarget = if (input.isNotEmpty()) ShortcutTarget.Character(input) else null
+                            },
+                        )
+                        if (shortcutChar.isNotEmpty() && resolvedShortcutAction == null) {
+                            Spacer(Modifier.height(Space.xs))
+                            Text(
+                                stringResource(R.string.keybar_custom_key_invalid),
+                                color = Colors.danger,
+                                fontSize = TextStyles.label,
+                                modifier = Modifier.padding(horizontal = Space.l),
+                            )
+                        }
+
+                        Spacer(Modifier.height(Space.l))
+                        SectionHeading(stringResource(R.string.keybar_custom_special_keys))
+                        Box(Modifier.fillMaxWidth().glassCard().padding(Space.m)) {
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(Space.s),
+                                verticalArrangement = Arrangement.spacedBy(Space.s),
+                            ) {
+                                for (special in ShortcutSpecialKey.entries) {
+                                    val active = (shortcutTarget as? ShortcutTarget.Special)?.key == special
+                                    KeyToggleChip(
+                                        interactionKey = special,
+                                        active = active,
+                                        bg = if (active) Colors.accentFill else Colors.key,
+                                        role = Role.RadioButton,
+                                        onClick = {
+                                            shortcutTarget = if (active) null else ShortcutTarget.Special(special)
+                                        },
+                                        modifier = Modifier.widthIn(min = 48.dp),
+                                    ) {
+                                        Text(
+                                            special.label,
+                                            color = if (active) Colors.onAccent else Colors.ink,
+                                            fontSize = TextStyles.label,
+                                            fontFamily = FontFamily.Monospace,
+                                            fontWeight = FontWeight.Medium,
+                                            maxLines = 1,
+                                            modifier = Modifier.padding(horizontal = 10.dp),
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -681,24 +685,24 @@ internal fun CustomKeyEditor(
                 }
             }
         }
-    }
 
-    Spacer(Modifier.height(Space.l))
-    Field(
-        hint = stringResource(R.string.keybar_custom_label_field),
-        value = label,
-        placeholder = defaultLabel.ifEmpty { stringResource(R.string.keybar_custom_label_placeholder) },
-        clearable = true,
-        onChange = { label = it },
-    )
-
-    if (!initialIsNew) {
         Spacer(Modifier.height(Space.l))
-        SheetCapsuleButton(
-            label = stringResource(R.string.keybar_custom_delete),
-            icon = R.drawable.ic_delete,
-            onClick = onDelete,
+        Field(
+            hint = stringResource(R.string.keybar_custom_label_field),
+            value = label,
+            placeholder = defaultLabel.ifEmpty { stringResource(R.string.keybar_custom_label_placeholder) },
+            clearable = true,
+            onChange = { label = it },
         )
+
+        if (!initialIsNew) {
+            Spacer(Modifier.height(Space.l))
+            SheetCapsuleButton(
+                label = stringResource(R.string.keybar_custom_delete),
+                icon = R.drawable.ic_delete,
+                onClick = onDelete,
+            )
+        }
     }
 }
 
@@ -735,15 +739,9 @@ private fun builtinKeyHint(key: BuiltinKey): String? {
         BuiltinKey.Ctrl -> R.string.keybar_hint_ctrl
         BuiltinKey.CtrlC -> R.string.keybar_hint_ctrl_c
         BuiltinKey.Enter -> R.string.keybar_hint_enter
-        BuiltinKey.CtrlD -> R.string.keybar_hint_ctrl_d
-        BuiltinKey.CtrlZ -> R.string.keybar_hint_ctrl_z
-        BuiltinKey.CtrlR -> R.string.keybar_hint_ctrl_r
-        BuiltinKey.CtrlL -> R.string.keybar_hint_ctrl_l
         BuiltinKey.CtrlA -> R.string.keybar_hint_ctrl_a
-        BuiltinKey.CtrlE -> R.string.keybar_hint_ctrl_e
         BuiltinKey.CtrlW -> R.string.keybar_hint_ctrl_w
-        BuiltinKey.CtrlU -> R.string.keybar_hint_ctrl_u
-        BuiltinKey.CtrlB -> R.string.keybar_hint_ctrl_b
+        BuiltinKey.CtrlE -> R.string.keybar_hint_ctrl_e
         else -> return null
     }
     return stringResource(res)

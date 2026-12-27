@@ -14,12 +14,12 @@ import androidx.core.content.edit
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import me.leaver.rexpocket.BuildConfig
-import me.leaver.rexpocket.singleThreadExecutor
 import me.leaver.rexpocket.core.DiagnosticReport
 import me.leaver.rexpocket.core.DiagnosticsSession
 import me.leaver.rexpocket.core.EventJournal
 import me.leaver.rexpocket.core.ReportSection
 import me.leaver.rexpocket.core.ReportedFact
+import me.leaver.rexpocket.singleThreadExecutor
 import java.io.File
 import java.io.RandomAccessFile
 import java.time.Instant
@@ -54,6 +54,7 @@ object Diagnostics {
     @Volatile private var journal: EventJournal? = null
 
     private val sessionLock = Any()
+
     @Volatile
     private var appContext: Context? = null
     private var startGen = 0L
@@ -73,14 +74,9 @@ object Diagnostics {
     val captureState: StateFlow<Capture?> = _captureState
     private var lastCaptureEmitMs = 0L
 
-    private fun snapshotCapture(s: DiagnosticsSession): Capture =
-        Capture(s.startedAtMillis, s.lines)
+    private fun snapshotCapture(s: DiagnosticsSession): Capture = Capture(s.startedAtMillis, s.lines)
 
-    private fun retireExpiredSession(
-        expired: DiagnosticsSession,
-        app: Context? = appContext,
-        asyncPrefs: Boolean,
-    ) {
+    private fun retireExpiredSession(expired: DiagnosticsSession, app: Context? = appContext, asyncPrefs: Boolean) {
         synchronized(sessionLock) {
             if (!session.compareAndSet(expired, null)) return
             _captureState.value = null
@@ -306,7 +302,13 @@ object Diagnostics {
         val f = file(context).takeIf { it.isFile } ?: return null
         val len = f.length()
         if (len <= 0L) return null
-        val maxTailBytes = if (charLimit == Int.MAX_VALUE) Long.MAX_VALUE else (charLimit.toLong() * 2L).coerceAtLeast(32_768L)
+        val maxTailBytes = if (charLimit ==
+            Int.MAX_VALUE
+        ) {
+            Long.MAX_VALUE
+        } else {
+            (charLimit.toLong() * 2L).coerceAtLeast(32_768L)
+        }
         val text = if (len <= maxTailBytes) {
             f.readText()
         } else {
@@ -359,7 +361,13 @@ object Diagnostics {
             ReportedFact("font scale", "${(config.fontScale * 100).toInt()}%"),
             ReportedFact(
                 "notifications",
-                if (context.getSystemService(NotificationManager::class.java)?.areNotificationsEnabled() == true) "allowed" else "blocked",
+                if (context.getSystemService(NotificationManager::class.java)?.areNotificationsEnabled() ==
+                    true
+                ) {
+                    "allowed"
+                } else {
+                    "blocked"
+                },
             ),
         )
     }
@@ -375,10 +383,8 @@ object Diagnostics {
     private const val TAG = "RexPocketReport"
 
     /** The crash handler: it writes the failure into a running recording, then lets the app die. */
-    private class CrashRecorder(
-        private val context: Context,
-        private val previous: Thread.UncaughtExceptionHandler?,
-    ) : Thread.UncaughtExceptionHandler {
+    private class CrashRecorder(private val context: Context, private val previous: Thread.UncaughtExceptionHandler?) :
+        Thread.UncaughtExceptionHandler {
         override fun uncaughtException(thread: Thread, error: Throwable) {
             try {
                 runCatching { journal?.flush() }

@@ -12,7 +12,8 @@ import org.junit.Test
 
 class HomeAddMenuTest {
     private val hostA = SavedHost(id = "host-a", label = "devbox-cn", host = "10.0.0.1", port = 7297, plaintext = true)
-    private val hostB = SavedHost(id = "host-b", label = "MacBook Pro", host = "10.0.0.2", port = 7297, plaintext = true)
+    private val hostB =
+        SavedHost(id = "host-b", label = "MacBook Pro", host = "10.0.0.2", port = 7297, plaintext = true)
     private val hostC = SavedHost(id = "host-c", label = "empty-host", host = "10.0.0.3", port = 7297, plaintext = true)
 
     private val sessionSandbox = ListedSession(id = "s-1", label = "sandbox")

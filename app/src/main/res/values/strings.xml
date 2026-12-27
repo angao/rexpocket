@@ -360,15 +360,9 @@
     <string name="keybar_hint_ctrl">Tap to latch · Hold for shortcuts</string>
     <string name="keybar_hint_ctrl_c">Interrupt</string>
     <string name="keybar_hint_enter">Hold for newline</string>
-    <string name="keybar_hint_ctrl_d">End of input</string>
-    <string name="keybar_hint_ctrl_z">Suspend</string>
-    <string name="keybar_hint_ctrl_r">History search</string>
-    <string name="keybar_hint_ctrl_l">Clear screen</string>
     <string name="keybar_hint_ctrl_a">Line start</string>
-    <string name="keybar_hint_ctrl_e">Line end</string>
     <string name="keybar_hint_ctrl_w">Delete word</string>
-    <string name="keybar_hint_ctrl_u">Clear line</string>
-    <string name="keybar_hint_ctrl_b">tmux prefix</string>
+    <string name="keybar_hint_ctrl_e">Line end</string>
     <string name="keybar_custom_add">Add custom key</string>
     <string name="keybar_custom_edit">Edit custom key</string>
     <string name="keybar_custom_delete">Delete custom key</string>

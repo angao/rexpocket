@@ -1,7 +1,6 @@
 package me.leaver.rexpocket.ui
 
 import android.graphics.Paint
-import androidx.core.graphics.withSave
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.LinearOutSlowInEasing
 import androidx.compose.animation.core.VectorConverter
@@ -72,6 +71,7 @@ import androidx.compose.ui.unit.DpOffset
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
+import androidx.core.graphics.withSave
 import com.kyant.backdrop.BackdropEffectScope
 import com.kyant.backdrop.RuntimeShader
 import com.kyant.backdrop.RuntimeShaderCache
@@ -83,15 +83,15 @@ import com.kyant.backdrop.effects.vibrancy
 import com.kyant.backdrop.highlight.Highlight
 import com.kyant.backdrop.highlight.HighlightStyle
 import com.kyant.backdrop.shadow.Shadow
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.launch
 import kotlin.math.abs
 import kotlin.math.ceil
 import kotlin.math.roundToInt
 import kotlin.math.sqrt
 import kotlin.math.tanh
-import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.CoroutineStart
-import kotlinx.coroutines.Job
-import kotlinx.coroutines.launch
 
 /**
  * Non-Material Apple iOS 26 Liquid Glass rendering & controls powered by Kyant0's `backdrop`
@@ -116,15 +116,11 @@ internal val GLASS_PRESS_SPRING = spring<Float>(dampingRatio = 0.65f, stiffness 
 internal fun Modifier.consumeTaps(): Modifier = pointerInput(Unit) { detectTapGestures {} }
 
 /** Subtle gel-like spring press scale (inspired by Apple iOS 26 tactile glass controls). */
-internal fun Modifier.glassPressScale(
-    interactionSource: InteractionSource,
-    pressedScale: Float = 0.96f,
-): Modifier = this then GlassPressScaleElement(interactionSource, pressedScale)
+internal fun Modifier.glassPressScale(interactionSource: InteractionSource, pressedScale: Float = 0.96f): Modifier =
+    this then GlassPressScaleElement(interactionSource, pressedScale)
 
-private data class GlassPressScaleElement(
-    val interactionSource: InteractionSource,
-    val pressedScale: Float,
-) : ModifierNodeElement<GlassPressScaleNode>() {
+private data class GlassPressScaleElement(val interactionSource: InteractionSource, val pressedScale: Float) :
+    ModifierNodeElement<GlassPressScaleNode>() {
     override fun create() = GlassPressScaleNode(interactionSource, pressedScale)
     override fun update(node: GlassPressScaleNode) = node.update(interactionSource, pressedScale)
     override fun InspectorInfo.inspectableProperties() {
@@ -133,10 +129,9 @@ private data class GlassPressScaleElement(
     }
 }
 
-private class GlassPressScaleNode(
-    private var interactionSource: InteractionSource,
-    private var pressedScale: Float,
-) : Modifier.Node(), LayoutModifierNode {
+private class GlassPressScaleNode(private var interactionSource: InteractionSource, private var pressedScale: Float) :
+    Modifier.Node(),
+    LayoutModifierNode {
     override val shouldAutoInvalidate: Boolean = false
     private val scale = Animatable(1f)
     private var pressCount = 0
@@ -170,7 +165,10 @@ private class GlassPressScaleNode(
                 val wasPressed = pressCount > 0
                 when (interaction) {
                     is PressInteraction.Press -> pressCount++
-                    is PressInteraction.Release, is PressInteraction.Cancel -> pressCount = (pressCount - 1).coerceAtLeast(0)
+
+                    is PressInteraction.Release, is PressInteraction.Cancel ->
+                        pressCount =
+                            (pressCount - 1).coerceAtLeast(0)
                 }
                 if ((pressCount > 0) != wasPressed) animateTarget()
             }
@@ -201,8 +199,7 @@ private class GlassPressScaleNode(
  * Zero dark/black troughs so holding never looks muddy. Drawn beneath content so glyphs stay crisp.
  */
 internal object GlassPressIndication : IndicationNodeFactory {
-    override fun create(interactionSource: InteractionSource): DelegatableNode =
-        GlassPressNode(interactionSource)
+    override fun create(interactionSource: InteractionSource): DelegatableNode = GlassPressNode(interactionSource)
 
     override fun equals(other: Any?): Boolean = other === this
     override fun hashCode(): Int = System.identityHashCode(this)
@@ -210,9 +207,10 @@ internal object GlassPressIndication : IndicationNodeFactory {
 
 private const val GLASS_WAVE_MS = 560
 
-private class GlassPressNode(
-    private val interactionSource: InteractionSource,
-) : Modifier.Node(), DrawModifierNode, CompositionLocalConsumerModifierNode {
+private class GlassPressNode(private val interactionSource: InteractionSource) :
+    Modifier.Node(),
+    DrawModifierNode,
+    CompositionLocalConsumerModifierNode {
     private val glow = Animatable(0f)
     private val wave = Animatable(1f)
     private var origin = Offset.Zero
@@ -566,11 +564,8 @@ private fun glassRimHighlightAlpha(dark: Boolean, press: Float): Float =
  * line, the far rim only a faint internal reflection ([bounce]) - unlike a symmetric 45° rim, which
  * lights the long edges of a capsule evenly and reads as an outline.
  */
-private data class LiquidRimStyle(
-    override val color: Color,
-    override val blendMode: BlendMode,
-    val bounce: Float,
-) : HighlightStyle {
+private data class LiquidRimStyle(override val color: Color, override val blendMode: BlendMode, val bounce: Float) :
+    HighlightStyle {
     override fun DrawScope.createShader(shape: Shape, runtimeShaderCache: RuntimeShaderCache): RuntimeShader {
         // HighlightNode already applies style.color.alpha via paint.color, so the shader outputs
         // opaque premultiplied color modulated only by the directional rim intensity.
@@ -691,8 +686,18 @@ private fun Modifier.glassVolume(
             drawIntoCanvas { canvas ->
                 val native = canvas.nativeCanvas
                 when {
-                    !uniformRadius.isNaN() -> native.drawRoundRect(0f, 0f, size.width, size.height, uniformRadius, uniformRadius, paint)
+                    !uniformRadius.isNaN() -> native.drawRoundRect(
+                        0f,
+                        0f,
+                        size.width,
+                        size.height,
+                        uniformRadius,
+                        uniformRadius,
+                        paint,
+                    )
+
                     outline is Outline.Rectangle -> native.drawRect(0f, 0f, size.width, size.height, paint)
+
                     path != null -> native.drawPath(path, paint)
                 }
             }
@@ -800,7 +805,15 @@ internal fun Modifier.accentGlassOrb(
 ): Modifier {
     val dark = Colors.isDark
     val fill = if (enabled) baseFill.copy(alpha = fillAlpha) else Colors.glassOrb
-    val shadowColor = Color.Black.copy(alpha = if (dark) 0.34f else if (enabled) 0.14f else 0.10f)
+    val shadowColor = Color.Black.copy(
+        alpha = if (dark) {
+            0.34f
+        } else if (enabled) {
+            0.14f
+        } else {
+            0.10f
+        },
+    )
     return this.glassOrb(
         fill = { fill },
         shadowColor = shadowColor,
@@ -809,7 +822,6 @@ internal fun Modifier.accentGlassOrb(
         tinted = enabled,
     )
 }
-
 
 /**
  * Outer-only soft drop shadow for translucent Liquid Glass sheets and alert dialogs.
@@ -827,12 +839,8 @@ internal fun Modifier.outerGlassShadow(
     color: Color = if (dark) Color(0x5204060B) else Color(0x1A0E1A16),
 ): Modifier = this then OuterGlassShadowElement(shape, radius, offsetY, color)
 
-private data class OuterGlassShadowElement(
-    val shape: Shape,
-    val radius: Dp,
-    val offsetY: Dp,
-    val color: Color,
-) : ModifierNodeElement<OuterGlassShadowNode>() {
+private data class OuterGlassShadowElement(val shape: Shape, val radius: Dp, val offsetY: Dp, val color: Color) :
+    ModifierNodeElement<OuterGlassShadowNode>() {
     override fun create() = OuterGlassShadowNode(shape, radius, offsetY, color)
 
     override fun update(node: OuterGlassShadowNode) {
@@ -853,7 +861,8 @@ private class OuterGlassShadowNode(
     private var radius: Dp,
     private var offsetY: Dp,
     private var color: Color,
-) : Modifier.Node(), DrawModifierNode {
+) : Modifier.Node(),
+    DrawModifierNode {
     private var lastSize = Size.Unspecified
     private var lastLayoutDirection: LayoutDirection? = null
     private var lastDensity = Float.NaN
@@ -934,7 +943,8 @@ private class OuterGlassShadowNode(
             cachedDyPx = offsetY.toPx()
             cachedPadPx = ceil(radiusPx * 2f).toInt()
             cachedPaint.color = color.toArgb()
-            cachedPaint.maskFilter = android.graphics.BlurMaskFilter(radiusPx, android.graphics.BlurMaskFilter.Blur.NORMAL)
+            cachedPaint.maskFilter =
+                android.graphics.BlurMaskFilter(radiusPx, android.graphics.BlurMaskFilter.Blur.NORMAL)
             lastPaintRadius = radius
             lastPaintOffsetY = offsetY
             lastPaintColor = color
@@ -950,7 +960,15 @@ private class OuterGlassShadowNode(
             if (simple) {
                 cachedRx = rr.topLeftCornerRadius.x
                 cachedRy = rr.topLeftCornerRadius.y
-                cachedPath.addRoundRect(0f, 0f, size.width, size.height, cachedRx, cachedRy, android.graphics.Path.Direction.CW)
+                cachedPath.addRoundRect(
+                    0f,
+                    0f,
+                    size.width,
+                    size.height,
+                    cachedRx,
+                    cachedRy,
+                    android.graphics.Path.Direction.CW,
+                )
             } else if (rr != null) {
                 cachedPath.addRoundRect(
                     0f,
@@ -1145,8 +1163,7 @@ internal fun Modifier.liquidGlass(
         .glassVolume(shape, dark) { touchState.press.value }
 }
 
-internal fun sheetCardBorderColor(dark: Boolean): Color =
-    if (dark) Color(0x0DFFFFFF) else Color(0x0E0E1A16)
+internal fun sheetCardBorderColor(dark: Boolean): Color = if (dark) Color(0x0DFFFFFF) else Color(0x0E0E1A16)
 
 /**
  * Translucent Liquid Glass card surface for grouped lists, settings sections, search bars, and tiles:
@@ -1158,10 +1175,7 @@ private val DefaultCardShape = RoundedCornerShape(Radius.card)
 private val DefaultSheetCardShape = RoundedCornerShape(Radius.groupCard)
 
 @Composable
-internal fun Modifier.glassCard(
-    shape: Shape? = null,
-    surfaceColor: Color? = null,
-): Modifier {
+internal fun Modifier.glassCard(shape: Shape? = null, surfaceColor: Color? = null): Modifier {
     val dark = Colors.isDark
     val inActionSheet = LocalSheetOverlay.current != null
     val insideModal = inActionSheet || LocalModalWindowBlur.current != null

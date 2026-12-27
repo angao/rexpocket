@@ -25,11 +25,11 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.repeatOnLifecycle
-import kotlin.time.Duration.Companion.seconds
 import kotlinx.coroutines.delay
 import me.leaver.rexpocket.BuildConfig
 import me.leaver.rexpocket.R
 import me.leaver.rexpocket.diagnostics.Diagnostics
+import kotlin.time.Duration.Companion.seconds
 
 /**
  * Builds the report and hands the text to its callback, or null when it could not be made. The
@@ -44,15 +44,16 @@ private typealias BuildReport = (limit: Int, use: (String?) -> Unit) -> Unit
  * phone the report can be read: [onReview] is given the text that will be sent.
  */
 @Composable
-internal fun SheetScope.DiagnosticsBody(
-    buildReport: BuildReport,
-    onReview: (String) -> Unit,
-) {
+internal fun SheetScope.DiagnosticsBody(buildReport: BuildReport, onReview: (String) -> Unit) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
     val capture by Diagnostics.captureState.collectAsStateWithLifecycle()
     var elapsedSec by remember {
-        mutableLongStateOf(capture?.let { ((System.currentTimeMillis() - it.startedAt) / 1_000L).coerceAtLeast(0L) } ?: 0L)
+        mutableLongStateOf(
+            capture?.let {
+                ((System.currentTimeMillis() - it.startedAt) / 1_000L).coerceAtLeast(0L)
+            } ?: 0L,
+        )
     }
     val buildingReview = remember { MutableRef(false) }
     val starting = remember { MutableRef(false) }
@@ -63,7 +64,7 @@ internal fun SheetScope.DiagnosticsBody(
     LaunchedEffect(capture != null, lifecycleOwner) {
         if (capture == null) return@LaunchedEffect
         lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
-            while (capture != null) {
+            while (true) {
                 val current = Diagnostics.capture(context) ?: break
                 elapsedSec = ((System.currentTimeMillis() - current.startedAt) / 1_000L).coerceAtLeast(0L)
                 delay(1.seconds)
@@ -80,7 +81,12 @@ internal fun SheetScope.DiagnosticsBody(
         if (running == null) {
             stringResource(R.string.diagnostics_what)
         } else {
-            pluralStringResource(R.plurals.diagnostics_recording_what, running.lines, formatElapsed(elapsedSec), running.lines)
+            pluralStringResource(
+                R.plurals.diagnostics_recording_what,
+                running.lines,
+                formatElapsed(elapsedSec),
+                running.lines,
+            )
         },
         verticalPadding = Space.m,
     )
@@ -121,7 +127,7 @@ internal fun SheetScope.DiagnosticsBody(
             SheetItem(
                 stringResource(R.string.diagnostics_start),
                 icon = R.drawable.ic_add_circle,
-                keepOpen = true
+                keepOpen = true,
             ) {
                 if (starting.value) return@SheetItem
                 starting.value = true
@@ -136,10 +142,7 @@ internal fun SheetScope.DiagnosticsBody(
 
 /** The report as it will be sent, to read before it goes. */
 @Composable
-internal fun SheetScope.ReportPreviewBody(
-    text: String,
-    buildReport: BuildReport,
-) {
+internal fun SheetScope.ReportPreviewBody(text: String, buildReport: BuildReport) {
     val context = LocalContext.current
     // The actions come first: a long log would push them out of reach.
     Group {

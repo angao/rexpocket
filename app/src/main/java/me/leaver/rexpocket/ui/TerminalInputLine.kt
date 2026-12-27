@@ -44,8 +44,9 @@ internal data class TerminalInputLine(val text: String = "", val cursor: Int = 0
                 val right = boundaries.end()
                 val point = updated.codePointAt(left)
                 if (right - left > Character.charCount(point) || ambiguousScalar(point)) {
-                    if (right <= at) from = maxOf(from, right)
-                    else {
+                    if (right <= at) {
+                        from = maxOf(from, right)
+                    } else {
                         until = minOf(until, maxOf(at, left))
                         if (left < at) from = at
                         break
@@ -61,7 +62,11 @@ internal data class TerminalInputLine(val text: String = "", val cursor: Int = 0
             moveAfter = updated.steps(at, caret),
             from = from,
             until = until,
-            line = TerminalInputLine(updated.substring(from, until), caret - from, clipped || from > 0 || until < updated.length),
+            line = TerminalInputLine(
+                updated.substring(from, until),
+                caret - from,
+                clipped || from > 0 || until < updated.length,
+            ),
         )
     }
 }
@@ -117,6 +122,8 @@ private fun String.steps(from: Int, to: Int): Int =
 // Even a lone combining mark can belong to a character just outside the keyboard's known text.
 private fun ambiguousScalar(point: Int): Boolean = when (Character.getType(point)) {
     Character.NON_SPACING_MARK.toInt(), Character.COMBINING_SPACING_MARK.toInt(), Character.ENCLOSING_MARK.toInt(),
-    Character.FORMAT.toInt(), Character.SURROGATE.toInt() -> true
+    Character.FORMAT.toInt(), Character.SURROGATE.toInt(),
+    -> true
+
     else -> point in 0x1f3fb..0x1f3ff
 }

@@ -12,7 +12,6 @@ import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
-import kotlin.time.Duration.Companion.milliseconds
 import kotlinx.coroutines.withTimeoutOrNull
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -27,6 +26,7 @@ import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
 import kotlin.coroutines.EmptyCoroutineContext
+import kotlin.time.Duration.Companion.milliseconds
 
 /**
  * One terminal's bytes from Rex: a WebSocket on `/api/data` carrying a `GHOSTSNP` snapshot of the
@@ -44,15 +44,12 @@ internal class TerminalStream(
     private val trace: (String) -> Unit = {},
     private val ticket: suspend () -> String,
 ) {
-    private class ResumeState(
-        val token: ByteString,
-        var received: Long = 0L,
-        var disconnectedAtNs: Long = 0L,
-    )
+    private class ResumeState(val token: ByteString, var received: Long = 0L, var disconnectedAtNs: Long = 0L)
 
     private val socketLock = Any()
     private var activeSocket: WebSocket? = null
     private var reconnectingSocket: WebSocket? = null
+
     @Volatile private var closed = false
     internal var clockNs: () -> Long = System::nanoTime
     internal var maxQueuedFrames: Int = MAX_QUEUED_FRAMES
@@ -131,7 +128,9 @@ internal class TerminalStream(
                 if (offlineSince == 0L || elapsed(offlineSince) < LONG_OFFLINE_SNAPSHOT_MS) {
                     curResume
                 } else {
-                    trace("stream offline for ${elapsed(offlineSince)}ms; requesting fresh snapshot instead of resuming")
+                    trace(
+                        "stream offline for ${elapsed(offlineSince)}ms; requesting fresh snapshot instead of resuming",
+                    )
                     resume = null
                     null
                 }
@@ -142,7 +141,10 @@ internal class TerminalStream(
             val socket = try {
                 coroutineScope {
                     val opening = async { open(resumeForAttempt).also { opened.set(it) } }
-                    val woken = launch { wake.receive(); opening.cancel(Retried()) }
+                    val woken = launch {
+                        wake.receive()
+                        opening.cancel(Retried())
+                    }
                     try {
                         opening.await()
                     } finally {
@@ -156,18 +158,25 @@ internal class TerminalStream(
                 }
                 when (e) {
                     is StreamClosed -> return@flow
+
                     is Retried -> {
                         trace("stream open abandoned after ${elapsed(openedAt)}ms: trying again now")
                         continue
                     }
+
                     is CancellationException -> throw e
+
                     is Exception -> {
                         val (detail, fatal) = when (e) {
                             is DroppedStream -> {
                                 if (e.restart) resume = null
                                 "DroppedStream: ${e.message}" to e.fatal
                             }
-                            is RexCallException -> "RexCallException: ${e.code} ${e.message}" to (e.code == "not_found" || e.code == "session_not_found")
+
+                            is RexCallException ->
+                                "RexCallException: ${e.code} ${e.message}" to
+                                    (e.code == "not_found" || e.code == "session_not_found")
+
                             else -> "${e.javaClass.simpleName}: ${e.message}" to false
                         }
                         trace("stream open failed after ${elapsed(openedAt)}ms: $detail")
@@ -176,6 +185,7 @@ internal class TerminalStream(
                         pause(backoff(attempt))
                         continue
                     }
+
                     else -> throw e
                 }
             }
@@ -211,6 +221,7 @@ internal class TerminalStream(
                                 }
                                 decoded.clear()
                             }
+
                             is ClosedFrame -> throw frame.cause ?: DroppedStream("The terminal stream ended")
                         }
                     }
@@ -321,52 +332,51 @@ internal class TerminalStream(
         }
     }
 
-    private fun listener(
-        hello: ByteArray,
-        welcome: CompletableDeferred<Connected>,
-        queue: FrameQueue,
-    ) = object : WebSocketListener() {
-        override fun onOpen(webSocket: WebSocket, response: Response) {
-            webSocket.send(hello.toByteString())
-        }
-
-        override fun onMessage(webSocket: WebSocket, bytes: ByteString) {
-            if (queue.isOverflowed) return
-            if (!welcome.isCompleted) {
-                when (val answer = parseWelcome(bytes)) {
-                    is Welcome.Ok -> welcome.complete(Connected(webSocket, answer.token, answer.nonce, queue))
-                    is Welcome.Rejected -> welcome.completeExceptionally(
-                        DroppedStream(
-                            "Rex refused the stream (${answer.reason})",
-                            fatal = answer.reason == REJECT_CLOSED,
-                            // A stream that already exists answers the same way; resuming replaces it.
-                            restart = answer.reason != REJECT_IN_USE,
-                        ),
-                    )
-                }
-                return
+    private fun listener(hello: ByteArray, welcome: CompletableDeferred<Connected>, queue: FrameQueue) =
+        object : WebSocketListener() {
+            override fun onOpen(webSocket: WebSocket, response: Response) {
+                webSocket.send(hello.toByteString())
             }
-            queue.enqueueBytes(webSocket, bytes)
-        }
 
-        override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
-            webSocket.close(code, reason)
-        }
+            override fun onMessage(webSocket: WebSocket, bytes: ByteString) {
+                if (queue.isOverflowed) return
+                if (!welcome.isCompleted) {
+                    when (val answer = parseWelcome(bytes)) {
+                        is Welcome.Ok -> welcome.complete(Connected(webSocket, answer.token, answer.nonce, queue))
 
-        override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
-            val dropped = DroppedStream(describe(code, reason), fatal = code == CLOSE_BLOCK_CLOSED)
-            if (!welcome.isCompleted) welcome.completeExceptionally(dropped)
-            queue.enqueueClosed(dropped)
-        }
+                        is Welcome.Rejected -> welcome.completeExceptionally(
+                            DroppedStream(
+                                "Rex refused the stream (${answer.reason})",
+                                fatal = answer.reason == REJECT_CLOSED,
+                                // A stream that already exists answers the same way; resuming replaces it.
+                                restart = answer.reason != REJECT_IN_USE,
+                            ),
+                        )
+                    }
+                    return
+                }
+                queue.enqueueBytes(webSocket, bytes)
+            }
 
-        override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
-            if (!welcome.isCompleted) welcome.completeExceptionally(t)
-            queue.enqueueClosed(t)
+            override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
+                webSocket.close(code, reason)
+            }
+
+            override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
+                val dropped = DroppedStream(describe(code, reason), fatal = code == CLOSE_BLOCK_CLOSED)
+                if (!welcome.isCompleted) welcome.completeExceptionally(dropped)
+                queue.enqueueClosed(dropped)
+            }
+
+            override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
+                if (!welcome.isCompleted) welcome.completeExceptionally(t)
+                queue.enqueueClosed(t)
+            }
         }
-    }
 
     private fun parseWelcome(bytes: ByteString): Welcome = when {
         bytes.size == 0 -> Welcome.Rejected(REJECT_UNKNOWN)
+
         bytes[0] == OP_WELCOME.toByte() ->
             if (bytes.size < WELCOME_BYTES) {
                 Welcome.Rejected(REJECT_MALFORMED)
@@ -377,7 +387,9 @@ internal class TerminalStream(
                 for (i in 0 until 8) nonce = nonce or (bytes[WELCOME_BYTES - 8 + i].toUByte().toULong() shl (8 * i))
                 Welcome.Ok(bytes.substring(1, 1 + TOKEN_BYTES), nonce)
             }
+
         bytes[0] == OP_REJECT.toByte() -> Welcome.Rejected(if (bytes.size > 1) bytes[1] else REJECT_UNKNOWN)
+
         else -> Welcome.Rejected(REJECT_UNKNOWN)
     }
 
@@ -431,12 +443,7 @@ internal class TerminalStream(
         }
     }
 
-    private class Connected(
-        val webSocket: WebSocket,
-        val token: ByteString,
-        val nonce: ULong,
-        val queue: FrameQueue,
-    )
+    private class Connected(val webSocket: WebSocket, val token: ByteString, val nonce: ULong, val queue: FrameQueue)
 
     private class ClosedFrame(val cause: Throwable?)
 
@@ -464,9 +471,11 @@ internal class TerminalStream(
         internal const val CLOSE_NORMAL = 1000
 
         private const val REJECT_UNKNOWN = 0x00.toByte()
+
         /** Another connection to the same pane exists, which a RESUME replaces. */
         private const val REJECT_IN_USE = 0x02.toByte()
         private const val REJECT_MALFORMED = 0x05.toByte()
+
         /** The stream is no longer available, such as a block that closed. */
         private const val REJECT_CLOSED = 0x03.toByte()
 
@@ -474,6 +483,7 @@ internal class TerminalStream(
         internal const val HANDSHAKE_MS = 15_000L
         private const val MAX_QUEUED_FRAMES = 4_096
         private const val MAX_QUEUED_BYTES = 16L * 1024 * 1024
+
         /** After a long gap, jumping straight to a fresh GHOSTSNP avoids draining stale scrollback. */
         private const val LONG_OFFLINE_SNAPSHOT_MS = 25_000L
 
@@ -504,4 +514,5 @@ internal class TerminalStream(
  * The stream ended. [fatal] when connecting again cannot help, such as a pane that closed;
  * [restart] when the resume token is spent and a new stream is the only way forward.
  */
-internal class DroppedStream(message: String, val fatal: Boolean = false, val restart: Boolean = false) : Exception(message)
+internal class DroppedStream(message: String, val fatal: Boolean = false, val restart: Boolean = false) :
+    Exception(message)

@@ -13,10 +13,7 @@ import java.io.FileOutputStream
  * report takes the end of it. It never leaves the phone unmasked (see [DiagnosticReport]) and can
  * never grow: at [limitBytes] the file is rotated to `.1`, keeping at most one backup.
  */
-class EventJournal(
-    private val file: File,
-    private val limitBytes: Long = LIMIT_BYTES,
-) {
+class EventJournal(private val file: File, private val limitBytes: Long = LIMIT_BYTES) {
     private class OpenSink(val writer: BufferedWriter, var written: Long) {
         var pendingFlushLines = 0
         var hasFlushed = false
@@ -51,7 +48,9 @@ class EventJournal(
             open.writer.write('\n'.code)
             open.pendingFlushLines++
             val now = System.nanoTime()
-            if (!open.hasFlushed || open.pendingFlushLines >= FLUSH_LINES || now - open.lastFlushNs >= FLUSH_INTERVAL_NS) {
+            if (!open.hasFlushed || open.pendingFlushLines >= FLUSH_LINES ||
+                now - open.lastFlushNs >= FLUSH_INTERVAL_NS
+            ) {
                 open.writer.flush()
                 open.pendingFlushLines = 0
                 open.hasFlushed = true

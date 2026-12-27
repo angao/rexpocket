@@ -17,12 +17,10 @@ import me.leaver.rexpocket.data.SavedHost
 import me.leaver.rexpocket.net.PairedHostTunnel
 
 /** The identity of a connection is the object, not only its saved host ID. */
-internal class HostConnection(
-    var target: SavedHost,
-    val prioritized: Boolean = false,
-) {
+internal class HostConnection(var target: SavedHost, val prioritized: Boolean = false) {
     var session: PocketSession? = null
     var sshTunnel: SshTunnel? = null
+
     @Volatile var pairedTunnel: PairedHostTunnel? = null
     var connectJob: Job? = null
     var sessionJob: Job? = null

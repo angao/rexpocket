@@ -48,8 +48,8 @@ class PairingLinkTest {
         // Missing token
         assertNull(
             PairingLinkParser.parse(
-                "rex://pair?a=rxAQEg4E09oEuWEvxt_7zdgXP_yfUkMAMkxplVOr4NRJF49hsCIPa0sCgAqnfYX4pO_yASf65h8agfdq50kj8s1TTe6iUMAyA_tQ4Im7Aj5AkiDsZK-9EW43lb4ezrU4gQPV7sfcjwcAQEA-sD_A&n=Mac"
-            )
+                "rex://pair?a=rxAQEg4E09oEuWEvxt_7zdgXP_yfUkMAMkxplVOr4NRJF49hsCIPa0sCgAqnfYX4pO_yASf65h8agfdq50kj8s1TTe6iUMAyA_tQ4Im7Aj5AkiDsZK-9EW43lb4ezrU4gQPV7sfcjwcAQEA-sD_A&n=Mac",
+            ),
         )
     }
 

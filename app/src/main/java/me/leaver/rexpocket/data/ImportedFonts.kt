@@ -25,16 +25,13 @@ internal class ImportedFonts(private val root: File) {
             .sortedBy { it.name.lowercase() }
     }
 
-    fun install(
-        resolver: ContentResolver,
-        uri: Uri,
-        checkActive: () -> Unit = {},
-    ): Pair<ImportedFont, Typeface> = install(
-        openSource = { resolver.openInputStream(uri) },
-        queryName = { resolver.queryDisplayName(uri) },
-        pathSegment = uri.lastPathSegment,
-        checkActive = checkActive,
-    ) { file -> readTypeface(file).also(::checkMonospace) }
+    fun install(resolver: ContentResolver, uri: Uri, checkActive: () -> Unit = {}): Pair<ImportedFont, Typeface> =
+        install(
+            openSource = { resolver.openInputStream(uri) },
+            queryName = { resolver.queryDisplayName(uri) },
+            pathSegment = uri.lastPathSegment,
+            checkActive = checkActive,
+        ) { file -> readTypeface(file).also(::checkMonospace) }
 
     /** Validates the staged file before publishing or replacing an imported font. */
     internal fun <T> install(
@@ -81,7 +78,9 @@ internal class ImportedFonts(private val root: File) {
         val name = File(directory, NAME_FILE)
         if (file.isFile && file.length() in 1..MAX_BYTES && name.isFile && name.length() in 1..MAX_NAME_BYTES) {
             ImportedFont(directory.name, name.readText())
-        } else null
+        } else {
+            null
+        }
     } catch (_: IOException) {
         null
     }

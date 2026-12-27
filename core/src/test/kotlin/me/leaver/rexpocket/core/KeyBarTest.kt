@@ -107,7 +107,12 @@ class KeyBarTest {
                 KeyBarItem.Custom(
                     "s1",
                     "C-A-X",
-                    CustomKeyAction.Key(code = "key_x", mods = setOf(Mod.Ctrl, Mod.Alt), text = "x", codepoint = 'x'.code),
+                    CustomKeyAction.Key(
+                        code = "key_x",
+                        mods = setOf(Mod.Ctrl, Mod.Alt),
+                        text = "x",
+                        codepoint = 'x'.code,
+                    ),
                 ),
             ),
             decoded,
@@ -174,7 +179,10 @@ class KeyBarTest {
         assertEquals("C-S-B", defaultShortcutLabel(setOf(Mod.Ctrl, Mod.Shift), "B"))
         assertEquals("A-F2", defaultShortcutLabel(setOf(Mod.Alt), "F2"))
         assertEquals("␣", defaultCustomTextLabel("   "))
-        assertEquals("Ctrl+Alt+B", describeShortcutAction(CustomKeyAction.Key("key_b", setOf(Mod.Ctrl, Mod.Alt), "b", 'b'.code)))
+        assertEquals(
+            "Ctrl+Alt+B",
+            describeShortcutAction(CustomKeyAction.Key("key_b", setOf(Mod.Ctrl, Mod.Alt), "b", 'b'.code)),
+        )
         val dollarPress = shortcutKeyPressForChar('$')!!
         val ctrlDollar = CustomKeyAction.Key(
             code = dollarPress.code,

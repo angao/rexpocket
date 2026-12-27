@@ -17,20 +17,12 @@ internal class TerminalInputQueue {
     private sealed class InputCall(val connection: RexClient) {
         abstract val done: CompletableDeferred<Unit>?
 
-        class Rpc(
-            connection: RexClient,
-            val method: String,
-            val payload: JSONObject,
-        ) : InputCall(connection) {
+        class Rpc(connection: RexClient, val method: String, val payload: JSONObject) : InputCall(connection) {
             override val done = CompletableDeferred<Unit>()
         }
 
-        class Paste(
-            connection: RexClient,
-            val sessionId: String,
-            val blockId: String,
-            val text: String,
-        ) : InputCall(connection) {
+        class Paste(connection: RexClient, val sessionId: String, val blockId: String, val text: String) :
+            InputCall(connection) {
             override val done = CompletableDeferred<Unit>()
         }
 
@@ -86,10 +78,7 @@ internal class TerminalInputQueue {
      * over a tailnet. Multi-chunk `block.event` pastes pipeline bounded windows in wire order since
      * Rex processes `block.event` in arrival order.
      */
-    suspend fun run(
-        client: RexClient,
-        isLive: (RexClient) -> Boolean,
-    ) {
+    suspend fun run(client: RexClient, isLive: (RexClient) -> Boolean) {
         val limit = checkNotNull(client.welcome).maxMessageBytes
         var held: InputCall? = null
         while (true) {
@@ -104,7 +93,8 @@ internal class TerminalInputQueue {
                     val next = channel.tryReceive().getOrNull() ?: break
                     if (next.done?.isCompleted == true) continue
                     if (next is InputCall.Write && next.connection === first.connection &&
-                        next.sessionId == first.sessionId && next.blockId == first.blockId) {
+                        next.sessionId == first.sessionId && next.blockId == first.blockId
+                    ) {
                         val list = coalesced ?: ArrayList<InputCall.Write>(4).also {
                             it.add(first)
                             coalesced = it
@@ -142,8 +132,16 @@ internal class TerminalInputQueue {
                             .put("args", JSONObject())
                         client.writeTerminal(writePayload, text, ::current)
                     }
+
                     is InputCall.Rpc -> client.call(first.method, first.payload)
-                    is InputCall.Paste -> sendPipelinedPaste(client, first.sessionId, first.blockId, first.text, ::current)
+
+                    is InputCall.Paste -> sendPipelinedPaste(
+                        client,
+                        first.sessionId,
+                        first.blockId,
+                        first.text,
+                        ::current,
+                    )
                 }
                 finish()
             } catch (e: CancellationException) {
@@ -188,11 +186,10 @@ internal class TerminalInputQueue {
         }
     }
 
-    private fun pastePayload(sessionId: String, blockId: String, text: String): JSONObject =
-        JSONObject()
-            .put("session_id", sessionId)
-            .put("block_id", blockId)
-            .put("event", JSONObject().put("type", "paste").put("payload", JSONObject().put("text", text)))
+    private fun pastePayload(sessionId: String, blockId: String, text: String): JSONObject = JSONObject()
+        .put("session_id", sessionId)
+        .put("block_id", blockId)
+        .put("event", JSONObject().put("type", "paste").put("payload", JSONObject().put("text", text)))
 
     private companion object {
         const val PASTE_PIPELINE_WINDOW = 8

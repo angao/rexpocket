@@ -69,7 +69,12 @@ internal fun buildTerminalPaletteCommands(
                 subtitle = qc.command.replace('\n', ' ').takeIf { it != qc.label },
             ) { onRunQuickCommand(qc) }
         }
-        cmdRes(quickGroup, R.string.quick_commands_manage, R.drawable.ic_edit, "snippet quick commands manage edit add") {
+        cmdRes(
+            quickGroup,
+            R.string.quick_commands_manage,
+            R.drawable.ic_edit,
+            "snippet quick commands manage edit add",
+        ) {
             onOpenSheet(Sheet.QuickCommands)
         }
         if (onToggleSidebar != null) {
@@ -201,7 +206,13 @@ internal fun buildTerminalPaletteCommands(
             cmdRes(sessionGroup, R.string.menu_rename_session, R.drawable.ic_edit, "rename session") {
                 onOpenSheet(Sheet.RenameTarget(Rename.Session(view.label)))
             }
-            cmdRes(sessionGroup, R.string.menu_kill_session, R.drawable.ic_delete, "close end kill session", danger = true) {
+            cmdRes(
+                sessionGroup,
+                R.string.menu_kill_session,
+                R.drawable.ic_delete,
+                "close end kill session",
+                danger = true,
+            ) {
                 onOpenSheet(Sheet.ConfirmKillSession(view.label))
             }
         }
@@ -216,8 +227,11 @@ internal fun buildTerminalPaletteCommands(
                 "${action.name} ${action.keywords}",
                 subtitle = action.description,
             ) {
-                if (action.requiredArgs.isEmpty()) onAct { runServerAction(action) }
-                else onOpenSheet(Sheet.ServerActionPrompt(action))
+                if (action.requiredArgs.isEmpty()) {
+                    onAct { runServerAction(action) }
+                } else {
+                    onOpenSheet(Sheet.ServerActionPrompt(action))
+                }
             }
         }
     }

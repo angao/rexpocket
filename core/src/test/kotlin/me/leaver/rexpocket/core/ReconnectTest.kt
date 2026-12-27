@@ -240,7 +240,11 @@ class ProblemTest {
     /** A port that accepts and closes again, such as adb's forward with nothing behind it. */
     @Test
     fun aHandshakeCutShortIsUnreachable() {
-        val e = IllegalStateException("unexpected end of stream", java.io.IOException("x", java.io.EOFException("\n not found")))
+        val e =
+            IllegalStateException(
+                "unexpected end of stream",
+                java.io.IOException("x", java.io.EOFException("\n not found")),
+            )
         assertEquals(Trouble.Unreachable, e.toProblem().trouble)
     }
 

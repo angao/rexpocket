@@ -61,11 +61,18 @@ class UpdaterTest {
                     while (!reader.readLine().isNullOrEmpty()) {}
                     requestStarted.countDown()
                     release.await(5, TimeUnit.SECONDS)
-                    val payload = """[{"tag_name":"v99.0.0","prerelease":false,"draft":false,"assets":[{"name":"app.apk","browser_download_url":"http://127.0.0.1/app.apk","size":10}]}]"""
-                        .toByteArray()
+                    val payload =
+                        """[{"tag_name":"v99.0.0","prerelease":false,"draft":false,""" +
+                            """"assets":[{"name":"app.apk","browser_download_url":""" +
+                            """"http://127.0.0.1/app.apk","size":10}]}]"""
+                    val payloadBytes = payload.toByteArray()
                     val out = socket.getOutputStream()
-                    out.write("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: ${payload.size}\r\nConnection: close\r\n\r\n".toByteArray())
-                    out.write(payload)
+                    val headers = "HTTP/1.1 200 OK\r\n" +
+                        "Content-Type: application/json\r\n" +
+                        "Content-Length: ${payloadBytes.size}\r\n" +
+                        "Connection: close\r\n\r\n"
+                    out.write(headers.toByteArray())
+                    out.write(payloadBytes)
                     out.flush()
                 }
             }
@@ -150,7 +157,10 @@ class UpdaterTest {
                     requestStarted.countDown()
                     release.await(5, TimeUnit.SECONDS)
                     val out = socket.getOutputStream()
-                    out.write("HTTP/1.1 500 Internal Server Error\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".toByteArray())
+                    val headers = "HTTP/1.1 500 Internal Server Error\r\n" +
+                        "Content-Length: 0\r\n" +
+                        "Connection: close\r\n\r\n"
+                    out.write(headers.toByteArray())
                     out.flush()
                 }
             }

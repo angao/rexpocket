@@ -120,11 +120,7 @@ class ThemeTest {
         ),
     )
 
-    private fun assertTerminalTheme(
-        preset: TerminalThemePreset,
-        dark: Boolean,
-        expected: TerminalThemeColors,
-    ) {
+    private fun assertTerminalTheme(preset: TerminalThemePreset, dark: Boolean, expected: TerminalThemeColors) {
         assertEquals(expected, preset.colors(dark))
         val theme = terminalTheme(dark = dark, preset = preset)
         assertEquals(expected.background.toArgb(), theme.background)
@@ -290,7 +286,7 @@ class ThemeTest {
             assertTrue("dark=$dark onOkFill on okFill >= 4.5", contrastRatio(p.onOkFill, p.okFill) >= 4.5f)
             assertTrue(
                 "dark=$dark onDangerFill on dangerFill >= 4.5",
-                contrastRatio(p.onDangerFill, p.dangerFill) >= 4.5f
+                contrastRatio(p.onDangerFill, p.dangerFill) >= 4.5f,
             )
             assertTrue(
                 "dark=$dark onAccent on 92% sheet primary button >= 4.5",
@@ -315,7 +311,7 @@ class ThemeTest {
                     "$preset (dark=$dark) preview secondary text contrast >= 4.5",
                     contrastRatio(
                         term.foreground.copy(alpha = 0.72f).compositeOver(previewSurface),
-                        previewSurface
+                        previewSurface,
                     ) >= 4.5f,
                 )
                 assertTrue(

@@ -13,7 +13,8 @@ import org.junit.Test
 class TabTitleTest {
     private val block = BlockInfo(id = "b1", label = "shell", creator = null, owner = null)
     private val namedPaneBlock = BlockInfo(id = "b2", label = "server", creator = null, owner = null)
-    private val generated = WindowInfo(id = "w1", label = "Window 1234abcd", focusedBlockId = "b1", blocks = listOf(block))
+    private val generated =
+        WindowInfo(id = "w1", label = "Window 1234abcd", focusedBlockId = "b1", blocks = listOf(block))
     private val named = WindowInfo(id = "w2", label = "nats", focusedBlockId = "b1", blocks = listOf(block))
     private val generatedWithNamedPane = WindowInfo(
         id = "w3",

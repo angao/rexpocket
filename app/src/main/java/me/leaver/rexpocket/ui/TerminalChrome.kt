@@ -75,8 +75,6 @@ import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import kotlin.math.roundToInt
-import kotlin.time.Duration.Companion.milliseconds
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.StateFlow
 import me.leaver.rexpocket.R
@@ -91,6 +89,8 @@ import me.leaver.rexpocket.core.UploadPhase
 import me.leaver.rexpocket.core.WindowInfo
 import me.leaver.rexpocket.core.programMark
 import me.leaver.rexpocket.data.QuickCommand
+import kotlin.math.roundToInt
+import kotlin.time.Duration.Companion.milliseconds
 
 /**
  * The line under the header. A connection that is down stays there with a way to retry; an action
@@ -130,8 +130,6 @@ internal fun TermBanner(state: PocketState, onRetry: () -> Unit, onDismiss: (Lon
         )
     }
 }
-
-
 
 /**
  * The floating top bar of the reference: a round back button, the pane's tile, the tab with the
@@ -182,9 +180,9 @@ internal fun SessionTopBar(
             AnimatedVisibility(
                 visible = sidebarCollapsed,
                 enter = expandHorizontally(animationSpec = buttonSpring, expandFrom = Alignment.Start) +
-                        fadeIn(tween(180, delayMillis = 50)),
+                    fadeIn(tween(180, delayMillis = 50)),
                 exit = shrinkHorizontally(animationSpec = buttonSpring, shrinkTowards = Alignment.Start) +
-                        fadeOut(tween(120)),
+                    fadeOut(tween(120)),
             ) {
                 SidebarToggleButton(
                     collapsed = true,
@@ -274,11 +272,7 @@ internal fun SessionTopBar(
  * A take in flight leaves [visible] false for a moment; the wait keeps a claim from flashing it.
  */
 @Composable
-internal fun OtherHolderNotice(
-    visible: Boolean,
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier,
-) {
+internal fun OtherHolderNotice(visible: Boolean, onClick: () -> Unit, modifier: Modifier = Modifier) {
     var shown by remember { mutableStateOf(false) }
     LaunchedEffect(visible) {
         if (visible) {
@@ -466,11 +460,13 @@ private fun PaneBar(
             }
         }
         if (onSplit != null) FloatingDockButton(R.drawable.ic_add, stringResource(R.string.menu_split_right), onSplit)
-        if (onKeyboard != null) FloatingDockButton(
-            R.drawable.ic_keyboard,
-            stringResource(R.string.key_keyboard),
-            onKeyboard,
-        )
+        if (onKeyboard != null) {
+            FloatingDockButton(
+                R.drawable.ic_keyboard,
+                stringResource(R.string.key_keyboard),
+                onKeyboard,
+            )
+        }
     }
 }
 
@@ -492,15 +488,11 @@ private fun FloatingDockButton(icon: Int, spoken: String, onClick: () -> Unit) {
  * rest. An unconfirmed finish says so and offers no retry, because Rex may already have the file.
  */
 @Composable
-private fun UploadPill(
-    status: UploadStatus,
-    onCancel: () -> Unit,
-    onDismiss: () -> Unit,
-    onRetry: () -> Unit,
-) {
+private fun UploadPill(status: UploadStatus, onCancel: () -> Unit, onDismiss: () -> Unit, onRetry: () -> Unit) {
     val done = status.phase == UploadPhase.Done
     val failed =
-        status.phase == UploadPhase.Failed || status.phase == UploadPhase.Uncertain || status.phase == UploadPhase.Unsupported
+        status.phase == UploadPhase.Failed || status.phase == UploadPhase.Uncertain ||
+            status.phase == UploadPhase.Unsupported
     val canceled = status.phase == UploadPhase.Canceled
     val tint = when {
         done -> Colors.ok
@@ -539,6 +531,7 @@ private fun UploadPill(
             failed || canceled -> GlassTextButton(onClick = onDismiss) {
                 Text(stringResource(R.string.action_dismiss), color = Colors.muted, fontSize = TextStyles.label)
             }
+
             !done -> GlassTextButton(onClick = onCancel) {
                 Text(stringResource(R.string.action_cancel), color = Colors.muted, fontSize = TextStyles.label)
             }
@@ -643,7 +636,15 @@ internal fun TerminalBottomDock(
     val panesCount = tab?.blocks?.size ?: 0
     val keyBarPinned = dock && (composeOpen || keyBarWithKeyboard)
     val splitCollapsibleKeyBar = !composeOpen && panesCount > 1 && !keyBarPinned && dock
-    val imeUpForIcon by remember(density, view, imeInsets, imeSourceInsets, imeTargetInsets, navigationBars, imeVisible) {
+    val imeUpForIcon by remember(
+        density,
+        view,
+        imeInsets,
+        imeSourceInsets,
+        imeTargetInsets,
+        navigationBars,
+        imeVisible,
+    ) {
         derivedStateOf {
             imeTargetInsets.getBottom(density) > navigationBars.getBottom(density) || isFloatingIme(density)
         }
@@ -673,8 +674,11 @@ internal fun TerminalBottomDock(
 
     Column(
         Modifier.then(
-            if (splitCollapsibleKeyBar) Modifier
-            else Modifier.onSizeChanged { onDockHeightChanged(it.height) },
+            if (splitCollapsibleKeyBar) {
+                Modifier
+            } else {
+                Modifier.onSizeChanged { onDockHeightChanged(it.height) }
+            },
         ),
     ) {
         val topGroupModifier = if (splitCollapsibleKeyBar) {
@@ -735,21 +739,27 @@ internal fun TerminalBottomDock(
                     horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    if (phase == Phase.Live) FloatingDockButton(
-                        R.drawable.ic_add,
-                        stringResource(R.string.menu_split_right),
-                        onSplit
-                    )
-                    if (dock) FloatingDockButton(
-                        R.drawable.ic_keyboard,
-                        stringResource(R.string.key_keyboard),
-                        onKeyboard
-                    )
+                    if (phase == Phase.Live) {
+                        FloatingDockButton(
+                            R.drawable.ic_add,
+                            stringResource(R.string.menu_split_right),
+                            onSplit,
+                        )
+                    }
+                    if (dock) {
+                        FloatingDockButton(
+                            R.drawable.ic_keyboard,
+                            stringResource(R.string.key_keyboard),
+                            onKeyboard,
+                        )
+                    }
                 }
             }
             when {
                 keyBarPinned -> keyBarContent(imeUpForIcon, attachAction)
+
                 !dock -> if (phase == Phase.Live) restingButtons()
+
                 else -> Box(Modifier.fillMaxWidth().height(64.dp), contentAlignment = Alignment.BottomCenter) {
                     Box(
                         Modifier
@@ -839,22 +849,16 @@ internal fun resolveTabTitle(
     return TabTitle(numberFallback(view.windows.indexOf(window) + 1))
 }
 
-internal data class TabTitle(
-    val text: String,
-    val detail: String? = null,
-    val fromDirectory: Boolean = false,
-) {
+internal data class TabTitle(val text: String, val detail: String? = null, val fromDirectory: Boolean = false) {
     /** Full single-string representation for placeholders, search, and rename prompts. */
     val fullText: String get() = if (detail != null) "$text $detail" else text
 }
 
 /** Custom tab label for editing, or blank when still at Rex's generated default (`Window <hex>`). */
-internal fun customTabLabel(label: String): String =
-    if (GENERATED_WINDOW_LABEL.matches(label)) "" else label
+internal fun customTabLabel(label: String): String = if (GENERATED_WINDOW_LABEL.matches(label)) "" else label
 
 /** Custom pane label for editing, or blank when still at Rex's default (`shell`). */
-internal fun customPaneLabel(label: String): String =
-    if (label == "shell") "" else label
+internal fun customPaneLabel(label: String): String = if (label == "shell") "" else label
 
 /** A custom tab/pane label, program title, or non-shell program name that identifies the tab on its own. */
 private fun namedTabTitle(window: WindowInfo, state: PocketState, ignoreWindowLabel: Boolean = false): String? {
@@ -893,6 +897,7 @@ internal fun statusWord(status: ProgramRecord): String? = statusWordRes(status)?
 /** [statusWord] as a resource, for the alerts, which are written outside a screen. */
 internal fun statusWordRes(status: ProgramRecord): Int? = when (status.state) {
     "working" -> R.string.state_running
+
     "blocked" -> when (status.kind) {
         "permission" -> R.string.state_waiting_approval
         "question" -> R.string.state_waiting_answer
@@ -901,8 +906,11 @@ internal fun statusWordRes(status: ProgramRecord): Int? = when (status.state) {
     }
 
     "done" -> R.string.state_done
+
     "error" -> R.string.state_failed
+
     "idle" -> R.string.state_idle
+
     else -> null
 }
 

@@ -63,12 +63,10 @@ internal class SshHostKeyException(val fingerprint: String, val changed: Boolean
     )
 
 /** The SSH key was refused or could not be read. Retrying cannot help. */
-internal class SshAuthException(message: String, cause: Throwable? = null) :
-    SshException(message, cause)
+internal class SshAuthException(message: String, cause: Throwable? = null) : SshException(message, cause)
 
 /** The machine is reachable but cannot run Rex, so there is nothing to talk to. */
-internal class SshCommandException(message: String, cause: Throwable? = null) :
-    SshException(message, cause)
+internal class SshCommandException(message: String, cause: Throwable? = null) : SshException(message, cause)
 
 internal fun Throwable.isFatalConnectionProblem(): Boolean {
     var cur: Throwable? = this
@@ -81,9 +79,8 @@ internal fun Throwable.isFatalConnectionProblem(): Boolean {
 
 /** `SHA256:...`, the fingerprint OpenSSH prints, over a host's public key blob. */
 internal object SshFingerprint {
-    fun of(blob: ByteArray): String =
-        "SHA256:" + Base64.getEncoder().withoutPadding()
-            .encodeToString(MessageDigest.getInstance("SHA-256").digest(blob))
+    fun of(blob: ByteArray): String = "SHA256:" + Base64.getEncoder().withoutPadding()
+        .encodeToString(MessageDigest.getInstance("SHA-256").digest(blob))
 }
 
 /**
@@ -106,12 +103,15 @@ class SshTunnel(
     }
 
     private val closed = AtomicBoolean(false)
+
     // Short non-I/O lock serializing state transitions of session, in-flight handshake, and generation.
     private val lock = Any()
     private var session: Session? = null
     private var inflight: InflightConnect? = null
     private var resetGeneration: Long = 0L
+
     @Volatile private var lastFailure: SshException? = null
+
     @Volatile private var client: OkHttpClient? = null
 
     /** The client every Rex connection over this SSH host uses. */
@@ -329,11 +329,17 @@ class SshTunnel(
                 val seen = hostKeys.seen
                 runCatching { candidate.disconnect() }
                 if (seen != null && seen != settings.hostKey) {
-                    trace("ssh: ${settings.host}: host key ${if (settings.hostKey == null) "not confirmed" else "changed"}")
+                    trace(
+                        "ssh: ${settings.host}: host key ${if (settings.hostKey == null) "not confirmed" else "changed"}",
+                    )
                     throw recordFailure(SshHostKeyException(seen, changed = !settings.hostKey.isNullOrBlank()))
                 }
                 val failure = classify(e)
-                trace("ssh: ${settings.user}@${settings.host}:${settings.port} failed after ${elapsed(startedAt)}ms: ${failure.message}")
+                trace(
+                    "ssh: ${settings.user}@${settings.host}:${settings.port} failed after ${elapsed(
+                        startedAt,
+                    )}ms: ${failure.message}",
+                )
                 throw recordFailure(failure)
             } finally {
                 synchronized(lock) {
@@ -384,8 +390,10 @@ class SshTunnel(
 
     private fun humanAuth(lower: String): String = when {
         lower.contains("passphrase") -> "The key's passphrase was refused"
+
         lower.contains("privatekey") || lower.contains("invalid key") ->
             "The private key could not be used"
+
         else -> "The SSH key was refused"
     }
 
@@ -417,12 +425,8 @@ class SshTunnel(
         override fun createSocket(address: InetAddress, port: Int): Socket =
             createSocket().apply { connect(InetSocketAddress(address, port), CONNECT_TIMEOUT_MS) }
 
-        override fun createSocket(
-            address: InetAddress,
-            port: Int,
-            localAddress: InetAddress,
-            localPort: Int,
-        ): Socket = createSocket().apply { connect(InetSocketAddress(address, port), CONNECT_TIMEOUT_MS) }
+        override fun createSocket(address: InetAddress, port: Int, localAddress: InetAddress, localPort: Int): Socket =
+            createSocket().apply { connect(InetSocketAddress(address, port), CONNECT_TIMEOUT_MS) }
     }
 
     /** The machine as seen by JSch: the phone's network, or the app's Tailscale node when asked. */
@@ -448,8 +452,11 @@ class SshTunnel(
             // Through the tailnet the name is MagicDNS's to resolve, not the phone's.
             // Strip brackets from IPv6 literals so SOCKS5 / InetSocketAddress do not double-bracket.
             val dialHost = host.trim('[', ']')
-            val address = if (settings.socksPort > 0) InetSocketAddress.createUnresolved(dialHost, port)
-            else InetSocketAddress(dialHost, port)
+            val address = if (settings.socksPort > 0) {
+                InetSocketAddress.createUnresolved(dialHost, port)
+            } else {
+                InetSocketAddress(dialHost, port)
+            }
             try {
                 socket.connect(address, CONNECT_TIMEOUT_MS)
                 socket.tcpNoDelay = true
@@ -517,6 +524,7 @@ class SshTunnel(
     /** A socket whose bytes are one exec channel, enough of [Socket] for OkHttp. */
     private inner class ChannelSocket : Socket() {
         @Volatile private var open: OpenChannel? = null
+
         @Volatile private var closed = false
         private val stderr = Stderr { text ->
             setLastFailure(SshCommandException(text))
@@ -549,8 +557,7 @@ class SshTunnel(
             trace("ssh: channel open")
         }
 
-        override fun getInputStream(): InputStream =
-            open?.input ?: throw SocketException("The SSH channel is not open")
+        override fun getInputStream(): InputStream = open?.input ?: throw SocketException("The SSH channel is not open")
 
         override fun getOutputStream(): OutputStream =
             open?.output ?: throw SocketException("The SSH channel is not open")
@@ -686,6 +693,7 @@ private fun looksLikeMissingRex(lower: String): Boolean =
 
 /** JSch's Android-usable Ed25519, wired in before any connection is made. */
 private val jschConfigLock = Any()
+
 @Volatile private var jschConfigured = false
 
 internal fun configureJsch() {

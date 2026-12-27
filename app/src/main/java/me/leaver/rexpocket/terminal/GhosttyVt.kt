@@ -44,13 +44,7 @@ internal object GhosttyVt {
     }
 
     @JvmStatic
-    external fun nativeWrite(
-        handle: Long,
-        data: ByteArray,
-        offset: Int,
-        length: Int,
-        clipboard: ClipboardBridge?,
-    )
+    external fun nativeWrite(handle: Long, data: ByteArray, offset: Int, length: Int, clipboard: ClipboardBridge?)
 
     @JvmStatic
     external fun nativeResize(handle: Long, columns: Int, rows: Int, cellWidthPx: Int, cellHeightPx: Int)
@@ -98,7 +92,7 @@ internal object GhosttyVt {
         column: Int,
         row: Int,
         cellWidthPx: Int,
-        cellHeightPx: Int
+        cellHeightPx: Int,
     ): ByteArray?
 
     @JvmStatic
@@ -169,7 +163,7 @@ internal object GhosttyVt {
         startColumn: Int,
         startRow: Int,
         endColumn: Int,
-        endRow: Int
+        endRow: Int,
     ): ByteArray?
 
     /** OSC 133 command output bounds `[startCol, startRow, endCol, endRow]` for a screen coordinate, or null. */

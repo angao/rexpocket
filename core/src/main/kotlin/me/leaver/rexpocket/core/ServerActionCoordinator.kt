@@ -1,17 +1,17 @@
 package me.leaver.rexpocket.core
 
-import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
-import kotlin.time.Duration.Companion.milliseconds
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import org.json.JSONObject
+import java.util.concurrent.ConcurrentHashMap
+import kotlin.time.Duration.Companion.milliseconds
 
 /**
  * Coordinates server-provided palette actions (`client.keymap`, `client.action`), interactive
@@ -64,12 +64,7 @@ internal class ServerActionCoordinator(
         return created
     }
 
-    fun scheduleKeymapRefresh(
-        client: RexClient,
-        scope: CoroutineScope,
-        hash: String? = null,
-        force: Boolean = false,
-    ) {
+    fun scheduleKeymapRefresh(client: RexClient, scope: CoroutineScope, hash: String? = null, force: Boolean = false) {
         if ((client.welcome?.apiRevision ?: 0) < SERVER_ACTIONS_API_REVISION) return
         val shouldLaunch = synchronized(keymapLock) {
             if (!force && hash != null && hash == keymapAnnouncedHash) return
@@ -116,7 +111,15 @@ internal class ServerActionCoordinator(
                 if (liveClientFlow.value !== client) return
                 val snapshot = parseKeymapSnapshot(response)
                 val nextHash = snapshot.hash.takeIf { it.isNotEmpty() }
-                state.update { if (it.serverActions == snapshot.actions) it else it.copy(serverActions = snapshot.actions) }
+                state.update {
+                    if (it.serverActions ==
+                        snapshot.actions
+                    ) {
+                        it
+                    } else {
+                        it.copy(serverActions = snapshot.actions)
+                    }
+                }
                 val converged = synchronized(keymapLock) {
                     keymapAppliedHash = nextHash
                     if (!keymapPending) {
@@ -204,11 +207,15 @@ internal class ServerActionCoordinator(
                 }
                 promptJobs.put(prompt.callId, timeoutJob)?.cancel()
                 state.update { st ->
-                    if (st.pendingPrompts.any { it.callId == prompt.callId }) st
-                    else st.copy(pendingPrompts = st.pendingPrompts + prompt)
+                    if (st.pendingPrompts.any { it.callId == prompt.callId }) {
+                        st
+                    } else {
+                        st.copy(pendingPrompts = st.pendingPrompts + prompt)
+                    }
                 }
                 timeoutJob.start()
             }
+
             is ParsedPrompt.Unsupported -> {
                 connScope.launch {
                     try {
@@ -230,6 +237,7 @@ internal class ServerActionCoordinator(
                     }
                 }
             }
+
             ParsedPrompt.Invalid -> Unit
         }
     }
@@ -241,8 +249,11 @@ internal class ServerActionCoordinator(
 
     private fun removePromptState(callId: String) {
         state.update { st ->
-            if (st.pendingPrompts.none { it.callId == callId }) st
-            else st.copy(pendingPrompts = st.pendingPrompts.filterNot { it.callId == callId })
+            if (st.pendingPrompts.none { it.callId == callId }) {
+                st
+            } else {
+                st.copy(pendingPrompts = st.pendingPrompts.filterNot { it.callId == callId })
+            }
         }
     }
 

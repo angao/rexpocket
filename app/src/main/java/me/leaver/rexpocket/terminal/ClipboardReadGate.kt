@@ -18,24 +18,28 @@ enum class ClipboardReadDecision { Allow, Deny, Prompt }
  */
 internal class ClipboardReadGate {
     private val lock = Any()
+
     // Maps each prompted scope to whether reads are allowed (`true`) or denied / awaiting prompt (`false`).
     private val allowedByScope = HashMap<ClipboardReadScope, Boolean>()
 
-    fun evaluate(scope: ClipboardReadScope, policy: ClipboardReadPolicy): ClipboardReadDecision =
-        synchronized(lock) {
-            when (policy) {
-                ClipboardReadPolicy.Always -> ClipboardReadDecision.Allow
-                ClipboardReadPolicy.Off -> ClipboardReadDecision.Deny
-                ClipboardReadPolicy.Ask -> when (allowedByScope[scope]) {
-                    true -> ClipboardReadDecision.Allow
-                    false -> ClipboardReadDecision.Deny
-                    null -> {
-                        allowedByScope[scope] = false
-                        ClipboardReadDecision.Prompt
-                    }
+    fun evaluate(scope: ClipboardReadScope, policy: ClipboardReadPolicy): ClipboardReadDecision = synchronized(lock) {
+        when (policy) {
+            ClipboardReadPolicy.Always -> ClipboardReadDecision.Allow
+
+            ClipboardReadPolicy.Off -> ClipboardReadDecision.Deny
+
+            ClipboardReadPolicy.Ask -> when (allowedByScope[scope]) {
+                true -> ClipboardReadDecision.Allow
+
+                false -> ClipboardReadDecision.Deny
+
+                null -> {
+                    allowedByScope[scope] = false
+                    ClipboardReadDecision.Prompt
                 }
             }
         }
+    }
 
     fun allowForSession(scope: ClipboardReadScope) = synchronized(lock) {
         allowedByScope[scope] = true

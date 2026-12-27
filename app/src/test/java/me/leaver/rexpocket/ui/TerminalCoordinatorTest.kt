@@ -5,13 +5,13 @@ import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
-import kotlinx.coroutines.withContext
-import kotlinx.coroutines.yield
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.yield
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -36,7 +36,10 @@ class TerminalCoordinatorTest {
             withTimeout(1_000) { entered.await() }
             val retired = coordinator.retire { order += "released" }
             val second = coordinator.startStream { order += "new stream" }
-            withTimeout(1_000) { retired.join(); second.join() }
+            withTimeout(1_000) {
+                retired.join()
+                second.join()
+            }
             assertFalse(first.isActive)
             assertEquals(listOf("stream stopped", "released", "new stream"), order)
         } finally {
@@ -71,7 +74,10 @@ class TerminalCoordinatorTest {
             yield()
             assertFalse(newest.isCompleted)
             allowRelease.complete(Unit)
-            withTimeout(1_000) { middle.join(); last.join() }
+            withTimeout(1_000) {
+                middle.join()
+                last.join()
+            }
             assertEquals(Unit, newest.await())
         } finally {
             // A failed assertion must not strand the deliberately non-cancellable release.
@@ -87,9 +93,15 @@ class TerminalCoordinatorTest {
             val coordinator = TerminalCoordinator(scope)
             val started = CompletableDeferred<Unit>()
             val replacementStarted = CompletableDeferred<Unit>()
-            val first = coordinator.startStream { started.complete(Unit); awaitCancellation() }
+            val first = coordinator.startStream {
+                started.complete(Unit)
+                awaitCancellation()
+            }
             withTimeout(1_000) { started.await() }
-            val second = coordinator.startStream { replacementStarted.complete(Unit); awaitCancellation() }
+            val second = coordinator.startStream {
+                replacementStarted.complete(Unit)
+                awaitCancellation()
+            }
             withTimeout(1_000) { replacementStarted.await() }
             assertEquals(null, coordinator.finishStream(first))
             withTimeout(1_000) { coordinator.retire { }.join() }

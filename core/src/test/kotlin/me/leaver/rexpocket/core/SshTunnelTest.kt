@@ -69,7 +69,10 @@ class SshTunnelTest {
     @Test
     fun aFingerprintReadsLikeOpenssh() {
         // GitHub's published Ed25519 host key and the fingerprint ssh-keygen prints for it.
-        val blob = hex("0000000b7373682d6564323535313900000020e32aaa7915ceb9b449d1ba50ea2a28bb1a6e01f90bda245a2d1d87697d18a265")
+        val blob =
+            hex(
+                "0000000b7373682d6564323535313900000020e32aaa7915ceb9b449d1ba50ea2a28bb1a6e01f90bda245a2d1d87697d18a265",
+            )
         assertEquals("SHA256:+DiY3wvvV6TuJJhbpZisF/zLDA0zPMSvHdkr4UvCOqU", SshFingerprint.of(blob))
     }
 
@@ -156,7 +159,9 @@ class SshTunnelTest {
             try {
                 val dial = async(Dispatchers.IO) {
                     runCatching {
-                        tunnel.http().newCall(Request.Builder().url("http://127.0.0.1:7297/llms.txt").build()).execute().close()
+                        tunnel.http().newCall(
+                            Request.Builder().url("http://127.0.0.1:7297/llms.txt").build(),
+                        ).execute().close()
                     }.exceptionOrNull()
                 }
                 withTimeout(5_000) {
@@ -348,12 +353,21 @@ class SshTunnelTest {
             assertTrue(client.connectionPool !== shared.connectionPool)
             assertEquals(Proxy.NO_PROXY, client.proxy)
 
-            val delegateField = client.connectionPool.javaClass.getDeclaredField("delegate").apply { isAccessible = true }
+            val delegateField = client.connectionPool.javaClass.getDeclaredField("delegate").apply {
+                isAccessible = true
+            }
             val delegate = delegateField.get(client.connectionPool)!!
-            val maxIdle = delegate.javaClass.getDeclaredField("maxIdleConnections").apply { isAccessible = true }.getInt(delegate)
-            val keepAliveNs = delegate.javaClass.getDeclaredField("keepAliveDurationNs").apply { isAccessible = true }.getLong(delegate)
+            val maxIdle = delegate.javaClass.getDeclaredField("maxIdleConnections").apply {
+                isAccessible = true
+            }.getInt(delegate)
+            val keepAliveNs = delegate.javaClass.getDeclaredField("keepAliveDurationNs").apply {
+                isAccessible = true
+            }.getLong(delegate)
             assertEquals(0, maxIdle)
-            assertTrue("keepAliveDurationNs must not busy-spin TaskRunner: $keepAliveNs", keepAliveNs >= TimeUnit.MINUTES.toNanos(1))
+            assertTrue(
+                "keepAliveDurationNs must not busy-spin TaskRunner: $keepAliveNs",
+                keepAliveNs >= TimeUnit.MINUTES.toNanos(1),
+            )
 
             tunnel.close()
             assertFalse(shared.dispatcher.executorService.isShutdown)
@@ -383,12 +397,19 @@ class SshTunnelTest {
         val peerSpec = java.security.spec.XECPublicKeySpec(java.security.spec.NamedParameterSpec.X25519, aliceU)
         val peerPub = java.security.KeyFactory.getInstance("XDH").generatePublic(peerSpec)
         val bobSpki = byteArrayOf(0x30, 0x2a, 0x30, 0x05, 0x06, 0x03, 0x2b, 0x65, 0x6e, 0x03, 0x21, 0x00) + bob.q
-        assertArrayEquals(bobSpki, java.security.KeyFactory.getInstance("X25519").generatePublic(
-            java.security.spec.X509EncodedKeySpec(bobSpki),
-        ).encoded)
+        assertArrayEquals(
+            bobSpki,
+            java.security.KeyFactory.getInstance("X25519").generatePublic(
+                java.security.spec.X509EncodedKeySpec(bobSpki),
+            ).encoded,
+        )
         assertTrue(peerPub.encoded.isNotEmpty())
         assertTrue(runCatching { X25519KeyAgreement().init("X448", 56) }.exceptionOrNull() is IllegalArgumentException)
-        assertTrue(runCatching { X25519KeyAgreement().init("X25519", 31) }.exceptionOrNull() is IllegalArgumentException)
+        assertTrue(
+            runCatching {
+                X25519KeyAgreement().init("X25519", 31)
+            }.exceptionOrNull() is IllegalArgumentException,
+        )
     }
 
     @Test
@@ -407,19 +428,23 @@ class SshTunnelTest {
         }.verify(blob)
 
         assertTrue(verify(sig))
-        for (bad in listOf(ByteArray(0), ByteArray(10), ByteArray(63), ByteArray(65), sshString("not-ed25519".toByteArray()) + sig)) {
+        for (bad in listOf(
+            ByteArray(0),
+            ByteArray(10),
+            ByteArray(63),
+            ByteArray(65),
+            sshString("not-ed25519".toByteArray()) + sig,
+        )) {
             assertFalse("malformed length ${bad.size} must return false without throwing", verify(bad))
         }
     }
 
-    private fun sshString(bytes: ByteArray): ByteArray =
-        byteArrayOf(
-            (bytes.size ushr 24).toByte(),
-            (bytes.size ushr 16).toByte(),
-            (bytes.size ushr 8).toByte(),
-            bytes.size.toByte(),
-        ) + bytes
+    private fun sshString(bytes: ByteArray): ByteArray = byteArrayOf(
+        (bytes.size ushr 24).toByte(),
+        (bytes.size ushr 16).toByte(),
+        (bytes.size ushr 8).toByte(),
+        bytes.size.toByte(),
+    ) + bytes
 }
 
-private fun hex(text: String): ByteArray =
-    text.chunked(2).map { it.toInt(16).toByte() }.toByteArray()
+private fun hex(text: String): ByteArray = text.chunked(2).map { it.toInt(16).toByte() }.toByteArray()

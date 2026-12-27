@@ -78,7 +78,10 @@ class TerminalImeTest {
             InputType.TYPE_CLASS_TEXT,
             attrs.inputType and InputType.TYPE_MASK_CLASS,
         )
-        for (password in listOf(InputType.TYPE_TEXT_VARIATION_PASSWORD, InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD)) {
+        for (password in listOf(
+            InputType.TYPE_TEXT_VARIATION_PASSWORD,
+            InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD,
+        )) {
             assertNotEquals(
                 "A password variation is what keeps Gboard on the Latin keyboard",
                 password,
@@ -225,7 +228,9 @@ class TerminalImeTest {
     fun modifierPreservesIndividualCommitsInsideABatch() = onMain {
         val writes = mutableListOf<String>()
         session.transport = object : TerminalSession.Transport {
-            override fun sendInput(data: ByteArray) { writes += data.toString(Charsets.UTF_8) }
+            override fun sendInput(data: ByteArray) {
+                writes += data.toString(Charsets.UTF_8)
+            }
             override fun sendResize(columns: Int, rows: Int, cellWidthPx: Int, cellHeightPx: Int) = Unit
         }
         var ctrl = true
@@ -284,7 +289,8 @@ class TerminalImeTest {
     fun keyboardCanReadAndCorrectAComposingWordInABatch() = onMain {
         val ic = connect()
         ic.setComposingText("teh", 1)
-        val extracted = requireNotNull(ic.getExtractedText(ExtractedTextRequest(), InputConnection.GET_EXTRACTED_TEXT_MONITOR))
+        val extracted =
+            requireNotNull(ic.getExtractedText(ExtractedTextRequest(), InputConnection.GET_EXTRACTED_TEXT_MONITOR))
         assertEquals("teh", extracted.text.toString())
         assertEquals(3, extracted.selectionEnd)
 
@@ -423,7 +429,9 @@ class TerminalImeTest {
         val second = requireNotNull(TerminalSession.create(80, 24))
         try {
             second.transport = object : TerminalSession.Transport {
-                override fun sendInput(data: ByteArray) { secondSent.append(String(data, Charsets.UTF_8)) }
+                override fun sendInput(data: ByteArray) {
+                    secondSent.append(String(data, Charsets.UTF_8))
+                }
                 override fun sendResize(columns: Int, rows: Int, cellWidthPx: Int, cellHeightPx: Int) = Unit
             }
             val ic = connect()

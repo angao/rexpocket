@@ -51,7 +51,10 @@ class BlockOwnershipTest {
         assertEquals(OwnershipDecision.Claim, ownership.onShown(me, block, released = false))
         // The pane is shown again or another event arrives while the answer is outstanding.
         assertEquals(OwnershipDecision.Idle, ownership.onShown(me, block, released = false))
-        assertEquals(OwnershipDecision.Idle, ownership.onOwnerChanged(me, block, shown = true, released = false, change(null)))
+        assertEquals(
+            OwnershipDecision.Idle,
+            ownership.onOwnerChanged(me, block, shown = true, released = false, change(null)),
+        )
         // The answer names this phone: the pane is settled as ours and claims need no guard now.
         ownership.claimSettled(block, me)
         assertEquals(me, ownership.ownerOf(block))
@@ -105,7 +108,10 @@ class BlockOwnershipTest {
         assertEquals(
             OwnershipDecision.Claim,
             ownership.onOwnerChanged(
-                me, block, shown = true, released = false,
+                me,
+                block,
+                shown = true,
+                released = false,
                 change(owner = null, previous = desk),
             ),
         )
@@ -119,7 +125,10 @@ class BlockOwnershipTest {
         assertEquals(
             OwnershipDecision.Claim,
             ownership.onOwnerChanged(
-                me, block, shown = true, released = false,
+                me,
+                block,
+                shown = true,
+                released = false,
                 change(owner = null, previous = desk),
             ),
         )
@@ -141,7 +150,10 @@ class BlockOwnershipTest {
         assertEquals(
             OwnershipDecision.Claim,
             ownership.onOwnerChanged(
-                me, block, shown = true, released = false,
+                me,
+                block,
+                shown = true,
+                released = false,
                 change(owner = null, previous = me, isLoss = true),
             ),
         )
@@ -154,7 +166,10 @@ class BlockOwnershipTest {
         assertEquals(
             OwnershipDecision.Idle,
             ownership.onOwnerChanged(
-                me, block, shown = false, released = false,
+                me,
+                block,
+                shown = false,
+                released = false,
                 change(owner = null, previous = desk),
             ),
         )
@@ -346,14 +361,23 @@ class BlockOwnershipTest {
         // Rex named another client in its answer: the claim did not win.
         ownership.claimSettled(block, desk)
         assertEquals(desk, ownership.ownerOf(block))
-        assertEquals(OwnershipDecision.Yield, ownership.onOwnerChanged(me, block, shown = true, released = false, change(desk, desk)))
+        assertEquals(
+            OwnershipDecision.Yield,
+            ownership.onOwnerChanged(me, block, shown = true, released = false, change(desk, desk)),
+        )
     }
 
     @Test
     fun ownerEventForSelfStaysIdleWhenReleasedOrUnshown() {
         val ownership = BlockOwnership()
-        assertEquals(OwnershipDecision.Idle, ownership.onOwnerChanged(me, block, shown = true, released = true, change(me)))
-        assertEquals(OwnershipDecision.Idle, ownership.onOwnerChanged(me, block, shown = false, released = false, change(me)))
+        assertEquals(
+            OwnershipDecision.Idle,
+            ownership.onOwnerChanged(me, block, shown = true, released = true, change(me)),
+        )
+        assertEquals(
+            OwnershipDecision.Idle,
+            ownership.onOwnerChanged(me, block, shown = false, released = false, change(me)),
+        )
         assertEquals(me, ownership.ownerOf(block))
     }
 

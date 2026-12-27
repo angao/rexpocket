@@ -2,10 +2,8 @@ package me.leaver.rexpocket.ui
 
 import android.Manifest
 import android.content.pm.PackageManager
-import java.util.concurrent.atomic.AtomicReference
-import android.view.PointerIcon as AndroidPointerIcon
+import androidx.activity.compose.LocalActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
-import me.leaver.rexpocket.alerts.Alerts
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.animateColorAsState
@@ -53,10 +51,6 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
-import kotlinx.coroutines.delay
-import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.flow.distinctUntilChanged
-import kotlinx.coroutines.flow.map
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -72,27 +66,36 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.LocalWindowInfo
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
-import kotlin.math.roundToInt
-import kotlin.time.Duration.Companion.milliseconds
 import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.ViewModelProvider
+import androidx.lifecycle.ViewModelStoreOwner
 import androidx.lifecycle.compose.LifecycleStartEffect
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.repeatOnLifecycle
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import me.leaver.rexpocket.R
+import me.leaver.rexpocket.alerts.Alerts
 import me.leaver.rexpocket.core.Trouble
 import me.leaver.rexpocket.data.AppLocales
 import me.leaver.rexpocket.data.ClipboardReadPolicy
 import me.leaver.rexpocket.data.HostIcon
 import me.leaver.rexpocket.data.SavedHost
-import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.text.font.FontWeight
 import me.leaver.rexpocket.update.UpdateState
+import java.util.concurrent.atomic.AtomicReference
+import kotlin.math.roundToInt
+import kotlin.time.Duration.Companion.milliseconds
+import android.view.PointerIcon as AndroidPointerIcon
 
 // The app root: lays the list and the pane out for the window in hand, and hosts the dialogs that
 // float over both.
@@ -133,7 +136,16 @@ private sealed interface RootModal {
 }
 
 @Composable
-fun RexPocketApp(model: RexViewModel) {
+internal fun rexViewModel(): RexViewModel {
+    val owner = checkNotNull(LocalActivity.current as? ViewModelStoreOwner) {
+        "rexViewModel() requires a ComponentActivity host"
+    }
+    return remember(owner) { ViewModelProvider(owner)[RexViewModel::class.java] }
+}
+
+@Composable
+fun RexPocketApp(modifier: Modifier = Modifier) {
+    val model = rexViewModel()
     val context = LocalContext.current
     val route by model.terminalUi.collectSelectedAsState { it.route }
     val hasHosts by model.hosts.collectSelectedAsState { it.isNotEmpty() }
@@ -172,7 +184,7 @@ fun RexPocketApp(model: RexViewModel) {
         model.setForeground(true)
         onStopOrDispose { model.setForeground(false) }
     }
-    TailscaleAuthUrlEffect(model)
+    TailscaleAuthUrlEffect()
 
     val containerSize = LocalWindowInfo.current.containerSize
     val density = LocalDensity.current
@@ -183,29 +195,29 @@ fun RexPocketApp(model: RexViewModel) {
         terminalOpen = route == Route.Term,
     )
     val terminalFullWindow = route == Route.Term && (
-            layout == WindowLayout.OneColumn ||
-                    (layout == WindowLayout.ListDetail && !showListSidebar(
-                        terminalOpen = true,
-                        sidebarCollapsed = sidebarCollapsed
-                    ))
-            )
+        layout == WindowLayout.OneColumn ||
+            (
+                layout == WindowLayout.ListDetail && !showListSidebar(
+                    terminalOpen = true,
+                    sidebarCollapsed = sidebarCollapsed,
+                )
+                )
+        )
     RexTheme(designMode, terminalThemePreset, terminalFullWindow = terminalFullWindow) {
         val renderSettings: @Composable (() -> Unit) -> Unit = { dismissSettings ->
             SettingsSheetHost(
-                model = model,
                 onImportFont = { fontPicker.launch(arrayOf("*/*")) },
                 onRequestNotificationPermission = { askNotifications.launch(Manifest.permission.POST_NOTIFICATIONS) },
                 onRequestCameraPermission = requestCameraPermission,
                 onDismiss = dismissSettings,
             )
         }
-        Box(Modifier.fillMaxSize().background(Colors.bg)) {
+        Box(modifier.fillMaxSize().background(Colors.bg)) {
             // Keep the list's saveable state while a compact window shows only the terminal.
             val homeState = rememberSaveableStateHolder()
             val home: @Composable ((() -> Unit)?, Dp) -> Unit = { onCollapseSidebar, contentMaxWidth ->
                 homeState.SaveableStateProvider("home") {
                     HomePaneHost(
-                        model = model,
                         onCollapseSidebar = onCollapseSidebar,
                         contentMaxWidth = contentMaxWidth,
                         onAddHost = { rootModal = RootModal.ConnectChooser },
@@ -216,7 +228,6 @@ fun RexPocketApp(model: RexViewModel) {
             }
             val term: @Composable (Boolean) -> Unit = { embedded ->
                 TerminalPaneHost(
-                    model = model,
                     embedded = embedded,
                     onAddHost = { rootModal = RootModal.ConnectChooser },
                     settingsSheet = renderSettings,
@@ -224,7 +235,6 @@ fun RexPocketApp(model: RexViewModel) {
             }
             when (layout) {
                 WindowLayout.ListDetail -> ListDetailLayout(
-                    model = model,
                     open = route == Route.Term,
                     sidebarCollapsed = sidebarCollapsed,
                     home = home,
@@ -263,7 +273,7 @@ fun RexPocketApp(model: RexViewModel) {
                 }
             }
         }
-        UpdateOfferHost(model)
+        UpdateOfferHost()
         val activeRootModal = rootModal
         if (activeRootModal != null) {
             val dismissCurrent = {
@@ -288,7 +298,6 @@ fun RexPocketApp(model: RexViewModel) {
                     is RootModal.Host -> ActionSheet(onDismiss = { rootModal = null }, imeAware = true) {
                         val dismissSheet = LocalSheetDismiss.current ?: { rootModal = null }
                         HostEditorHost(
-                            model = model,
                             initial = activeRootModal.edit.host,
                             initialDraft = activeRootModal.edit.draft,
                             onDismiss = dismissSheet,
@@ -301,7 +310,7 @@ fun RexPocketApp(model: RexViewModel) {
 
                     is RootModal.Tailscale -> ActionSheet(onDismiss = dismissCurrent, imeAware = true) {
                         val dismissSheet = LocalSheetDismiss.current ?: dismissCurrent
-                        TailscaleEditorHost(model = model, onDismiss = dismissSheet)
+                        TailscaleEditorHost(onDismiss = dismissSheet)
                     }
                 }
             }
@@ -309,16 +318,17 @@ fun RexPocketApp(model: RexViewModel) {
         if (settingsOpen) {
             renderSettings { settingsOpen = false }
         }
-        ExternalPairingConfirmHost(model)
-        PairingSheetHost(model)
-        SshHostKeyDialogHost(model)
-        ServerPromptHost(model)
-        ClipboardReadPromptHost(model)
+        ExternalPairingConfirmHost()
+        PairingSheetHost()
+        SshHostKeyDialogHost()
+        ServerPromptHost()
+        ClipboardReadPromptHost()
     }
 }
 
 @Composable
-private fun TailscaleAuthUrlEffect(model: RexViewModel) {
+private fun TailscaleAuthUrlEffect() {
+    val model = rexViewModel()
     val context = LocalContext.current
     val authUrl by model.tailscaleStatus.collectSelectedAsState { it.authUrl }
     val loginLinkRejected by model.tailscaleStatus.collectSelectedAsState { it.loginLinkRejected }
@@ -335,13 +345,13 @@ private fun TailscaleAuthUrlEffect(model: RexViewModel) {
 
 @Composable
 private fun HomePaneHost(
-    model: RexViewModel,
     onCollapseSidebar: (() -> Unit)?,
     contentMaxWidth: Dp,
     onAddHost: () -> Unit,
     onEditHost: (SavedHost) -> Unit,
     onOpenSettings: () -> Unit,
 ) {
+    val model = rexViewModel()
     val hosts by model.hosts.collectAsStateWithLifecycle()
     val selectedHostId by model.terminalUi.collectSelectedAsState { it.hostId }
     val hostStates by model.hostStates.collectAsStateWithLifecycle()
@@ -387,11 +397,11 @@ private fun HomePaneHost(
 
 @Composable
 private fun TerminalPaneHost(
-    model: RexViewModel,
     embedded: Boolean,
     onAddHost: () -> Unit,
     settingsSheet: @Composable (() -> Unit) -> Unit,
 ) {
+    val model = rexViewModel()
     val hosts by model.hosts.collectAsStateWithLifecycle()
     val hostStates by model.hostStates.collectAsStateWithLifecycle()
     val terminal by model.terminalUi.collectAsStateWithLifecycle()
@@ -436,9 +446,9 @@ private fun TerminalPaneHost(
         val previous = lastTarget.value
         if (target != null) lastTarget.value = target
         val switched = previous != null && target != null &&
-                previous.hostId == target.hostId &&
-                previous.sessionId == target.sessionId &&
-                previous.blockId != target.blockId
+            previous.hostId == target.hostId &&
+            previous.sessionId == target.sessionId &&
+            previous.blockId != target.blockId
         if (!switched) {
             paneHint = false
             return@LaunchedEffect
@@ -526,12 +536,12 @@ private fun TerminalPaneHost(
 
 @Composable
 private fun ListDetailLayout(
-    model: RexViewModel,
     open: Boolean,
     sidebarCollapsed: Boolean,
     home: @Composable ((() -> Unit)?, Dp) -> Unit,
     term: @Composable (Boolean) -> Unit,
 ) {
+    val model = rexViewModel()
     val sidebarWidthDp by model.sidebarWidthDp.collectAsStateWithLifecycle()
     BoxWithConstraints(Modifier.fillMaxSize()) {
         val windowWidth = maxWidth
@@ -599,6 +609,7 @@ private fun ListDetailLayout(
                                 rtlSign * (currentListWidth().toPx() - committedListPx)
 
                             !sidebarSettledOpen && f > 0.001f -> rtlSign * sidebarSpanPx * f
+
                             else -> 0f
                         }
                     },
@@ -681,30 +692,31 @@ private fun ListDetailLayout(
 
 @Composable
 private fun SettingsSheetHost(
-    model: RexViewModel,
     onImportFont: () -> Unit,
     onRequestNotificationPermission: () -> Unit,
     onRequestCameraPermission: ((Boolean) -> Unit) -> Unit,
     onDismiss: () -> Unit,
 ) {
+    val model = rexViewModel()
     val context = LocalContext.current
     val appLanguage = remember(context) { AppLocales.current(context) }
     val toggleAlerts = remember(context, model, onRequestNotificationPermission) {
         { alerts: Boolean ->
             when {
                 alerts -> model.setAlerts(false)
+
                 context.checkSelfPermission(
                     Manifest.permission.POST_NOTIFICATIONS,
                 ) != PackageManager.PERMISSION_GRANTED ->
                     onRequestNotificationPermission()
 
                 !Alerts.allowed(context) -> toast(context, R.string.alerts_blocked)
+
                 else -> model.setAlerts(true)
             }
         }
     }
     SettingsSheet(
-        model = model,
         appLanguage = appLanguage,
         onToggleAlerts = toggleAlerts,
         onAppLanguage = { language ->
@@ -721,7 +733,8 @@ private fun SettingsSheetHost(
 }
 
 @Composable
-private fun UpdateOfferHost(model: RexViewModel) {
+private fun UpdateOfferHost() {
+    val model = rexViewModel()
     val context = LocalContext.current
     val update by model.update.collectAsStateWithLifecycle()
     // Each offer is shown once per app run; the settings row still has it afterwards.
@@ -748,6 +761,7 @@ private fun UpdateOfferHost(model: RexViewModel) {
 private fun handleUpdateTap(context: android.content.Context, model: RexViewModel, state: UpdateState) {
     when (state) {
         is UpdateState.Available -> model.downloadUpdate()
+
         is UpdateState.Ready -> {
             if (model.installUpdate()) {
                 toast(context, R.string.update_allow_install)
@@ -755,17 +769,25 @@ private fun handleUpdateTap(context: android.content.Context, model: RexViewMode
         }
 
         is UpdateState.Downloading -> Unit
+
         else -> model.checkForUpdates(force = true)
     }
 }
 
 @Composable
-private fun SshHostKeyDialogHost(model: RexViewModel) {
+private fun SshHostKeyDialogHost() {
+    val model = rexViewModel()
     val hosts by model.hosts.collectAsStateWithLifecycle()
     val pendingProblems by model.hostStates.collectSelectedAsState { states ->
         states.mapNotNull { (id, st) ->
             val p = st.problem
-            if (p != null && (p.trouble == Trouble.SshHostKeyUnknown || p.trouble == Trouble.SshHostKeyChanged)) id to p else null
+            if (p != null &&
+                (p.trouble == Trouble.SshHostKeyUnknown || p.trouble == Trouble.SshHostKeyChanged)
+            ) {
+                id to p
+            } else {
+                null
+            }
         }
     }
     val match = hosts.firstNotNullOfOrNull { h ->
@@ -790,7 +812,8 @@ private fun SshHostKeyDialogHost(model: RexViewModel) {
 }
 
 @Composable
-private fun ServerPromptHost(model: RexViewModel) {
+private fun ServerPromptHost() {
+    val model = rexViewModel()
     val hosts by model.hosts.collectAsStateWithLifecycle()
     val selectedHostId by model.terminalUi.collectSelectedAsState { it.hostId }
     val pendingPrompts by model.hostStates.collectSelectedAsState { states ->
@@ -820,7 +843,8 @@ private fun ServerPromptHost(model: RexViewModel) {
 }
 
 @Composable
-private fun ClipboardReadPromptHost(model: RexViewModel) {
+private fun ClipboardReadPromptHost() {
+    val model = rexViewModel()
     val prompt by model.clipboardReadPrompt.collectAsStateWithLifecycle()
     val active = prompt ?: return
     key(active.scope) {
@@ -897,7 +921,13 @@ private fun SidebarResizeHandle(
     val pillWidth = animateDpAsState(if (dragging) 5.dp else 3.dp, tween(120), label = "pillW")
     val pillHeight = animateDpAsState(if (dragging) 48.dp else 34.dp, tween(120), label = "pillH")
     val pillColor = animateColorAsState(
-        if (dragging) Colors.accent else if (Colors.isDark) Color(0x47FFFFFF) else Colors.muted.copy(alpha = 0.38f),
+        if (dragging) {
+            Colors.accent
+        } else if (Colors.isDark) {
+            Color(0x47FFFFFF)
+        } else {
+            Colors.muted.copy(alpha = 0.38f)
+        },
         tween(120),
         label = "pillColor",
     )

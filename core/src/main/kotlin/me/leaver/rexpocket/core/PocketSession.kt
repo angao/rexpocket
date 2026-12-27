@@ -1,10 +1,5 @@
 package me.leaver.rexpocket.core
 
-import java.io.File
-import java.util.concurrent.ConcurrentHashMap
-import java.util.concurrent.atomic.AtomicLong
-import java.util.concurrent.atomic.AtomicReference
-import kotlin.time.Duration.Companion.milliseconds
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
@@ -38,6 +33,11 @@ import kotlinx.coroutines.withTimeoutOrNull
 import okhttp3.OkHttpClient
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.File
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicLong
+import java.util.concurrent.atomic.AtomicReference
+import kotlin.time.Duration.Companion.milliseconds
 
 enum class Phase { Idle, Connecting, Live, Reconnecting, Failed }
 
@@ -121,11 +121,10 @@ class PocketSession(
     private val viewsRefreshed: MutableSet<String> = ConcurrentHashMap.newKeySet()
     private var listSequence: Long? = null
 
-    private fun covered(sid: String, seq: Long?, membership: Boolean = false): Boolean =
-        seq != null && (
-            (attachSequences[sid]?.let { seq <= it } == true) ||
-                (membership && listSequence?.let { seq <= it } == true)
-            )
+    private fun covered(sid: String, seq: Long?, membership: Boolean = false): Boolean = seq != null && (
+        (attachSequences[sid]?.let { seq <= it } == true) ||
+            (membership && listSequence?.let { seq <= it } == true)
+        )
 
     private fun rememberAttachSequence(sid: String, seq: Long?) {
         if (seq != null) attachSequences[sid] = maxOf(attachSequences[sid] ?: Long.MIN_VALUE, seq)
@@ -170,16 +169,20 @@ class PocketSession(
      * place is its own; Rex's focus is left to the desktop.
      */
     private val places = ConcurrentHashMap<String, String>()
+
     /** Per-tab remembered pane per session (`sessionId -> (windowId -> blockId)`). */
     private val windowPlaces = ConcurrentHashMap<String, ConcurrentHashMap<String, String>>()
 
     private class ActiveRunner(val scope: CoroutineScope, val job: Job)
 
     @Volatile private var preferred: String? = null
+
     // Serializes connection runners across restarts so an old runner's finally finishes before a new one starts.
     private val runnerLock = Mutex()
     private var reconnectToken: String? = null
+
     @Volatile private var activeRunner: ActiveRunner? = null
+
     @Volatile private var dialStartedAtNanos: Long = 0L
     private val probingClient = AtomicReference<RexClient?>(null)
 
@@ -253,7 +256,13 @@ class PocketSession(
                             if (wasLive) backoff = MIN_BACKOFF_MS
                             _state.update {
                                 it.copy(
-                                    phase = if (it.phase == Phase.Live || it.phase == Phase.Reconnecting) Phase.Reconnecting else Phase.Connecting,
+                                    phase = if (it.phase == Phase.Live ||
+                                        it.phase == Phase.Reconnecting
+                                    ) {
+                                        Phase.Reconnecting
+                                    } else {
+                                        Phase.Connecting
+                                    },
                                     problem = e.toProblem(),
                                 )
                             }
@@ -268,8 +277,11 @@ class PocketSession(
                             if (!online.value || (!active.value && !watching.value)) continue
                             val maxBackoff = if (active.value) MAX_BACKOFF_MS else MAX_BACKGROUND_BACKOFF_MS
                             val waitMs = backoff.coerceAtMost(maxBackoff)
-                            val jitter = if (dialLimiter == null) 0L
-                                else kotlin.random.Random.nextLong(0, maxOf(1L, waitMs / 4))
+                            val jitter = if (dialLimiter == null) {
+                                0L
+                            } else {
+                                kotlin.random.Random.nextLong(0, maxOf(1L, waitMs / 4))
+                            }
                             val woken = withTimeoutOrNull((waitMs + jitter).milliseconds) {
                                 retryWake.first { it > wakeToken }
                             } != null
@@ -400,7 +412,11 @@ class PocketSession(
         // cleanup budget is not proof the old runner has stopped. Abort its control socket
         // to wake pending RPCs, then join the runner before allowing transport disposal.
         val job = current?.job
-        if (job != null && withTimeoutOrNull(4_000.milliseconds) { job.join(); true } != true) {
+        if (job != null && withTimeoutOrNull(4_000.milliseconds) {
+                job.join()
+                true
+            } != true
+        ) {
             clientRef.get()?.abortAsync()
             job.join()
         }
@@ -446,7 +462,13 @@ class PocketSession(
             val refreshed = sessionId in viewsRefreshed
             // Do not force an older attach view back over a newer accepted view.
             val older = reply.sequence?.let { seq -> attachSequences[sessionId]?.let { seq < it } } == true
-            val view = if (refreshed && previous != null && (older || fromRex.revision < previous.revision)) previous else fromRex
+            val view = if (refreshed && previous != null &&
+                (older || fromRex.revision < previous.revision)
+            ) {
+                previous
+            } else {
+                fromRex
+            }
             if (older && previous == null) throw NotReadyException("Session changed while attaching")
             val preferredPane =
                 windowId?.let { windowPlaces[sessionId]?.get(it) } ?: rememberedBlock ?: places[sessionId]
@@ -522,8 +544,11 @@ class PocketSession(
             val next = view.placedAt(blockId, prunedWindowPlaces(view))
             _state.update { st ->
                 val owning = ownershipCoordinator.isOwningPane(sid, blockId)
-                if (next === view && st.owning == owning) st
-                else st.copy(owning = owning, views = st.views + (next.sessionId to next))
+                if (next === view && st.owning == owning) {
+                    st
+                } else {
+                    st.copy(owning = owning, views = st.views + (next.sessionId to next))
+                }
             }
         }
     }
@@ -731,7 +756,10 @@ class PocketSession(
                         // The server may deliver events before the bootstrap response. Its snapshot
                         // already includes events at or below the response sequence.
                         if (snapshotSequence != null && eventSequence != null &&
-                            eventSequence <= snapshotSequence) return@collect
+                            eventSequence <= snapshotSequence
+                        ) {
+                            return@collect
+                        }
                         try {
                             onEvent(client, connScope, event.payload, event.sequence)
                         } catch (e: CancellationException) {
@@ -806,7 +834,7 @@ class PocketSession(
         val active = view?.sessionId ?: selected?.optJSONObject("session")?.optNullableString("session_id")
         // The first snapshot of a connection is what the events that follow it describe.
         view?.let(ownershipCoordinator::seedOwners)
-        val validIds = sessions.mapTo(HashSet(sessions.size)) { it.id }
+        val validIds = sessions.mapTo(HashSet.newHashSet(sessions.size)) { it.id }
         val nextViews = previousViews.filterKeys { it in validIds }.let { kept ->
             if (view != null && view.sessionId.isNotEmpty()) kept + (view.sessionId to view) else kept
         }
@@ -872,6 +900,7 @@ class PocketSession(
                 }
                 if (added) fetchAndApplyView(client, id)
             }
+
             "session_destroyed" -> {
                 val id = event.optJSONObject("payload")?.optNullableString("session_id")
                     ?: event.optNullableString("session_id")
@@ -883,6 +912,7 @@ class PocketSession(
                     }
                 }
             }
+
             "session_moved" -> {
                 val shouldRefresh = structure.withLock {
                     requireCurrent(client)
@@ -890,11 +920,13 @@ class PocketSession(
                 }
                 if (shouldRefresh) refreshSessionList(client)
             }
+
             "keymap_changed" -> {
                 requireCurrent(client)
                 val hash = event.optJSONObject("payload")?.optNullableString("hash")
                 serverActions.scheduleKeymapRefresh(client, connScope, hash = hash)
             }
+
             "event_dropped" -> {
                 requireCurrent(client)
                 val droppedType = event.optJSONObject("payload")?.optNullableString("event_type")
@@ -902,16 +934,19 @@ class PocketSession(
                     serverActions.scheduleKeymapRefresh(client, connScope, force = true)
                 }
             }
+
             "client_prompt_requested" -> {
                 requireCurrent(client)
                 val payload = event.optJSONObject("payload") ?: return
                 serverActions.onPromptRequested(client, connScope, payload)
             }
+
             "client_prompt_ended" -> {
                 requireCurrent(client)
                 val callId = event.optJSONObject("payload")?.optNullableString("call_id") ?: return
                 serverActions.removePrompt(callId)
             }
+
             "session_event" -> {
                 val payload = event.optJSONObject("payload") ?: return
                 val sid = payload.optNullableString("session_id") ?: return
@@ -933,8 +968,7 @@ class PocketSession(
      * Answers an open `client_prompt_requested` prompt with `client.reply`. A `not_found` reply
      * is ignored because another connected Rex app or a timeout may have closed the prompt first.
      */
-    suspend fun replyPrompt(callId: String, reply: PromptReply) =
-        serverActions.replyPrompt(callId, reply)
+    suspend fun replyPrompt(callId: String, reply: PromptReply) = serverActions.replyPrompt(callId, reply)
 
     private suspend fun onSessionEvent(
         client: RexClient,
@@ -971,14 +1005,18 @@ class PocketSession(
                     val known = if (sid in viewsRefreshed) _state.value.views[sid]?.revision ?: -1 else -1
                     revision > known
                 }
+
                 // A queued label event can precede a view we already hold. Ask for the current
                 // view instead of overwriting its label with that event's older payload.
                 "session_label_changed", "block_closed",
-                "window_closed", "window_created", "active_window_changed" -> true
+                "window_closed", "window_created", "active_window_changed",
+                -> true
+
                 "session_destroyed" -> {
                     dropSession(sid)
                     false
                 }
+
                 else -> false
             }
         }
@@ -1023,12 +1061,12 @@ class PocketSession(
             requireCurrent(client)
             if (reply.sequence != null && listSequence?.let { reply.sequence < it } == true) return
             val sessions = parseSessions(reply.payload.optJSONArray("sessions"))
-            val ids = sessions.mapTo(HashSet(sessions.size)) { it.id }
+            val ids = sessions.mapTo(HashSet.newHashSet(sessions.size)) { it.id }
             val toDrop = _state.value.sessions.mapNotNull { s -> s.id.takeIf { it !in ids } }
             for (oldId in toDrop) dropSession(oldId)
             listSequence = reply.sequence?.let { maxOf(listSequence ?: Long.MIN_VALUE, it) } ?: listSequence
             _state.update { st ->
-                val labels = HashMap<String, String>(sessions.size)
+                val labels = HashMap.newHashMap<String, String>(sessions.size)
                 for (s in sessions) labels[s.id] = s.label
                 var viewsChanged = false
                 for ((id, view) in st.views) {
@@ -1138,7 +1176,14 @@ class PocketSession(
                     it.view?.focusedBlock()?.id != view.focusedBlock()?.id
                 )
             it.copy(
-                owning = if (focusChanged) ownershipCoordinator.isOwningPane(view.sessionId, view.focusedBlock()?.id) else it.owning,
+                owning = if (focusChanged) {
+                    ownershipCoordinator.isOwningPane(
+                        view.sessionId,
+                        view.focusedBlock()?.id,
+                    )
+                } else {
+                    it.owning
+                },
                 views = views,
                 activeSessionId = it.activeSessionId ?: view.sessionId,
                 sessions = mergeSession(it.sessions, ListedSession(view.sessionId, view.label)),
@@ -1162,9 +1207,11 @@ class PocketSession(
             // A data connection needs a ticket from the control connection: while that one is down,
             // asking for a pane only spins. This waits for it to come back.
             val live = _state.first {
-                it.phase == Phase.Live && (it.activeSessionId == null ||
-                    targetSession?.let { sid -> it.activeSessionId != sid } == true ||
-                    it.view != null)
+                it.phase == Phase.Live && (
+                    it.activeSessionId == null ||
+                        targetSession?.let { sid -> it.activeSessionId != sid } == true ||
+                        it.view != null
+                    )
             }
             val sid = live.activeSessionId
             if (targetSession != null && sid != targetSession) return@flow
@@ -1283,8 +1330,7 @@ class PocketSession(
         }
     }
 
-    private fun requireSession(): String =
-        _state.value.activeSessionId ?: throw NotReadyException("No open session")
+    private fun requireSession(): String = _state.value.activeSessionId ?: throw NotReadyException("No open session")
 
     internal fun requireBlock(): Pair<String, String> {
         val st = state.value
@@ -1302,8 +1348,7 @@ class PocketSession(
     }
 }
 
-internal fun StateFlow<RexClient?>.liveClient(): RexClient =
-    value ?: throw NotReadyException("Not connected yet")
+internal fun StateFlow<RexClient?>.liveClient(): RexClient = value ?: throw NotReadyException("Not connected yet")
 
 internal fun StateFlow<RexClient?>.requireCurrent(client: RexClient) {
     if (value !== client) {
@@ -1334,8 +1379,7 @@ private const val RECENT_ACTIVITY_MS = 2_000L
 /** How long a freshly started dial is kept on return before being treated as stuck. */
 private const val FRESH_DIAL_GRACE_NS = 1_500_000_000L
 
-private fun String.firstCodePoint(): Int =
-    if (isEmpty()) 0 else codePointAt(0)
+private fun String.firstCodePoint(): Int = if (isEmpty()) 0 else codePointAt(0)
 
 private fun formatCauseChain(e: Throwable): String = buildString {
     var cur: Throwable? = e
@@ -1348,13 +1392,9 @@ private fun formatCauseChain(e: Throwable): String = buildString {
 
 private fun SessionView.blockIds(): List<String> = buildList { forEachBlock { add(it.id) } }
 
-private fun SessionView.removedBlockIds(next: SessionView): List<String>? =
-    collectRemovedBlockIds(next, null)
+private fun SessionView.removedBlockIds(next: SessionView): List<String>? = collectRemovedBlockIds(next, null)
 
-private fun SessionView.collectRemovedBlockIds(
-    next: SessionView?,
-    into: ArrayList<String>?,
-): ArrayList<String>? {
+private fun SessionView.collectRemovedBlockIds(next: SessionView?, into: ArrayList<String>?): ArrayList<String>? {
     var removed = into
     forEachBlock { b ->
         if (next == null || !next.containsBlock(b.id)) {

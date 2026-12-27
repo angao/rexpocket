@@ -22,12 +22,7 @@ internal fun updateDetail(state: UpdateState): String? = when (state) {
  * and the installer closes the app, so both offers say what the next step does.
  */
 @Composable
-internal fun UpdateOfferDialog(
-    tag: String,
-    downloaded: Boolean,
-    onConfirm: () -> Unit,
-    onLater: () -> Unit,
-) {
+internal fun UpdateOfferDialog(tag: String, downloaded: Boolean, onConfirm: () -> Unit, onLater: () -> Unit) {
     ConfirmDialog(
         title = stringResource(if (downloaded) R.string.update_ready_title else R.string.update_available_title, tag),
         body = stringResource(if (downloaded) R.string.update_ready_body else R.string.update_available_body),

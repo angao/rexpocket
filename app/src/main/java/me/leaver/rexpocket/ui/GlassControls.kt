@@ -91,17 +91,14 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.util.lerp
-import kotlin.math.roundToInt
 import me.leaver.rexpocket.R
+import kotlin.math.roundToInt
 
 // ---- Non-Material Apple Liquid Glass Controls ------------------------------------------------
 
 /** Apple-style translucent capsule toggle replacing Material Switch. */
 @Composable
-internal fun GlassSwitch(
-    checked: Boolean,
-    modifier: Modifier = Modifier,
-) {
+internal fun GlassSwitch(checked: Boolean, modifier: Modifier = Modifier) {
     val offTrack = if (Colors.isDark) Color(0x24FFFFFF) else Color(0x1F0E1A16)
     val trackColor = animateColorAsState(
         targetValue = if (checked) Colors.ok else offTrack,
@@ -255,10 +252,7 @@ internal fun GlassSlider(
 
 /** Apple-style circular selection badge replacing Material Checkbox & RadioButton. */
 @Composable
-internal fun GlassSelectionCircle(
-    selected: Boolean,
-    modifier: Modifier = Modifier,
-) {
+internal fun GlassSelectionCircle(selected: Boolean, modifier: Modifier = Modifier) {
     val bg = animateColorAsState(
         targetValue = if (selected) Colors.accentFill else Colors.clear,
         animationSpec = spring(stiffness = Spring.StiffnessMedium),
@@ -292,8 +286,7 @@ internal class AnchorBounds {
 @Composable
 internal fun rememberAnchorBounds(): AnchorBounds = remember { AnchorBounds() }
 
-internal fun Modifier.popoverAnchor(anchor: AnchorBounds): Modifier =
-    onGloballyPositioned { anchor.coords = it }
+internal fun Modifier.popoverAnchor(anchor: AnchorBounds): Modifier = onGloballyPositioned { anchor.coords = it }
 
 internal enum class PopoverAlignment { Start, Center, End }
 
@@ -316,10 +309,7 @@ internal fun AnimatedContentTransitionScope<*>.popoverPageTransition(forward: Bo
 
 /** Shared back-navigable header for sub-pages inside a multi-page [GlassPopover]. */
 @Composable
-internal fun GlassPopoverSubPageHeader(
-    title: String,
-    onBack: () -> Unit,
-) {
+internal fun GlassPopoverSubPageHeader(title: String, onBack: () -> Unit) {
     Column(Modifier.fillMaxWidth()) {
         Box(
             Modifier
@@ -548,12 +538,7 @@ private fun GlassPopoverHost(
     }
 }
 
-internal data class PopoverPlacement(
-    val x: Int,
-    val y: Int,
-    val opensUp: Boolean,
-    val alignLeft: Boolean,
-) {
+internal data class PopoverPlacement(val x: Int, val y: Int, val opensUp: Boolean, val alignLeft: Boolean) {
     companion object {
         fun compute(
             anchorLeft: Float?,
@@ -856,10 +841,7 @@ internal fun <T> GlassSegmentedControl(
 
 /** Standalone tactile capsule text action with damped spring press scale. */
 @Composable
-internal fun GlassTextButton(
-    onClick: () -> Unit,
-    content: @Composable () -> Unit,
-) {
+internal fun GlassTextButton(onClick: () -> Unit, content: @Composable () -> Unit) {
     val interaction = remember { MutableInteractionSource() }
     Box(
         Modifier
@@ -884,7 +866,7 @@ private val PopoverItemShape = RoundedCornerShape(Radius.card)
 @Composable
 private fun GlassPopoverRow(
     interaction: MutableInteractionSource,
-    modifier: Modifier,
+    modifier: Modifier = Modifier,
     content: @Composable RowScope.() -> Unit,
 ) {
     Row(
@@ -933,12 +915,7 @@ internal fun GlassPopoverAction(
 
 /** Radio-selectable option row inside [GlassDropdownMenu]. */
 @Composable
-internal fun GlassPopoverOption(
-    label: String,
-    @DrawableRes icon: Int,
-    selected: Boolean,
-    onClick: () -> Unit,
-) {
+internal fun GlassPopoverOption(label: String, @DrawableRes icon: Int, selected: Boolean, onClick: () -> Unit) {
     val interaction = remember { MutableInteractionSource() }
     val tint = if (selected) Colors.accent else Colors.ink
     GlassPopoverRow(

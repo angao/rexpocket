@@ -243,6 +243,7 @@ class ServerActionsTest {
                                 ),
                             )
                         }
+
                         "client.keymap" -> {
                             keymapCalls.incrementAndGet()
                             response.put(
@@ -251,23 +252,31 @@ class ServerActionsTest {
                                     .put("bindings", JSONArray())
                                     .put("diagnostics", JSONArray())
                                     .put("actions", currentActions.get())
-                                    .put("config", JSONObject().put("hash", currentHash.get()).put("instance_id", "inst-1")),
+                                    .put(
+                                        "config",
+                                        JSONObject().put("hash", currentHash.get()).put("instance_id", "inst-1"),
+                                    ),
                             )
                         }
+
                         "client.action" -> {
                             actionRequests += payload
                             response.put("payload", JSONObject().put("client_actions", JSONArray()))
                         }
+
                         "client.reply" -> {
                             replies += payload
                             response.put("payload", JSONObject())
                         }
+
                         else -> response.put("payload", JSONObject())
                     }
                     webSocket.send(response.toString())
                 }
             }
-            server.enqueue(MockResponse().withWebSocketUpgrade(listener).setHeader("Sec-WebSocket-Protocol", "rex.control.v1"))
+            server.enqueue(
+                MockResponse().withWebSocketUpgrade(listener).setHeader("Sec-WebSocket-Protocol", "rex.control.v1"),
+            )
 
             val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
             val session = PocketSession(Endpoint(server.hostName, server.port, plaintext = true))
@@ -302,8 +311,18 @@ class ServerActionsTest {
                     currentHash.set("hash-2")
                     currentActions.set(
                         JSONArray()
-                            .put(JSONObject().put("name", "leaf_open").put("kind", "lua").put("title", "Leaf: Open Document…").put("category", "Leaf"))
-                            .put(JSONObject().put("name", "leaf_play").put("kind", "lua").put("title", "Leaf: Read Aloud / Pause").put("category", "Leaf")),
+                            .put(
+                                JSONObject().put(
+                                    "name",
+                                    "leaf_open",
+                                ).put("kind", "lua").put("title", "Leaf: Open Document…").put("category", "Leaf"),
+                            )
+                            .put(
+                                JSONObject().put(
+                                    "name",
+                                    "leaf_play",
+                                ).put("kind", "lua").put("title", "Leaf: Read Aloud / Pause").put("category", "Leaf"),
+                            ),
                     )
                     ws.send(
                         JSONObject()
@@ -353,7 +372,11 @@ class ServerActionsTest {
                                                     .put("title", "Send questions to")
                                                     .put(
                                                         "items",
-                                                        JSONArray().put(JSONObject().put("id", "claude").put("title", "Claude Code")),
+                                                        JSONArray().put(
+                                                            JSONObject()
+                                                                .put("id", "claude")
+                                                                .put("title", "Claude Code"),
+                                                        ),
                                                     ),
                                             ),
                                     ),
@@ -418,7 +441,10 @@ class ServerActionsTest {
                                         JSONObject()
                                             .put("call_id", "prompt-3")
                                             .put("timeout_ms", 60_000)
-                                            .put("prompt", JSONObject().put("kind", "future_widget").put("title", "Future")),
+                                            .put(
+                                                "prompt",
+                                                JSONObject().put("kind", "future_widget").put("title", "Future"),
+                                            ),
                                     ),
                             )
                             .toString(),
@@ -470,7 +496,9 @@ class ServerActionsTest {
                     webSocket.send(response.toString())
                 }
             }
-            server.enqueue(MockResponse().withWebSocketUpgrade(listener).setHeader("Sec-WebSocket-Protocol", "rex.control.v1"))
+            server.enqueue(
+                MockResponse().withWebSocketUpgrade(listener).setHeader("Sec-WebSocket-Protocol", "rex.control.v1"),
+            )
             val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
             val session = PocketSession(Endpoint(server.hostName, server.port, plaintext = true))
             try {
@@ -547,7 +575,13 @@ class ServerActionsTest {
                             response.put(
                                 "payload",
                                 JSONObject()
-                                    .put("attach_all", JSONObject().put("sessions", JSONArray().put(JSONObject().put("session_id", "s1").put("label", "work"))))
+                                    .put(
+                                        "attach_all",
+                                        JSONObject().put(
+                                            "sessions",
+                                            JSONArray().put(JSONObject().put("session_id", "s1").put("label", "work")),
+                                        ),
+                                    )
                                     .put(
                                         "selected_session",
                                         JSONObject()
@@ -556,7 +590,9 @@ class ServerActionsTest {
                                     ),
                             )
                         }
+
                         "session.view" -> response.put("payload", buildView())
+
                         "client.keymap" -> {
                             response.put(
                                 "payload",
@@ -576,6 +612,7 @@ class ServerActionsTest {
                                     .put("config", JSONObject().put("hash", "h1").put("instance_id", "i1")),
                             )
                         }
+
                         "client.action" -> {
                             response.put("payload", JSONObject().put("client_actions", JSONArray()))
                             webSocket.send(response.toString())
@@ -606,12 +643,15 @@ class ServerActionsTest {
                             )
                             return
                         }
+
                         else -> response.put("payload", JSONObject())
                     }
                     webSocket.send(response.toString())
                 }
             }
-            server.enqueue(MockResponse().withWebSocketUpgrade(listener).setHeader("Sec-WebSocket-Protocol", "rex.control.v1"))
+            server.enqueue(
+                MockResponse().withWebSocketUpgrade(listener).setHeader("Sec-WebSocket-Protocol", "rex.control.v1"),
+            )
             val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
             val session = PocketSession(Endpoint(server.hostName, server.port, plaintext = true))
             try {
@@ -632,19 +672,17 @@ class ServerActionsTest {
         }
     }
 
-    private fun keymapPayload(hash: String, name: String): JSONObject =
-        JSONObject()
-            .put("bindings", JSONArray())
-            .put("diagnostics", JSONArray())
-            .put("actions", JSONArray().put(JSONObject().put("name", name).put("kind", "lua").put("title", name)))
-            .put("config", JSONObject().put("hash", hash).put("instance_id", "i1"))
+    private fun keymapPayload(hash: String, name: String): JSONObject = JSONObject()
+        .put("bindings", JSONArray())
+        .put("diagnostics", JSONArray())
+        .put("actions", JSONArray().put(JSONObject().put("name", name).put("kind", "lua").put("title", name)))
+        .put("config", JSONObject().put("hash", hash).put("instance_id", "i1"))
 
-    private fun keymapChangedEvent(seq: Int, hash: String): String =
-        JSONObject()
-            .put("type", "event")
-            .put("seq", seq)
-            .put("payload", JSONObject().put("type", "keymap_changed").put("payload", JSONObject().put("hash", hash)))
-            .toString()
+    private fun keymapChangedEvent(seq: Int, hash: String): String = JSONObject()
+        .put("type", "event")
+        .put("seq", seq)
+        .put("payload", JSONObject().put("type", "keymap_changed").put("payload", JSONObject().put("hash", hash)))
+        .toString()
 
     private fun withKeymapServer(
         onKeymap: (callNo: Int, webSocket: WebSocket, response: JSONObject, nextSeq: () -> Int) -> Unit,
@@ -671,21 +709,40 @@ class ServerActionsTest {
                             response.put("seq", seq.incrementAndGet()).put(
                                 "payload",
                                 JSONObject(
-                                    """{
-                                        "attach_all":{"sessions":[{"session_id":"s1","label":"dev"}]},
-                                        "selected_session":{"view":{"session_id":"s1","label":"dev","revision":1,"active_window_id":"w1",
-                                          "windows":[{"window_id":"w1","focused_block_id":"b1","layers":[{"blocks":[{"block_id":"b1"}]}]}]}}
-                                    }""",
+                                    """
+                                    {
+                                      "attach_all": {"sessions": [{"session_id": "s1", "label": "dev"}]},
+                                      "selected_session": {
+                                        "view": {
+                                          "session_id": "s1",
+                                          "label": "dev",
+                                          "revision": 1,
+                                          "active_window_id": "w1",
+                                          "windows": [{
+                                            "window_id": "w1",
+                                            "focused_block_id": "b1",
+                                            "layers": [{"blocks": [{"block_id": "b1"}]}]
+                                          }]
+                                        }
+                                      }
+                                    }
+                                    """.trimIndent(),
                                 ),
                             )
                             webSocket.send(response.toString())
                         }
-                        "client.keymap" -> onKeymap(keymapCalls.incrementAndGet(), webSocket, response) { seq.incrementAndGet() }
+
+                        "client.keymap" -> onKeymap(keymapCalls.incrementAndGet(), webSocket, response) {
+                            seq.incrementAndGet()
+                        }
+
                         else -> webSocket.send(response.put("payload", JSONObject()).toString())
                     }
                 }
             }
-            server.enqueue(MockResponse().withWebSocketUpgrade(listener).setHeader("Sec-WebSocket-Protocol", "rex.control.v1"))
+            server.enqueue(
+                MockResponse().withWebSocketUpgrade(listener).setHeader("Sec-WebSocket-Protocol", "rex.control.v1"),
+            )
             val session = PocketSession(Endpoint(server.hostName, server.port, plaintext = true))
             try {
                 withTimeout(10_000) {
@@ -721,16 +778,20 @@ class ServerActionsTest {
                             }
                         }.start()
                     }
+
                     2 -> {
                         secondStarted.complete(Unit)
                         runBlocking { releaseSecond.await() }
                         ws.send(response.put("payload", keymapPayload("H2", "action_v2")).toString())
                     }
+
                     else -> ws.send(response.put("payload", keymapPayload("H1", "action_v1")).toString())
                 }
             }) { session ->
                 while (calls.get() < 3) kotlinx.coroutines.delay(20)
-                val finalActions = session.state.first { it.serverActions.firstOrNull()?.name == "action_v1" }.serverActions
+                val finalActions = session.state.first {
+                    it.serverActions.firstOrNull()?.name == "action_v1"
+                }.serverActions
                 assertEquals(listOf("action_v1"), finalActions.map { it.name })
                 kotlinx.coroutines.delay(100)
                 assertEquals(3, calls.get())
@@ -751,8 +812,14 @@ class ServerActionsTest {
                     ws.send(response.put("payload", keymapPayload("H1", "v1")).toString())
                     ws.send(keymapChangedEvent(nextSeq(), "H2"))
                 }
+
                 2 -> {
-                    ws.send(response.put("error", JSONObject().put("code", "internal").put("message", "transient")).toString())
+                    ws.send(
+                        response.put(
+                            "error",
+                            JSONObject().put("code", "internal").put("message", "transient"),
+                        ).toString(),
+                    )
                     failedSecond.complete(Unit)
                     Thread {
                         runBlocking {
@@ -761,6 +828,7 @@ class ServerActionsTest {
                         }
                     }.start()
                 }
+
                 else -> ws.send(response.put("payload", keymapPayload("H2", "v2")).toString())
             }
         }) { session ->
@@ -786,7 +854,8 @@ class ServerActionsTest {
                         Thread {
                             runBlocking {
                                 secondStarted.await()
-                                // event_dropped triggers refreshKeymap(force = true) while call #2 (force = false) is in flight.
+                                // event_dropped triggers refreshKeymap(force = true) while
+                                // call #2 (force = false) is in flight.
                                 ws.send(
                                     JSONObject()
                                         .put("type", "event")
@@ -804,11 +873,13 @@ class ServerActionsTest {
                             }
                         }.start()
                     }
+
                     2 -> {
                         secondStarted.complete(Unit)
                         runBlocking { releaseSecond.await() }
                         ws.send(response.put("payload", keymapPayload("H2", "v2_stale")).toString())
                     }
+
                     else -> {
                         // Same hash H2, updated action name — must still publish because force = true was coalesced.
                         ws.send(response.put("payload", keymapPayload("H2", "v2_forced")).toString())

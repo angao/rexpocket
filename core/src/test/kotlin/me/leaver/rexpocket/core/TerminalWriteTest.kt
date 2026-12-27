@@ -30,6 +30,7 @@ class TerminalWriteTest {
                     targets += payload.getString("session_id") to payload.getString("block_id")
                     writes += payload.getJSONObject("args").getString("data")
                 }
+
                 "client.key" -> writes += "<Enter>"
             }
         }) { session ->
@@ -128,6 +129,7 @@ class TerminalWriteTest {
                         events += ev.getJSONObject("payload").getString("text")
                     }
                 }
+
                 "client.key" -> events += "<Enter>"
             }
         }) { session ->
@@ -139,47 +141,55 @@ class TerminalWriteTest {
         assertEquals(pasteText, events.dropLast(1).joinToString(""))
     }
 
-    private fun withSession(onRequest: (JSONObject, JSONObject) -> Unit, test: suspend (PocketSession) -> Unit) = runBlocking {
-        val limit = 2048
-        MockWebServer().use { server ->
-            val listener = object : WebSocketListener() {
-                override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
-                    webSocket.close(code, reason)
-                }
-
-                override fun onMessage(webSocket: WebSocket, text: String) {
-                    val message = JSONObject(text)
-                    if (message.getString("type") == "hello") {
-                        webSocket.send("""{"type":"welcome","limits":{"max_message_bytes":$limit}}""")
-                        return
+    private fun withSession(onRequest: (JSONObject, JSONObject) -> Unit, test: suspend (PocketSession) -> Unit) =
+        runBlocking {
+            val limit = 2048
+            MockWebServer().use { server ->
+                val listener = object : WebSocketListener() {
+                    override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
+                        webSocket.close(code, reason)
                     }
-                    val reply = JSONObject().put("type", "response").put("id", message.getString("id"))
-                    if (text.toByteArray().size > limit) {
-                        reply.put("error", JSONObject().put("message", "frame exceeds $limit bytes"))
-                    } else if (message.getString("method") == "session.bootstrap") {
-                        reply.put("payload", JSONObject("""{
+
+                    override fun onMessage(webSocket: WebSocket, text: String) {
+                        val message = JSONObject(text)
+                        if (message.getString("type") == "hello") {
+                            webSocket.send("""{"type":"welcome","limits":{"max_message_bytes":$limit}}""")
+                            return
+                        }
+                        val reply = JSONObject().put("type", "response").put("id", message.getString("id"))
+                        if (text.toByteArray().size > limit) {
+                            reply.put("error", JSONObject().put("message", "frame exceeds $limit bytes"))
+                        } else if (message.getString("method") == "session.bootstrap") {
+                            reply.put(
+                                "payload",
+                                JSONObject(
+                                    """{
                             "selected_session":{"view":{"session_id":"s","active_window_id":"w","windows":[
                               {"window_id":"w","focused_block_id":"b","layers":[{"blocks":[{"block_id":"b"}]}]}]}}
-                        }"""))
-                    } else {
-                        onRequest(message, reply)
+                        }""",
+                                ),
+                            )
+                        } else {
+                            onRequest(message, reply)
+                        }
+                        webSocket.send(reply.toString())
                     }
-                    webSocket.send(reply.toString())
                 }
-            }
-            server.enqueue(MockResponse().withWebSocketUpgrade(listener).setHeader("Sec-WebSocket-Protocol", "rex.control.v1"))
-            val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
-            val session = PocketSession(Endpoint(server.hostName, server.port, plaintext = true))
-            try {
-                withTimeout(15_000) {
-                    session.start(scope)
-                    session.awaitReady()
-                    test(session)
+                server.enqueue(
+                    MockResponse().withWebSocketUpgrade(listener).setHeader("Sec-WebSocket-Protocol", "rex.control.v1"),
+                )
+                val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+                val session = PocketSession(Endpoint(server.hostName, server.port, plaintext = true))
+                try {
+                    withTimeout(15_000) {
+                        session.start(scope)
+                        session.awaitReady()
+                        test(session)
+                    }
+                } finally {
+                    session.stop()
+                    scope.cancel()
                 }
-            } finally {
-                session.stop()
-                scope.cancel()
             }
         }
-    }
 }
