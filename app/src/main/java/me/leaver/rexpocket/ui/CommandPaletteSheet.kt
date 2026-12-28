@@ -49,17 +49,17 @@ internal fun CommandPaletteSheet(commands: List<PaletteCommand>, onDismiss: () -
         action()
     }
 
-    val needle = query.trim().lowercase()
+    val needle = query.trim()
     val filtered = remember(commands, needle) {
         if (needle.isEmpty()) {
             commands
         } else {
             commands.filter { cmd ->
-                cmd.label.lowercase().contains(needle) ||
-                    cmd.group.lowercase().contains(needle) ||
-                    cmd.subtitle?.lowercase()?.contains(needle) == true ||
-                    cmd.detail?.lowercase()?.contains(needle) == true ||
-                    cmd.keywords.lowercase().contains(needle)
+                cmd.label.contains(needle, ignoreCase = true) ||
+                    cmd.group.contains(needle, ignoreCase = true) ||
+                    cmd.subtitle?.contains(needle, ignoreCase = true) == true ||
+                    cmd.detail?.contains(needle, ignoreCase = true) == true ||
+                    cmd.keywords.contains(needle, ignoreCase = true)
             }
         }
     }

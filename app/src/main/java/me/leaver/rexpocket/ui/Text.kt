@@ -58,19 +58,14 @@ internal fun Text(
     style: TextStyle = LocalTextStyle.current,
 ) {
     val textColor = color.takeOrElse { style.color.takeOrElse { LocalContentColor.current } }
-    Text(
+    BasicText(
         text = text,
-        color = { textColor },
         modifier = modifier,
-        fontSize = fontSize,
-        fontWeight = fontWeight,
-        fontFamily = fontFamily,
-        textAlign = textAlign,
-        lineHeight = lineHeight,
+        style = mergeTextStyle(style, fontSize, fontWeight, fontFamily, textAlign, lineHeight),
         overflow = overflow,
         softWrap = softWrap,
         maxLines = maxLines,
-        style = style,
+        color = { textColor },
     )
 }
 

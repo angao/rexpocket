@@ -77,7 +77,9 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.kyant.backdrop.backdrops.layerBackdrop
+import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
 import me.leaver.rexpocket.R
 import me.leaver.rexpocket.core.ListedSession
@@ -125,7 +127,7 @@ internal fun SessionGridSheet(
     onSelectHost: (SavedHost) -> Unit,
     onAddHost: () -> Unit,
     onOpenActions: (sessionId: String) -> Unit,
-    hostStates: Map<String, PocketState> = emptyMap(),
+    hostStatesFlow: StateFlow<Map<String, PocketState>>? = null,
     hostIcon: HostIcon = HostIcon.Desktop,
 ) {
     var hostMenuOpen by remember { mutableStateOf(false) }
@@ -385,7 +387,7 @@ internal fun SessionGridSheet(
                     HostSwitcherPopover(
                         expanded = hostMenuOpen,
                         hosts = hosts,
-                        hostStates = hostStates,
+                        hostStatesFlow = hostStatesFlow,
                         currentHostId = hostId,
                         overlay = popoverOverlay,
                         onSelectHost = { host ->
@@ -481,7 +483,7 @@ private val HostMenuRowShape = RoundedCornerShape(Radius.card)
 private fun HostSwitcherPopover(
     expanded: Boolean,
     hosts: List<SavedHost>,
-    hostStates: Map<String, PocketState>,
+    hostStatesFlow: StateFlow<Map<String, PocketState>>?,
     currentHostId: String?,
     overlay: SheetOverlayState,
     onSelectHost: (SavedHost) -> Unit,
@@ -498,6 +500,7 @@ private fun HostSwitcherPopover(
         anchorGap = 12.dp,
         dimScale = 0.45f,
     ) {
+        val hostStates = hostStatesFlow?.collectAsStateWithLifecycle()?.value.orEmpty()
         Column(
             Modifier
                 .fillMaxWidth()

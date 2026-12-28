@@ -412,11 +412,13 @@ internal fun HomeActivityList(
 ) {
     val lifecycleOwner = LocalLifecycleOwner.current
     var nowMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
-    LaunchedEffect(lifecycleOwner) {
-        lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
-            while (true) {
-                nowMs = System.currentTimeMillis()
-                delay(30.seconds)
+    if (groups.isNotEmpty()) {
+        LaunchedEffect(lifecycleOwner) {
+            lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+                while (true) {
+                    nowMs = System.currentTimeMillis()
+                    delay(30.seconds)
+                }
             }
         }
     }

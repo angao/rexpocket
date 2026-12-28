@@ -234,6 +234,9 @@ class Updater(context: Context, private val baseHttp: () -> OkHttpClient = { OkH
                                 val read = input.read(buffer)
                                 if (read < 0) break
                                 received += read
+                                if (received > MAX_APK_BYTES) {
+                                    throw IOException("download exceeded maximum allowed size ($MAX_APK_BYTES bytes)")
+                                }
                                 if (apk.size > 0 && received > apk.size) {
                                     throw IOException("download exceeded declared size (${apk.size} bytes)")
                                 }
@@ -314,5 +317,6 @@ class Updater(context: Context, private val baseHttp: () -> OkHttpClient = { OkH
         const val KEY_CHECKED_AT = "update.checkedAt"
         const val KEY_CHANNEL = "update.channel"
         const val CHECK_INTERVAL_MS = 24 * 60 * 60 * 1000L
+        const val MAX_APK_BYTES = 256L * 1024 * 1024
     }
 }

@@ -247,7 +247,7 @@ internal fun TermScreen(
     /** Host ID of this terminal for filtering any pending undo-able tab close. */
     hostId: String? = null,
     hosts: List<SavedHost> = emptyList(),
-    hostStates: Map<String, PocketState> = emptyMap(),
+    hostStatesFlow: StateFlow<Map<String, PocketState>>? = null,
     pendingTabClose: PendingTabClose? = null,
     /** False when the Home sidebar is already showing the undo pill beside this terminal. */
     showTabClosedUndo: Boolean = true,
@@ -1104,7 +1104,7 @@ internal fun TermScreen(
                         view = activeView,
                         hostId = hostId,
                         hosts = hosts,
-                        hostStates = hostStates,
+                        hostStatesFlow = hostStatesFlow,
                         hostLabel = hostLabel ?: state.endpointLabel,
                         hostIcon = hostIcon,
                         onDismiss = { sheet = null },

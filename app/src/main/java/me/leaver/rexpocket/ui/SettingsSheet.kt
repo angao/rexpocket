@@ -640,8 +640,8 @@ private fun SheetScope.SettingsSearchResults(
     }
     val matches = remember(entries, query) {
         entries.filter { entry ->
-            entry.label.lowercase().contains(query) ||
-                entry.searchTerms.any { it.lowercase().contains(query) }
+            entry.label.contains(query, ignoreCase = true) ||
+                entry.searchTerms.any { it.contains(query, ignoreCase = true) }
         }
     }
     if (matches.isEmpty()) {

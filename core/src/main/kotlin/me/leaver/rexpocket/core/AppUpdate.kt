@@ -155,7 +155,7 @@ data class AppRelease(val tag: String, val version: AppVersion, val preRelease: 
                 val name = asset.optNullableString("name") ?: return@forEachObject
                 if (!name.endsWith(".apk")) return@forEachObject
                 val url = asset.optNullableString("browser_download_url") ?: return@forEachObject
-                if (url.isEmpty()) return@forEachObject
+                if (!url.startsWith("https://", ignoreCase = true)) return@forEachObject
                 return UpdateApk(
                     name = name,
                     url = url,

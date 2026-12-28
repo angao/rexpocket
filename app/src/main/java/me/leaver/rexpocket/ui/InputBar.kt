@@ -493,11 +493,7 @@ internal fun ComposeInputBar(
  * The stick's face shows above the bar while it is held, so the finger does not hide which way it
  * points. The gesture is the stick's own, so the bar and the pane never take it for a scroll.
  */
-private sealed interface StickGesture {
-    data object Idle : StickGesture
-    data object Pressed : StickGesture
-    data class Steering(val direction: String?, val knob: Offset) : StickGesture
-}
+private enum class StickPhase { Idle, Pressed, Steering }
 
 private val ARROW_KEYS = listOf(
     BuiltinKey.ArrowLeft,
@@ -533,7 +529,9 @@ private fun aboveAnchorPositionProvider(
 
 @Composable
 private fun ArrowStick(dismissKey: Any, modifier: Modifier = Modifier, onArrow: (String) -> Unit) {
-    var gesture by remember { mutableStateOf<StickGesture>(StickGesture.Idle) }
+    var phase by remember { mutableStateOf(StickPhase.Idle) }
+    var steerDirection by remember { mutableStateOf<String?>(null) }
+    var steerKnob by remember { mutableStateOf(Offset.Zero) }
     var pinned by remember { mutableStateOf(false) }
     LaunchedEffect(dismissKey) {
         pinned = false
@@ -549,7 +547,7 @@ private fun ArrowStick(dismissKey: Any, modifier: Modifier = Modifier, onArrow: 
         // Kept off the screen's edge, where the system's back gesture lives.
         aboveAnchorPositionProvider(edgePx = edge, gap = { it.height / 3 })
     }
-    val active = gesture != StickGesture.Idle || pinned
+    val active = phase != StickPhase.Idle || pinned
     Box(
         modifier.clip(CircleShape)
             .background(if (active) Colors.keyOn else Colors.clear)
@@ -574,7 +572,7 @@ private fun ArrowStick(dismissKey: Any, modifier: Modifier = Modifier, onArrow: 
                         // Taken before the parents see it, so a slide is the stick's, not a scroll.
                         val down = awaitFirstDown(pass = PointerEventPass.Initial)
                         down.consume()
-                        gesture = StickGesture.Pressed
+                        phase = StickPhase.Pressed
                         var repeating: Job? = null
                         var tapped = false
                         try {
@@ -588,15 +586,16 @@ private fun ArrowStick(dismissKey: Any, modifier: Modifier = Modifier, onArrow: 
                                     // or puts it away.
                                     val inside = change.position.x in 0f..size.width.toFloat() &&
                                         change.position.y in 0f..size.height.toFloat()
-                                    tapped = gesture !is StickGesture.Steering && inside
+                                    tapped = phase != StickPhase.Steering && inside
                                     break
                                 }
                                 val delta = change.position - down.position
-                                val prevSteering = gesture as? StickGesture.Steering
-                                if (prevSteering == null && delta.getDistance() < config.touchSlop) continue
-                                val prevDir = prevSteering?.direction
+                                if (phase != StickPhase.Steering && delta.getDistance() < config.touchSlop) continue
+                                val prevDir = if (phase == StickPhase.Steering) steerDirection else null
                                 val next = stickDirection(delta, deadZone, prevDir)
-                                gesture = StickGesture.Steering(next, delta)
+                                steerDirection = next
+                                steerKnob = delta
+                                if (phase != StickPhase.Steering) phase = StickPhase.Steering
                                 if (next != prevDir) {
                                     repeating?.cancel()
                                     repeating = null
@@ -621,7 +620,9 @@ private fun ArrowStick(dismissKey: Any, modifier: Modifier = Modifier, onArrow: 
                             }
                         } finally {
                             repeating?.cancel()
-                            gesture = StickGesture.Idle
+                            phase = StickPhase.Idle
+                            steerDirection = null
+                            steerKnob = Offset.Zero
                         }
                         if (tapped) pinned = !pinned
                     }
@@ -630,7 +631,7 @@ private fun ArrowStick(dismissKey: Any, modifier: Modifier = Modifier, onArrow: 
         contentAlignment = Alignment.Center,
     ) {
         Glyph(R.drawable.ic_joystick, if (active) Colors.accent else Colors.ink, size = 22.dp)
-        if (gesture is StickGesture.Steering) {
+        if (phase == StickPhase.Steering) {
             Popup(
                 popupPositionProvider = above,
                 properties = PopupProperties(focusable = false, clippingEnabled = false),
@@ -638,8 +639,8 @@ private fun ArrowStick(dismissKey: Any, modifier: Modifier = Modifier, onArrow: 
                 CompositionLocalProvider(LocalGlassBackdrop provides null) {
                     Box(Modifier.padding(10.dp)) {
                         StickFace(
-                            direction = { (gesture as? StickGesture.Steering)?.direction },
-                            knob = { (gesture as? StickGesture.Steering)?.knob ?: Offset.Zero },
+                            direction = { steerDirection },
+                            knob = { steerKnob },
                             deadZone = deadZone,
                         )
                     }

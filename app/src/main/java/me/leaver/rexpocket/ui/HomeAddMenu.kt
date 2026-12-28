@@ -70,7 +70,7 @@ internal fun HomeAddMenu(
     expanded: Boolean,
     hosts: List<SavedHost>,
     hostStates: Map<String, PocketState>,
-    sessionGroups: List<AddMenuSessionGroup>,
+    cachedSessions: (String) -> List<ListedSession>,
     overlay: SheetOverlayState,
     onNewTab: (SavedHost, String) -> Unit,
     onNewSession: (SavedHost) -> Unit,
@@ -104,6 +104,9 @@ internal fun HomeAddMenu(
         },
         onExitFinished = { page = AddMenuPage.Root },
     ) {
+        val sessionGroups = remember(hosts, hostStates, cachedSessions) {
+            buildAddMenuSessionGroups(hosts, hostStates, cachedSessions)
+        }
         AnimatedContent(
             targetState = page,
             transitionSpec = { popoverPageTransition(forward = targetState != AddMenuPage.Root) },

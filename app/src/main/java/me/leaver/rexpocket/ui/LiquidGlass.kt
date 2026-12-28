@@ -5,6 +5,7 @@ import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.LinearOutSlowInEasing
 import androidx.compose.animation.core.VectorConverter
 import androidx.compose.animation.core.VisibilityThreshold
+import androidx.compose.animation.core.animate
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.IndicationNodeFactory
@@ -385,35 +386,55 @@ private val DragOutSpring =
 @Stable
 private class LiquidTouchState(private val scope: CoroutineScope) {
     val press = Animatable(0f)
-    private val drag = Animatable(Offset.Zero, Offset.VectorConverter)
     val wave = Animatable(1f)
     var origin by mutableStateOf(Offset.Zero)
         private set
+    var dragOffset by mutableStateOf(Offset.Zero)
+        private set
     private var anchor = Offset.Zero
-
-    val dragOffset: Offset get() = drag.value
+    private var waveJob: Job? = null
+    private var pressJob: Job? = null
+    private var dragJob: Job? = null
 
     fun down(position: Offset, lift: Boolean, animateWave: Boolean) {
         origin = position
         if (animateWave) {
-            scope.launch {
+            waveJob?.cancel()
+            waveJob = scope.launch {
                 wave.snapTo(0f)
                 wave.animateTo(1f, tween(GLASS_WAVE_MS, easing = LinearOutSlowInEasing))
             }
         }
         if (!lift) return
         anchor = position
-        scope.launch(start = CoroutineStart.UNDISPATCHED) { drag.snapTo(Offset.Zero) }
-        scope.launch { press.animateTo(1f, LiftInSpring) }
+        dragJob?.cancel()
+        dragJob = null
+        dragOffset = Offset.Zero
+        pressJob?.cancel()
+        pressJob = scope.launch { press.animateTo(1f, LiftInSpring) }
     }
 
     fun move(position: Offset) {
-        scope.launch(start = CoroutineStart.UNDISPATCHED) { drag.snapTo(position - anchor) }
+        dragOffset = position - anchor
     }
 
     fun release() {
-        scope.launch { press.animateTo(0f, LiftOutSpring) }
-        scope.launch { drag.animateTo(Offset.Zero, DragOutSpring) }
+        pressJob?.cancel()
+        pressJob = scope.launch { press.animateTo(0f, LiftOutSpring) }
+        val start = dragOffset
+        dragJob?.cancel()
+        if (start == Offset.Zero) {
+            dragJob = null
+            return
+        }
+        dragJob = scope.launch {
+            animate(
+                typeConverter = Offset.VectorConverter,
+                initialValue = start,
+                targetValue = Offset.Zero,
+                animationSpec = DragOutSpring,
+            ) { value, _ -> dragOffset = value }
+        }
     }
 }
 
@@ -444,11 +465,12 @@ private fun Modifier.liquidTouchInput(
 
 /** Swell under the finger, rubber-band lean after it, and stretch along the drag. */
 private fun GraphicsLayerScope.liquidLift(state: LiquidTouchState) {
+    val p = state.press.value
+    val o = state.dragOffset
+    if (p == 0f && o == Offset.Zero) return
     val w = size.width
     val h = size.height
     if (w <= 0f || h <= 0f) return
-    val p = state.press.value
-    val o = state.dragOffset
     val minSide = minOf(w, h)
     val maxSide = maxOf(w, h)
     val liftPx = GLASS_LIFT.toPx()
@@ -912,7 +934,6 @@ private class OuterGlassShadowNode(
     }
 
     override fun onAttach() {
-        ensureLayer()
         layerRecorded = false
         dirty = true
     }
@@ -1074,16 +1095,21 @@ internal fun Modifier.liquidGlass(
     val lift = touch == GlassTouch.Lift
     val liveBackdrop = LocalGlassBackdrop.current
     val touchActive = lift || (touch != GlassTouch.None && liveBackdrop != null)
-    val touchState = rememberLiquidTouchState()
+    val touchState = if (touchActive) rememberLiquidTouchState() else null
     if (liveBackdrop == null) {
         // Popups without a live backdrop: render a crisp high-opacity frosted pill without running
         // GPU blur/lens refraction over a flat solid color.
         val fill = surfaceColor ?: Colors.glassFillSolid
         val rim = glassSheetRimBrush(dark)
         val sheen = if (dark) GlassSheenDark else GlassSheenLight
-        return this
-            .liquidTouchInput(touchState, enabled = touchActive, lift = lift, animateWave = false)
-            .graphicsLayer { liquidLift(touchState) }
+        val interactive = if (touchState != null) {
+            this
+                .liquidTouchInput(touchState, enabled = true, lift = true, animateWave = false)
+                .graphicsLayer { liquidLift(touchState) }
+        } else {
+            this
+        }
+        return interactive
             .then(
                 if (elevation > 0.dp) {
                     Modifier.shadow(
@@ -1114,13 +1140,14 @@ internal fun Modifier.liquidGlass(
         refractionHeight,
         refractionAmount,
         dark,
+        lift,
         touchState,
     ) {
         Modifier.drawBackdrop(
             backdrop = liveBackdrop,
             shape = { shape },
             effects = {
-                val p = touchState.press.value
+                val p = if (lift && touchState != null) touchState.press.value else 0f
                 vibrancy()
                 blur(blurRadius.toPx())
                 lens(
@@ -1129,10 +1156,10 @@ internal fun Modifier.liquidGlass(
                     depthEffect = true,
                     chromaticAberration = true,
                 )
-                liquidWave(touchState)
+                if (touchState != null) liquidWave(touchState)
             },
             highlight = {
-                val p = touchState.press.value
+                val p = if (lift && touchState != null) touchState.press.value else 0f
                 Highlight(
                     width = 0.6.dp,
                     blurRadius = 0.35.dp,
@@ -1152,15 +1179,25 @@ internal fun Modifier.liquidGlass(
             } else {
                 null
             },
-            layerBlock = { liquidLift(touchState) },
+            layerBlock = if (lift && touchState != null) {
+                { liquidLift(touchState) }
+            } else {
+                null
+            },
             onDrawSurface = { drawRect(currentTint.value) },
         )
     }
     return this
-        .liquidTouchInput(touchState, enabled = touchActive, lift = lift, animateWave = true)
+        .then(
+            if (touchState != null) {
+                Modifier.liquidTouchInput(touchState, enabled = true, lift = lift, animateWave = true)
+            } else {
+                Modifier
+            },
+        )
         .then(backdropModifier)
         .border(0.5.dp, if (dark) Color(0x0DFFFFFF) else Color(0x100E1A16), shape)
-        .glassVolume(shape, dark) { touchState.press.value }
+        .glassVolume(shape, dark) { if (lift && touchState != null) touchState.press.value else 0f }
 }
 
 internal fun sheetCardBorderColor(dark: Boolean): Color = if (dark) Color(0x0DFFFFFF) else Color(0x0E0E1A16)

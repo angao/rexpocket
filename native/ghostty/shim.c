@@ -21,6 +21,8 @@ typedef struct RpTerminal {
   uint16_t last_cols, last_rows;
   uint8_t last_fg[3], last_bg[3];
   uint8_t has_frame;
+  GhosttyCell blank_raw;
+  uint8_t has_blank_raw;
   uint32_t *graphemes;
   size_t graphemes_cap;
 } RpTerminal;
@@ -802,6 +804,24 @@ int rp_image_pixels(RpTerminal *t, uint32_t image_id, uint32_t *width,
   return 0;
 }
 
+static int select_row_cell(RpTerminal *t, int *row_cells_loaded,
+                           int *cell_selected, uint16_t x) {
+  if (!*row_cells_loaded) {
+    int r = ghostty_render_state_row_get(
+        t->rows, GHOSTTY_RENDER_STATE_ROW_DATA_CELLS, &t->cells);
+    if (r != 0)
+      return r;
+    *row_cells_loaded = 1;
+  }
+  if (!*cell_selected) {
+    int r = ghostty_render_state_row_cells_select(t->cells, x);
+    if (r != 0)
+      return r;
+    *cell_selected = 1;
+  }
+  return 0;
+}
+
 int rp_frame(RpTerminal *t, RpFrame *frame, int force_full, int *out_dirty,
              RowBeginFn on_row, CellFn callback, int images_cached,
              uint64_t cached_images_gen, ImageFn images, void *userdata) {
@@ -877,7 +897,7 @@ int rp_frame(RpTerminal *t, RpFrame *frame, int force_full, int *out_dirty,
       if (on_row)
         on_row(userdata, y);
       GhosttyRow raw_row = 0;
-      bool wrapped = false, row_has_link = false;
+      bool wrapped = false, row_has_link = false, row_styled = true;
       r = ghostty_render_state_row_get(
           t->rows, GHOSTTY_RENDER_STATE_ROW_DATA_RAW, &raw_row);
       if (r != 0)
@@ -888,30 +908,43 @@ int rp_frame(RpTerminal *t, RpFrame *frame, int force_full, int *out_dirty,
       r = ghostty_row_get(raw_row, GHOSTTY_ROW_DATA_HYPERLINK, &row_has_link);
       if (r != 0)
         break;
-      uint32_t row_flags = wrapped ? RP_CELL_WRAPPED : 0u;
-      r = ghostty_render_state_row_get(
-          t->rows, GHOSTTY_RENDER_STATE_ROW_DATA_CELLS, &t->cells);
+      r = ghostty_row_get(raw_row, GHOSTTY_ROW_DATA_STYLED, &row_styled);
       if (r != 0)
         break;
-      uint16_t x = 0;
-      while (ghostty_render_state_row_cells_next(t->cells)) {
+      uint32_t row_flags = wrapped ? RP_CELL_WRAPPED : 0u;
+      GhosttyCellsView raw_cells = {0};
+      r = ghostty_render_state_row_get(
+          t->rows, GHOSTTY_RENDER_STATE_ROW_DATA_CELLS_RAW, &raw_cells);
+      if (r != 0)
+        break;
+      int row_cells_loaded = 0;
+      int has_cached_style = 0;
+      GhosttyStyleId cached_style_id = 0;
+      GhosttyColorRgb cached_fg = default_fg, cached_bg = default_bg,
+                      cached_ul_rgb = {0};
+      int cached_has_ul = 0;
+      uint32_t cached_sflags = 0;
+      for (size_t xi = 0; xi < raw_cells.len; xi++) {
+        uint16_t x = (uint16_t)xi;
+        GhosttyCell raw = raw_cells.ptr[xi];
+        // Fast-skip canonical empty cells in one compare without hardcoding bit positions.
+        if (t->has_blank_raw && raw == t->blank_raw && !(x == 0 && wrapped)) {
+          continue;
+        }
         GhosttyCellContentTag content_tag = GHOSTTY_CELL_CONTENT_CODEPOINT;
         GhosttyCellWide wide = GHOSTTY_CELL_WIDE_NARROW;
         bool has_styling = false;
         bool has_link = false;
         uint32_t single_cp = 0;
         uint8_t width = 1;
-        GhosttyCell raw = 0;
-        r = ghostty_render_state_row_cells_get(
-            t->cells, GHOSTTY_RENDER_STATE_ROW_CELLS_DATA_RAW, &raw);
-        if (r != 0)
-          goto done;
         r = ghostty_cell_get(raw, GHOSTTY_CELL_DATA_CONTENT_TAG, &content_tag);
         if (r != 0)
           goto done;
-        r = ghostty_cell_get(raw, GHOSTTY_CELL_DATA_HAS_STYLING, &has_styling);
-        if (r != 0)
-          goto done;
+        if (row_styled) {
+          r = ghostty_cell_get(raw, GHOSTTY_CELL_DATA_HAS_STYLING, &has_styling);
+          if (r != 0)
+            goto done;
+        }
         r = ghostty_cell_get(raw, GHOSTTY_CELL_DATA_WIDE, &wide);
         if (r != 0)
           goto done;
@@ -932,10 +965,23 @@ int rp_frame(RpTerminal *t, RpFrame *frame, int force_full, int *out_dirty,
             goto done;
         }
         if (content_tag == GHOSTTY_CELL_CONTENT_CODEPOINT && !has_styling &&
-            single_cp == 0 && width == 1 && !has_link && !(x == 0 && wrapped)) {
-          x++;
-          continue;
+            single_cp == 0 && width == 1 && !has_link) {
+          if (!t->has_blank_raw) {
+            GhosttyCellSemanticContent semantic = GHOSTTY_CELL_SEMANTIC_OUTPUT;
+            bool is_protected = false;
+            if (ghostty_cell_get(raw, GHOSTTY_CELL_DATA_SEMANTIC_CONTENT,
+                                 &semantic) == 0 &&
+                ghostty_cell_get(raw, GHOSTTY_CELL_DATA_PROTECTED,
+                                 &is_protected) == 0 &&
+                semantic == GHOSTTY_CELL_SEMANTIC_OUTPUT && !is_protected) {
+              t->blank_raw = raw;
+              t->has_blank_raw = 1;
+            }
+          }
+          if (!(x == 0 && wrapped))
+            continue;
         }
+        int cell_selected = 0;
         uint32_t count = 0;
         const uint32_t *graphemes = NULL;
         if (content_tag == GHOSTTY_CELL_CONTENT_CODEPOINT) {
@@ -944,6 +990,9 @@ int rp_frame(RpTerminal *t, RpFrame *frame, int force_full, int *out_dirty,
             graphemes = &single_cp;
           }
         } else if (content_tag == GHOSTTY_CELL_CONTENT_CODEPOINT_GRAPHEME) {
+          r = select_row_cell(t, &row_cells_loaded, &cell_selected, x);
+          if (r != 0)
+            goto done;
           r = ghostty_render_state_row_cells_get(
               t->cells, GHOSTTY_RENDER_STATE_ROW_CELLS_DATA_GRAPHEMES_LEN,
               &count);
@@ -980,6 +1029,9 @@ int rp_frame(RpTerminal *t, RpFrame *frame, int force_full, int *out_dirty,
           int bg_default = 1;
           if (content_tag == GHOSTTY_CELL_CONTENT_BG_COLOR_PALETTE ||
               content_tag == GHOSTTY_CELL_CONTENT_BG_COLOR_RGB) {
+            r = select_row_cell(t, &row_cells_loaded, &cell_selected, x);
+            if (r != 0)
+              goto done;
             bg_default =
                 ghostty_render_state_row_cells_get(
                     t->cells, GHOSTTY_RENDER_STATE_ROW_CELLS_DATA_BG_COLOR,
@@ -987,69 +1039,105 @@ int rp_frame(RpTerminal *t, RpFrame *frame, int force_full, int *out_dirty,
           }
           flags |= RP_CELL_FG_DEFAULT | (bg_default ? RP_CELL_BG_DEFAULT : 0u);
         } else {
-          GhosttyStyle style = {0};
-          r = ghostty_render_state_row_cells_get(
-              t->cells, GHOSTTY_RENDER_STATE_ROW_CELLS_DATA_STYLE, &style);
-          if (r != 0)
-            goto done;
-          // No explicit color is reported as NO_VALUE/INVALID_VALUE; retain
-          // resolved defaults.
-          int fg_default =
-              ghostty_render_state_row_cells_get(
-                  t->cells, GHOSTTY_RENDER_STATE_ROW_CELLS_DATA_FG_COLOR,
-                  &fg) != 0;
-          int bg_default =
-              ghostty_render_state_row_cells_get(
-                  t->cells, GHOSTTY_RENDER_STATE_ROW_CELLS_DATA_BG_COLOR,
-                  &bg) != 0;
-          uint32_t ul_style = (uint32_t)GHOSTTY_STYLE_UNDERLINE(style) & 0x7u;
-          if (ul_style != GHOSTTY_SGR_UNDERLINE_NONE) {
-            if (style.underline_color.tag == GHOSTTY_STYLE_COLOR_RGB) {
-              ul_rgb = style.underline_color.value.rgb;
+          GhosttyStyleId style_id = 0;
+          int can_cache_style =
+              content_tag == GHOSTTY_CELL_CONTENT_CODEPOINT ||
+              content_tag == GHOSTTY_CELL_CONTENT_CODEPOINT_GRAPHEME;
+          if (can_cache_style) {
+            r = ghostty_cell_get(raw, GHOSTTY_CELL_DATA_STYLE_ID, &style_id);
+            if (r != 0)
+              goto done;
+          }
+          if (can_cache_style && has_cached_style &&
+              style_id == cached_style_id) {
+            fg = cached_fg;
+            bg = cached_bg;
+            if (cached_has_ul) {
+              ul_rgb = cached_ul_rgb;
               ul_ptr = (const uint8_t *)&ul_rgb;
-              flags |= RP_CELL_HAS_UL_COLOR;
-            } else if (style.underline_color.tag ==
-                       GHOSTTY_STYLE_COLOR_PALETTE) {
-              if (!palette_loaded) {
-                ghostty_color_palette_default(palette);
-                ghostty_render_state_get(
-                    t->render, GHOSTTY_RENDER_STATE_DATA_COLOR_PALETTE,
-                    palette);
-                palette_loaded = 1;
+            }
+            flags |= cached_sflags;
+          } else {
+            r = select_row_cell(t, &row_cells_loaded, &cell_selected, x);
+            if (r != 0)
+              goto done;
+            GhosttyStyle style = {0};
+            r = ghostty_render_state_row_cells_get(
+                t->cells, GHOSTTY_RENDER_STATE_ROW_CELLS_DATA_STYLE, &style);
+            if (r != 0)
+              goto done;
+            // No explicit color is reported as NO_VALUE/INVALID_VALUE; retain
+            // resolved defaults.
+            int fg_default =
+                ghostty_render_state_row_cells_get(
+                    t->cells, GHOSTTY_RENDER_STATE_ROW_CELLS_DATA_FG_COLOR,
+                    &fg) != 0;
+            int bg_default =
+                ghostty_render_state_row_cells_get(
+                    t->cells, GHOSTTY_RENDER_STATE_ROW_CELLS_DATA_BG_COLOR,
+                    &bg) != 0;
+            uint32_t ul_style = (uint32_t)GHOSTTY_STYLE_UNDERLINE(style) & 0x7u;
+            uint32_t ul_flag = 0u;
+            if (ul_style != GHOSTTY_SGR_UNDERLINE_NONE) {
+              if (style.underline_color.tag == GHOSTTY_STYLE_COLOR_RGB) {
+                ul_rgb = style.underline_color.value.rgb;
+                ul_ptr = (const uint8_t *)&ul_rgb;
+                ul_flag = RP_CELL_HAS_UL_COLOR;
+              } else if (style.underline_color.tag ==
+                         GHOSTTY_STYLE_COLOR_PALETTE) {
+                if (!palette_loaded) {
+                  ghostty_color_palette_default(palette);
+                  ghostty_render_state_get(
+                      t->render, GHOSTTY_RENDER_STATE_DATA_COLOR_PALETTE,
+                      palette);
+                  palette_loaded = 1;
+                }
+                ul_rgb = palette[style.underline_color.value.palette];
+                ul_ptr = (const uint8_t *)&ul_rgb;
+                ul_flag = RP_CELL_HAS_UL_COLOR;
               }
-              ul_rgb = palette[style.underline_color.value.palette];
-              ul_ptr = (const uint8_t *)&ul_rgb;
-              flags |= RP_CELL_HAS_UL_COLOR;
+            }
+            uint32_t sflags =
+                ul_flag |
+                ((style.flags & GHOSTTY_STYLE_FLAG_BOLD) ? RP_CELL_BOLD : 0) |
+                ((style.flags & GHOSTTY_STYLE_FLAG_ITALIC) ? RP_CELL_ITALIC
+                                                           : 0) |
+                ((style.flags & GHOSTTY_STYLE_FLAG_FAINT) ? RP_CELL_FAINT : 0) |
+                ((style.flags & GHOSTTY_STYLE_FLAG_BLINK) ? RP_CELL_BLINK : 0) |
+                ((style.flags & GHOSTTY_STYLE_FLAG_INVERSE) ? RP_CELL_INVERSE
+                                                            : 0) |
+                ((style.flags & GHOSTTY_STYLE_FLAG_INVISIBLE)
+                     ? RP_CELL_INVISIBLE
+                     : 0) |
+                ((style.flags & GHOSTTY_STYLE_FLAG_STRIKETHROUGH)
+                     ? RP_CELL_STRIKETHROUGH
+                     : 0) |
+                ((style.flags & GHOSTTY_STYLE_FLAG_OVERLINE) ? RP_CELL_OVERLINE
+                                                             : 0) |
+                (ul_style != GHOSTTY_SGR_UNDERLINE_NONE ? RP_CELL_UNDERLINE
+                                                        : 0) |
+                (ul_style << RP_CELL_UNDERLINE_STYLE_SHIFT) |
+                (fg_default ? RP_CELL_FG_DEFAULT : 0u) |
+                (bg_default ? RP_CELL_BG_DEFAULT : 0u);
+            flags |= sflags;
+            if (can_cache_style) {
+              has_cached_style = 1;
+              cached_style_id = style_id;
+              cached_fg = fg;
+              cached_bg = bg;
+              cached_ul_rgb = ul_rgb;
+              cached_has_ul = ul_ptr != NULL;
+              cached_sflags = sflags;
             }
           }
-          uint32_t sflags =
-              ((style.flags & GHOSTTY_STYLE_FLAG_BOLD) ? RP_CELL_BOLD : 0) |
-              ((style.flags & GHOSTTY_STYLE_FLAG_ITALIC) ? RP_CELL_ITALIC : 0) |
-              ((style.flags & GHOSTTY_STYLE_FLAG_FAINT) ? RP_CELL_FAINT : 0) |
-              ((style.flags & GHOSTTY_STYLE_FLAG_BLINK) ? RP_CELL_BLINK : 0) |
-              ((style.flags & GHOSTTY_STYLE_FLAG_INVERSE) ? RP_CELL_INVERSE
-                                                          : 0) |
-              ((style.flags & GHOSTTY_STYLE_FLAG_INVISIBLE) ? RP_CELL_INVISIBLE
-                                                            : 0) |
-              ((style.flags & GHOSTTY_STYLE_FLAG_STRIKETHROUGH)
-                   ? RP_CELL_STRIKETHROUGH
-                   : 0) |
-              ((style.flags & GHOSTTY_STYLE_FLAG_OVERLINE) ? RP_CELL_OVERLINE
-                                                           : 0) |
-              (ul_style != GHOSTTY_SGR_UNDERLINE_NONE ? RP_CELL_UNDERLINE : 0) |
-              (ul_style << RP_CELL_UNDERLINE_STYLE_SHIFT) |
-              (fg_default ? RP_CELL_FG_DEFAULT : 0u) |
-              (bg_default ? RP_CELL_BG_DEFAULT : 0u);
-          flags |= sflags;
         }
-        uint16_t cx = x++;
         // TerminalFrame.parse pre-fills the viewport with default blank cells, so omit unchanged ones.
         if (count == 0 && width == 1 && !has_link &&
             (flags & RP_CELL_STYLE_MASK) == RP_CELL_DEFAULT_STYLE &&
-            (cx != 0 || (flags & RP_CELL_WRAPPED) == 0)) {
+            (x != 0 || (flags & RP_CELL_WRAPPED) == 0)) {
           continue;
         }
-        callback(userdata, cx, y, graphemes, count, (const uint8_t *)&fg,
+        callback(userdata, x, y, graphemes, count, (const uint8_t *)&fg,
                  (const uint8_t *)&bg, ul_ptr, flags, width, has_link ? 1 : 0);
       }
       if (full)

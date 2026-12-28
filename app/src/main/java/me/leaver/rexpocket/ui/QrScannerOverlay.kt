@@ -174,6 +174,8 @@ internal fun QrScannerSheetContent(
                                             if (!disposed.get()) invalidNotice = true
                                         }
                                     }
+                                } catch (e: Exception) {
+                                    Log.w(QR_LOG_TAG, "Skipping malformed camera frame", e)
                                 } finally {
                                     image.close()
                                 }
@@ -338,6 +340,7 @@ private class QrFrameDecoder {
         val buf = plane.buffer
         buf.rewind()
         if (rowStride == width) {
+            if (buf.remaining() < needed) return null
             buf.get(yBuffer, 0, needed)
         } else {
             if (rowBuffer.size < rowStride) rowBuffer = ByteArray(rowStride)

@@ -403,7 +403,6 @@ private fun TerminalPaneHost(
 ) {
     val model = rexViewModel()
     val hosts by model.hosts.collectAsStateWithLifecycle()
-    val hostStates by model.hostStates.collectAsStateWithLifecycle()
     val terminal by model.terminalUi.collectAsStateWithLifecycle()
     val sidebarCollapsed by model.sidebarCollapsed.collectAsStateWithLifecycle()
     val keyBar by model.keyBar.collectAsStateWithLifecycle()
@@ -504,7 +503,7 @@ private fun TerminalPaneHost(
             hostIcon = hostIcon,
             hostId = terminalHostId,
             hosts = hosts,
-            hostStates = hostStates,
+            hostStatesFlow = model.hostStates,
             pendingTabClose = pendingTabClose,
             showTabClosedUndo = !embedded || sidebarCollapsed,
             targetSessionId = target?.sessionId,

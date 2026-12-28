@@ -241,7 +241,7 @@ internal fun SessionTopBar(
                         Spacer(Modifier.width(6.dp))
                     }
                     Text(
-                        view?.label ?: phaseText(state.copy(phase = displayPhase)),
+                        view?.label ?: phaseText(displayPhase, state.endpointLabel),
                         color = Colors.muted,
                         fontSize = TextStyles.label,
                         maxLines = 1,

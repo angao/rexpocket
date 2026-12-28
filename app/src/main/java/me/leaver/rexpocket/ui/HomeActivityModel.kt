@@ -199,10 +199,10 @@ internal fun buildActivityGroups(
                 ) ?: continue
                 val title = resolveTabTitle(view, window, state, numberFallback = numberFallback)
                 if (q.isNotEmpty()) {
-                    val matches = title.fullText.lowercase().contains(q) ||
-                        session.label.lowercase().contains(q) ||
-                        host.label.lowercase().contains(q) ||
-                        record.msg?.lowercase()?.contains(q) == true
+                    val matches = title.fullText.contains(q, ignoreCase = true) ||
+                        session.label.contains(q, ignoreCase = true) ||
+                        host.label.contains(q, ignoreCase = true) ||
+                        record.msg?.contains(q, ignoreCase = true) == true
                     if (!matches) continue
                 }
                 items.add(

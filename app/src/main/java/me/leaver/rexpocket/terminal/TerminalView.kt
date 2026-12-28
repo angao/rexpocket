@@ -364,6 +364,8 @@ internal class TerminalView(context: Context) : View(context) {
     private val graphemeWidthCache = LruCache<GraphemeKey, Float>(256)
     private val scrollbarRect = RectF()
     private val gridNode = RenderNode("terminal-grid")
+    private var dirtySpanTopPx = 0f
+    private var dirtySpanBottomPx = 0f
     private var rowNodeMap = java.util.IdentityHashMap<TerminalFrame.Row, RenderNode>(64)
     private var nextRowNodeMap = java.util.IdentityHashMap<TerminalFrame.Row, RenderNode>(64)
     private val rowNodePool = ArrayDeque<RenderNode>(64)
@@ -957,7 +959,7 @@ internal class TerminalView(context: Context) : View(context) {
                 blinkDirty ||
                 !node.hasDisplayList()
             ) {
-                val (dirtyTopPx, dirtyBottomPx) = computeDirtySpanPx(
+                computeDirtySpanPx(
                     prev,
                     frame,
                     rows,
@@ -977,7 +979,7 @@ internal class TerminalView(context: Context) : View(context) {
                 gridCacheHeight = height
                 gridCacheBlinkOn = textBlinkOn
                 gridBackdropPopulated = true
-                scheduleGridRecordedNotification(dirtyTopPx, dirtyBottomPx)
+                scheduleGridRecordedNotification(dirtySpanTopPx, dirtySpanBottomPx)
             }
             canvas.drawRenderNode(node)
         } else {
@@ -988,7 +990,7 @@ internal class TerminalView(context: Context) : View(context) {
             selection?.let { drawSelectionOverlay(canvas, frame, it, rows, columns) }
             if (hasLiveCursor) {
                 drawPredictedEcho(canvas, frame)
-                if (cursorVisible) drawCursor(canvas, frame, cursorX, cursorY, cursorShouldBlink)
+                if (cursorVisible) drawCursor(canvas, frame, cursorX, cursorY, cursorShouldBlink, scale)
                 val delayMs = echoPredictor.nextExpiryDelayMs(nowMs, srttMs)
                 if (delayMs > 0L) {
                     val deadlineMs = nowMs + delayMs
@@ -1021,7 +1023,7 @@ internal class TerminalView(context: Context) : View(context) {
         scale: Float,
         blinkDirty: Boolean,
         hasDisplayList: Boolean,
-    ): Pair<Float, Float> {
+    ) {
         val fullBottom = height.toFloat().coerceAtLeast(1f)
         if (prev == null ||
             !hasDisplayList ||
@@ -1037,7 +1039,9 @@ internal class TerminalView(context: Context) : View(context) {
                     (prev.cellWidthPx != frame.cellWidthPx || prev.cellHeightPx != frame.cellHeightPx)
                 )
         ) {
-            return 0f to fullBottom
+            dirtySpanTopPx = 0f
+            dirtySpanBottomPx = fullBottom
+            return
         }
         var minRow = rows
         var maxRow = -1
@@ -1047,9 +1051,14 @@ internal class TerminalView(context: Context) : View(context) {
                 maxRow = r
             }
         }
-        if (maxRow < minRow) return 1f to 0f
+        if (maxRow < minRow) {
+            dirtySpanTopPx = 1f
+            dirtySpanBottomPx = 0f
+            return
+        }
         val scaledCellH = cellHeight * scale
-        return (minRow * scaledCellH) to min(fullBottom, (maxRow + 1) * scaledCellH)
+        dirtySpanTopPx = minRow * scaledCellH
+        dirtySpanBottomPx = min(fullBottom, (maxRow + 1) * scaledCellH)
     }
 
     private fun drawGrid(
@@ -1080,6 +1089,7 @@ internal class TerminalView(context: Context) : View(context) {
                 nextRowNodeMap.clear()
                 for (row in 0 until rows) {
                     val rowData = frame.row(row)
+                    if (rowData.textUsed == 0 && !rowData.hasDecorations) continue
                     val top = row * cellHeight
                     val existing = nextRowNodeMap[rowData]
                     val node = if (existing != null) {
@@ -1099,8 +1109,7 @@ internal class TerminalView(context: Context) : View(context) {
                             target.setPosition(0, 0, rowW, rowH)
                             val rec = target.beginRecording(rowW, rowH)
                             try {
-                                rec.translate(0f, -top)
-                                drawText(rec, frame, row, columns)
+                                drawText(rec, frame, row, columns, top = 0f)
                             } finally {
                                 target.endRecording()
                             }
@@ -1124,7 +1133,12 @@ internal class TerminalView(context: Context) : View(context) {
                 rowNodesColumns = columns
                 rowNodesBlinkOn = textBlinkOn
             } else {
-                for (row in 0 until rows) drawText(canvas, frame, row, columns)
+                for (row in 0 until rows) {
+                    val rowData = frame.row(row)
+                    if (rowData.textUsed != 0 || rowData.hasDecorations) {
+                        drawText(canvas, frame, row, columns, top = row * cellHeight)
+                    }
+                }
             }
             drawImages(canvas, frame, images, TerminalImage.LAYER_ABOVE_TEXT)
         }
@@ -1156,15 +1170,15 @@ internal class TerminalView(context: Context) : View(context) {
             drawCellRect(canvas, start, end, top, top + cellHeight, selBg)
             val rowData = frame.row(row)
             val flagsArr = rowData.flags
-            var anyDecoration = false
             for (col in start until end) {
                 if (rowData.width(col) == 0) continue
                 val f = flagsArr[col]
-                if (!anyDecoration && (f and DECORATION_FLAGS != 0 || rowData.hasLink(col))) anyDecoration = true
                 if (rowData.isBlank(col)) continue
-                if (!isCellHidden(f)) drawGlyph(canvas, rowData, col, row, selFg)
+                if (!isCellHidden(f)) drawGlyph(canvas, rowData, col, top, selFg)
             }
-            if (anyDecoration) drawRowDecorations(canvas, frame, row, start, end, overrideColor = selFg)
+            if (rowData.hasDecorations) {
+                drawRowDecorations(canvas, frame, row, start, end, overrideColor = selFg, top = top)
+            }
         }
     }
 
@@ -1304,14 +1318,14 @@ internal class TerminalView(context: Context) : View(context) {
     private inline fun drawClippedIfWide(
         canvas: Canvas,
         left: Float,
-        row: Int,
+        top: Float,
         y: Float,
         allowed: Float,
         advance: Float,
         draw: () -> Unit,
     ) {
         if (advance > allowed * 1.02f) {
-            canvas.withClip(left, row * cellHeight, left + allowed, (row + 1) * cellHeight) {
+            canvas.withClip(left, top, left + allowed, top + cellHeight) {
                 scale(allowed / advance, 1f, left, y)
                 draw()
             }
@@ -1321,9 +1335,10 @@ internal class TerminalView(context: Context) : View(context) {
     }
 
     private fun drawBackgrounds(canvas: Canvas, frame: TerminalFrame, row: Int, columns: Int) {
+        val rowData = frame.row(row)
+        if (!rowData.hasBackground) return
         val top = row * cellHeight
         val bottom = top + cellHeight
-        val rowData = frame.row(row)
         val flagsArr = rowData.flags
         val fgArr = rowData.fg
         val bgArr = rowData.bg
@@ -1376,8 +1391,7 @@ internal class TerminalView(context: Context) : View(context) {
         return allTextPaints[base + boldBit + italicBit]
     }
 
-    private fun drawText(canvas: Canvas, frame: TerminalFrame, row: Int, columns: Int) {
-        val top = row * cellHeight
+    private fun drawText(canvas: Canvas, frame: TerminalFrame, row: Int, columns: Int, top: Float) {
         val y = top + baseline
         val rowData = frame.row(row)
         val flagsArr = rowData.flags
@@ -1387,45 +1401,47 @@ internal class TerminalView(context: Context) : View(context) {
         var runLength = 0
         var runKey = 0
         var runColor = 0
-        var anyDecoration = false
 
-        for (column in 0 until columns) {
-            val width = rowData.width(column)
-            if (width == 0) continue
-            val flags = flagsArr[column]
-            if (!anyDecoration && (flags and DECORATION_FLAGS != 0 || rowData.hasLink(column))) anyDecoration = true
-            val color = if (flags and TerminalFrame.FLAG_INVERSE != 0) bgArr[column] else fgArr[column]
-            val invisible = isCellHidden(flags)
-            val blank = rowData.isBlank(column)
-            val point = rowData.singleCodePoint(column)
-            val key = flags and (TerminalFrame.FLAG_BOLD or TerminalFrame.FLAG_ITALIC or TerminalFrame.FLAG_FAINT)
+        if (rowData.textUsed > 0) {
+            for (column in 0 until columns) {
+                val width = rowData.width(column)
+                if (width == 0) continue
+                val flags = flagsArr[column]
+                val color = if (flags and TerminalFrame.FLAG_INVERSE != 0) bgArr[column] else fgArr[column]
+                val invisible = isCellHidden(flags)
+                val blank = rowData.isBlank(column)
+                val point = rowData.singleCodePoint(column)
+                val key = flags and (TerminalFrame.FLAG_BOLD or TerminalFrame.FLAG_ITALIC or TerminalFrame.FLAG_FAINT)
 
-            // Batch printable ASCII (including spaces inside an open matching run) into one drawText call.
-            val isSpace = blank && width == 1
-            val isAscii = !invisible && !blank && width == 1 && point in ' '.code + 1..'~'.code
-            val continues = runLength in 1 until glyphs.size &&
-                key == runKey && color == runColor && column == runStart + runLength
-            if (isAscii || (isSpace && continues)) {
-                if (!continues) {
+                // Batch printable ASCII (including spaces inside an open matching run) into one drawText call.
+                val isSpace = blank && width == 1
+                val isAscii = !invisible && !blank && width == 1 && point in ' '.code + 1..'~'.code
+                val continues = runLength in 1 until glyphs.size &&
+                    key == runKey && color == runColor && column == runStart + runLength
+                if (isAscii || (isSpace && continues)) {
+                    if (!continues) {
+                        if (runLength > 0) {
+                            flushGlyphRun(canvas, runStart, runLength, runKey, runColor, y)
+                            runLength = 0
+                        }
+                        runStart = column
+                        runKey = key
+                        runColor = color
+                    }
+                    glyphs[runLength++] = if (isSpace) ' ' else point.toChar()
+                } else {
                     if (runLength > 0) {
                         flushGlyphRun(canvas, runStart, runLength, runKey, runColor, y)
                         runLength = 0
                     }
-                    runStart = column
-                    runKey = key
-                    runColor = color
+                    if (!invisible && !blank) drawGlyph(canvas, rowData, column, top, color)
                 }
-                glyphs[runLength++] = if (isSpace) ' ' else point.toChar()
-            } else {
-                if (runLength > 0) {
-                    flushGlyphRun(canvas, runStart, runLength, runKey, runColor, y)
-                    runLength = 0
-                }
-                if (!invisible && !blank) drawGlyph(canvas, rowData, column, row, color)
             }
+            if (runLength > 0) flushGlyphRun(canvas, runStart, runLength, runKey, runColor, y)
         }
-        if (runLength > 0) flushGlyphRun(canvas, runStart, runLength, runKey, runColor, y)
-        if (anyDecoration) drawRowDecorations(canvas, frame, row, 0, columns, overrideColor = null)
+        if (rowData.hasDecorations) {
+            drawRowDecorations(canvas, frame, row, 0, columns, overrideColor = null, top = top)
+        }
     }
 
     private fun drawUnderlineRun(canvas: Canvas, style: Int, color: Int, start: Int, end: Int, top: Float) {
@@ -1452,8 +1468,8 @@ internal class TerminalView(context: Context) : View(context) {
         startCol: Int,
         endCol: Int,
         overrideColor: Int?,
+        top: Float,
     ) {
-        val top = row * cellHeight
         val rowData = frame.row(row)
         val flagsArr = rowData.flags
         val fgArr = rowData.fg
@@ -1556,10 +1572,9 @@ internal class TerminalView(context: Context) : View(context) {
     private fun withFaintAlpha(color: Int): Int = (color and 0x00FFFFFF) or (FAINT_ALPHA shl 24)
 
     /** One cell's text, squeezed into the cell if the font made it wider than the cell allows. */
-    private fun drawGlyph(canvas: Canvas, rowData: TerminalFrame.Row, column: Int, row: Int, color: Int) {
+    private fun drawGlyph(canvas: Canvas, rowData: TerminalFrame.Row, column: Int, top: Float, color: Int) {
         val flags = rowData.flags[column]
         val left = x(column)
-        val top = row * cellHeight
         val y = top + baseline
         val allowed = max(1, rowData.width(column)) * cellWidth
         val cp = rowData.singleCodePoint(column)
@@ -1578,7 +1593,7 @@ internal class TerminalView(context: Context) : View(context) {
                 advance = paint.measureText(glyphs, 0, count)
                 storeGlyphWidth(cacheKey, advance)
             }
-            drawClippedIfWide(canvas, left, row, y, allowed, advance) {
+            drawClippedIfWide(canvas, left, top, y, allowed, advance) {
                 canvas.drawText(glyphs, 0, count, left, y, paint)
             }
             return
@@ -1601,12 +1616,19 @@ internal class TerminalView(context: Context) : View(context) {
         val advance = graphemeWidthCache.get(graphemeProbe)
             ?: paint.measureText(graphemeProbe.chars, 0, charLen)
                 .also { graphemeWidthCache.put(graphemeProbe.copy(), it) }
-        drawClippedIfWide(canvas, left, row, y, allowed, advance) {
+        drawClippedIfWide(canvas, left, top, y, allowed, advance) {
             canvas.drawText(graphemeProbe.chars, 0, charLen, left, y, paint)
         }
     }
 
-    private fun drawCursor(canvas: Canvas, frame: TerminalFrame, cx: Int, cy: Int, cursorShouldBlink: Boolean) {
+    private fun drawCursor(
+        canvas: Canvas,
+        frame: TerminalFrame,
+        cx: Int,
+        cy: Int,
+        cursorShouldBlink: Boolean,
+        scale: Float,
+    ) {
         val rowData = frame.row(cy)
         val span = max(1, rowData.width(cx))
         val left = x(cx)
@@ -1634,12 +1656,12 @@ internal class TerminalView(context: Context) : View(context) {
                 else -> {
                     canvas.drawRect(left, top, right, bottom, fill)
                     if (!rowData.isBlank(cx) && rowData.flags[cx] and TerminalFrame.FLAG_INVISIBLE == 0) {
-                        drawGlyph(canvas, rowData, cx, cy, theme.cursorText)
+                        drawGlyph(canvas, rowData, cx, top, theme.cursorText)
                     }
                 }
             }
         }
-        if (composing.isNotEmpty()) drawComposing(canvas, left, top, frameScale(frame))
+        if (composing.isNotEmpty()) drawComposing(canvas, left, top, scale)
     }
 
     /** What the keyboard is still composing, over the cursor and underlined: it is not input yet. */
@@ -1719,6 +1741,17 @@ internal class TerminalView(context: Context) : View(context) {
         scrollLines(lines, column, row, frame)
     }
 
+    private fun repeatEncoded(encoded: ByteArray, times: Int): ByteArray {
+        if (times <= 1 || encoded.isEmpty()) return encoded
+        val out = ByteArray(encoded.size * times)
+        var offset = 0
+        repeat(times) {
+            System.arraycopy(encoded, 0, out, offset, encoded.size)
+            offset += encoded.size
+        }
+        return out
+    }
+
     /** Rows towards newer output when positive; what that means depends on what the program asked for. */
     private fun scrollLines(lines: Int, column: Int, row: Int, frame: TerminalFrame? = currentFrame()) {
         val active = session ?: return
@@ -1728,24 +1761,22 @@ internal class TerminalView(context: Context) : View(context) {
         when {
             f.mouseTracking -> {
                 beforeTerminalGesture?.invoke()
-                repeat(steps) {
-                    active.sendRaw(
-                        active.encodeWheel(
-                            down,
-                            column,
-                            row,
-                            cellWidth.roundToInt(),
-                            cellHeight.roundToInt(),
-                        ),
-                    )
-                }
+                val encoded = active.encodeWheel(
+                    down,
+                    column,
+                    row,
+                    cellWidth.roundToInt(),
+                    cellHeight.roundToInt(),
+                )
+                if (encoded.isNotEmpty()) active.sendRaw(repeatEncoded(encoded, steps))
             }
 
             // The alternate screen has no history; the program takes the wheel as the arrow keys.
             f.alternateScreen && f.alternateScroll -> {
                 beforeTerminalGesture?.invoke()
                 val key = if (down) KeyEvent.KEYCODE_DPAD_DOWN else KeyEvent.KEYCODE_DPAD_UP
-                repeat(steps) { active.encodeKey(key, false, 0, null)?.let(active::sendRaw) }
+                val encoded = active.encodeKey(key, false, 0, null) ?: return
+                if (encoded.isNotEmpty()) active.sendRaw(repeatEncoded(encoded, steps))
             }
 
             else -> {
@@ -1763,8 +1794,12 @@ internal class TerminalView(context: Context) : View(context) {
         }
         val y = scroller.currY
         val lines = consumeScrollLines((y - flingLast).toFloat(), frame)
-        if (lines != 0 && session?.scroll(lines) == true) {
-            lastScrollAt = SystemClock.uptimeMillis()
+        if (lines != 0) {
+            if (session?.scroll(lines) == true) {
+                lastScrollAt = SystemClock.uptimeMillis()
+            } else {
+                scroller.forceFinished(true)
+            }
         }
         flingLast = y
         if (!scroller.isFinished) postInvalidateOnAnimation()
@@ -2243,8 +2278,6 @@ internal class TerminalView(context: Context) : View(context) {
         const val GLYPH_CACHE_MAX_LOAD = 2048
         const val GRID_NOTIFY_MIN_MS = 32L
         const val LINK_UNDERLINE_ALPHA = 140
-        const val DECORATION_FLAGS =
-            TerminalFrame.FLAG_UNDERLINE or TerminalFrame.FLAG_STRIKETHROUGH or TerminalFrame.FLAG_OVERLINE
         const val MAX_BITMAP_CACHE_BYTES = 32 * 1024 * 1024
         const val MAX_ROW_NODE_POOL = 96
         val bitmapExecutor = singleThreadExecutor("rexpocket-img")

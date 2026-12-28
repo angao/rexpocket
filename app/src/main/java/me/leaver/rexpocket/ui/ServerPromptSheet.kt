@@ -80,7 +80,7 @@ internal fun ServerPromptSheet(
             key to item
         }
     }
-    val needle = text.trim().lowercase()
+    val needle = text.trim()
     val filtered = remember(indexedItems, prompt.kind, needle) {
         if (prompt.kind != PromptKind.Pick) {
             emptyList()
@@ -88,10 +88,10 @@ internal fun ServerPromptSheet(
             indexedItems
         } else {
             indexedItems.filter { (_, item) ->
-                item.title.lowercase().contains(needle) ||
-                    item.subtitle?.lowercase()?.contains(needle) == true ||
-                    item.detail?.lowercase()?.contains(needle) == true ||
-                    item.id.lowercase().contains(needle)
+                item.title.contains(needle, ignoreCase = true) ||
+                    item.subtitle?.contains(needle, ignoreCase = true) == true ||
+                    item.detail?.contains(needle, ignoreCase = true) == true ||
+                    item.id.contains(needle, ignoreCase = true)
             }
         }
     }

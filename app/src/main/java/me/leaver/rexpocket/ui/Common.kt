@@ -621,13 +621,16 @@ internal fun problemText(problem: Problem, endpoint: String): String = when (pro
 }
 
 @Composable
-internal fun phaseText(state: PocketState): String = when (state.phase) {
+internal fun phaseText(phase: Phase, endpointLabel: String): String = when (phase) {
     Phase.Idle -> stringResource(R.string.status_idle)
-    Phase.Connecting -> stringResource(R.string.status_connecting, state.endpointLabel)
+    Phase.Connecting -> stringResource(R.string.status_connecting, endpointLabel)
     Phase.Live -> stringResource(R.string.status_live)
     Phase.Reconnecting -> stringResource(R.string.status_reconnecting)
     Phase.Failed -> stringResource(R.string.status_failed)
 }
+
+@Composable
+internal fun phaseText(state: PocketState): String = phaseText(state.phase, state.endpointLabel)
 
 internal fun clipboard(context: Context): String? {
     val clip = context.getSystemService(ClipboardManager::class.java) ?: return null

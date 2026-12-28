@@ -175,4 +175,15 @@ class AppUpdateTest {
         assertNull(releases.newestFor(current, UpdateChannel.Stable))
         assertEquals("v1.1.0-alpha.1", releases.newestFor(current, UpdateChannel.Preview)?.tag)
     }
+
+    @Test
+    fun `the feed rejects non-https apk download urls`() {
+        val releases = AppRelease.parseFeed(
+            feed(
+                """{"tag_name":"v1.2.0","prerelease":false,"draft":false,"assets":[{"name":"RexPocket.apk","browser_download_url":"http://example.test/a.apk","size":10}]}""",
+            ),
+        )
+        assertEquals(1, releases.size)
+        assertNull(releases.single().apk)
+    }
 }

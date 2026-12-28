@@ -299,10 +299,16 @@ internal fun HomeScreen(
         val canMarkAllRead = remember(visibleHosts, hostStates, activityReadStamps, pendingTabClose) {
             hasUnreadHomeActivity(visibleHosts, hostStates, activityReadStamps, pendingTabClose)
         }
-        val rows = remember(visibleHosts, hostStates, q, pendingTabClose, resources, actions.cachedSessions) {
-            buildHomeRows(visibleHosts, hostStates, q, pendingTabClose, resources, actions.cachedSessions)
-        }
+        val rows =
+            remember(activityMode, visibleHosts, hostStates, q, pendingTabClose, resources, actions.cachedSessions) {
+                if (activityMode) {
+                    emptyList()
+                } else {
+                    buildHomeRows(visibleHosts, hostStates, q, pendingTabClose, resources, actions.cachedSessions)
+                }
+            }
         val activityGroups = remember(
+            activityMode,
             visibleHosts,
             hostStates,
             q,
@@ -312,16 +318,20 @@ internal fun HomeScreen(
             pendingTabClose,
             resources,
         ) {
-            buildActivityGroups(
-                visibleHosts = visibleHosts,
-                hostStates = hostStates,
-                query = q,
-                groupBy = activityGroupBy,
-                showIdleProcesses = showIdleProcesses,
-                readStamps = activityReadStamps,
-                pendingTabClose = pendingTabClose,
-                resources = resources,
-            )
+            if (!activityMode) {
+                emptyList()
+            } else {
+                buildActivityGroups(
+                    visibleHosts = visibleHosts,
+                    hostStates = hostStates,
+                    query = q,
+                    groupBy = activityGroupBy,
+                    showIdleProcesses = showIdleProcesses,
+                    readStamps = activityReadStamps,
+                    pendingTabClose = pendingTabClose,
+                    resources = resources,
+                )
+            }
         }
         val pull = rememberHomePullToRefresh(activeListState, searchOpen, actions.onRefresh)
         val navBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
@@ -492,9 +502,6 @@ internal fun HomeScreen(
                 }
             }
             if (!searchOpen) {
-                val addMenuSessionGroups = remember(hosts, hostStates, actions.cachedSessions) {
-                    buildAddMenuSessionGroups(hosts, hostStates, actions.cachedSessions)
-                }
                 CompositionLocalProvider(LocalGlassBackdrop provides listBackdrop) {
                     FloatingControls(
                         hostFilterMode = hostFilter.mode,
@@ -540,7 +547,7 @@ internal fun HomeScreen(
                                     expanded = overlay == HomeOverlay.AddMenu,
                                     hosts = hosts,
                                     hostStates = hostStates,
-                                    sessionGroups = addMenuSessionGroups,
+                                    cachedSessions = actions.cachedSessions,
                                     overlay = popoverOverlay,
                                     onNewTab = actions.onNewTab,
                                     onNewSession = actions.onNewSession,
@@ -598,20 +605,22 @@ private fun buildHomeRows(
     val state = hostStates[host.id] ?: PocketState()
     val showViews = shouldShowHostViews(state)
     val allSessions = if (showViews) state.sessions else cachedSessions(host.id)
-    val hostMatch = q.isEmpty() || host.label.lowercase().contains(q) || host.host.contains(q, ignoreCase = true)
+    val hostMatch = q.isEmpty() ||
+        host.label.contains(q, ignoreCase = true) ||
+        host.host.contains(q, ignoreCase = true)
     val sessions = allSessions.mapNotNull { session ->
         val view = if (showViews) state.views[session.id] else null
         val tabs = view?.windows.orEmpty().filterNot { w ->
             pendingTabClose?.hides(host.id, session.id, w.id) == true
         }
         val sessionWorking = tabs.any { window -> window.blocks.any { state.blockStatus[it.id]?.state == "working" } }
-        val labelMatch = hostMatch || session.label.lowercase().contains(q)
+        val labelMatch = hostMatch || session.label.contains(q, ignoreCase = true)
         val shownTabs = if (labelMatch || view == null) {
             tabs
         } else {
             tabs.filter {
                 resolveTabTitle(view, it, state) { n -> resources.getString(R.string.tab_number, n) }
-                    .fullText.lowercase().contains(q)
+                    .fullText.contains(q, ignoreCase = true)
             }
         }
         if (!labelMatch && shownTabs.isEmpty()) return@mapNotNull null
@@ -1294,6 +1303,14 @@ private fun HostHeader(
     }
 }
 
+private val HOST_SPINNER_COS = FloatArray(8) { i -> kotlin.math.cos(i * (Math.PI / 4.0)).toFloat() }
+private val HOST_SPINNER_SIN = FloatArray(8) { i -> kotlin.math.sin(i * (Math.PI / 4.0)).toFloat() }
+private val TAB_WORKING_DOT_ALPHAS = FloatArray(12) { idx ->
+    val phase = idx / 12.0 * (2.0 * Math.PI)
+    val wave = ((kotlin.math.cos(phase) + 1.0) * 0.5).toFloat()
+    0.28f + 0.67f * wave
+}
+
 /**
  * 8-spoke iOS-style radial activity spinner driven by the screen's shared 10 Hz [LocalHomePulse],
  * keeping all connecting hosts phase-aligned on one redraw cadence.
@@ -1310,11 +1327,10 @@ private fun HostConnectingSpinner(modifier: Modifier = Modifier) {
         val rOuter = size.minDimension * 0.42f
         val stroke = (size.minDimension * 0.095f).coerceAtLeast(1.8.dp.toPx())
         for (i in 0 until 8) {
-            val age = (step - i + 8) % 8
+            val age = (step - i + 8) and 7
             val alpha = 1f - age * 0.11f
-            val rad = i * (Math.PI / 4.0)
-            val cos = kotlin.math.cos(rad).toFloat()
-            val sin = kotlin.math.sin(rad).toFloat()
+            val cos = HOST_SPINNER_COS[i]
+            val sin = HOST_SPINNER_SIN[i]
             drawLine(
                 color = color.copy(alpha = alpha),
                 start = Offset(cx + cos * rInner, cy + sin * rInner),
@@ -1597,15 +1613,17 @@ internal fun TabWorkingDots(modifier: Modifier = Modifier) {
         val radius = 2.dp.toPx()
         val cy = size.height * 0.5f
         val step = pulse.value % 12
-        val xs = floatArrayOf(radius, size.width * 0.5f, size.width - radius)
         for (i in 0..2) {
-            val phase = ((step - i * 2 + 12) % 12) / 12.0 * (2.0 * Math.PI)
-            val wave = ((kotlin.math.cos(phase) + 1.0) * 0.5).toFloat()
-            val alpha = 0.28f + 0.67f * wave
+            val cx = when (i) {
+                0 -> radius
+                1 -> size.width * 0.5f
+                else -> size.width - radius
+            }
+            val alpha = TAB_WORKING_DOT_ALPHAS[(step - i * 2 + 12) % 12]
             drawCircle(
                 color = dotColor.copy(alpha = alpha),
                 radius = radius,
-                center = Offset(xs[i], cy),
+                center = Offset(cx, cy),
             )
         }
     }

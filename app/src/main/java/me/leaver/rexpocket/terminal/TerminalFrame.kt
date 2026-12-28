@@ -41,6 +41,8 @@ internal class TerminalFrame(
         internal var text: IntArray,
         internal var textUsed: Int = text.size,
         internal var hasBlinkingCells: Boolean = false,
+        internal var hasBackground: Boolean = false,
+        internal var hasDecorations: Boolean = false,
     ) {
         /** 1 for a cell, 2 for the head of a wide one, 0 for the tail that belongs to the cell before it. */
         fun width(column: Int): Int = (flags[column] ushr WIDTH_SHIFT) and 0x3
@@ -76,7 +78,13 @@ internal class TerminalFrame(
         /** Structural equality used to preserve immutable row identity across scrolled frames. */
         fun contentEquals(other: Row): Boolean {
             if (this === other) return true
-            if (hasBlinkingCells != other.hasBlinkingCells || textUsed != other.textUsed) return false
+            if (hasBlinkingCells != other.hasBlinkingCells ||
+                hasBackground != other.hasBackground ||
+                hasDecorations != other.hasDecorations ||
+                textUsed != other.textUsed
+            ) {
+                return false
+            }
             if (!flags.contentEquals(other.flags)) return false
             if (!fg.contentEquals(other.fg)) return false
             if (!bg.contentEquals(other.bg)) return false
@@ -163,6 +171,7 @@ internal class TerminalFrame(
         }
         rowScan@ for (row in (rows - 1) downTo (lowest + 1)) {
             val r = rowData[row]
+            if (r.textUsed == 0 && !r.hasBackground && !r.hasDecorations) continue
             for (column in 0 until columns) {
                 if (hasVisibleCell(r, column)) {
                     lowest = row
@@ -209,6 +218,7 @@ internal class TerminalFrame(
         private const val FLAG_LINK = 1 shl 28
         private const val WIDTH_SHIFT = 29
         private const val FLAG_WIRE_MASK = 0x0FFFFFFF
+        private const val ROW_DECORATION_FLAGS = FLAG_UNDERLINE or FLAG_STRIKETHROUGH or FLAG_OVERLINE or FLAG_LINK
         const val DEFAULT_CELL_FLAGS = FLAG_FG_DEFAULT or FLAG_BG_DEFAULT or (1 shl WIDTH_SHIFT)
 
         const val UNDERLINE_NONE = 0
@@ -332,6 +342,12 @@ internal class TerminalFrame(
                 if (cellFlags and FLAG_BLINK != 0) {
                     r.hasBlinkingCells = true
                     hasBlink = true
+                }
+                if (cellFlags and FLAG_INVERSE != 0 || cellFlags and FLAG_BG_DEFAULT == 0) {
+                    r.hasBackground = true
+                }
+                if (cellFlags and ROW_DECORATION_FLAGS != 0) {
+                    r.hasDecorations = true
                 }
                 r.fg[x] = words[at + 2]
                 r.bg[x] = words[at + 3]
