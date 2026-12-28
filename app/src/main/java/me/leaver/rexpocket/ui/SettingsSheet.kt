@@ -1179,8 +1179,13 @@ private fun SheetScope.SettingsAboutPage(onUpdate: (UpdateState) -> Unit) {
         }
     }
     Column(Modifier.padding(horizontal = 16.dp, vertical = 16.dp)) {
+        val versionLine = if (BuildConfig.GIT_COMMIT.isNotEmpty()) {
+            "RexPocket ${BuildConfig.VERSION_NAME} (${BuildConfig.GIT_COMMIT})"
+        } else {
+            "RexPocket ${BuildConfig.VERSION_NAME}"
+        }
         Text(
-            "RexPocket ${BuildConfig.VERSION_NAME}",
+            versionLine,
             color = Colors.muted,
             fontSize = TextStyles.label,
             fontWeight = FontWeight.Medium,

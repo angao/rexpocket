@@ -22,6 +22,15 @@ fun signingSetting(name: String): String? = providers.gradleProperty(name).orNul
     ?: providers.environmentVariable(name).orNull
     ?: localProperties.getProperty(name)
 
+val gitShortCommit: String = providers.exec {
+    workingDir = rootProject.projectDir
+    commandLine("git", "rev-parse", "--short", "HEAD")
+    isIgnoreExitValue = true
+}.standardOutput.asText.orNull
+    ?.trim()
+    ?.takeIf { it.matches(Regex("[0-9a-fA-F]{4,40}")) }
+    .orEmpty()
+
 android {
     namespace = "me.leaver.rexpocket"
     compileSdk {
@@ -37,6 +46,7 @@ android {
         versionCode = 61
         versionName = "0.4.12"
         buildConfigField("boolean", "SELF_UPDATE", "true")
+        buildConfigField("String", "GIT_COMMIT", "\"$gitShortCommit\"")
 
         // The tailnet and Ghostty libraries are built for arm64 only, so the APK must not claim the other ABIs either.
         ndk.abiFilters += "arm64-v8a"
