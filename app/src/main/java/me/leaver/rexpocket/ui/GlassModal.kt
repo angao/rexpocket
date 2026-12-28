@@ -44,8 +44,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
-import androidx.compose.ui.draw.drawWithCache
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.PointerEventPass
@@ -161,11 +159,11 @@ private enum class DialogButtonRole { Dismiss, Confirm, Destructive }
 
 /**
  * Concentric tonal capsule button inside [ConfirmDialog] (iOS 26 Liquid Glass alert style):
- * - Shadow-free, borderless neutral translucent capsule ([Colors.dialogAction]) with a subtle top
- *   and bottom inner-edge luminosity gradient so the control sits naturally inside the frosted card
- *   without outer shadows or stacked glass chrome.
- * - Action semantics are carried by the label color: [Colors.accent] for Confirm, [Colors.danger]
- *   for Destructive, and [Colors.ink] for Dismiss (all WCAG AA+ across light and dark alert fills).
+ * - Flat, shadow-free, borderless neutral translucent capsule ([Colors.dialogAction]) so the button
+ *   sits cleanly inside the frosted alert card without outer shadows, rims, or artificial sheen.
+ * - Action semantics are carried by label color and weight: SemiBold [Colors.accent] for Confirm,
+ *   SemiBold [Colors.danger] for Destructive, and Medium [Colors.ink] for Dismiss (all WCAG AA+
+ *   across light and dark alert fills).
  */
 @Composable
 private fun DialogActionButton(
@@ -176,7 +174,6 @@ private fun DialogActionButton(
     enabled: Boolean = true,
 ) {
     val interaction = remember { MutableInteractionSource() }
-    val dark = Colors.isDark
     val baseFill = Colors.dialogAction
     val fill = if (enabled) baseFill else baseFill.copy(alpha = baseFill.alpha * 0.55f)
     val textColor = when {
@@ -185,34 +182,13 @@ private fun DialogActionButton(
         role == DialogButtonRole.Destructive -> Colors.danger
         else -> Colors.ink
     }
-    val edgeTop = if (dark) {
-        Color.White.copy(alpha = if (enabled) 0.055f else 0.025f)
-    } else {
-        Color.White.copy(alpha = if (enabled) 0.16f else 0.08f)
-    }
-    val edgeBottom = if (dark) {
-        Color.White.copy(alpha = if (enabled) 0.045f else 0.02f)
-    } else {
-        Color.White.copy(alpha = if (enabled) 0.10f else 0.05f)
-    }
     Box(
         modifier
             .fillMaxWidth()
             .glassPressScale(interaction, pressedScale = 0.97f)
             .heightIn(min = 48.dp)
             .clip(CapsuleShape)
-            .drawWithCache {
-                val sheen = Brush.verticalGradient(
-                    0.0f to edgeTop,
-                    0.22f to Color.Transparent,
-                    0.78f to Color.Transparent,
-                    1.0f to edgeBottom,
-                )
-                onDrawBehind {
-                    drawRect(fill)
-                    drawRect(sheen)
-                }
-            }
+            .background(fill)
             .clickable(
                 interactionSource = interaction,
                 indication = GlassPressIndication,
