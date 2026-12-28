@@ -44,6 +44,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.drawWithCache
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.PointerEventPass
@@ -158,12 +160,12 @@ internal val LocalInAlertDialog = staticCompositionLocalOf { false }
 private enum class DialogButtonRole { Dismiss, Confirm, Destructive }
 
 /**
- * Concentric capsule button inside [ConfirmDialog]:
- * - Positive confirms use [Colors.accentFill] + [Colors.onAccent].
- * - Destructive confirms use [Colors.dangerFill] + [Colors.onDangerFill] so contrast stays WCAG AA
- *   over every card/sheet backdrop in both light and dark modes.
- * - Dismiss buttons use a quiet [Colors.glassOrb] neutral capsule.
- * Always keeps a single [Modifier.glassOrb] tree so enabled transitions never drop touch/shader state.
+ * Concentric tonal capsule button inside [ConfirmDialog] (iOS 26 Liquid Glass alert style):
+ * - Shadow-free, borderless neutral translucent capsule ([Colors.dialogAction]) with a subtle top
+ *   and bottom inner-edge luminosity gradient so the control sits naturally inside the frosted card
+ *   without outer shadows or stacked glass chrome.
+ * - Action semantics are carried by the label color: [Colors.accent] for Confirm, [Colors.danger]
+ *   for Destructive, and [Colors.ink] for Dismiss (all WCAG AA+ across light and dark alert fills).
  */
 @Composable
 private fun DialogActionButton(
@@ -175,39 +177,42 @@ private fun DialogActionButton(
 ) {
     val interaction = remember { MutableInteractionSource() }
     val dark = Colors.isDark
-    val prominent = role != DialogButtonRole.Dismiss && enabled
-    val fill = when {
-        role == DialogButtonRole.Confirm && enabled -> Colors.accentFill.copy(alpha = 0.92f)
-        role == DialogButtonRole.Destructive && enabled -> Colors.dangerFill.copy(alpha = 0.92f)
-        role == DialogButtonRole.Dismiss -> Colors.glassOrb
-        else -> Colors.glassOrb.copy(alpha = if (dark) 0.50f else 0.72f)
-    }
+    val baseFill = Colors.dialogAction
+    val fill = if (enabled) baseFill else baseFill.copy(alpha = baseFill.alpha * 0.55f)
     val textColor = when {
         !enabled -> Colors.muted.copy(alpha = 0.55f)
-        role == DialogButtonRole.Confirm -> Colors.onAccent
-        role == DialogButtonRole.Destructive -> Colors.onDangerFill
+        role == DialogButtonRole.Confirm -> Colors.accent
+        role == DialogButtonRole.Destructive -> Colors.danger
         else -> Colors.ink
     }
-    val shadowColor = Color.Black.copy(
-        alpha = if (dark) {
-            0.34f
-        } else if (prominent) {
-            0.14f
-        } else {
-            0.10f
-        },
-    )
+    val edgeTop = if (dark) {
+        Color.White.copy(alpha = if (enabled) 0.055f else 0.025f)
+    } else {
+        Color.White.copy(alpha = if (enabled) 0.16f else 0.08f)
+    }
+    val edgeBottom = if (dark) {
+        Color.White.copy(alpha = if (enabled) 0.045f else 0.02f)
+    } else {
+        Color.White.copy(alpha = if (enabled) 0.10f else 0.05f)
+    }
     Box(
         modifier
             .fillMaxWidth()
+            .glassPressScale(interaction, pressedScale = 0.97f)
             .heightIn(min = 48.dp)
-            .glassOrb(
-                fill = { fill },
-                shadowColor = shadowColor,
-                lift = enabled,
-                shape = CapsuleShape,
-                tinted = prominent,
-            )
+            .clip(CapsuleShape)
+            .drawWithCache {
+                val sheen = Brush.verticalGradient(
+                    0.0f to edgeTop,
+                    0.22f to Color.Transparent,
+                    0.78f to Color.Transparent,
+                    1.0f to edgeBottom,
+                )
+                onDrawBehind {
+                    drawRect(fill)
+                    drawRect(sheen)
+                }
+            }
             .clickable(
                 interactionSource = interaction,
                 indication = GlassPressIndication,
@@ -222,7 +227,7 @@ private fun DialogActionButton(
             label,
             color = textColor,
             fontSize = TextStyles.body,
-            fontWeight = FontWeight.SemiBold,
+            fontWeight = if (role == DialogButtonRole.Dismiss) FontWeight.Medium else FontWeight.SemiBold,
             textAlign = TextAlign.Center,
         )
     }

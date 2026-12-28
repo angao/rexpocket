@@ -46,6 +46,7 @@ internal data class Palette(
     val glassAlert: Color,
     val glassSheetOpaque: Color,
     val dialogWell: Color,
+    val dialogAction: Color,
     val terminal: Color,
     val key: Color,
     val keyOn: Color,
@@ -85,6 +86,7 @@ private val Light = Palette(
     glassAlert = Color(0xD6F5FAF8),
     glassSheetOpaque = Color(0xF5EFF4F2),
     dialogWell = Color(0x0D0E1A16),
+    dialogAction = Color(0x140E1A16),
     terminal = Color(0xFFFFFFFF),
     key = Color(0x110E1A16),
     keyOn = Color(0x1C1B704F),
@@ -124,6 +126,7 @@ private val Dark = Palette(
     glassAlert = Color(0xBD1D222B),
     glassSheetOpaque = Color(0xF4141821),
     dialogWell = Color(0x16FFFFFF),
+    dialogAction = Color(0x18FFFFFF),
     terminal = Color(0xFF0C1016),
     key = Color(0x14FFFFFF),
     keyOn = Color(0x33137939),
@@ -234,6 +237,11 @@ object Colors {
     val dialogWell: Color
         @Composable @ReadOnlyComposable
         get() = current().dialogWell
+
+    /** Neutral tonal capsule fill for action buttons inside compact alert dialogs. */
+    val dialogAction: Color
+        @Composable @ReadOnlyComposable
+        get() = current().dialogAction
 
     /** A key in the dock, the plus, an inactive plate. */
     val key: Color

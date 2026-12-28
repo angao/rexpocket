@@ -264,22 +264,22 @@ class ThemeTest {
             }
             assertTrue("dark=$dark accent and ok stay visually distinct", p.accent != p.ok)
             for (alertHost in listOf(p.bg, glassCard, sheetCard)) {
-                val alertBg = p.glassAlert.compositeOver(alertHost)
-                val confirmSurface = p.accentFill.copy(alpha = 0.92f).compositeOver(alertBg)
-                val dangerSurface = p.dangerFill.copy(alpha = 0.92f).compositeOver(alertBg)
-                val dismissSurface = p.glassOrb.compositeOver(alertBg)
-                assertTrue(
-                    "dark=$dark onAccent on 92% dialog confirm >= 4.5",
-                    contrastRatio(p.onAccent, confirmSurface) >= 4.5f,
-                )
-                assertTrue(
-                    "dark=$dark onDangerFill on 92% dialog destructive >= 4.5",
-                    contrastRatio(p.onDangerFill, dangerSurface) >= 4.5f,
-                )
-                assertTrue(
-                    "dark=$dark ink on dialog dismiss orb >= 4.5",
-                    contrastRatio(p.ink, dismissSurface) >= 4.5f,
-                )
+                for (alertFill in listOf(p.glassAlert, p.glassSheetOpaque)) {
+                    val alertBg = alertFill.compositeOver(alertHost)
+                    val actionSurface = p.dialogAction.compositeOver(alertBg)
+                    assertTrue(
+                        "dark=$dark ink on dialog dismiss capsule >= 4.5",
+                        contrastRatio(p.ink, actionSurface) >= 4.5f,
+                    )
+                    assertTrue(
+                        "dark=$dark accent on dialog confirm capsule >= 4.5",
+                        contrastRatio(p.accent, actionSurface) >= 4.5f,
+                    )
+                    assertTrue(
+                        "dark=$dark danger on dialog destructive capsule >= 4.5",
+                        contrastRatio(p.danger, actionSurface) >= 4.5f,
+                    )
+                }
             }
             assertTrue("dark=$dark badgeInk contrast >= 4.5", contrastRatio(p.badgeInk, p.badge) >= 4.5f)
             assertTrue("dark=$dark onAccent on accentFill >= 4.5", contrastRatio(p.onAccent, p.accentFill) >= 4.5f)
