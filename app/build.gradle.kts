@@ -43,8 +43,8 @@ android {
         applicationId = "me.leaver.rexpocket"
         minSdk = 35
         targetSdk = 36
-        versionCode = 61
-        versionName = "0.4.12"
+        versionCode = 62
+        versionName = "0.4.13-rc.1"
         buildConfigField("boolean", "SELF_UPDATE", "true")
         buildConfigField("String", "GIT_COMMIT", "\"$gitShortCommit\"")
 
