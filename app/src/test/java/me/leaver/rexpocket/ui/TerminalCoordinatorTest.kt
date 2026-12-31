@@ -230,4 +230,46 @@ class TerminalCoordinatorTest {
             scope.cancel()
         }
     }
+
+    @Test
+    fun keyedStreamsRunConcurrentlyAndRetireIndependently(): Unit = runBlocking {
+        val scope = CoroutineScope(coroutineContext + SupervisorJob(coroutineContext[Job]))
+        try {
+            val coordinator = TerminalCoordinator(scope)
+            val entered1 = CompletableDeferred<Unit>()
+            val entered2 = CompletableDeferred<Unit>()
+            val released = mutableListOf<String>()
+
+            val s1 = coordinator.startStream(key = "b1", release = { released += "b1" }) {
+                entered1.complete(Unit)
+                awaitCancellation()
+            }
+            val s2 = coordinator.startStream(key = "b2", release = { released += "b2" }) {
+                entered2.complete(Unit)
+                awaitCancellation()
+            }
+
+            withTimeout(1_000) {
+                entered1.await()
+                entered2.await()
+            }
+            assertTrue(s1.isActive)
+            assertTrue(s2.isActive)
+
+            // Finishing only b1 stops and releases b1 while keeping b2 active.
+            val finish1 = checkNotNull(coordinator.finishStream("b1", s1))
+            withTimeout(1_000) { finish1.await() }
+            assertFalse(s1.isActive)
+            assertTrue(s2.isActive)
+            assertEquals(listOf("b1"), released)
+
+            // Full retire cancels remaining keyed streams and runs fallback release.
+            val fullRetire = coordinator.retire { released += "all" }
+            withTimeout(1_000) { fullRetire.await() }
+            assertFalse(s2.isActive)
+            assertEquals(listOf("b1", "all"), released)
+        } finally {
+            scope.cancel()
+        }
+    }
 }

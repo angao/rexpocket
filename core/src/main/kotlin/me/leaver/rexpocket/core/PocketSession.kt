@@ -431,6 +431,13 @@ class PocketSession(
      */
     suspend fun deactivateTerminal() = ownershipCoordinator.deactivateTerminal()
 
+    /**
+     * Called when an individual split pane collector stops, disowning only that pane so sibling
+     * split panes in the same window remain live and owned.
+     */
+    suspend fun deactivatePane(sessionId: String, blockId: String) =
+        ownershipCoordinator.deactivatePane(sessionId, blockId)
+
     private fun sessionPayload(sid: String): JSONObject = JSONObject().put("session_id", sid)
 
     private fun blockPayload(sid: String, blockId: String, args: JSONObject? = null): JSONObject =
@@ -441,6 +448,10 @@ class PocketSession(
 
     fun setSize(cols: Int, rows: Int, cellWidthPx: Int, cellHeightPx: Int) {
         ownershipCoordinator.setSize(cols, rows, cellWidthPx, cellHeightPx)
+    }
+
+    fun setSize(blockId: String, cols: Int, rows: Int, cellWidthPx: Int, cellHeightPx: Int) {
+        ownershipCoordinator.setSize(blockId, cols, rows, cellWidthPx, cellHeightPx)
     }
 
     /**
@@ -533,15 +544,37 @@ class PocketSession(
         createLayoutBlock(sid, "session.new_split", body)
     }
 
+    /**
+     * Resizes the split divider between [beforeBlockId] and [afterBlockId] along [direction] to
+     * [ratio] (clamped to [MIN_SPLIT_RATIO]..[MAX_SPLIT_RATIO]) and refreshes the session view.
+     */
+    suspend fun resizePane(direction: SplitDirection, beforeBlockId: String, afterBlockId: String, ratio: Float) {
+        val sid = requireSession()
+        val clamped = ratio.coerceIn(MIN_SPLIT_RATIO, MAX_SPLIT_RATIO)
+        val body = sessionPayload(sid)
+            .put("direction", if (direction == SplitDirection.Vertical) "vertical" else "horizontal")
+            .put("before_block_id", beforeBlockId)
+            .put("after_block_id", afterBlockId)
+            .put("ratio", clamped.toDouble())
+        rpc("session.resize_pane", body)
+        refreshView(sid)
+    }
+
     private suspend fun focusLocalPane(resolve: (sid: String, view: SessionView) -> String?) {
-        ownershipCoordinator.clearShownPane()
         structure.withLock {
             val sid = requireSession()
             val view = _state.value.views[sid] ?: return@withLock
             val blockId = resolve(sid, view) ?: return@withLock
+            val previousWindowId = view.activeWindow()?.id
             places[sid] = blockId
             rememberWindowPlace(sid, view, blockId)
             val next = view.placedAt(blockId, prunedWindowPlaces(view))
+            val sameWindow = previousWindowId != null && next.activeWindow()?.id == previousWindowId
+            if (sameWindow) {
+                ownershipCoordinator.clearShownPane(blockId)
+            } else {
+                ownershipCoordinator.clearShownPane()
+            }
             _state.update { st ->
                 val owning = ownershipCoordinator.isOwningPane(sid, blockId)
                 if (next === view && st.owning == owning) {
@@ -576,6 +609,7 @@ class PocketSession(
             return
         }
         rpc("block.close", blockPayload(sid, blockId))
+        ownershipCoordinator.unregisterWatched(sid to blockId)
     }
 
     /** Closes a tab and every pane in it. Closing a session's last tab destroys the session. */

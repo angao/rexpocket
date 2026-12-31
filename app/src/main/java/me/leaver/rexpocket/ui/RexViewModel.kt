@@ -66,6 +66,7 @@ import me.leaver.rexpocket.core.PocketState
 import me.leaver.rexpocket.core.Problem
 import me.leaver.rexpocket.core.PromptReply
 import me.leaver.rexpocket.core.RexClient
+import me.leaver.rexpocket.core.SplitDirection
 import me.leaver.rexpocket.core.SshCredentials
 import me.leaver.rexpocket.core.SshSettings
 import me.leaver.rexpocket.core.SshTunnel
@@ -176,6 +177,7 @@ data class TerminalUi(
     val epoch: Long = 0,
     val pocket: PocketState = PocketState(),
     val pane: Pair<String, String>? = null,
+    val window: Pair<String, String>? = null,
 )
 
 data class PairingUiState(val link: PairingLink, val label: String, val icon: HostIcon, val progress: PairingProgress)
@@ -285,23 +287,31 @@ class RexViewModel(app: Application) : AndroidViewModel(app) {
         if (!connections.publish(c, state)) return
         if (selectedHostId == id) {
             val pane = shownPane(state)
+            val window = shownWindow(state)
             var nextPane = _terminalUi.value.pane
+            var nextWindow = _terminalUi.value.window
             var bumpEpoch = false
-            // Treat a new concrete pane on the same host as a new interaction generation.
-            // A temporarily missing view during reconnect is not a navigation event, and events
-            // arriving while an explicit session switch (openingJob) is in flight must not
-            // bump the epoch or abort the switch.
+            // Treat a new tab or session on the same host as a new interaction generation.
+            // Focusing a sibling pane inside the same split window keeps all visible pane
+            // streams live so split view switches focus instantaneously without reloading snapshots.
             if (currentRoute == Route.Term && openingJob == null && pane != null && nextPane != pane) {
-                bumpEpoch = true
+                val sameWindow = window != null && nextWindow != null && nextWindow == window
                 nextPane = pane
-                releaseTerminalAsync()
+                if (window != null) nextWindow = window
                 uploadController.clear()
+                if (!sameWindow) {
+                    bumpEpoch = true
+                    releaseTerminalAsync()
+                }
+            } else if (currentRoute == Route.Term && openingJob == null && window != null && nextWindow == null) {
+                nextWindow = window
             }
             updateTerminalUi { ui ->
                 ui.copy(
                     epoch = if (bumpEpoch) ui.epoch + 1 else ui.epoch,
                     pocket = state,
                     pane = nextPane,
+                    window = nextWindow,
                 )
             }
         }
@@ -1122,6 +1132,12 @@ class RexViewModel(app: Application) : AndroidViewModel(app) {
         return sid to block
     }
 
+    private fun shownWindow(st: PocketState): Pair<String, String>? {
+        val sid = st.activeSessionId ?: return null
+        val windowId = st.view?.takeIf { it.sessionId == sid }?.activeWindow()?.id ?: return null
+        return sid to windowId
+    }
+
     /** Cancel actions before releasing a pane; a late Take over must not reclaim it. */
     private fun queueTerminalCleanup(opening: Job? = null): Deferred<Unit> {
         val old = session
@@ -1156,6 +1172,7 @@ class RexViewModel(app: Application) : AndroidViewModel(app) {
                 epoch = ui.epoch + 1,
                 pocket = nextPocket,
                 pane = null,
+                window = null,
             )
         }
         return cleanup
@@ -1171,6 +1188,23 @@ class RexViewModel(app: Application) : AndroidViewModel(app) {
         }
         val pane = session?.state?.value?.let(::shownPane) ?: return false
         return pane.first == target.sessionId && pane.second == target.blockId
+    }
+
+    private fun isCurrentSession(epoch: Long, hostId: String?, sessionId: String?): Boolean {
+        if (!isCurrentTerminal(epoch) || openingJob != null || hostId == null || sessionId == null ||
+            selectedHostId != hostId
+        ) {
+            return false
+        }
+        val st = session?.state?.value ?: return false
+        return st.activeSessionId == sessionId
+    }
+
+    private fun isBlockInCurrentWindow(epoch: Long, hostId: String?, sessionId: String?, blockId: String): Boolean {
+        if (!isCurrentSession(epoch, hostId, sessionId) || blockId.isBlank()) return false
+        val st = session?.state?.value ?: return false
+        val view = st.view?.takeIf { it.sessionId == sessionId } ?: return false
+        return view.activeWindow()?.blocks?.any { it.id == blockId } == true
     }
 
     fun openSession(epoch: Long, id: String) {
@@ -1357,6 +1391,7 @@ class RexViewModel(app: Application) : AndroidViewModel(app) {
                     _opening.value = null
                     val nextState = s.state.value
                     val nextPane = shownPane(nextState)
+                    val nextWindow = shownWindow(nextState)
                     if (shouldLeaveTerminal(nextState)) {
                         showHome()
                     } else {
@@ -1366,7 +1401,13 @@ class RexViewModel(app: Application) : AndroidViewModel(app) {
                         updateTerminalUi { ui ->
                             val nextEpoch = if (keepTerminal) ui.epoch + 1 else ui.epoch
                             activeEpoch = nextEpoch
-                            ui.copy(route = Route.Term, epoch = nextEpoch, pocket = nextState, pane = nextPane)
+                            ui.copy(
+                                route = Route.Term,
+                                epoch = nextEpoch,
+                                pocket = nextState,
+                                pane = nextPane,
+                                window = nextWindow,
+                            )
                         }
                     }
                 }
@@ -1383,10 +1424,16 @@ class RexViewModel(app: Application) : AndroidViewModel(app) {
                     if (!opened && currentRoute == Route.Term && selectedConnection === c) {
                         val latest = c.session?.state?.value ?: currentPocket
                         val fallbackPane = shownPane(latest)
+                        val fallbackWindow = shownWindow(latest)
                         if (fallbackPane != null && !shouldLeaveTerminal(latest)) {
                             store.setLastHost(selectedHostId, terminalOpen = true)
                             updateTerminalUi { ui ->
-                                ui.copy(epoch = ui.epoch + 1, pocket = latest, pane = fallbackPane)
+                                ui.copy(
+                                    epoch = ui.epoch + 1,
+                                    pocket = latest,
+                                    pane = fallbackPane,
+                                    window = fallbackWindow,
+                                )
                             }
                         } else {
                             showHome()
@@ -1475,27 +1522,36 @@ class RexViewModel(app: Application) : AndroidViewModel(app) {
     fun installUpdate(): Boolean = updater.install()
 
     /**
-     * The shown pane's bytes for as long as the screen collects them; see [PocketSession.watchPane].
-     * Only the visible terminal collects a data stream; all other hosts keep their control links.
+     * A visible pane's bytes for as long as the screen collects them; see [PocketSession.watchPane].
+     * Any pane in the active window may be collected concurrently in split view; all other hosts
+     * keep only their control links.
      */
-    fun watchPane(epoch: Long, target: TerminalTarget?, blockId: String): Flow<TerminalFeed> {
+    fun watchPane(epoch: Long, hostId: String?, sessionId: String?, blockId: String): Flow<TerminalFeed> {
         val c = selectedConnection ?: return emptyFlow()
         val s = c.session ?: return emptyFlow()
-        if (!isCurrentTerminal(epoch) || target == null || target.hostId != c.target.id ||
-            target.blockId != blockId
+        if (!isCurrentTerminal(epoch) || hostId == null || sessionId == null ||
+            hostId != c.target.id || blockId.isBlank()
         ) {
             return emptyFlow()
         }
-        val pane = target.sessionId to target.blockId
         return channelFlow {
             combine(terminalStreamActive, s.state) { keepStream, st ->
-                keepStream && st.phase == Phase.Live && shownPane(st) == pane
+                keepStream &&
+                    st.phase == Phase.Live &&
+                    st.activeSessionId == sessionId &&
+                    st.view?.takeIf { it.sessionId == sessionId }
+                        ?.activeWindow()?.blocks?.any { it.id == blockId } == true
             }.distinctUntilChanged().collectLatest { ready ->
-                if (!ready || !isCurrentTarget(epoch, target) || selectedConnection !== c) return@collectLatest
+                if (!ready || !isBlockInCurrentWindow(epoch, hostId, sessionId, blockId) || selectedConnection !== c) {
+                    return@collectLatest
+                }
                 val job = terminalCoordinator.startStream(
-                    release = { s.deactivateTerminal() },
+                    key = blockId,
+                    release = { s.deactivatePane(sessionId, blockId) },
                 ) stream@{
-                    if (!isCurrentTarget(epoch, target) || selectedConnection !== c || !terminalStreamActive.value ||
+                    if (!isBlockInCurrentWindow(epoch, hostId, sessionId, blockId) ||
+                        selectedConnection !== c ||
+                        !terminalStreamActive.value ||
                         s.state.value.phase != Phase.Live
                     ) {
                         return@stream
@@ -1511,7 +1567,7 @@ class RexViewModel(app: Application) : AndroidViewModel(app) {
                 } catch (e: Exception) {
                     channel.close(e)
                 } finally {
-                    val cleanup = terminalCoordinator.finishStream(job)
+                    val cleanup = terminalCoordinator.finishStream(blockId, job)
                     withContext(NonCancellable) {
                         job.cancelAndJoin()
                         cleanup?.await()
@@ -1973,10 +2029,84 @@ class RexViewModel(app: Application) : AndroidViewModel(app) {
 
     fun dismissUpload(epoch: Long, target: TerminalTarget?) = uploadController.dismiss(epoch, target)
 
-    fun writeTerminalInput(epoch: Long, target: TerminalTarget?, bytes: ByteArray) {
-        if (bytes.isEmpty()) return
-        val t = target ?: return
-        act(epoch, t) { writeBytesTo(t.sessionId, t.blockId, bytes) }
+    fun writeTerminalInput(epoch: Long, hostId: String?, sessionId: String?, blockId: String, bytes: ByteArray) {
+        if (bytes.isEmpty() || sessionId == null) return
+        if (!isBlockInCurrentWindow(epoch, hostId, sessionId, blockId) || !foregroundState.value) return
+        val s = session ?: return
+        if (s.state.value.phase != Phase.Live) return
+        terminalCoordinator.launchAction action@{
+            if (!isBlockInCurrentWindow(epoch, hostId, sessionId, blockId) || session !== s ||
+                !foregroundState.value || s.state.value.phase != Phase.Live
+            ) {
+                return@action
+            }
+            try {
+                s.writeBytesTo(sessionId, blockId, bytes)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                if (isBlockInCurrentWindow(epoch, hostId, sessionId, blockId)) s.note(e.toProblem())
+            }
+        }
+    }
+
+    fun setPaneSize(
+        epoch: Long,
+        hostId: String?,
+        sessionId: String?,
+        blockId: String,
+        cols: Int,
+        rows: Int,
+        cellWidthPx: Int,
+        cellHeightPx: Int,
+    ) {
+        if (!isBlockInCurrentWindow(epoch, hostId, sessionId, blockId) || !foregroundState.value) return
+        val s = session ?: return
+        if (s.state.value.phase != Phase.Live) return
+        s.setSize(blockId, cols, rows, cellWidthPx, cellHeightPx)
+    }
+
+    fun focusPane(epoch: Long, hostId: String?, sessionId: String?, blockId: String) {
+        actInSession(epoch, hostId, sessionId) { focusBlock(blockId) }
+    }
+
+    fun resizeSplit(
+        epoch: Long,
+        hostId: String?,
+        sessionId: String?,
+        direction: SplitDirection,
+        beforeBlockId: String,
+        afterBlockId: String,
+        ratio: Float,
+    ) {
+        actInSession(epoch, hostId, sessionId) {
+            resizePane(direction, beforeBlockId, afterBlockId, ratio)
+        }
+    }
+
+    private fun actInSession(
+        epoch: Long,
+        hostId: String?,
+        sessionId: String?,
+        block: suspend PocketSession.() -> Unit,
+    ) {
+        if (!isCurrentSession(epoch, hostId, sessionId) || !foregroundState.value) return
+        val s = session ?: return
+        if (s.state.value.phase != Phase.Live) return
+        terminalCoordinator.launchAction action@{
+            if (!isCurrentSession(epoch, hostId, sessionId) || session !== s || !foregroundState.value ||
+                s.state.value.phase != Phase.Live
+            ) {
+                return@action
+            }
+            try {
+                s.block()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                if (isCurrentSession(epoch, hostId, sessionId)) s.note(e.toProblem())
+            }
+        }
     }
 
     fun act(epoch: Long, target: TerminalTarget?, block: suspend PocketSession.() -> Unit) {

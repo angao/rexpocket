@@ -395,6 +395,8 @@ private fun PaneBar(
     onActions: (BlockInfo) -> Unit,
     onSplit: (() -> Unit)?,
     onKeyboard: (() -> Unit)?,
+    zoomedPane: Boolean = false,
+    onToggleZoom: (() -> Unit)? = null,
 ) {
     val blocks = tab.blocks
     val focused = tab.focusedBlock()
@@ -458,6 +460,15 @@ private fun PaneBar(
                     }
                 }
             }
+        }
+        if (onToggleZoom != null) {
+            FloatingDockButton(
+                icon = if (zoomedPane) R.drawable.ic_split_right else R.drawable.ic_unfold_more,
+                spoken = stringResource(
+                    if (zoomedPane) R.string.menu_show_split_panes else R.string.menu_focus_pane,
+                ),
+                onClick = onToggleZoom,
+            )
         }
         if (onSplit != null) FloatingDockButton(R.drawable.ic_add, stringResource(R.string.menu_split_right), onSplit)
         if (onKeyboard != null) {
@@ -602,6 +613,8 @@ internal fun TerminalBottomDock(
     onDockHeightChanged: (Int) -> Unit,
     onDockVisualHeightProvider: ((Density.() -> Float)?) -> Unit,
     keyBarContent: @Composable (imeUp: Boolean, onAttach: (() -> Unit)?) -> Unit,
+    zoomedPane: Boolean = false,
+    onToggleZoom: (() -> Unit)? = null,
 ) {
     val uploadRunning by upload.collectSelectedAsState { it?.running == true }
     val attachAction: (() -> Unit)? = if (uploadRunning) null else onAttach
@@ -719,6 +732,8 @@ internal fun TerminalBottomDock(
                         onActions = onPaneActions,
                         onSplit = if (phase == Phase.Live) onSplit else null,
                         onKeyboard = if (dock && !keyBarPinned && !imeUpForIcon) onKeyboard else null,
+                        zoomedPane = zoomedPane,
+                        onToggleZoom = onToggleZoom,
                     )
                 }
             }

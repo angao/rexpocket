@@ -50,6 +50,41 @@ class RexModelsTest {
             ),
             window.placements.map { it.blockId to listOf(it.x, it.y, it.width, it.height) },
         )
+        val root = requireNotNull(window.splitLayout())
+        assertEquals(SplitDirection.Horizontal, root.direction)
+        assertEquals(0.5f, root.ratio, 0.001f)
+        assertEquals("b1", root.beforeBlockId)
+        assertEquals("b2", root.afterBlockId)
+        val nested = root.after as LayoutNode.Split
+        assertEquals(SplitDirection.Vertical, nested.direction)
+        assertEquals("b2", nested.beforeBlockId)
+        assertEquals("b3", nested.afterBlockId)
+        assertEquals("b1|b2|Horizontal", root.id)
+        assertEquals("b2|b3|Vertical", nested.id)
+    }
+
+    @Test
+    fun nestedSameDirectionSplitsPickAdjacentDividerBlocks() {
+        val json = org.json.JSONObject(
+            """
+            {"revision":1,"session_id":"session:s","label":"work","active_window_id":"window:w",
+             "windows":[{"window_id":"window:w","label":"shell","focused_block_id":"b1","layers":[
+               {"bounds":[0,0,1,1],"layout":{"rect":[0,0,1,1],"split":{"direction":"horizontal","ratio":0.66,
+                 "before":{"rect":[0,0,0.66,1],"split":{"direction":"horizontal","ratio":0.5,
+                   "before":{"rect":[0,0,0.33,1],"block_id":"b1"},
+                   "after":{"rect":[0.33,0,0.33,1],"block_id":"b2"}}},
+                 "after":{"rect":[0.66,0,0.34,1],"block_id":"b3"}}},
+                "blocks":[{"block_id":"b1"},{"block_id":"b2"},{"block_id":"b3"}]}
+             ]}]}
+            """.trimIndent(),
+        )
+        val root = requireNotNull(parseView(json).windows.single().splitLayout())
+        // Outer horizontal divider separates b2 (rightmost of before) and b3 (after).
+        assertEquals("b2", root.beforeBlockId)
+        assertEquals("b3", root.afterBlockId)
+        val inner = root.before as LayoutNode.Split
+        assertEquals("b1", inner.beforeBlockId)
+        assertEquals("b2", inner.afterBlockId)
     }
 
     @Test

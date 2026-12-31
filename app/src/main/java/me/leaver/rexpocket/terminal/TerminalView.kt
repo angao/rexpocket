@@ -143,6 +143,15 @@ internal class TerminalView(context: Context) : View(context) {
     /** A web link or document path the user long-pressed. */
     var onLink: ((TerminalLink) -> Unit)? = null
 
+    /** A web link the user tapped directly. */
+    var onLinkTap: ((TerminalLink.Web) -> Unit)? = null
+
+    /** When false (for example on an unfocused split pane), tapping a link will not open it. */
+    var allowTapLinks: Boolean = true
+
+    /** Called when an unfocused split pane is tapped to request focus instead of acting immediately. */
+    var onFocusRequested: (() -> Unit)? = null
+
     /** A single tap when keyboard activation uses single-tap mode. */
     var onTap: (() -> Unit)? = null
 
@@ -591,9 +600,29 @@ internal class TerminalView(context: Context) : View(context) {
             }
 
             override fun onSingleTapUp(e: MotionEvent): Boolean {
+                val focusReq = onFocusRequested
+                if (focusReq != null) {
+                    tapCandidate = false
+                    tapCount = 0
+                    focusReq()
+                    return true
+                }
                 val frame = currentFrame()
                 val active = session
-                if (frame != null && active != null && frame.mouseTracking && frame.atBottom) {
+                val tapWebLink = if (allowTapLinks && onLinkTap != null && frame != null) {
+                    val (column, row) = cellAt(e.x, e.y, frame)
+                    webLinkAt(frame, column, row)
+                } else {
+                    null
+                }
+                if (onDoubleTap == null && tapWebLink != null) {
+                    tapCandidate = false
+                    tapCount = 0
+                    performHapticFeedback(HapticFeedbackConstants.CONTEXT_CLICK)
+                    onLinkTap?.invoke(tapWebLink)
+                    return true
+                }
+                if (tapWebLink == null && frame != null && active != null && frame.mouseTracking && frame.atBottom) {
                     val (column, row) = cellAt(e.x, e.y, frame)
                     beforeTerminalGesture?.invoke()
                     active.sendRaw(active.encodeClick(column, row, cellWidth.roundToInt(), cellHeight.roundToInt()))
@@ -601,7 +630,25 @@ internal class TerminalView(context: Context) : View(context) {
                 return performClick()
             }
 
+            override fun onSingleTapConfirmed(e: MotionEvent): Boolean {
+                if (onDoubleTap == null || onFocusRequested != null || selection != null || !allowTapLinks) {
+                    return false
+                }
+                val handler = onLinkTap ?: return false
+                val frame = currentFrame() ?: return false
+                val (column, row) = cellAt(e.x, e.y, frame)
+                val link = webLinkAt(frame, column, row) ?: return false
+                performHapticFeedback(HapticFeedbackConstants.CONTEXT_CLICK)
+                handler(link)
+                return true
+            }
+
             override fun onDoubleTap(e: MotionEvent): Boolean {
+                val focusReq = onFocusRequested
+                if (focusReq != null) {
+                    focusReq()
+                    return true
+                }
                 onDoubleTap?.invoke()
                 return true
             }
@@ -1091,11 +1138,12 @@ internal class TerminalView(context: Context) : View(context) {
                     val rowData = frame.row(row)
                     if (rowData.textUsed == 0 && !rowData.hasDecorations) continue
                     val top = row * cellHeight
-                    val existing = nextRowNodeMap[rowData]
+                    val wrappedNeighbor = frame.wrapped(row) || (row > 0 && frame.wrapped(row - 1))
+                    val existing = if (wrappedNeighbor) null else nextRowNodeMap[rowData]
                     val node = if (existing != null) {
                         existing
                     } else {
-                        val cached = rowNodeMap.remove(rowData)
+                        val cached = if (wrappedNeighbor) null else rowNodeMap.remove(rowData)
                         val validCached = cached != null &&
                             !(blinkChanged && rowData.hasBlinkingCells) &&
                             cached.hasDisplayList()
@@ -1113,7 +1161,7 @@ internal class TerminalView(context: Context) : View(context) {
                             } finally {
                                 target.endRecording()
                             }
-                            nextRowNodeMap[rowData] = target
+                            if (!wrappedNeighbor) nextRowNodeMap[rowData] = target
                             target
                         }
                     }
@@ -1176,8 +1224,18 @@ internal class TerminalView(context: Context) : View(context) {
                 if (rowData.isBlank(col)) continue
                 if (!isCellHidden(f)) drawGlyph(canvas, rowData, col, top, selFg)
             }
-            if (rowData.hasDecorations) {
-                drawRowDecorations(canvas, frame, row, start, end, overrideColor = selFg, top = top)
+            val webLinkCols = if (rowData.textUsed > 0) TerminalLinks.webUrlColumnsForRow(frame, row) else null
+            if (rowData.hasDecorations || webLinkCols != null) {
+                drawRowDecorations(
+                    canvas,
+                    frame,
+                    row,
+                    start,
+                    end,
+                    overrideColor = selFg,
+                    top = top,
+                    webLinkColumns = webLinkCols,
+                )
             }
         }
     }
@@ -1439,8 +1497,18 @@ internal class TerminalView(context: Context) : View(context) {
             }
             if (runLength > 0) flushGlyphRun(canvas, runStart, runLength, runKey, runColor, y)
         }
-        if (rowData.hasDecorations) {
-            drawRowDecorations(canvas, frame, row, 0, columns, overrideColor = null, top = top)
+        val webLinkCols = if (rowData.textUsed > 0) TerminalLinks.webUrlColumnsForRow(frame, row) else null
+        if (rowData.hasDecorations || webLinkCols != null) {
+            drawRowDecorations(
+                canvas,
+                frame,
+                row,
+                0,
+                columns,
+                overrideColor = null,
+                top = top,
+                webLinkColumns = webLinkCols,
+            )
         }
     }
 
@@ -1469,6 +1537,7 @@ internal class TerminalView(context: Context) : View(context) {
         endCol: Int,
         overrideColor: Int?,
         top: Float,
+        webLinkColumns: BooleanArray? = null,
     ) {
         val rowData = frame.row(row)
         val flagsArr = rowData.flags
@@ -1500,10 +1569,11 @@ internal class TerminalView(context: Context) : View(context) {
                 baseColor
             }
             val explicitUl = if (hidden) TerminalFrame.UNDERLINE_NONE else rowData.underlineStyle(column)
+            val isWebLink = webLinkColumns != null && column < webLinkColumns.size && webLinkColumns[column]
             val nextUlStyle = when {
                 hidden -> TerminalFrame.UNDERLINE_NONE
                 explicitUl != TerminalFrame.UNDERLINE_NONE -> explicitUl
-                rowData.hasLink(column) -> TerminalFrame.UNDERLINE_DOTTED
+                rowData.hasLink(column) || isWebLink -> TerminalFrame.UNDERLINE_DOTTED
                 else -> TerminalFrame.UNDERLINE_NONE
             }
             val nextUlColor = when {
@@ -1845,7 +1915,7 @@ internal class TerminalView(context: Context) : View(context) {
                 downX = event.x
                 downY = event.y
                 touchOwner = if (selection != null) TouchOwner.Selection else TouchOwner.Gesture
-                if (onDoubleTap == null && event.pointerCount == 1 && !pinch.isInProgress &&
+                if (onDoubleTap == null && onFocusRequested == null && event.pointerCount == 1 && !pinch.isInProgress &&
                     (selection == null || tapCount == 2)
                 ) {
                     tapCandidate = true
@@ -1934,6 +2004,16 @@ internal class TerminalView(context: Context) : View(context) {
                 consumed || super.onTouchEvent(event)
             }
         }
+    }
+
+    private fun webLinkAt(frame: TerminalFrame, column: Int, row: Int): TerminalLink.Web? {
+        val active = session
+        val oscWeb = if (active != null && frame.row(row).hasLink(column)) {
+            active.hyperlinkAt(column, row)?.let(TerminalLinks::webUrl)?.let(TerminalLink::Web)
+        } else {
+            null
+        }
+        return oscWeb ?: TerminalLinks.webTargetAt(frame, column, row)
     }
 
     private fun longPress(e: MotionEvent) {

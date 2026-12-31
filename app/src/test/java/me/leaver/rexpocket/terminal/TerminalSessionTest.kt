@@ -251,6 +251,50 @@ class TerminalSessionTest {
     }
 
     @Test
+    fun webTargetAtOpensWebUrlsOnlyAndRespectsCjkBoundaries() {
+        val frame = terminal(
+            80,
+            3,
+            "打开https://example.com/path?a=1，或者www.example.org/docs。\r\n" +
+                "file:///tmp/notes.md docs/plan.md:42",
+        ).frameOf()
+
+        // Row 0: "打开" occupies columns 0..3 (2 wide chars), "https://..." starts at col 4.
+        assertEquals(TerminalLink.Web("https://example.com/path?a=1"), TerminalLinks.webTargetAt(frame, 4, 0))
+        assertEquals(TerminalLink.Web("https://example.com/path?a=1"), TerminalLinks.webTargetAt(frame, 31, 0))
+        // CJK comma after the URL is excluded.
+        assertNull(TerminalLinks.webTargetAt(frame, 32, 0))
+        // "www.example.org/docs" after "或者" (cols 34..37) starts at col 38.
+        assertEquals(TerminalLink.Web("https://www.example.org/docs"), TerminalLinks.webTargetAt(frame, 38, 0))
+        // Row 1: file:// URIs and document paths are ignored on single-tap web detection.
+        assertNull(TerminalLinks.webTargetAt(frame, 3, 1))
+        assertNull(TerminalLinks.webTargetAt(frame, 25, 1))
+        // Long-press targetAt still recognizes document paths.
+        assertEquals(TerminalLink.File("docs/plan.md"), TerminalLinks.targetAt(frame, 25, 1))
+    }
+
+    @Test
+    fun webUrlColumnsForRowMarksSingleAndWrappedWebUrlsOnly() {
+        val frame = terminal(20, 4, "see https://example.com/a/b\r\ndocs/plan.md\r\nplain line").frameOf()
+
+        val row0 = requireNotNull(TerminalLinks.webUrlColumnsForRow(frame, 0))
+        assertFalse(row0[0])
+        assertFalse(row0[3])
+        assertTrue(row0[4])
+        assertTrue(row0[19])
+
+        // Continuation of the wrapped URL on row 1 ("com/a/b" -> cols 0..6).
+        val row1 = requireNotNull(TerminalLinks.webUrlColumnsForRow(frame, 1))
+        assertTrue(row1[0])
+        assertTrue(row1[6])
+        assertFalse(row1[7])
+
+        // File path row and plain text row get no web URL underline mask.
+        assertNull(TerminalLinks.webUrlColumnsForRow(frame, 2))
+        assertNull(TerminalLinks.webUrlColumnsForRow(frame, 3))
+    }
+
+    @Test
     fun scrollingMovesTheViewportThroughTheHistoryAndBackToTheBottom() {
         val session = terminal(10, 3, (1..12).joinToString("\r\n") { "line$it" })
         assertTrue(session.frameOf().atBottom)

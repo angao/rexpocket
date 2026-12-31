@@ -16,8 +16,10 @@ internal sealed interface TerminalLink {
 
 /** Finding the web link or document path under a cell: OSC 8 hyperlinks come from the terminal, others from the text. */
 internal object TerminalLinks {
-    private val webCandidate = Regex("""(?i)(?<![\p{L}\p{N}_@/])(?:https?://|www\.)[^\s\p{Cc}<>"`“”]+""")
-    private val fileUriCandidate = Regex("""(?i)(?<![\p{L}\p{N}_@/])file://[^\s\p{Cc}<>"`“”]+""")
+    private val webCandidate =
+        Regex("""(?i)(?<![A-Za-z0-9_@/])(?:https?://|www\.)[^\s\p{Cc}<>"`“”‘’。，；：！？、（）【】《》「」『』]+""")
+    private val fileUriCandidate =
+        Regex("""(?i)(?<![A-Za-z0-9_@/])file://[^\s\p{Cc}<>"`“”‘’。，；：！？、（）【】《》「」『』]+""")
     private val docPathCandidate = Regex(
         """(?i)(?<![\p{L}\p{N}_@/~])(?:~?/)?(?:[\p{L}\p{N}._+-]+/)*[\p{L}\p{N}._+-]+\.(?:md|markdown|mdx|pdf|epub|rst|html?|csv|tsv|docx|pptx|xlsx|ods|excalidraw)(?::\d+(?::\d+)?)?(?:#L\d+(?:-L?\d+)?)?(?![\p{L}\p{N}_/])""",
     )
@@ -66,6 +68,91 @@ internal object TerminalLinks {
         return firstMatch(line, webCandidate) { webUrl(it)?.let(TerminalLink::Web) }
             ?: firstMatch(line, fileUriCandidate) { fileUriPath(it)?.let(TerminalLink::File) }
             ?: firstMatch(line, docPathCandidate) { TerminalLink.File(trailingLineRef.replace(it, "")) }
+    }
+
+    /**
+     * Only a printed web address (`http://`, `https://`, or `www.`) over the cell at [column],
+     * [row]. Used for single-tap link opening so file paths and plain text never launch externally.
+     */
+    fun webTargetAt(frame: TerminalFrame, column: Int, row: Int): TerminalLink.Web? {
+        val line = logicalLine(frame, column, row) ?: return null
+        return firstMatch(line, webCandidate) { webUrl(it)?.let(TerminalLink::Web) } as? TerminalLink.Web
+    }
+
+    /**
+     * Returns a per-column mask marking cells on [row] that belong to a plain-text web URL
+     * (including URLs soft-wrapped across adjacent rows), or null when no web URL falls on [row].
+     */
+    fun webUrlColumnsForRow(frame: TerminalFrame, row: Int): BooleanArray? {
+        val columns = frame.columns
+        if (columns <= 0 || row !in 0 until frame.rows) return null
+        val rowData = frame.row(row)
+        if (rowData.textUsed == 0) return null
+        val wrapped = frame.wrapped(row) || (row > 0 && frame.wrapped(row - 1))
+        if (!wrapped && !rowMayContainWebUrl(rowData, columns)) return null
+
+        var top = row
+        while (top > 0 && frame.wrapped(top - 1)) top--
+        var bottom = row
+        while (bottom < frame.rows - 1 && frame.wrapped(bottom)) bottom++
+
+        val text = StringBuilder((bottom - top + 1) * columns)
+        val cellStarts = IntArray(columns) { -1 }
+        val cellEnds = IntArray(columns)
+        for (r in top..bottom) {
+            val rd = frame.row(r)
+            for (c in 0 until columns) {
+                val width = rd.width(c)
+                if (width == 0) continue
+                val startIndex = text.length
+                if (rd.isBlank(c)) text.append(' ') else rd.appendCellText(c, text)
+                if (r == row) {
+                    cellStarts[c] = startIndex
+                    cellEnds[c] = text.length
+                }
+            }
+        }
+        val lineText = text.toString()
+        if (!lineText.contains("://") && !lineText.contains("www.", ignoreCase = true)) return null
+
+        var mask: BooleanArray? = null
+        for (match in webCandidate.findAll(lineText)) {
+            val value = trimTail(match.value)
+            if (webUrl(value) == null) continue
+            val urlStart = match.range.first
+            val urlEnd = urlStart + value.length
+            for (c in 0 until columns) {
+                val cs = cellStarts[c]
+                if (cs < 0) continue
+                val ce = cellEnds[c]
+                if (ce > urlStart && cs < urlEnd) {
+                    val out = mask ?: BooleanArray(columns).also { mask = it }
+                    val width = rowData.width(c).coerceAtLeast(1)
+                    val endCol = (c + width).coerceAtMost(columns)
+                    for (k in c until endCol) out[k] = true
+                }
+            }
+        }
+        return mask
+    }
+
+    private fun rowMayContainWebUrl(rowData: TerminalFrame.Row, columns: Int): Boolean {
+        var sawColon = false
+        var sawW = false
+        for (c in 0 until columns) {
+            if (rowData.width(c) == 0 || rowData.isBlank(c)) continue
+            val cp = rowData.singleCodePoint(c)
+            if (cp == ':'.code) {
+                sawColon = true
+            } else if (cp == '/'.code && sawColon) {
+                return true
+            } else if (cp == 'w'.code || cp == 'W'.code) {
+                sawW = true
+            } else if (cp == '.'.code && sawW) {
+                return true
+            }
+        }
+        return false
     }
 
     private fun firstMatch(line: LogicalLine, pattern: Regex, normalize: (String) -> TerminalLink?): TerminalLink? {

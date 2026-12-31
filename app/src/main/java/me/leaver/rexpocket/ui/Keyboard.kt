@@ -52,6 +52,7 @@ internal fun imeShift(
     contentBottomRow: Int? = null,
     cellHeightPx: Float = 0f,
     bottomInsetPx: Int = 0,
+    contentTopOffsetPx: Float = 0f,
 ): Float {
     if (imePx <= 0 || paneHeightPx <= 0) return 0f
     val coveredPx = (imePx - bottomInsetPx).coerceIn(0, paneHeightPx)
@@ -59,7 +60,7 @@ internal fun imeShift(
     val maxShift = coveredPx.toFloat()
     if (contentBottomRow == null || cellHeightPx <= 0f) return maxShift
     if (contentBottomRow < 0) return 0f
-    val contentBottomPx = (contentBottomRow + 1) * cellHeightPx
+    val contentBottomPx = contentTopOffsetPx.coerceAtLeast(0f) + (contentBottomRow + 1) * cellHeightPx
     val visibleHeightPx = paneHeightPx - coveredPx
     return (contentBottomPx - visibleHeightPx).coerceIn(0f, maxShift)
 }
@@ -77,12 +78,14 @@ internal fun overlayShift(
     paneHeightPx: Int,
     contentBottomRow: Int? = null,
     cellHeightPx: Float = 0f,
+    contentTopOffsetPx: Float = 0f,
 ): Float = imeShift(
     imePx = maxOf(imePx, navBarPx) + dockPx,
     paneHeightPx = paneHeightPx,
     contentBottomRow = contentBottomRow,
     cellHeightPx = cellHeightPx,
     bottomInsetPx = restingNavPx + restingDockPx,
+    contentTopOffsetPx = contentTopOffsetPx,
 )
 
 /**
@@ -195,6 +198,7 @@ internal fun animatedOverlayShift(
     owning: Boolean,
     composeOpen: Boolean,
     occlusionCellHeightPx: Float = cellHeightPx,
+    contentTopOffsetPx: Float = 0f,
 ): Float {
     if (alternateScreen) {
         if (composeOpen) return 0f
@@ -224,6 +228,7 @@ internal fun animatedOverlayShift(
         paneHeightPx = paneHeightPx,
         contentBottomRow = contentBottomRow,
         cellHeightPx = cellHeightPx,
+        contentTopOffsetPx = contentTopOffsetPx,
     )
     if (imeSourcePx != imeTargetPx) {
         val startIme = maxOf(imeSourcePx, restingNavPx)
