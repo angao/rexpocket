@@ -62,7 +62,6 @@ import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.viewinterop.AndroidView
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
@@ -77,7 +76,6 @@ import me.leaver.rexpocket.core.PocketSession
 import me.leaver.rexpocket.core.PocketState
 import me.leaver.rexpocket.core.ServerAction
 import me.leaver.rexpocket.core.SessionView
-import me.leaver.rexpocket.core.SplitDirection
 import me.leaver.rexpocket.core.TerminalFeed
 import me.leaver.rexpocket.core.activeModifiers
 import me.leaver.rexpocket.core.hasBuiltin
@@ -206,15 +204,7 @@ internal class TerminalActions(
     val watchPane: (String) -> Flow<TerminalFeed>,
     val onRetry: () -> Unit,
     val onDismissNotice: (Long) -> Unit,
-    val onInput: (blockId: String, ByteArray) -> Unit,
-    val onPaneSize: (blockId: String, cols: Int, rows: Int, cellWidthPx: Int, cellHeightPx: Int) -> Unit,
-    val onFocusPane: (blockId: String) -> Unit,
-    val onResizeSplit: (
-        direction: SplitDirection,
-        beforeBlockId: String,
-        afterBlockId: String,
-        ratio: Float,
-    ) -> Unit,
+    val onInput: (ByteArray) -> Unit,
     val onAct: (suspend PocketSession.() -> Unit) -> Unit,
     val onAttach: (android.net.Uri) -> Unit,
     val onCancelUpload: () -> Unit,
@@ -295,11 +285,9 @@ internal fun TermScreen(
     var termSession by remember { mutableStateOf<TerminalSession?>(null) }
     var composeOpen by remember { mutableStateOf(false) }
     val composeDraft = remember { TextFieldState() }
-    // Shared editor behind the terminal area so switching focus between split panes or toggling
-    // zoom keeps the soft keyboard attached without closing mid-switch.
-    val sharedKeyboard = remember(context) { TerminalImeView(context) }
-    val keyboard: TerminalImeView = sharedKeyboard
-    SideEffect { keyboard.setKeyModifiers(mods.any) }
+    // The pane's editor: what the keyboard key raises, and what Back and the session list drop.
+    var keyboard by remember { mutableStateOf<TerminalImeView?>(null) }
+    SideEffect { keyboard?.setKeyModifiers(mods.any) }
     val visibleState = remember(state, hostId, pendingTabClose) {
         filterPendingClosedTab(state, hostId, pendingTabClose)
     }
@@ -312,20 +300,6 @@ internal fun TermScreen(
     val focused = view?.focusedBlock()
     val sessionId = view?.sessionId ?: targetSessionId
     val shown = focused?.id ?: targetBlockId
-    val splitLayout = tab?.splitLayout()
-    var zoomedPane by remember(epoch, sessionId, tab?.id) { mutableStateOf(false) }
-    val showSplitLayout = splitLayout != null && !zoomedPane
-    val onToggleZoom: (() -> Unit)? = if (splitLayout != null) {
-        { zoomedPane = !zoomedPane }
-    } else {
-        null
-    }
-    var draggingRatios by remember(epoch, sessionId, tab?.id) { mutableStateOf<Map<String, Float>>(emptyMap()) }
-    var pendingRatios by remember(epoch, sessionId, tab?.id) { mutableStateOf<Map<String, Float>>(emptyMap()) }
-    LaunchedEffect(view?.revision) {
-        if (pendingRatios.isNotEmpty()) pendingRatios = emptyMap()
-    }
-    val liveRatios = remember(draggingRatios, pendingRatios) { pendingRatios + draggingRatios }
     var echoProbeTrigger by remember(epoch, sessionId, shown) { mutableIntStateOf(0) }
     var scrolledBack by remember(epoch, sessionId, shown) { mutableStateOf(false) }
     val lastStablePane = remember { MutableRef<Triple<Long, String, String>?>(null) }
@@ -352,8 +326,8 @@ internal fun TermScreen(
         if (text.isNullOrEmpty()) {
             toast(context, R.string.toast_clipboard_empty)
         } else {
-            keyboard.finishInput()
-            keyboard.pane?.clearEchoPrediction()
+            keyboard?.finishInput()
+            keyboard?.pane?.clearEchoPrediction()
             mods = mods.consume()
             sendFollowed(termSession) { onAct { paste(text) } }
         }
@@ -362,7 +336,7 @@ internal fun TermScreen(
     /** Sends a key with the modifiers the key row holds; the ones on for one key are then used up. */
     fun sendKeyPress(key: KeyPress, own: Set<Mod> = emptySet()) {
         val e = mods.event(key, own)
-        keyboard.pane?.clearEchoPrediction()
+        keyboard?.pane?.clearEchoPrediction()
         if (e.code == "enter" || e.mods.contains("ctrl")) echoProbeTrigger++
         sendFollowed(termSession) {
             onAct {
@@ -373,15 +347,15 @@ internal fun TermScreen(
     }
 
     fun press(key: KeyPress, own: Set<Mod> = emptySet()) {
-        keyboard.finishInput()
+        keyboard?.finishInput()
         sendKeyPress(key, own)
     }
 
     /** Sends a custom key's literal text, applying latched modifiers when it maps to a single key. */
     fun sendCustomText(text: String) {
         if (text.isEmpty()) return
-        keyboard.finishInput()
-        keyboard.pane?.clearEchoPrediction()
+        keyboard?.finishInput()
+        keyboard?.pane?.clearEchoPrediction()
         if (mods.any) {
             val mapped = keyPressFor(text)
             if (mapped != null) {
@@ -391,8 +365,7 @@ internal fun TermScreen(
             mods = mods.afterTextCommit(text)
         }
         if (text.contains('\r') || text.contains('\n')) echoProbeTrigger++
-        val blockId = shown ?: return
-        sendFollowed(termSession) { onInput(blockId, text.toByteArray(Charsets.UTF_8)) }
+        sendFollowed(termSession) { onInput(text.toByteArray(Charsets.UTF_8)) }
     }
 
     /**
@@ -417,7 +390,7 @@ internal fun TermScreen(
         val payload = composeDraft.text.toString().trimEnd('\r', '\n')
         if (payload.isBlank()) return
         composeDraft.clearText()
-        keyboard.pane?.clearEchoPrediction()
+        keyboard?.pane?.clearEchoPrediction()
         mods = mods.consume()
         echoProbeTrigger++
         sendFollowed(termSession) {
@@ -433,8 +406,8 @@ internal fun TermScreen(
             composeDraft.edit { append(cmd.command) }
             return
         }
-        if (!fromCompose) keyboard.finishInput()
-        keyboard.pane?.clearEchoPrediction()
+        if (!fromCompose) keyboard?.finishInput()
+        keyboard?.pane?.clearEchoPrediction()
         mods = mods.consume()
         echoProbeTrigger++
         sendFollowed(termSession) {
@@ -453,9 +426,9 @@ internal fun TermScreen(
     fun closeCompose() {
         composeOpen = false
         if (hardwareKeys) {
-            keyboard.pane?.requestFocus()
+            keyboard?.pane?.requestFocus()
         } else if (hostView.isImeVisibleCompat()) {
-            keyboard.requestFocus()
+            keyboard?.requestFocus()
         }
     }
 
@@ -463,8 +436,8 @@ internal fun TermScreen(
         if (composeOpen) {
             closeCompose()
         } else {
-            keyboard.finishInput()
-            keyboard.clearFocus()
+            keyboard?.finishInput()
+            keyboard?.clearFocus()
             composeOpen = true
             ime?.show()
         }
@@ -475,7 +448,7 @@ internal fun TermScreen(
             focusManager.clearFocus(force = true)
             ime?.hide()
         } else {
-            keyboard.hideIme()
+            keyboard?.hideIme() ?: ime?.hide()
         }
     }
 
@@ -490,12 +463,13 @@ internal fun TermScreen(
             }
             return
         }
+        val target = keyboard ?: return
         // Whether the keyboard is up, not whether the pane has focus: the IME can be showing while
         // focus sits in its own window, and then the same key must put it away.
-        if (keyboard.isImeVisibleCompat()) {
-            keyboard.hideIme()
+        if (target.isImeVisibleCompat()) {
+            target.hideIme()
         } else {
-            keyboard.showIme()
+            target.showIme()
         }
     }
 
@@ -508,9 +482,7 @@ internal fun TermScreen(
     // session list does not come back with a keyboard over it.
     DisposableEffect(Unit) {
         onDispose {
-            keyboard.hideIme()
-            keyboard.pane = null
-            keyboard.flushInput = null
+            keyboard?.hideIme() ?: ime?.hide()
         }
     }
 
@@ -550,7 +522,6 @@ internal fun TermScreen(
     val dockVisualHeight = remember { MutableRef<(androidx.compose.ui.unit.Density.() -> Float)?>(null) }
 
     var panePx by remember { mutableIntStateOf(0) }
-    var focusedPaneTopPx by remember(epoch, sessionId, tab?.id, showSplitLayout) { mutableFloatStateOf(0f) }
     val cachedPreview = remember(epoch, sessionId, shown) { shown?.let(TerminalFrameCache::get) }
     var contentBottomRow by remember(epoch, sessionId, shown) { mutableStateOf(cachedPreview?.contentBottomRow()) }
     var cellHeightPx by remember(epoch, sessionId, shown) { mutableFloatStateOf(0f) }
@@ -561,7 +532,6 @@ internal fun TermScreen(
         epoch,
         sessionId,
         shown,
-        showSplitLayout,
         restingNavPx,
         restingDockPx,
         imeDockPx,
@@ -570,7 +540,7 @@ internal fun TermScreen(
         state.owning,
     ) {
         derivedStateOf {
-            if (showSplitLayout || !alternateScreen || !state.owning) return@derivedStateOf 0
+            if (!alternateScreen || !state.owning) return@derivedStateOf 0
             altScreenImeOcclusionPx(
                 alternateScreen = true,
                 owning = true,
@@ -596,18 +566,16 @@ internal fun TermScreen(
         paneHeightPx = panePx,
         contentBottomRow = contentBottomRow,
         cellHeightPx = cellHeightPx,
-        alternateScreen = !showSplitLayout && alternateScreen,
+        alternateScreen = alternateScreen,
         owning = state.owning,
         composeOpen = composeOpen,
         occlusionCellHeightPx = unscaledCellHeightPx,
-        contentTopOffsetPx = if (showSplitLayout) focusedPaneTopPx else 0f,
     )
 
     val terminalTranslationY = remember(
         epoch,
         sessionId,
         shown,
-        showSplitLayout,
         density,
         imeInsets,
         imeSourceInsets,
@@ -672,22 +640,25 @@ internal fun TermScreen(
             }
         }
         val paneOnLinkTap = remember(context) {
-            { web: TerminalLink.Web ->
-                openLink(context, web.url)
+            { link: TerminalLink.Web ->
+                openLink(context, link.url)
             }
         }
+        val paneOnResize = remember(onAct) {
+            { cols: Int, rows: Int, cw: Int, ch: Int -> onAct { setSize(cols, rows, cw, ch) } }
+        }
         val paneOnSession = remember { { s: TerminalSession? -> termSession = s } }
-        val paneOnSwipe = remember(actions.onFocusPane) {
+        val paneOnKeyboard = remember { { k: TerminalImeView? -> keyboard = k } }
+        val paneOnSwipe = remember(onAct) {
             { forward: Boolean ->
                 val list = currentPanes
                 if (list.size > 1) {
                     val index = list.indexOfFirst { it.id == currentFocusedId }
                     val next = (index + if (forward) 1 else -1).coerceIn(0, list.lastIndex)
-                    if (next != index) actions.onFocusPane(list[next].id)
+                    if (next != index) onAct { focusBlock(list[next].id) }
                 }
             }
         }
-        val paneNoSwipe = remember { { _: Boolean -> } }
         val paneOnContentBounds = remember(epoch, sessionId, shown) {
             { bottomRow: Int, cellHeight: Float, unscaledCellHeight: Float ->
                 contentBottomRow = bottomRow
@@ -698,110 +669,14 @@ internal fun TermScreen(
         val paneOnScrolledBack = remember(epoch, sessionId, shown) { { value: Boolean -> scrolledBack = value } }
         val paneOnAlternateScreen = remember(epoch, sessionId, shown) { { value: Boolean -> alternateScreen = value } }
         val paneVisualTranslationY = remember(terminalTranslationY) { { terminalTranslationY.value } }
+        val paneOnProbeEcho = remember(onAct, sessionId, shown) {
+            { onResult: (Boolean) -> Unit ->
+                if (sessionId != null && shown != null) {
+                    onAct { terminalEchoEnabled(sessionId, shown)?.let(onResult) }
+                }
+            }
+        }
         val paneOnError = remember(onAct) { { e: Exception -> onAct { note(e.toProblem()) } } }
-        // Defer remote PTY resize RPCs while the user is actively dragging a split divider so the
-        // remote shell/TUI does not thrash redraws mid-drag; flush the final size once on release.
-        val isDraggingSplit = draggingRatios.isNotEmpty()
-        val currentDraggingSplit by rememberUpdatedState(isDraggingSplit)
-        val bufferedPaneSizes = remember(epoch, sessionId, tab?.id) { HashMap<String, IntArray>() }
-        LaunchedEffect(isDraggingSplit, actions.onPaneSize) {
-            if (!isDraggingSplit && bufferedPaneSizes.isNotEmpty()) {
-                val snapshot = bufferedPaneSizes.entries.toList()
-                bufferedPaneSizes.clear()
-                for ((blockId, dims) in snapshot) {
-                    actions.onPaneSize(blockId, dims[0], dims[1], dims[2], dims[3])
-                }
-            }
-        }
-        val paneOnRatioPreview = remember {
-            { splitId: String, ratio: Float ->
-                draggingRatios = draggingRatios + (splitId to ratio)
-            }
-        }
-        val paneOnRatioCancel = remember {
-            { splitId: String ->
-                draggingRatios = draggingRatios - splitId
-            }
-        }
-        val paneOnResizeSplit = remember(actions.onResizeSplit) {
-            { splitId: String, direction: SplitDirection, beforeId: String, afterId: String, ratio: Float ->
-                pendingRatios = pendingRatios + (splitId to ratio)
-                draggingRatios = draggingRatios - splitId
-                actions.onResizeSplit(direction, beforeId, afterId, ratio)
-            }
-        }
-
-        val renderPane: @Composable (
-            blockId: String,
-            isFocused: Boolean,
-            swipeEnabled: Boolean,
-            modifier: Modifier,
-        ) -> Unit = { blockId, isFocused, swipeEnabled, paneModifier ->
-            val preview = remember(epoch, sessionId, blockId) {
-                blockId.takeIf { it.isNotEmpty() }?.let(TerminalFrameCache::get)
-            }
-            val blockOnInput = remember(onInput, blockId) {
-                { bytes: ByteArray -> if (blockId.isNotEmpty()) onInput(blockId, bytes) }
-            }
-            val blockOnResize = remember(actions.onPaneSize, bufferedPaneSizes, blockId) {
-                { cols: Int, rows: Int, cw: Int, ch: Int ->
-                    if (blockId.isNotEmpty()) {
-                        if (currentDraggingSplit) {
-                            bufferedPaneSizes[blockId] = intArrayOf(cols, rows, cw, ch)
-                        } else {
-                            actions.onPaneSize(blockId, cols, rows, cw, ch)
-                        }
-                    }
-                }
-            }
-            val blockOnProbeEcho = remember(onAct, sessionId, blockId) {
-                { onResult: (Boolean) -> Unit ->
-                    if (sessionId != null && blockId.isNotEmpty()) {
-                        onAct { terminalEchoEnabled(sessionId, blockId)?.let(onResult) }
-                    }
-                }
-            }
-            val blockOnFocus = remember(actions.onFocusPane, blockId) {
-                { actions.onFocusPane(blockId) }
-            }
-            TerminalPane(
-                blockId = blockId,
-                feeds = watchPane,
-                fontSizeSp = fontSizeSp,
-                terminalTypeface = terminalTypeface,
-                cjkFallbackTypeface = cjkFallbackTypeface,
-                cursorSettings = cursorSettings,
-                onFont = onFont,
-                onInput = blockOnInput,
-                onTyped = paneOnTyped,
-                onLink = paneOnLink,
-                onLinkTap = paneOnLinkTap,
-                onResize = blockOnResize,
-                onSession = paneOnSession,
-                onKeyboard = {},
-                hardwareKeyboard = hardwareKeys,
-                onSwipe = if (swipeEnabled) paneOnSwipe else paneNoSwipe,
-                onContentBounds = paneOnContentBounds,
-                onScrolledBack = paneOnScrolledBack,
-                onAlternateScreen = paneOnAlternateScreen,
-                bottomOccludedPx = if (isFocused) altScreenOcclusionPx else 0,
-                visualTranslationY = paneVisualTranslationY,
-                rttMs = rttMs,
-                onProbeEcho = blockOnProbeEcho,
-                echoProbeTrigger = if (isFocused) echoProbeTrigger else 0,
-                terminalBackdrop = terminalBackdrop,
-                focused = isFocused,
-                onFocus = if (isFocused) null else blockOnFocus,
-                sharedKeyboard = sharedKeyboard,
-                canReadClipboard = actions.canReadClipboard,
-                keyboardDoubleTap = keyboardDoubleTap,
-                previewFrame = preview,
-                onError = paneOnError,
-                epoch = epoch,
-                sessionId = sessionId.orEmpty(),
-                modifier = paneModifier,
-            )
-        }
 
         // Resting bounds reserve topBarHeight + bottom dock; transient banners float over the pane
         // so appearing/disappearing notices never resize the PTY. GPU translationY glides behind
@@ -812,43 +687,48 @@ internal fun TermScreen(
                 .padding(
                     top = topBarHeight,
                     bottom = with(density) { (restingNavPx + restingDockPx).toDp() },
-                )
-                .onSizeChanged { panePx = it.height },
+                ),
         ) {
-            AndroidView(factory = { sharedKeyboard }, modifier = Modifier.fillMaxSize())
-            if (showSplitLayout) {
-                SplitTerminalLayout(
-                    layout = splitLayout,
-                    focusedBlockId = shown,
-                    liveRatios = liveRatios,
-                    canResize = state.phase == Phase.Live,
-                    onRatioPreview = paneOnRatioPreview,
-                    onRatioCancel = paneOnRatioCancel,
-                    onResizeSplit = paneOnResizeSplit,
-                    onFocusedPaneTopChanged = { top -> focusedPaneTopPx = top },
-                    paneContent = { blockId, isFocused ->
-                        renderPane(
-                            blockId,
-                            isFocused,
-                            false,
-                            Modifier.fillMaxSize().padding(horizontal = 3.dp, vertical = 2.dp),
-                        )
-                    },
-                    modifier = Modifier.fillMaxSize()
-                        .graphicsLayer { translationY = terminalTranslationY.value },
-                )
-            } else {
-                renderPane(
-                    shown.orEmpty(),
-                    true,
-                    true,
-                    Modifier.fillMaxSize()
-                        // GPU-translated rather than laid out per frame: keeps AndroidView out
-                        // of per-frame relayout and avoids recomposing TermScreen during IME motion.
-                        .graphicsLayer { translationY = terminalTranslationY.value }
-                        .padding(horizontal = 3.dp, vertical = 2.dp),
-                )
-            }
+            TerminalPane(
+                blockId = shown.orEmpty(),
+                feeds = watchPane,
+                fontSizeSp = fontSizeSp,
+                terminalTypeface = terminalTypeface,
+                cjkFallbackTypeface = cjkFallbackTypeface,
+                cursorSettings = cursorSettings,
+                onFont = onFont,
+                onInput = onInput,
+                onTyped = paneOnTyped,
+                onLink = paneOnLink,
+                onLinkTap = paneOnLinkTap,
+                onResize = paneOnResize,
+                onSession = paneOnSession,
+                onKeyboard = paneOnKeyboard,
+                hardwareKeyboard = hardwareKeys,
+                // A horizontal swipe on the pane moves to the pane beside it.
+                onSwipe = paneOnSwipe,
+                onContentBounds = paneOnContentBounds,
+                onScrolledBack = paneOnScrolledBack,
+                onAlternateScreen = paneOnAlternateScreen,
+                bottomOccludedPx = altScreenOcclusionPx,
+                visualTranslationY = paneVisualTranslationY,
+                rttMs = rttMs,
+                onProbeEcho = paneOnProbeEcho,
+                echoProbeTrigger = echoProbeTrigger,
+                terminalBackdrop = terminalBackdrop,
+                canReadClipboard = actions.canReadClipboard,
+                keyboardDoubleTap = keyboardDoubleTap,
+                previewFrame = cachedPreview,
+                onError = paneOnError,
+                epoch = epoch,
+                sessionId = sessionId.orEmpty(),
+                modifier = Modifier.fillMaxSize()
+                    // GPU-translated rather than laid out per frame: keeps AndroidView out
+                    // of per-frame relayout and avoids recomposing TermScreen during IME motion.
+                    .graphicsLayer { translationY = terminalTranslationY.value }
+                    .padding(horizontal = 3.dp, vertical = 2.dp)
+                    .onSizeChanged { panePx = it.height },
+            )
         }
 
         // Layer 2: Kyant0 Liquid Glass chrome + banners floating above live TerminalPane via
@@ -895,8 +775,8 @@ internal fun TermScreen(
                 PaneLayoutHint(
                     placements = tab?.placements.orEmpty(),
                     shown = shown,
-                    visible = paneHint && !showSplitLayout,
-                    onSelect = { blockId -> if (blockId != shown) actions.onFocusPane(blockId) },
+                    visible = paneHint,
+                    onSelect = { blockId -> if (blockId != shown) onAct { focusBlock(blockId) } },
                     modifier = Modifier.align(Alignment.TopEnd).padding(top = topBarHeight),
                 )
                 // The bottom of the screen, on its own: the pane's size is measured above against the
@@ -926,7 +806,7 @@ internal fun TermScreen(
                             },
                             onComposeToggle = { toggleCompose() },
                             onMod = {
-                                keyboard.finishInput()
+                                keyboard?.finishInput()
                                 mods = mods.tap(it, SystemClock.uptimeMillis())
                             },
                             onKey = { key, own -> press(key, own) },
@@ -999,7 +879,7 @@ internal fun TermScreen(
                         onCancelUpload = onCancelUpload,
                         onDismissUpload = onDismissUpload,
                         onRetryUpload = onRetryUpload,
-                        onSelectPane = { block -> if (block.id != shown) actions.onFocusPane(block.id) },
+                        onSelectPane = { block -> if (block.id != shown) onAct { focusBlock(block.id) } },
                         onPaneActions = { block ->
                             dismissTerminalKeyboard()
                             sheet = Sheet.PaneActions(block.id)
@@ -1009,8 +889,6 @@ internal fun TermScreen(
                         onDockHeightChanged = { liveDockPx = it },
                         onDockVisualHeightProvider = { dockVisualHeight.value = it },
                         keyBarContent = keyBarContent,
-                        zoomedPane = zoomedPane,
-                        onToggleZoom = onToggleZoom,
                     )
                 }
             }
@@ -1081,14 +959,6 @@ internal fun TermScreen(
                             }
                             SheetItem(stringResource(R.string.menu_split_below), icon = R.drawable.ic_split_below) {
                                 onAct { split(vertical = true) }
-                            }
-                            if (visibleTab?.splitLayout() != null) {
-                                SheetItem(
-                                    stringResource(
-                                        if (zoomedPane) R.string.menu_show_split_panes else R.string.menu_focus_pane,
-                                    ),
-                                    icon = if (zoomedPane) R.drawable.ic_split_right else R.drawable.ic_unfold_more,
-                                ) { zoomedPane = !zoomedPane }
                             }
                             if (visibleFocused != null) {
                                 RenameCloseItems(
@@ -1204,8 +1074,6 @@ internal fun TermScreen(
                         launchFilePicker,
                         hardwareKeys,
                         hostView,
-                        zoomedPane,
-                        splitLayout != null,
                     ) {
                         buildTerminalPaletteCommands(
                             resources = resources,
@@ -1223,8 +1091,6 @@ internal fun TermScreen(
                             onPaste = ::pasteClipboard,
                             onAttach = if (uploadRunning) null else launchFilePicker,
                             currentTermSession = { termSession },
-                            zoomedPane = zoomedPane,
-                            onToggleZoom = onToggleZoom,
                         )
                     }
                     CommandPaletteSheet(

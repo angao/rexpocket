@@ -76,7 +76,7 @@ internal object TerminalLinks {
      */
     fun webTargetAt(frame: TerminalFrame, column: Int, row: Int): TerminalLink.Web? {
         val line = logicalLine(frame, column, row) ?: return null
-        return firstMatch(line, webCandidate) { webUrl(it)?.let(TerminalLink::Web) } as? TerminalLink.Web
+        return firstMatch(line, webCandidate) { webUrl(it)?.let(TerminalLink::Web) }
     }
 
     /**
@@ -155,7 +155,7 @@ internal object TerminalLinks {
         return false
     }
 
-    private fun firstMatch(line: LogicalLine, pattern: Regex, normalize: (String) -> TerminalLink?): TerminalLink? {
+    private fun <T : TerminalLink> firstMatch(line: LogicalLine, pattern: Regex, normalize: (String) -> T?): T? {
         for (match in pattern.findAll(line.text)) {
             val value = trimTail(match.value)
             if (line.pressed in match.range.first until match.range.first + value.length) {

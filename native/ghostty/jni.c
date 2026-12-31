@@ -720,6 +720,17 @@ JNIEXPORT jbyteArray JNICALL FN(nativeClick)(JNIEnv *env, jclass cls, jlong hand
   return to_bytes(env, out, len);
 }
 
+JNIEXPORT jbyteArray JNICALL FN(nativeMouseEvent)(JNIEnv *env, jclass cls, jlong handle, jint action,
+                                                  jint col, jint row, jint cw, jint ch) {
+  (void)cls;
+  if (!handle) return NULL;
+  uint8_t out[64];
+  size_t len = 0;
+  if (rp_mouse_event(TERM(handle), action, col, row, cw > 0 ? (uint32_t)cw : 1, ch > 0 ? (uint32_t)ch : 1,
+                     out, sizeof(out), &len) != 0) return NULL;
+  return to_bytes(env, out, len);
+}
+
 // Encodes UTF-16 code units from a Java string into standard RFC-3629 UTF-8 (avoiding JNI's
 // Modified UTF-8 surrogates and overlong NUL). Returns bytes written.
 static size_t utf16_to_utf8(const jchar *src, jsize src_len, char *dst, size_t cap) {

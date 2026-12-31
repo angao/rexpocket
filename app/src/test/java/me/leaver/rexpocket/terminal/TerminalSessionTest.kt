@@ -505,6 +505,73 @@ class TerminalSessionTest {
     }
 
     @Test
+    fun mouseDragEncodesButtonEventPressMotionAndReleaseWithCellDeduplication() {
+        // Normal ?1000h enables mouseTracking without mouseMotion.
+        val normalOnly = terminal(40, 10, "\u001b[?1000h\u001b[?1006h")
+        val normalFrame = normalOnly.frameOf()
+        assertTrue(normalFrame.mouseTracking)
+        assertFalse(normalFrame.mouseMotion)
+        assertEquals("\u001b[<0;6;4M", String(normalOnly.encodeMousePress(5, 3, 8, 16)))
+        assertTrue(normalOnly.encodeMouseDrag(6, 3, 8, 16).isEmpty())
+        assertEquals("\u001b[<0;6;4m", String(normalOnly.encodeMouseRelease(5, 3, 8, 16)))
+
+        // Neovim / tmux button-event tracking (?1002h + SGR ?1006h) reports mouseMotion and drag motion.
+        val nvim = terminal(40, 10, "\u001b[?1002h\u001b[?1006h")
+        assertTrue(nvim.frameOf().mouseTracking)
+        assertTrue(nvim.frameOf().mouseMotion)
+        assertEquals("\u001b[<0;21;6M", String(nvim.encodeMousePress(20, 5, 8, 16)))
+        // Same-cell motion is deduplicated by libghostty's mouse encoder.
+        assertTrue(nvim.encodeMouseDrag(20, 5, 8, 16).isEmpty())
+        assertEquals("\u001b[<32;22;6M", String(nvim.encodeMouseDrag(21, 5, 8, 16)))
+        assertTrue(nvim.encodeMouseDrag(21, 5, 8, 16).isEmpty())
+        assertEquals("\u001b[<32;26;6M", String(nvim.encodeMouseDrag(25, 5, 8, 16)))
+        assertEquals("\u001b[<0;26;6m", String(nvim.encodeMouseRelease(25, 5, 8, 16)))
+        // Follow-up wheel and click continue working with no leaked pressed-button state.
+        assertEquals("\u001b[<65;4;3M", String(nvim.encodeWheel(true, 3, 2, 8, 16)))
+        assertEquals("\u001b[<0;4;3M\u001b[<0;4;3m", String(nvim.encodeClick(3, 2, 8, 16)))
+
+        // Disabling ?1002l clears mouseMotion; enabling ?1003h sets it again.
+        nvim.feedOutput("\u001b[?1002l".toByteArray())
+        assertFalse(nvim.frameOf().mouseMotion)
+        nvim.feedOutput("\u001b[?1003h".toByteArray())
+        assertTrue(nvim.frameOf().mouseMotion)
+    }
+
+    @Test
+    fun verticalBorderSnapGrabsAdjacentDividerWithoutAffectingPlainText() {
+        val screen = listOf(
+            "src/     │fun main() {",
+            "  App.kt │  val x = a | b",
+            "  Ui.kt  │}",
+        ).joinToString("\r\n")
+        val frame = terminal(30, 3, screen).frameOf()
+
+        // Column 9 is the continuous │ divider separating the file tree from the editor.
+        assertEquals(9, findVerticalBorderSnapColumn(frame, 9, 1, xPx = 95f, cellWidthPx = 10f))
+        assertEquals(9, findVerticalBorderSnapColumn(frame, 8, 1, xPx = 88f, cellWidthPx = 10f))
+        assertEquals(9, findVerticalBorderSnapColumn(frame, 10, 1, xPx = 102f, cellWidthPx = 10f))
+        // Two columns away stays unsnapped so drags inside text start where touched.
+        assertEquals(7, findVerticalBorderSnapColumn(frame, 7, 1, xPx = 75f, cellWidthPx = 10f))
+        // Isolated '|' in code (`a | b` at column 22 on row 1 only) does NOT snap.
+        assertEquals(21, findVerticalBorderSnapColumn(frame, 21, 1, xPx = 219f, cellWidthPx = 10f))
+    }
+
+    @Test
+    fun horizontalSplitBorderDetectsContinuousDividerRunsOnly() {
+        val screen = listOf(
+            "top window",
+            "────────────────────",
+            "a ── b",
+        ).joinToString("\r\n")
+        val frame = terminal(20, 3, screen).frameOf()
+
+        assertTrue(isHorizontalSplitBorder(frame, 5, 1))
+        assertFalse(isHorizontalSplitBorder(frame, 5, 0))
+        // A 2-cell dash run in normal text does not hijack vertical scrolling.
+        assertFalse(isHorizontalSplitBorder(frame, 2, 2))
+    }
+
+    @Test
     fun typedInputGoesToTheTransportAndTheViewportFollowsIt() {
         val session = terminal(10, 3, (1..12).joinToString("\r\n") { "l$it" })
         val sent = StringBuilder()

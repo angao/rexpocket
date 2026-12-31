@@ -73,6 +73,12 @@ typedef struct RpTerminal RpTerminal;
 #define RP_INPUT_MOUSE 1
 #define RP_INPUT_ALT_SCREEN 2
 #define RP_INPUT_ALT_SCROLL 4
+#define RP_INPUT_MOUSE_MOTION 8
+
+// Mouse actions for rp_mouse_event (left button).
+#define RP_MOUSE_PRESS 0
+#define RP_MOUSE_RELEASE 1
+#define RP_MOUSE_MOTION 2
 
 typedef struct RpDecoder RpDecoder;
 
@@ -106,6 +112,7 @@ void rp_scroll_prompt(RpTerminal *t, int32_t delta);
 int rp_focus(RpTerminal *t, int gained, uint8_t *out, size_t capacity, size_t *len);
 int rp_wheel(RpTerminal *t, int down, int col, int row, uint32_t cw, uint32_t ch, uint8_t *out, size_t capacity, size_t *len);
 int rp_click(RpTerminal *t, int col, int row, uint32_t cw, uint32_t ch, uint8_t *out, size_t capacity, size_t *len);
+int rp_mouse_event(RpTerminal *t, int action, int col, int row, uint32_t cw, uint32_t ch, uint8_t *out, size_t capacity, size_t *len);
 int rp_frame(RpTerminal *t, RpFrame *frame, int force_full, int *out_dirty,
              RowBeginFn on_row, CellFn callback, int images_cached, uint64_t cached_images_gen,
              ImageFn images, void *userdata);

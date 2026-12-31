@@ -21,7 +21,7 @@ import kotlin.math.abs
  * spans here. Only this keyboard's current input is editable. The remote program owns the screen.
  */
 @SuppressLint("ViewConstructor")
-internal class TerminalImeView(context: Context, var flushInput: ((String) -> Unit)? = null) : EditText(context) {
+internal class TerminalImeView(context: Context, private val flushInput: ((String) -> Unit)?) : EditText(context) {
     var pane: TerminalView? = null
         set(value) {
             if (value === field) return

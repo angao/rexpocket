@@ -23,7 +23,6 @@ import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.drawscope.DrawScope
-import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
 import androidx.compose.ui.graphics.drawscope.withTransform
 import androidx.compose.ui.graphics.nativeCanvas
@@ -98,52 +97,28 @@ internal fun rememberGlassBackdrop(baseColor: Color = Colors.bg): LayerBackdrop 
  */
 @Stable
 internal class TerminalBackdrop(initialBaseColor: Color) : Backdrop {
-    private class PaneSurface(val view: TerminalView, var coordinates: LayoutCoordinates? = null)
-
     var baseColor by mutableStateOf(initialBaseColor)
+    var terminalView by mutableStateOf<TerminalView?>(null)
+    var terminalCoordinates by mutableStateOf<LayoutCoordinates?>(null)
     var gridVersion by mutableLongStateOf(0L)
 
     /** Optional snapshot-state reader (e.g. IME insets) observed in lockstep with terminal translationY. */
     var observeTransform: (Density.() -> Unit)? = null
 
-    private val paneSurfaces = LinkedHashMap<String, PaneSurface>()
     private val inverseScope = BackdropLayerScope()
     private val sampledPills =
         java.util.WeakHashMap<LayoutCoordinates, MutableLongState>()
 
     override val isCoordinatesDependent: Boolean = true
 
-    fun registerPane(key: String, view: TerminalView) {
-        val existing = paneSurfaces[key]
-        if (existing != null && existing.view === view) return
-        paneSurfaces[key] = PaneSurface(view, existing?.coordinates)
-        gridVersion += 1L
-    }
-
-    fun updatePaneCoordinates(key: String, view: TerminalView, coordinates: LayoutCoordinates) {
-        val existing = paneSurfaces[key]
-        if (existing != null && existing.view === view) {
-            existing.coordinates = coordinates
-        } else {
-            paneSurfaces[key] = PaneSurface(view, coordinates)
-        }
-    }
-
-    fun unregisterPane(key: String, view: TerminalView) {
-        if (paneSurfaces[key]?.view === view) {
-            paneSurfaces.remove(key)
-            gridVersion += 1L
-        }
-    }
-
     fun notifyGridUpdated() {
         gridVersion += 1L
     }
 
     /** Bumps only the sampled glass controls whose vertical bounds intersect [dirtyTopPx]..[dirtyBottomPx]. */
-    fun notifyGridUpdated(key: String, dirtyTopPx: Float, dirtyBottomPx: Float) {
+    fun notifyGridUpdated(dirtyTopPx: Float, dirtyBottomPx: Float) {
         if (dirtyTopPx > dirtyBottomPx) return
-        val termCoords = paneSurfaces[key]?.coordinates
+        val termCoords = terminalCoordinates
         if (termCoords == null || !termCoords.isAttached || sampledPills.isEmpty()) {
             gridVersion += 1L
             return
@@ -187,23 +162,10 @@ internal class TerminalBackdrop(initialBaseColor: Color) : Backdrop {
         }
         observeTransform?.invoke(density)
         drawRect(baseColor)
-        if (pillCoords == null || !pillCoords.isAttached || paneSurfaces.isEmpty()) return
-        val clipEach = paneSurfaces.size > 1
-        for (surface in paneSurfaces.values) {
-            val termCoords = surface.coordinates ?: continue
-            if (!termCoords.isAttached) continue
-            drawPaneSurface(density, pillCoords, termCoords, surface.view, layerBlock, clipToPane = clipEach)
-        }
-    }
-
-    private fun DrawScope.drawPaneSurface(
-        density: Density,
-        pillCoords: LayoutCoordinates,
-        termCoords: LayoutCoordinates,
-        view: TerminalView,
-        layerBlock: (GraphicsLayerScope.() -> Unit)?,
-        clipToPane: Boolean,
-    ) {
+        if (pillCoords == null) return
+        val termCoords = terminalCoordinates ?: return
+        val view = terminalView ?: return
+        if (!pillCoords.isAttached || !termCoords.isAttached) return
         withTransform({
             if (layerBlock != null) {
                 val pillSize = Size(pillCoords.size.width.toFloat(), pillCoords.size.height.toFloat())
@@ -222,16 +184,8 @@ internal class TerminalBackdrop(initialBaseColor: Color) : Backdrop {
             }
             translate(left = -offset.x, top = -offset.y)
         }) {
-            if (clipToPane && view.width > 0 && view.height > 0) {
-                clipRect(0f, 0f, view.width.toFloat(), view.height.toFloat()) {
-                    drawIntoCanvas { canvas ->
-                        view.drawGridForBackdrop(canvas.nativeCanvas)
-                    }
-                }
-            } else {
-                drawIntoCanvas { canvas ->
-                    view.drawGridForBackdrop(canvas.nativeCanvas)
-                }
+            drawIntoCanvas { canvas ->
+                view.drawGridForBackdrop(canvas.nativeCanvas)
             }
         }
     }

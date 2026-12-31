@@ -24,8 +24,6 @@ internal class TerminalCoordinator(
 ) {
     private data class Stream(val job: Deferred<Unit>, val release: (suspend () -> Unit)?)
     private var stream: Stream? = null
-    private val keyedStreams = LinkedHashMap<String, Stream>()
-    private val keyedRetirements = HashMap<String, Deferred<Unit>>()
     private var actionsScope: CoroutineScope? = null
     private var retirement: Deferred<Unit>? = null
 
@@ -33,32 +31,21 @@ internal class TerminalCoordinator(
 
     private fun retireInternal(opening: Job?, fallback: (suspend () -> Unit)?): Deferred<Unit> {
         val old = stream
-        val oldKeyed = if (keyedStreams.isEmpty()) emptyList() else keyedStreams.values.toList()
-        val oldKeyedRetirements = if (keyedRetirements.isEmpty()) emptyList() else keyedRetirements.values.toList()
         val oldActions = actionsScope
         val previous = retirement
         stream = null
-        keyedStreams.clear()
-        keyedRetirements.clear()
         actionsScope = null
         opening?.cancel()
         old?.job?.cancel()
-        oldKeyed.forEach { it.job.cancel() }
         oldActions?.cancel()
         // Use a separate scope in the Activity: onCleared cancels viewModelScope before
         // its cleanup hook runs. Retirement still has to join cancelled jobs.
         val barrier = cleanupScope.async(start = CoroutineStart.LAZY) {
             previous?.join()
-            oldKeyedRetirements.forEach { it.join() }
             opening?.join()
             old?.job?.join()
-            oldKeyed.forEach { it.job.join() }
             oldActions?.coroutineContext?.job?.join()
-            when {
-                old?.release != null -> old.release.invoke()
-                fallback != null -> fallback.invoke()
-                else -> oldKeyed.forEach { it.release?.invoke() }
-            }
+            (old?.release ?: fallback)?.invoke()
             Unit
         }
         retirement = barrier
@@ -67,7 +54,7 @@ internal class TerminalCoordinator(
     }
 
     fun startStream(release: (suspend () -> Unit)? = null, collect: suspend () -> Unit): Deferred<Unit> {
-        val barrier = if (stream != null || keyedStreams.isNotEmpty()) retireInternal(null, null) else retirement
+        val barrier = if (stream != null) retireInternal(null, null) else retirement
         val job = scope.async(start = CoroutineStart.LAZY) {
             barrier?.await()
             collect()
@@ -77,45 +64,8 @@ internal class TerminalCoordinator(
         return job
     }
 
-    /**
-     * Starts an independently tracked stream for [key] (such as a split pane's block ID). Sibling
-     * keys run concurrently without retiring one another; restarting the same [key] retires only
-     * that key's previous stream first.
-     */
-    fun startStream(key: String, release: (suspend () -> Unit)? = null, collect: suspend () -> Unit): Deferred<Unit> {
-        val globalBarrier = if (stream != null) retireInternal(null, null) else retirement
-        val keyBarrier = if (key in keyedStreams) retireKeyInternal(key) else keyedRetirements[key]
-        val job = scope.async(start = CoroutineStart.LAZY) {
-            globalBarrier?.await()
-            keyBarrier?.await()
-            collect()
-        }
-        keyedStreams[key] = Stream(job, release)
-        job.start()
-        return job
-    }
-
-    private fun retireKeyInternal(key: String): Deferred<Unit>? {
-        val old = keyedStreams.remove(key) ?: return null
-        val previous = keyedRetirements[key]
-        old.job.cancel()
-        val barrier = cleanupScope.async(start = CoroutineStart.LAZY) {
-            previous?.join()
-            old.job.join()
-            old.release?.invoke()
-            Unit
-        }
-        keyedRetirements[key] = barrier
-        barrier.start()
-        return barrier
-    }
-
     /** A disposed collector must never retire its replacement. */
     fun finishStream(job: Job): Deferred<Unit>? = if (stream?.job === job) retireInternal(null, null) else null
-
-    /** Retires only [key] when [job] is still the active stream for that key. */
-    fun finishStream(key: String, job: Job): Deferred<Unit>? =
-        if (keyedStreams[key]?.job === job) retireKeyInternal(key) else null
 
     fun launchAction(action: suspend () -> Unit): Job {
         val target = actionsScope?.takeIf { it.isActive }

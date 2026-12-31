@@ -12,8 +12,6 @@ import kotlin.time.Duration.Companion.milliseconds
 internal class PaneSizeSync {
     private val target = MutableStateFlow<TermSize?>(null)
 
-    val current: TermSize? get() = target.value
-
     fun update(cols: Int, rows: Int, cellWidthPx: Int, cellHeightPx: Int) {
         val c = cols.coerceIn(20, 400)
         val r = rows.coerceIn(4, 200)

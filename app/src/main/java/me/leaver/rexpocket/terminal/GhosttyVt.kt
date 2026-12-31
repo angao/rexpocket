@@ -98,6 +98,17 @@ internal object GhosttyVt {
     @JvmStatic
     external fun nativeClick(handle: Long, column: Int, row: Int, cellWidthPx: Int, cellHeightPx: Int): ByteArray?
 
+    /** Encodes a left-button press, motion, or release event for mouse-tracking programs. */
+    @JvmStatic
+    external fun nativeMouseEvent(
+        handle: Long,
+        action: Int,
+        column: Int,
+        row: Int,
+        cellWidthPx: Int,
+        cellHeightPx: Int,
+    ): ByteArray?
+
     /** What the program reads for an Android key, in its current modes; null if the key is not one it encodes. */
     @JvmStatic
     external fun nativeKey(handle: Long, keyCode: Int, repeat: Boolean, metaState: Int, text: String?): ByteArray?
@@ -172,4 +183,9 @@ internal object GhosttyVt {
 
     const val COLOR_FOREGROUND = 0
     const val COLOR_BACKGROUND = 1
+
+    // Matches RP_MOUSE_* in native/ghostty/shim.h.
+    const val MOUSE_ACTION_PRESS = 0
+    const val MOUSE_ACTION_RELEASE = 1
+    const val MOUSE_ACTION_MOTION = 2
 }

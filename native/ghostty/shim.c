@@ -591,6 +591,8 @@ static int rp_input_flags(RpTerminal *t, uint8_t *flags) {
   bool mouse = false;
   GhosttyTerminalScreen screen = GHOSTTY_TERMINAL_SCREEN_PRIMARY;
   GhosttyTerminalModeConfig alt = {.mode = GHOSTTY_MODE_MOUSE_ALTERNATE_SCROLL};
+  GhosttyTerminalModeConfig btn = {.mode = GHOSTTY_MODE_MOUSE_EVENT_BUTTON};
+  GhosttyTerminalModeConfig any = {.mode = GHOSTTY_MODE_MOUSE_EVENT_ANY};
   int r = ghostty_terminal_get(t->terminal,
                                GHOSTTY_TERMINAL_DATA_MOUSE_TRACKING, &mouse);
   if (r == 0)
@@ -598,10 +600,15 @@ static int rp_input_flags(RpTerminal *t, uint8_t *flags) {
                              &screen);
   if (r == 0)
     r = ghostty_terminal_get(t->terminal, GHOSTTY_TERMINAL_DATA_MODE, &alt);
+  if (r == 0 && mouse)
+    r = ghostty_terminal_get(t->terminal, GHOSTTY_TERMINAL_DATA_MODE, &btn);
+  if (r == 0 && mouse && !btn.value)
+    r = ghostty_terminal_get(t->terminal, GHOSTTY_TERMINAL_DATA_MODE, &any);
   *flags =
       (mouse ? RP_INPUT_MOUSE : 0) |
       (screen == GHOSTTY_TERMINAL_SCREEN_ALTERNATE ? RP_INPUT_ALT_SCREEN : 0) |
-      (alt.value ? RP_INPUT_ALT_SCROLL : 0);
+      (alt.value ? RP_INPUT_ALT_SCROLL : 0) |
+      ((mouse && (btn.value || any.value)) ? RP_INPUT_MOUSE_MOTION : 0);
   return r;
 }
 static int is_valid_utf8(const uint8_t *s, size_t len) {
@@ -633,72 +640,126 @@ static int is_valid_utf8(const uint8_t *s, size_t len) {
   }
   return 1;
 }
-static int rp_mouse(RpTerminal *t, GhosttyMouseButton button, int release,
-                    int col, int row, uint32_t cw, uint32_t ch, uint8_t *out,
-                    size_t capacity, size_t *len) {
+static int rp_mouse_setup(RpTerminal *t, int col, int row, uint32_t cw,
+                          uint32_t ch, bool any_button_pressed) {
   uint16_t cols = 0, rows = 0;
-  *len = 0;
   int r = ghostty_terminal_get(t->terminal, GHOSTTY_TERMINAL_DATA_COLS, &cols);
   if (r == 0)
     r = ghostty_terminal_get(t->terminal, GHOSTTY_TERMINAL_DATA_ROWS, &rows);
-  if (r == 0 && !t->mouse_encoder)
+  if (r == 0 && !t->mouse_encoder) {
     r = ghostty_mouse_encoder_new(NULL, &t->mouse_encoder);
-  if (r == 0 && !t->mouse_event)
-    r = ghostty_mouse_event_new(NULL, &t->mouse_event);
-  if (r == 0) {
-    if (cols == 0 || rows == 0)
-      return GHOSTTY_NO_VALUE;
-    if (col < 0)
-      col = 0;
-    if (col >= cols)
-      col = cols - 1;
-    if (row < 0)
-      row = 0;
-    if (row >= rows)
-      row = rows - 1;
-    if (cw == 0)
-      cw = 1;
-    if (ch == 0)
-      ch = 1;
-    GhosttyMouseEncoderSize geometry =
-        GHOSTTY_INIT_SIZED(GhosttyMouseEncoderSize);
-    geometry.screen_width = cols * cw;
-    geometry.screen_height = rows * ch;
-    geometry.cell_width = cw;
-    geometry.cell_height = ch;
-    r = ghostty_mouse_encoder_set_from_terminal(t->mouse_encoder, t->terminal);
-    if (r == 0)
-      r = ghostty_mouse_encoder_set(t->mouse_encoder,
-                                    GHOSTTY_MOUSE_ENCODER_OPT_SIZE, &geometry);
-    if (r == 0)
-      r = ghostty_mouse_event_set_action(t->mouse_event,
-                                         GHOSTTY_MOUSE_ACTION_PRESS);
-    if (r == 0)
-      r = ghostty_mouse_event_set_button(t->mouse_event, button);
-    if (r == 0)
-      r = ghostty_mouse_event_set_position(
-          t->mouse_event,
-          (GhosttyMousePosition){(col + .5f) * cw, (row + .5f) * ch});
-    if (r == 0)
-      r = ghostty_mouse_encoder_encode(t->mouse_encoder, t->mouse_event, out,
-                                       capacity, len);
-    if (r == 0 && release && *len <= capacity) {
-      size_t tail = 0;
-      r = ghostty_mouse_event_set_action(t->mouse_event,
-                                         GHOSTTY_MOUSE_ACTION_RELEASE);
-      if (r == 0)
-        r = ghostty_mouse_encoder_encode(t->mouse_encoder, t->mouse_event,
-                                         out + *len, capacity - *len, &tail);
-      if (r == 0)
-        *len += tail;
-    }
-    if (r == 0 && !is_valid_utf8(out, *len)) {
-      // Rex's com.superlogical.terminal.write sends UTF-8 JSON strings. Legacy
-      // X10 reports for cols/rows >= 95 emit raw bytes >= 0x80 that UTF-8
-      // decoding would corrupt into U+FFFD + stray PTY bytes; drop them instead.
-      *len = 0;
+    if (r == 0) {
+      bool track_last_cell = true;
+      r = ghostty_mouse_encoder_set(
+          t->mouse_encoder, GHOSTTY_MOUSE_ENCODER_OPT_TRACK_LAST_CELL,
+          &track_last_cell);
     }
   }
+  if (r == 0 && !t->mouse_event)
+    r = ghostty_mouse_event_new(NULL, &t->mouse_event);
+  if (r != 0)
+    return r;
+  if (cols == 0 || rows == 0)
+    return GHOSTTY_NO_VALUE;
+  if (col < 0)
+    col = 0;
+  if (col >= cols)
+    col = cols - 1;
+  if (row < 0)
+    row = 0;
+  if (row >= rows)
+    row = rows - 1;
+  if (cw == 0)
+    cw = 1;
+  if (ch == 0)
+    ch = 1;
+  GhosttyMouseEncoderSize geometry =
+      GHOSTTY_INIT_SIZED(GhosttyMouseEncoderSize);
+  geometry.screen_width = cols * cw;
+  geometry.screen_height = rows * ch;
+  geometry.cell_width = cw;
+  geometry.cell_height = ch;
+  r = ghostty_mouse_encoder_set_from_terminal(t->mouse_encoder, t->terminal);
+  if (r == 0)
+    r = ghostty_mouse_encoder_set(t->mouse_encoder,
+                                  GHOSTTY_MOUSE_ENCODER_OPT_SIZE, &geometry);
+  if (r == 0)
+    r = ghostty_mouse_encoder_set(
+        t->mouse_encoder, GHOSTTY_MOUSE_ENCODER_OPT_ANY_BUTTON_PRESSED,
+        &any_button_pressed);
+  if (r == 0)
+    r = ghostty_mouse_event_set_position(
+        t->mouse_event,
+        (GhosttyMousePosition){(col + .5f) * cw, (row + .5f) * ch});
+  return r;
+}
+static int rp_mouse(RpTerminal *t, GhosttyMouseButton button, int release,
+                    int col, int row, uint32_t cw, uint32_t ch, uint8_t *out,
+                    size_t capacity, size_t *len) {
+  *len = 0;
+  int r = rp_mouse_setup(t, col, row, cw, ch, false);
+  if (r == 0)
+    r = ghostty_mouse_event_set_action(t->mouse_event,
+                                       GHOSTTY_MOUSE_ACTION_PRESS);
+  if (r == 0)
+    r = ghostty_mouse_event_set_button(t->mouse_event, button);
+  if (r == 0)
+    r = ghostty_mouse_encoder_encode(t->mouse_encoder, t->mouse_event, out,
+                                     capacity, len);
+  if (r == 0 && release && *len <= capacity) {
+    size_t tail = 0;
+    r = ghostty_mouse_event_set_action(t->mouse_event,
+                                       GHOSTTY_MOUSE_ACTION_RELEASE);
+    if (r == 0)
+      r = ghostty_mouse_encoder_encode(t->mouse_encoder, t->mouse_event,
+                                       out + *len, capacity - *len, &tail);
+    if (r == 0)
+      *len += tail;
+  }
+  if (r == 0 && !is_valid_utf8(out, *len)) {
+    // Rex's com.superlogical.terminal.write sends UTF-8 JSON strings. Legacy
+    // X10 reports for cols/rows >= 95 emit raw bytes >= 0x80 that UTF-8
+    // decoding would corrupt into U+FFFD + stray PTY bytes; drop them instead.
+    *len = 0;
+  }
+  return r;
+}
+int rp_mouse_event(RpTerminal *t, int action, int col, int row, uint32_t cw,
+                   uint32_t ch, uint8_t *out, size_t capacity, size_t *len) {
+  *len = 0;
+  GhosttyMouseAction ghostty_action;
+  bool any_pressed;
+  switch (action) {
+  case RP_MOUSE_PRESS:
+    ghostty_action = GHOSTTY_MOUSE_ACTION_PRESS;
+    any_pressed = true;
+    break;
+  case RP_MOUSE_RELEASE:
+    ghostty_action = GHOSTTY_MOUSE_ACTION_RELEASE;
+    any_pressed = false;
+    break;
+  case RP_MOUSE_MOTION:
+    ghostty_action = GHOSTTY_MOUSE_ACTION_MOTION;
+    any_pressed = true;
+    break;
+  default:
+    return GHOSTTY_INVALID_VALUE;
+  }
+  int r = rp_mouse_setup(t, col, row, cw, ch, any_pressed);
+  if (r == 0 && action == RP_MOUSE_PRESS)
+    r = ghostty_mouse_encoder_reset(t->mouse_encoder);
+  if (r == 0)
+    r = ghostty_mouse_event_set_action(t->mouse_event, ghostty_action);
+  if (r == 0)
+    r = ghostty_mouse_event_set_button(t->mouse_event,
+                                       GHOSTTY_MOUSE_BUTTON_LEFT);
+  if (r == 0)
+    r = ghostty_mouse_encoder_encode(t->mouse_encoder, t->mouse_event, out,
+                                     capacity, len);
+  if (r == 0 && action == RP_MOUSE_RELEASE)
+    ghostty_mouse_encoder_reset(t->mouse_encoder);
+  if (r == 0 && !is_valid_utf8(out, *len))
+    *len = 0;
   return r;
 }
 int rp_wheel(RpTerminal *t, int down, int col, int row, uint32_t cw,

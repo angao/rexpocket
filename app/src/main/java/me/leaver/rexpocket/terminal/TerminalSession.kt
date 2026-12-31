@@ -526,6 +526,21 @@ internal class TerminalSession private constructor(
     fun encodeClick(column: Int, row: Int, cellWidthPx: Int, cellHeightPx: Int): ByteArray =
         withHandle { GhosttyVt.nativeClick(it, column, row, cellWidthPx, cellHeightPx) } ?: EMPTY
 
+    /** Left-button press at ([column], [row]) for programs with mouse tracking enabled. */
+    fun encodeMousePress(column: Int, row: Int, cellWidthPx: Int, cellHeightPx: Int): ByteArray = withHandle {
+        GhosttyVt.nativeMouseEvent(it, GhosttyVt.MOUSE_ACTION_PRESS, column, row, cellWidthPx, cellHeightPx)
+    } ?: EMPTY
+
+    /** Left-button drag motion at ([column], [row]); deduplicated per cell by libghostty's encoder. */
+    fun encodeMouseDrag(column: Int, row: Int, cellWidthPx: Int, cellHeightPx: Int): ByteArray = withHandle {
+        GhosttyVt.nativeMouseEvent(it, GhosttyVt.MOUSE_ACTION_MOTION, column, row, cellWidthPx, cellHeightPx)
+    } ?: EMPTY
+
+    /** Left-button release at ([column], [row]) ending a mouse drag sequence. */
+    fun encodeMouseRelease(column: Int, row: Int, cellWidthPx: Int, cellHeightPx: Int): ByteArray = withHandle {
+        GhosttyVt.nativeMouseEvent(it, GhosttyVt.MOUSE_ACTION_RELEASE, column, row, cellWidthPx, cellHeightPx)
+    } ?: EMPTY
+
     internal sealed interface ImageLoad {
         class Ready(val pixels: ImagePixels) : ImageLoad
         data object Unavailable : ImageLoad

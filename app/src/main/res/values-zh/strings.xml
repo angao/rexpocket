@@ -137,9 +137,6 @@
     <string name="menu_close_tab">关闭标签页</string>
     <string name="menu_split_right">右侧新建窗格</string>
     <string name="menu_split_below">下方新建窗格</string>
-    <string name="menu_focus_pane">全屏显示当前窗格</string>
-    <string name="menu_show_split_panes">恢复分屏显示</string>
-    <string name="split_divider_description">拖动调整窗格大小</string>
     <string name="action_close">关闭</string>
     <string name="tab_closed">标签页已关闭</string>
     <string name="action_undo">撤销</string>

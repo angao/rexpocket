@@ -72,48 +72,6 @@ data class ListedSession(val id: String, val label: String)
 
 data class BlockInfo(val id: String, val label: String, val creator: String?, val owner: String?)
 
-/** Minimum and maximum split ratios enforced when interactively resizing panes. */
-const val MIN_SPLIT_RATIO = 0.15f
-const val MAX_SPLIT_RATIO = 0.85f
-
-enum class SplitDirection { Horizontal, Vertical }
-
-/**
- * Binary split layout tree for a tab, mirroring Rex's layer `layout`.
- */
-sealed interface LayoutNode {
-    data class Leaf(val blockId: String) : LayoutNode
-
-    data class Split(val direction: SplitDirection, val ratio: Float, val before: LayoutNode, val after: LayoutNode) :
-        LayoutNode {
-        val beforeBlockId: String get() = before.boundaryBlockId(direction, isBefore = true)
-        val afterBlockId: String get() = after.boundaryBlockId(direction, isBefore = false)
-
-        /** Stable key identifying this divider by its adjacent boundary blocks and axis. */
-        val id: String get() = "$beforeBlockId|$afterBlockId|$direction"
-    }
-
-    /**
-     * Picks a leaf block on the side of this subtree that directly touches a parent split
-     * divider along [targetDirection]. On same-axis nested splits, steps toward the divider; on
-     * cross-axis splits, picks `before` consistently on both sides so the returned blocks share
-     * an overlapping segment along the divider.
-     */
-    fun boundaryBlockId(targetDirection: SplitDirection, isBefore: Boolean): String = when (this) {
-        is Leaf -> blockId
-
-        is Split -> if (direction == targetDirection) {
-            if (isBefore) {
-                after.boundaryBlockId(targetDirection, isBefore = true)
-            } else {
-                before.boundaryBlockId(targetDirection, isBefore = false)
-            }
-        } else {
-            before.boundaryBlockId(targetDirection, isBefore)
-        }
-    }
-}
-
 /** Where a pane sits in its tab: the rectangle Rex laid it out in, in 0..1 of the window. */
 data class PanePlacement(val blockId: String, val x: Float, val y: Float, val width: Float, val height: Float)
 
@@ -124,14 +82,9 @@ data class WindowInfo(
     val blocks: List<BlockInfo>,
     /** The tab's split layout, in [blocks] order; empty when Rex sent no layout tree. */
     val placements: List<PanePlacement> = emptyList(),
-    /** The tab's binary split layout tree, when Rex sent a structured `layout`. */
-    val layout: LayoutNode? = null,
 ) {
     /** The pane this tab shows on the phone: its focused block, or its first one. */
     fun focusedBlock(): BlockInfo? = blocks.firstOrNull { it.id == focusedBlockId } ?: blocks.firstOrNull()
-
-    /** Returns the split tree when this tab contains a split layout, else null. */
-    fun splitLayout(): LayoutNode.Split? = layout as? LayoutNode.Split
 }
 
 data class SessionView(
@@ -308,7 +261,6 @@ internal fun parseView(obj: JSONObject): SessionView {
         obj.optJSONArray("windows").forEachObject { w ->
             val blocks = ArrayList<BlockInfo>()
             val placements = ArrayList<PanePlacement>()
-            var layout: LayoutNode? = null
             w.optJSONArray("layers").forEachObject { layer ->
                 val bounds = layer.optJSONArray("bounds")
                 val bx: Float
@@ -326,10 +278,7 @@ internal fun parseView(obj: JSONObject): SessionView {
                     bw = 1f
                     bh = 1f
                 }
-                layer.optJSONObject("layout")?.let { layoutObj ->
-                    collectPlacements(layoutObj, bx, by, bw, bh, placements)
-                    if (layout == null) layout = parseLayoutNode(layoutObj)
-                }
+                layer.optJSONObject("layout")?.let { collectPlacements(it, bx, by, bw, bh, placements) }
                 layer.optJSONArray("blocks").forEachObject { b ->
                     val id = b.optNullableString("block_id") ?: return@forEachObject
                     blocks.add(
@@ -350,7 +299,6 @@ internal fun parseView(obj: JSONObject): SessionView {
                     focusedBlockId = w.optNullableString("focused_block_id"),
                     blocks = blocks,
                     placements = placements,
-                    layout = layout,
                 ),
             )
         }
@@ -736,27 +684,6 @@ private fun collectPlacements(
     val split = node.optJSONObject("split") ?: return
     split.optJSONObject("before")?.let { collectPlacements(it, bx, by, bw, bh, into) }
     split.optJSONObject("after")?.let { collectPlacements(it, bx, by, bw, bh, into) }
-}
-
-internal fun parseLayoutNode(node: JSONObject): LayoutNode? {
-    val blockId = node.optNullableString("block_id")
-    if (blockId != null) return LayoutNode.Leaf(blockId)
-    val split = node.optJSONObject("split") ?: return null
-    val direction = when (split.optNullableString("direction")?.lowercase()) {
-        "horizontal" -> SplitDirection.Horizontal
-        "vertical" -> SplitDirection.Vertical
-        else -> return null
-    }
-    val rawRatio = split.optDouble("ratio", 0.5).toFloat()
-    val ratio = if (rawRatio.isFinite()) rawRatio.coerceIn(0.05f, 0.95f) else 0.5f
-    val before = split.optJSONObject("before")?.let(::parseLayoutNode)
-    val after = split.optJSONObject("after")?.let(::parseLayoutNode)
-    return when {
-        before != null && after != null -> LayoutNode.Split(direction, ratio, before, after)
-        before != null -> before
-        after != null -> after
-        else -> null
-    }
 }
 
 internal class RexCallException(val code: String, message: String) : Exception(message)

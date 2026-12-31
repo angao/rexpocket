@@ -111,6 +111,7 @@ internal class TerminalFrame(
     }
 
     val mouseTracking: Boolean get() = inputFlags and INPUT_MOUSE != 0
+    val mouseMotion: Boolean get() = inputFlags and INPUT_MOUSE_MOTION != 0
     val alternateScreen: Boolean get() = inputFlags and INPUT_ALT_SCREEN != 0
     val alternateScroll: Boolean get() = inputFlags and INPUT_ALT_SCROLL != 0
 
@@ -231,6 +232,7 @@ internal class TerminalFrame(
         const val INPUT_MOUSE = 1
         const val INPUT_ALT_SCREEN = 2
         const val INPUT_ALT_SCROLL = 4
+        const val INPUT_MOUSE_MOTION = 8
 
         const val CURSOR_BAR = 0
         const val CURSOR_BLOCK = 1

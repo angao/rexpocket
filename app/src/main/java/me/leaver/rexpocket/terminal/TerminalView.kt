@@ -146,12 +146,6 @@ internal class TerminalView(context: Context) : View(context) {
     /** A web link the user tapped directly. */
     var onLinkTap: ((TerminalLink.Web) -> Unit)? = null
 
-    /** When false (for example on an unfocused split pane), tapping a link will not open it. */
-    var allowTapLinks: Boolean = true
-
-    /** Called when an unfocused split pane is tapped to request focus instead of acting immediately. */
-    var onFocusRequested: (() -> Unit)? = null
-
     /** A single tap when keyboard activation uses single-tap mode. */
     var onTap: (() -> Unit)? = null
 
@@ -554,9 +548,14 @@ internal class TerminalView(context: Context) : View(context) {
     private val handled = HashSet<Int>()
 
     private enum class Axis { None, Vertical, Horizontal }
-    private enum class TouchOwner { Idle, Selection, Pinch, Gesture }
+    private enum class TouchOwner { Idle, Selection, Pinch, MouseDrag, Gesture }
 
     private var touchOwner = TouchOwner.Idle
+    private var downPointerId = MotionEvent.INVALID_POINTER_ID
+    private var mouseDragActive = false
+    private var mouseDragPointerId = MotionEvent.INVALID_POINTER_ID
+    private var mouseDragCol = 0
+    private var mouseDragRow = 0
 
     private val gestures = GestureDetector(
         context,
@@ -600,16 +599,9 @@ internal class TerminalView(context: Context) : View(context) {
             }
 
             override fun onSingleTapUp(e: MotionEvent): Boolean {
-                val focusReq = onFocusRequested
-                if (focusReq != null) {
-                    tapCandidate = false
-                    tapCount = 0
-                    focusReq()
-                    return true
-                }
                 val frame = currentFrame()
                 val active = session
-                val tapWebLink = if (allowTapLinks && onLinkTap != null && frame != null) {
+                val tapWebLink = if (onLinkTap != null && frame != null) {
                     val (column, row) = cellAt(e.x, e.y, frame)
                     webLinkAt(frame, column, row)
                 } else {
@@ -631,9 +623,7 @@ internal class TerminalView(context: Context) : View(context) {
             }
 
             override fun onSingleTapConfirmed(e: MotionEvent): Boolean {
-                if (onDoubleTap == null || onFocusRequested != null || selection != null || !allowTapLinks) {
-                    return false
-                }
+                if (onDoubleTap == null || selection != null) return false
                 val handler = onLinkTap ?: return false
                 val frame = currentFrame() ?: return false
                 val (column, row) = cellAt(e.x, e.y, frame)
@@ -644,11 +634,6 @@ internal class TerminalView(context: Context) : View(context) {
             }
 
             override fun onDoubleTap(e: MotionEvent): Boolean {
-                val focusReq = onFocusRequested
-                if (focusReq != null) {
-                    focusReq()
-                    return true
-                }
                 onDoubleTap?.invoke()
                 return true
             }
@@ -878,6 +863,9 @@ internal class TerminalView(context: Context) : View(context) {
         pinchScale = 1f
         tapCandidate = false
         tapCount = 0
+        downPointerId = MotionEvent.INVALID_POINTER_ID
+        mouseDragActive = false
+        mouseDragPointerId = MotionEvent.INVALID_POINTER_ID
         touchOwner = TouchOwner.Idle
         // Image ids belong to one emulator; a new session's image 1 is another picture.
         dropBitmaps()
@@ -1905,6 +1893,108 @@ internal class TerminalView(context: Context) : View(context) {
         return true
     }
 
+    private fun maybeStartMouseDrag(event: MotionEvent, dx: Float, dy: Float): Boolean {
+        if (axis != Axis.None || event.getPointerId(0) != downPointerId) return false
+        val active = session ?: return false
+        val frame = currentFrame() ?: return false
+        if (!frame.mouseMotion || !frame.atBottom) return false
+        val isMousePointer = event.getToolType(0) == MotionEvent.TOOL_TYPE_MOUSE &&
+            (event.buttonState and MotionEvent.BUTTON_PRIMARY) != 0
+        val (downCol, downRow) = cellAt(downX, downY, frame)
+        val snapCol = if (!isMousePointer) {
+            findVerticalBorderSnapColumn(frame, downCol, downRow, downX, cellWidth * frameScale(frame))
+        } else {
+            downCol
+        }
+        val onVerticalBorder = !isMousePointer && isVerticalSplitBorder(frame, snapCol, downRow)
+        val horizontalDrag = if (onVerticalBorder) dx > dy else dx > dy * HORIZONTAL_RATIO
+        val shouldDrag = isMousePointer || horizontalDrag || isHorizontalSplitBorder(frame, downCol, downRow)
+        if (!shouldDrag) return false
+
+        val startCol = if (horizontalDrag) snapCol else downCol
+        val startRow = downRow
+        cancelGestureDetectors(event, includePinch = false)
+        touchOwner = TouchOwner.MouseDrag
+        mouseDragActive = true
+        mouseDragPointerId = downPointerId
+        mouseDragCol = startCol
+        mouseDragRow = startRow
+        axis = Axis.None
+        tapCandidate = false
+        tapCount = 0
+        beforeTerminalGesture?.invoke()
+        if (!isMousePointer) performHapticFeedback(HapticFeedbackConstants.TEXT_HANDLE_MOVE)
+        val cw = cellWidth.roundToInt()
+        val ch = cellHeight.roundToInt()
+        active.sendRaw(active.encodeMousePress(startCol, startRow, cw, ch))
+        val (curCol, curRow) = cellAt(event.x, event.y, frame)
+        if (curCol != startCol || curRow != startRow) {
+            mouseDragCol = curCol
+            mouseDragRow = curRow
+            active.sendRaw(active.encodeMouseDrag(curCol, curRow, cw, ch))
+        }
+        return true
+    }
+
+    private fun finishMouseDrag() {
+        val wasActive = mouseDragActive
+        mouseDragActive = false
+        mouseDragPointerId = MotionEvent.INVALID_POINTER_ID
+        if (!wasActive) return
+        val active = session ?: return
+        active.sendRaw(
+            active.encodeMouseRelease(mouseDragCol, mouseDragRow, cellWidth.roundToInt(), cellHeight.roundToInt()),
+        )
+    }
+
+    private fun mouseDragEvent(event: MotionEvent) {
+        val frame = currentFrame()
+        when (event.actionMasked) {
+            MotionEvent.ACTION_MOVE -> {
+                if (!mouseDragActive || frame == null) return
+                val active = session ?: return
+                val idx = event.findPointerIndex(mouseDragPointerId)
+                if (idx < 0) return
+                val (col, row) = cellAt(event.getX(idx), event.getY(idx), frame)
+                if (col != mouseDragCol || row != mouseDragRow) {
+                    mouseDragCol = col
+                    mouseDragRow = row
+                    active.sendRaw(active.encodeMouseDrag(col, row, cellWidth.roundToInt(), cellHeight.roundToInt()))
+                }
+            }
+
+            MotionEvent.ACTION_POINTER_UP -> {
+                if (event.getPointerId(event.actionIndex) == mouseDragPointerId) {
+                    if (frame != null) {
+                        val (col, row) = cellAt(event.getX(event.actionIndex), event.getY(event.actionIndex), frame)
+                        mouseDragCol = col
+                        mouseDragRow = row
+                    }
+                    finishMouseDrag()
+                    touchOwner = TouchOwner.Idle
+                }
+            }
+
+            MotionEvent.ACTION_UP -> {
+                if (frame != null) {
+                    val idx = event.findPointerIndex(mouseDragPointerId)
+                    if (idx >= 0) {
+                        val (col, row) = cellAt(event.getX(idx), event.getY(idx), frame)
+                        mouseDragCol = col
+                        mouseDragRow = row
+                    }
+                }
+                finishMouseDrag()
+                touchOwner = TouchOwner.Idle
+            }
+
+            MotionEvent.ACTION_CANCEL -> {
+                finishMouseDrag()
+                touchOwner = TouchOwner.Idle
+            }
+        }
+    }
+
     // Single-tap clicks delegate to performClick() from GestureDetector.onSingleTapUp.
     @SuppressLint("ClickableViewAccessibility")
     override fun onTouchEvent(event: MotionEvent): Boolean {
@@ -1914,8 +2004,9 @@ internal class TerminalView(context: Context) : View(context) {
             MotionEvent.ACTION_DOWN -> {
                 downX = event.x
                 downY = event.y
+                downPointerId = event.getPointerId(0)
                 touchOwner = if (selection != null) TouchOwner.Selection else TouchOwner.Gesture
-                if (onDoubleTap == null && onFocusRequested == null && event.pointerCount == 1 && !pinch.isInProgress &&
+                if (onDoubleTap == null && event.pointerCount == 1 && !pinch.isInProgress &&
                     (selection == null || tapCount == 2)
                 ) {
                     tapCandidate = true
@@ -1926,6 +2017,7 @@ internal class TerminalView(context: Context) : View(context) {
             }
 
             MotionEvent.ACTION_POINTER_DOWN, MotionEvent.ACTION_CANCEL -> {
+                downPointerId = MotionEvent.INVALID_POINTER_ID
                 tapCandidate = false
                 tapCount = 0
             }
@@ -1982,6 +2074,12 @@ internal class TerminalView(context: Context) : View(context) {
                 true
             }
 
+            TouchOwner.MouseDrag -> {
+                mouseDragEvent(event)
+                if (isStreamEnd) touchOwner = TouchOwner.Idle
+                true
+            }
+
             TouchOwner.Gesture -> {
                 if (action == MotionEvent.ACTION_DOWN) {
                     // The pane owns the gesture: a parent that scrolls would take it from a drag along the history.
@@ -1993,6 +2091,11 @@ internal class TerminalView(context: Context) : View(context) {
                     axis = Axis.None
                     cancelGestureDetectors(event, includePinch = false)
                     return true
+                }
+                if (action == MotionEvent.ACTION_MOVE && event.pointerCount == 1) {
+                    val dx = abs(event.x - downX)
+                    val dy = abs(event.y - downY)
+                    if (hypot(dx, dy) > touchSlop && maybeStartMouseDrag(event, dx, dy)) return true
                 }
                 val consumed = gestures.onTouchEvent(event)
                 if (action == MotionEvent.ACTION_UP && axis == Axis.Horizontal) {
@@ -2391,3 +2494,66 @@ internal fun effectiveCursorStyle(frameStyle: Int, config: TerminalCursorConfig)
 
 internal fun effectiveCursorBlinking(frameBlinking: Boolean, config: TerminalCursorConfig): Boolean =
     if (config.forceStyle) config.blink else frameBlinking
+
+/**
+ * Snaps a horizontal touch-drag start column by at most ±1 cell onto an adjacent TUI vertical
+ * split separator (such as `nvim-tree` / `:vsplit`'s `│` column) so a 1-cell border is easy to
+ * grab with a finger. Returns [column] unchanged when no continuous vertical divider is adjacent.
+ */
+internal fun findVerticalBorderSnapColumn(
+    frame: TerminalFrame,
+    column: Int,
+    row: Int,
+    xPx: Float,
+    cellWidthPx: Float,
+): Int {
+    if (column !in 0 until frame.columns || row !in 0 until frame.rows) return column
+    if (isVerticalSplitBorder(frame, column, row)) return column
+    val frac = if (cellWidthPx > 0f) (xPx / cellWidthPx) - column else 0.5f
+    val first = if (frac < 0.5f) column - 1 else column + 1
+    val second = if (frac < 0.5f) column + 1 else column - 1
+    if (first in 0 until frame.columns && isVerticalSplitBorder(frame, first, row)) return first
+    if (second in 0 until frame.columns && isVerticalSplitBorder(frame, second, row)) return second
+    return column
+}
+
+/** True when ([column], [row]) sits on a horizontal TUI divider spanning at least 3 contiguous cells. */
+internal fun isHorizontalSplitBorder(frame: TerminalFrame, column: Int, row: Int): Boolean {
+    if (column !in 0 until frame.columns || row !in 0 until frame.rows) return false
+    val r = frame.row(row)
+    if (!isHorizontalBorderCodePoint(r.singleCodePoint(column))) return false
+    var left = column
+    while (left > 0 && isHorizontalBorderCodePoint(r.singleCodePoint(left - 1))) left--
+    var right = column
+    while (right + 1 < frame.columns && isHorizontalBorderCodePoint(r.singleCodePoint(right + 1))) right++
+    return right - left + 1 >= HORIZONTAL_BORDER_MIN_RUN
+}
+
+private fun isVerticalSplitBorder(frame: TerminalFrame, column: Int, row: Int): Boolean {
+    if (!isVerticalBorderCodePoint(frame.row(row).singleCodePoint(column))) return false
+    if (frame.rows <= 1) return true
+    val above = row > 0 && isVerticalBorderCodePoint(frame.row(row - 1).singleCodePoint(column))
+    val below = row + 1 < frame.rows && isVerticalBorderCodePoint(frame.row(row + 1).singleCodePoint(column))
+    return above || below
+}
+
+private fun isBoxJunction(cp: Int): Boolean = cp in 0x251C..0x254B || cp in 0x2552..0x256C
+
+private fun isVerticalBorderCodePoint(cp: Int): Boolean = isBoxJunction(cp) || when (cp) {
+    '|'.code,
+    0x2502, 0x2503, 0x2506, 0x2507, 0x250A, 0x250B, 0x254E, 0x254F, 0x2551,
+    0x258C, 0x258D, 0x258E, 0x258F, 0x2590, 0x2595,
+    -> true
+
+    else -> false
+}
+
+private fun isHorizontalBorderCodePoint(cp: Int): Boolean = isBoxJunction(cp) || when (cp) {
+    0x2500, 0x2501, 0x2504, 0x2505, 0x2508, 0x2509, 0x254C, 0x254D, 0x2550,
+    0x2581, 0x2594,
+    -> true
+
+    else -> false
+}
+
+private const val HORIZONTAL_BORDER_MIN_RUN = 3

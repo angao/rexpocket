@@ -138,9 +138,6 @@
     <string name="menu_close_tab">Close tab</string>
     <string name="menu_split_right">New pane on the right</string>
     <string name="menu_split_below">New pane below</string>
-    <string name="menu_focus_pane">Focus current pane</string>
-    <string name="menu_show_split_panes">Show all split panes</string>
-    <string name="split_divider_description">Resize split panes</string>
     <string name="action_close">Close</string>
     <string name="tab_closed">Tab Closed</string>
     <string name="action_undo">Undo</string>

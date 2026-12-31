@@ -27,8 +27,6 @@ internal fun buildTerminalPaletteCommands(
     onPaste: () -> Unit,
     onAttach: (() -> Unit)?,
     currentTermSession: () -> TerminalSession?,
-    zoomedPane: Boolean = false,
-    onToggleZoom: (() -> Unit)? = null,
 ): List<PaletteCommand> {
     val view = state.view
     val tab = view?.activeWindow()
@@ -151,15 +149,6 @@ internal fun buildTerminalPaletteCommands(
         }
         cmdRes(panesGroup, R.string.menu_split_below, R.drawable.ic_split_below, "split pane below vertical") {
             onAct { split(vertical = true) }
-        }
-        if (onToggleZoom != null && panesCount > 1) {
-            cmdRes(
-                panesGroup,
-                if (zoomedPane) R.string.menu_show_split_panes else R.string.menu_focus_pane,
-                if (zoomedPane) R.drawable.ic_split_right else R.drawable.ic_unfold_more,
-                "zoom focus single split panes layout",
-                onRun = onToggleZoom,
-            )
         }
         if (focused != null) {
             cmdRes(panesGroup, R.string.menu_rename_pane, R.drawable.ic_edit, "rename pane") {

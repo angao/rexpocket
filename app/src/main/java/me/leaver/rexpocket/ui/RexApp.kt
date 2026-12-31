@@ -460,7 +460,6 @@ private fun TerminalPaneHost(
         }
     }
     val actions = remember(model, terminalHostId, epoch, target, onAddHost) {
-        val targetSessionId = target?.sessionId
         TerminalActions(
             onFont = model::setFontSizeSp,
             onBack = { model.showHome(epoch) },
@@ -471,21 +470,10 @@ private fun TerminalPaneHost(
             onUndoCloseTab = { model.undoCloseTab(epoch) },
             onSelectHost = { target -> model.selectHost(epoch, target) },
             onAddHost = onAddHost,
-            watchPane = { model.watchPane(epoch, terminalHostId, targetSessionId, it) },
+            watchPane = { model.watchPane(epoch, target, it) },
             onRetry = { terminalHostId?.let(model::retryNow) },
             onDismissNotice = { model.dismissNotice(epoch, it) },
-            onInput = { blockId, bytes ->
-                model.writeTerminalInput(epoch, terminalHostId, targetSessionId, blockId, bytes)
-            },
-            onPaneSize = { blockId, cols, rows, cw, ch ->
-                model.setPaneSize(epoch, terminalHostId, targetSessionId, blockId, cols, rows, cw, ch)
-            },
-            onFocusPane = { blockId ->
-                model.focusPane(epoch, terminalHostId, targetSessionId, blockId)
-            },
-            onResizeSplit = { dir, beforeId, afterId, ratio ->
-                model.resizeSplit(epoch, terminalHostId, targetSessionId, dir, beforeId, afterId, ratio)
-            },
+            onInput = { model.writeTerminalInput(epoch, target, it) },
             onAct = { model.act(epoch, target, it) },
             onAttach = { model.attachUpload(epoch, target, it) },
             onCancelUpload = { model.cancelUpload(epoch, target) },
