@@ -55,10 +55,6 @@ type Platform interface {
 var platformHook atomic.Pointer[Platform]
 
 func registerPlatform(p Platform) {
-	if p == nil {
-		platformHook.Store(nil)
-		return
-	}
 	platformHook.Store(&p)
 }
 

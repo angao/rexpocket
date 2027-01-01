@@ -141,10 +141,8 @@ internal object TerminalLinks {
     fun webUrlColumnsForRow(frame: TerminalFrame, row: Int): BooleanArray? {
         if (frame.columns <= 0 || row !in 0 until frame.rows) return null
         if (frame.row(row).textUsed == 0) return null
-        var top = row
-        while (top > 0 && frame.wrapped(top - 1)) top--
-        var bottom = row
-        while (bottom < frame.rows - 1 && frame.wrapped(bottom)) bottom++
+        val top = frame.logicalLineTop(row)
+        val bottom = frame.logicalLineBottom(row)
         return webUrlColumnsForLogicalLine(frame, top, bottom)?.get(row - top)
     }
 
@@ -185,10 +183,8 @@ internal object TerminalLinks {
 
     private fun logicalLine(frame: TerminalFrame, column: Int, row: Int): LogicalLine? {
         if (column !in 0 until frame.columns || row !in 0 until frame.rows) return null
-        var top = row
-        while (top > 0 && frame.wrapped(top - 1)) top--
-        var bottom = row
-        while (bottom < frame.rows - 1 && frame.wrapped(bottom)) bottom++
+        val top = frame.logicalLineTop(row)
+        val bottom = frame.logicalLineBottom(row)
 
         val text = StringBuilder()
         var pressed = -1

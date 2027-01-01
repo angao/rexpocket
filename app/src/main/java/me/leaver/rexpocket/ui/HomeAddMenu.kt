@@ -58,7 +58,6 @@ private enum class AddMenuPage { Root, ChooseSession, ChooseHost }
 
 private val ADD_MENU_WIDTH = 268.dp
 private val ADD_MENU_ANCHOR_GAP = 12.dp
-private val AddMenuRowShape = RoundedCornerShape(Radius.card)
 
 /**
  * Floating Liquid Glass add menu anchored to the bottom-right `+` button on [HomeScreen].
@@ -199,12 +198,11 @@ private fun AddMenuActionRow(
     val interaction = remember { MutableInteractionSource() }
     val iconTint = if (enabled) Colors.accent else Colors.muted.copy(alpha = 0.5f)
     val titleTint = if (enabled) Colors.ink else Colors.muted
-    Row(
-        Modifier
-            .fillMaxWidth()
-            .glassPressScale(interaction, pressedScale = 0.97f)
-            .heightIn(min = 64.dp)
-            .clip(AddMenuRowShape)
+    GlassPopoverRow(
+        interaction = interaction,
+        minHeight = 64.dp,
+        pressedScale = 0.97f,
+        modifier = Modifier
             .clickable(
                 interactionSource = interaction,
                 indication = LocalIndication.current,
@@ -213,7 +211,6 @@ private fun AddMenuActionRow(
                 onClick = onClick,
             )
             .padding(horizontal = 12.dp, vertical = 10.dp),
-        verticalAlignment = Alignment.CenterVertically,
     ) {
         Glyph(icon, iconTint, size = 24.dp)
         Spacer(Modifier.width(14.dp))
@@ -333,12 +330,10 @@ private fun AddMenuChooseHostPage(
 @Composable
 private fun AddMenuChoiceRow(@DrawableRes icon: Int, iconTint: Color, label: String, onClick: () -> Unit) {
     val interaction = remember { MutableInteractionSource() }
-    Row(
-        Modifier
-            .fillMaxWidth()
-            .glassPressScale(interaction, pressedScale = 0.97f)
-            .heightIn(min = 48.dp)
-            .clip(AddMenuRowShape)
+    GlassPopoverRow(
+        interaction = interaction,
+        pressedScale = 0.97f,
+        modifier = Modifier
             .clickable(
                 interactionSource = interaction,
                 indication = LocalIndication.current,
@@ -346,7 +341,6 @@ private fun AddMenuChoiceRow(@DrawableRes icon: Int, iconTint: Color, label: Str
                 onClick = onClick,
             )
             .padding(horizontal = 12.dp, vertical = 10.dp),
-        verticalAlignment = Alignment.CenterVertically,
     ) {
         Glyph(icon, iconTint, size = 20.dp)
         Spacer(Modifier.width(12.dp))

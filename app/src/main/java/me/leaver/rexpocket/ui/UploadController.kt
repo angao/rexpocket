@@ -125,16 +125,13 @@ internal class UploadController(
         job.start()
     }
 
-    private fun canControlUpload(epoch: Long, target: TerminalTarget?): Boolean = isCurrentTarget(epoch, target) ||
-        (isCurrentTerminal(epoch) && active?.let(::isCurrentUpload) == true)
-
     /** Cancel the captured attempt; late progress or failure must not write into a replacement. */
-    fun cancel(epoch: Long, target: TerminalTarget?) {
-        if (!canControlUpload(epoch, target)) return
+    fun cancel(epoch: Long) {
         val current = _upload.value ?: return
-        val old = active
-        val wasHalfClosed = current.phase == UploadPhase.Finishing || old?.halfClosed?.get() == true
-        if (wasHalfClosed && old != null) {
+        val old = active ?: return
+        if (epoch != old.epoch || !isCurrentUpload(old)) return
+        val wasHalfClosed = current.phase == UploadPhase.Finishing || old.halfClosed.get()
+        if (wasHalfClosed) {
             setState(old, current.copy(phase = UploadPhase.Uncertain, retryable = false))
         } else {
             setState(null, null)
@@ -142,25 +139,16 @@ internal class UploadController(
         teardownAttempt(old)
     }
 
-    fun dismiss(epoch: Long, target: TerminalTarget?) {
+    fun dismiss(epoch: Long) {
         val current = _upload.value ?: return
         if (current.running) {
-            cancel(epoch, target)
+            cancel(epoch)
         } else if (isCurrentTerminal(epoch)) {
             clear()
         }
     }
 
     private suspend fun runUpload(attempt: Attempt, file: File) {
-        if (!isCurrentUpload(attempt)) {
-            if (active === attempt) {
-                attempt.job = null
-                attempt.file = null
-                setState(null, null)
-                teardown.launch { file.delete() }
-            }
-            return
-        }
         try {
             val target = attempt.target
             var finished = false

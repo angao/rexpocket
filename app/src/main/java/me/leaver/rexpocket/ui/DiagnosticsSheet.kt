@@ -65,7 +65,7 @@ internal fun SheetScope.DiagnosticsBody(buildReport: BuildReport, onReview: (Str
         if (capture == null) return@LaunchedEffect
         lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
             while (true) {
-                val current = Diagnostics.capture(context) ?: break
+                val current = Diagnostics.capture() ?: break
                 elapsedSec = ((System.currentTimeMillis() - current.startedAt) / 1_000L).coerceAtLeast(0L)
                 delay(1.seconds)
             }

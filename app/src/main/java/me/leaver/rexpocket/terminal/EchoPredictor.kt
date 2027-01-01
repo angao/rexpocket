@@ -188,10 +188,6 @@ internal class EchoPredictor {
         var changed = false
         while (pending.isNotEmpty()) {
             val head = pending[0]
-            if (head.column !in 0 until frame.columns || head.row !in 0 until frame.rows) {
-                clear()
-                return true
-            }
             val rowData = frame.row(head.row)
             val cp = rowData.singleCodePoint(head.column)
             val key = cellKey(head.column, head.row)

@@ -96,9 +96,7 @@ import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.layout.LayoutCoordinates
-import androidx.compose.ui.layout.Placeable
 import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalDensity
@@ -507,7 +505,7 @@ internal fun RenameDialog(
 
     ActionSheet(onDismiss = onDismiss, imeAware = true) {
         val keyboard = LocalSoftwareKeyboardController.current
-        val dismissSheet = LocalSheetDismiss.current ?: onDismiss
+        val dismissSheet = LocalSheetDismiss.current
         val closeSheet: () -> Unit = {
             keyboard?.hide()
             dismissSheet()
@@ -673,63 +671,6 @@ internal fun openAppSettings(context: Context) {
     }
 }
 
-/**
- * Lays out two labels side by side separated by [gap]. Both keep their natural width when they fit;
- * otherwise the shorter label is capped at half the available width and the longer keeps the rest.
- */
-@Composable
-internal fun TwoLabelRow(
-    leading: @Composable () -> Unit,
-    trailing: @Composable () -> Unit,
-    modifier: Modifier = Modifier,
-    gap: Dp = 8.dp,
-    fillWidth: Boolean = true,
-    verticalAlignment: Alignment.Vertical = Alignment.CenterVertically,
-) {
-    Layout(
-        content = {
-            leading()
-            trailing()
-        },
-        modifier = modifier,
-    ) { measurables, constraints ->
-        require(measurables.size == 2) { "TwoLabelRow requires exactly 2 children" }
-        val leadM = measurables[0]
-        val trailM = measurables[1]
-        val gapPx = gap.roundToPx()
-        val loose = constraints.copy(minWidth = 0, minHeight = 0)
-        val lead: Placeable
-        val trail: Placeable
-        if (!constraints.hasBoundedWidth) {
-            lead = leadM.measure(loose)
-            trail = trailM.measure(loose)
-        } else {
-            val avail = (constraints.maxWidth - gapPx).coerceAtLeast(0)
-            val half = avail / 2
-            val leadIntrinsic = leadM.maxIntrinsicWidth(constraints.maxHeight)
-            val trailIntrinsic = trailM.maxIntrinsicWidth(constraints.maxHeight)
-            if (leadIntrinsic <= trailIntrinsic) {
-                lead = leadM.measure(loose.copy(maxWidth = half))
-                trail = trailM.measure(loose.copy(maxWidth = (avail - lead.width).coerceAtLeast(0)))
-            } else {
-                trail = trailM.measure(loose.copy(maxWidth = half))
-                lead = leadM.measure(loose.copy(maxWidth = (avail - trail.width).coerceAtLeast(0)))
-            }
-        }
-        val width = if (fillWidth && constraints.hasBoundedWidth) {
-            constraints.maxWidth
-        } else {
-            (lead.width + gapPx + trail.width).coerceIn(constraints.minWidth, constraints.maxWidth)
-        }
-        val height = maxOf(lead.height, trail.height).coerceIn(constraints.minHeight, constraints.maxHeight)
-        layout(width, height) {
-            lead.placeRelative(0, verticalAlignment.align(lead.height, height))
-            val trailX = if (fillWidth) width - trail.width else lead.width + gapPx
-            trail.placeRelative(trailX, verticalAlignment.align(trail.height, height))
-        }
-    }
-}
-
 /** Shared Liquid Glass preview card tinted to the active terminal theme paper. */
 @Composable
 internal fun TerminalPreviewSurface(
@@ -855,7 +796,7 @@ internal fun Modifier.dismissSwipeOnTapOutside(controller: SwipeDismissControlle
 internal class SwipeDismissHandle(
     private val controller: SwipeDismissController?,
     private val key: Any,
-    private val rowCoordsRef: MutableRef<LayoutCoordinates?>,
+    val rowAnchor: AnchorBounds,
     private val actionsCoordsRef: MutableRef<LayoutCoordinates?>,
 ) {
     fun closeOthers() {
@@ -863,10 +804,8 @@ internal class SwipeDismissHandle(
     }
 
     fun updateRowBounds(coords: LayoutCoordinates) {
-        rowCoordsRef.value = coords
+        rowAnchor.coords = coords
     }
-
-    fun rowBounds(): Rect? = rowCoordsRef.value?.takeIf { it.isAttached }?.boundsInRoot()
 
     fun updateActionsBounds(coords: LayoutCoordinates) {
         actionsCoordsRef.value = coords
@@ -886,7 +825,7 @@ internal fun rememberSwipeDismissHandle(
 ): SwipeDismissHandle {
     val controller = LocalSwipeDismissController.current
     val key = remember { Any() }
-    val rowCoordsRef = remember { MutableRef<LayoutCoordinates?>(null) }
+    val rowAnchor = rememberAnchorBounds()
     val actionsCoordsRef = remember { MutableRef<LayoutCoordinates?>(null) }
     val currentDir by rememberUpdatedState(dir)
     val currentClose by rememberUpdatedState(onClose)
@@ -895,18 +834,18 @@ internal fun rememberSwipeDismissHandle(
             key = key,
             offsetX = offsetX,
             dir = { currentDir },
-            rowBoundsInRoot = { rowCoordsRef.value?.takeIf { it.isAttached }?.boundsInRoot() },
+            rowBoundsInRoot = rowAnchor::read,
             actionsBoundsInRoot = { actionsCoordsRef.value?.takeIf { it.isAttached }?.boundsInRoot() },
             close = { currentClose() },
         )
         onDispose {
-            rowCoordsRef.value = null
+            rowAnchor.coords = null
             actionsCoordsRef.value = null
             controller?.unregister(key)
         }
     }
-    return remember(controller, key, rowCoordsRef, actionsCoordsRef) {
-        SwipeDismissHandle(controller, key, rowCoordsRef, actionsCoordsRef)
+    return remember(controller, key, rowAnchor, actionsCoordsRef) {
+        SwipeDismissHandle(controller, key, rowAnchor, actionsCoordsRef)
     }
 }
 
@@ -1078,15 +1017,12 @@ private fun SwipeableCardRow(
     }
 
     val swipeHandle = rememberSwipeDismissHandle(offsetX, dir) { settle(false) }
-    val rowAnchor = rememberAnchorBounds()
+    val rowAnchor = swipeHandle.rowAnchor
     val revealed by remember(enabled, dir, offsetX) { derivedStateOf { enabled && offsetX.value * dir > 0.5f } }
     Box(
         Modifier
             .fillMaxWidth()
-            .onGloballyPositioned { coords ->
-                swipeHandle.updateRowBounds(coords)
-                rowAnchor.coords = coords
-            }
+            .onGloballyPositioned(swipeHandle::updateRowBounds)
             .semantics {
                 if (enabled) {
                     customActions = listOf(

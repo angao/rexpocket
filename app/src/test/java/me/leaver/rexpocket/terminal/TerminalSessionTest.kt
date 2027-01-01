@@ -12,7 +12,6 @@ import org.junit.Assert.assertSame
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
-import java.nio.IntBuffer
 import java.util.Base64
 
 /**
@@ -35,7 +34,7 @@ class TerminalSessionTest {
     private fun TerminalSession.frameOf(): TerminalFrame = requireNotNull(frame()) { "no frame" }
 
     private fun parseFrame(words: IntArray, previous: TerminalFrame? = null): TerminalFrame =
-        TerminalFrame.parse(IntBuffer.wrap(words), words.size, previous)
+        TerminalFrame.parse(words, words.size, previous)
 
     private fun TerminalFrame.lines(): List<String> = (0 until rows).map { rowText(it).trimEnd() }
 
@@ -635,7 +634,8 @@ class TerminalSessionTest {
         assertEquals(TerminalImage.LAYER_ABOVE_TEXT, image.layer)
         assertEquals(8, session.frameOf().cellWidthPx)
         assertEquals(16, session.frameOf().cellHeightPx)
-        val pixels = requireNotNull(session.imagePixels(7)) { "no pixels" }
+        val pixels = (session.loadImage(7) as? TerminalSession.ImageLoad.Ready)?.pixels
+            ?: error("no pixels")
         assertEquals(2, pixels.width)
         assertEquals(1, pixels.height)
         assertArrayEquals(intArrayOf(0xFFFF0000.toInt(), 0x8000FF00.toInt()), pixels.argb)
@@ -659,7 +659,7 @@ class TerminalSessionTest {
 
         session.feedOutput("\u001b_Ga=d,d=I,i=4,q=2\u001b\\".toByteArray())
         assertTrue(session.frameOf().images.isEmpty())
-        assertNull(session.imagePixels(4))
+        assertTrue(session.loadImage(4) is TerminalSession.ImageLoad.Unavailable)
     }
 
     @Test
@@ -1382,7 +1382,9 @@ class TerminalSessionTest {
             val buf = java.nio.ByteBuffer.allocateDirect(64 * 1024).order(java.nio.ByteOrder.nativeOrder())
             val words = GhosttyVt.nativeFrame(handle, true, buf)
             assertTrue(words > 17)
-            val directFrame = TerminalFrame.parse(buf.asIntBuffer(), words, null)
+            val rawWords = IntArray(words)
+            buf.asIntBuffer().get(rawWords, 0, words)
+            val directFrame = TerminalFrame.parse(rawWords, words, null)
             val directScreen = (0 until directFrame.rows).joinToString("\n") { directFrame.rowText(it) }
             assertTrue("expected marker from direct nativeWrite >16KB: $directScreen", directScreen.contains(marker))
         } finally {
@@ -1411,9 +1413,8 @@ class TerminalSessionTest {
         }
     }
 
-    @Test fun parseIntBufferRejectsWordCountBeyondLimitBeforeAllocating() {
-        val buf = java.nio.ByteBuffer.allocateDirect(64).order(java.nio.ByteOrder.nativeOrder()).asIntBuffer()
-        val error = runCatching { TerminalFrame.parse(buf, Int.MAX_VALUE / 2, null) }.exceptionOrNull()
+    @Test fun parseRejectsWordCountBeyondArraySize() {
+        val error = runCatching { TerminalFrame.parse(IntArray(16), Int.MAX_VALUE / 2, null) }.exceptionOrNull()
         assertTrue("expected IllegalArgumentException, got $error", error is IllegalArgumentException)
     }
 

@@ -5,7 +5,9 @@ import android.os.Looper
 import me.leaver.rexpocket.singleThreadExecutor
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
+import java.nio.CharBuffer
 import java.nio.IntBuffer
+import java.nio.charset.CodingErrorAction
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
@@ -516,8 +518,15 @@ internal class TerminalSession private constructor(
     }
 
     /** What the program reads for a key, in the modes it has set; null if the terminal does not encode it. */
-    fun encodeKey(keyCode: Int, repeat: Boolean, metaState: Int, text: String?): ByteArray? =
-        withHandle { GhosttyVt.nativeKey(it, keyCode, repeat, metaState, text) }
+    fun encodeKey(keyCode: Int, repeat: Boolean, metaState: Int, text: String?): ByteArray? = withHandle {
+        GhosttyVt.nativeKey(
+            it,
+            keyCode,
+            repeat,
+            metaState,
+            text?.takeIf { s -> s.isNotEmpty() }?.let(::encodeKeyTextUtf8),
+        )
+    }
 
     /** One wheel step over a cell, for a program that asked for the mouse; empty when it did not. */
     fun encodeWheel(down: Boolean, column: Int, row: Int, cellWidthPx: Int, cellHeightPx: Int): ByteArray =
@@ -546,9 +555,6 @@ internal class TerminalSession private constructor(
         data object Unavailable : ImageLoad
         data object Rejected : ImageLoad
     }
-
-    /** The pixels of a stored Kitty image, or null when there is none or they have not all arrived. */
-    fun imagePixels(imageId: Int): ImagePixels? = (loadImage(imageId) as? ImageLoad.Ready)?.pixels
 
     /** Loads a stored Kitty image's pixels, distinguishing transient absence from permanent rejection. */
     internal fun loadImage(imageId: Int): ImageLoad {
@@ -628,7 +634,18 @@ internal class TerminalSession private constructor(
         private const val SCROLL_TO_BOTTOM_BIT = Long.MIN_VALUE
         private val EMPTY = ByteArray(0)
         private val EMPTY_INTS = IntArray(0)
+        private val UTF8_REPLACEMENT = "\uFFFD".toByteArray(Charsets.UTF_8)
         private val frameExecutor = singleThreadExecutor("rexpocket-frame")
+
+        /** Encodes [text] to RFC-3629 UTF-8, replacing unpaired UTF-16 surrogates with U+FFFD. */
+        private fun encodeKeyTextUtf8(text: String): ByteArray {
+            val out = Charsets.UTF_8.newEncoder()
+                .onMalformedInput(CodingErrorAction.REPLACE)
+                .onUnmappableCharacter(CodingErrorAction.REPLACE)
+                .replaceWith(UTF8_REPLACEMENT)
+                .encode(CharBuffer.wrap(text))
+            return ByteArray(out.remaining()).also(out::get)
+        }
 
         /** An empty terminal, for a pane that has no snapshot to start from. */
         fun create(columns: Int, rows: Int): TerminalSession? =

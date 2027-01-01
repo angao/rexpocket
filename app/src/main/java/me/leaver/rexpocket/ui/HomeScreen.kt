@@ -867,9 +867,7 @@ private fun HomeHostList(
             val showViews = state != null && shouldShowHostViews(state)
             val hostExpanded = host.id !in collapsedHosts || searchOpen
             item(key = "host-${host.id}", contentType = "host") {
-                val settledProblem = state?.let {
-                    rememberSettledProblem(it.phase, it.problem.takeIf { _ -> it.phase != Phase.Live })
-                }
+                val settledProblem = state?.let { rememberSettledProblem(it.phase, it.problem) }
                 val displayPhase = state?.phase?.let { rememberSettledPhase(it) }
                 Column(Modifier.animateItem()) {
                     if (index > 0) Spacer(Modifier.height(12.dp))
@@ -948,43 +946,39 @@ private fun HomeHostList(
                             GlassDropdownMenu(
                                 expanded = menuExpanded,
                                 onDismissRequest = { if (activeMenu != null) onDismissOverlay(activeMenu) },
+                                modifier = Modifier.width(IntrinsicSize.Max),
                                 overlay = popoverOverlay,
                                 maxWidth = 224.dp,
                             ) {
-                                Column(
-                                    Modifier.width(IntrinsicSize.Max).padding(horizontal = 6.dp),
-                                    verticalArrangement = Arrangement.spacedBy(2.dp),
-                                ) {
-                                    GlassPopoverAction(
-                                        label = stringResource(R.string.menu_rename_session),
-                                        icon = R.drawable.ic_edit,
-                                        color = Colors.ink,
-                                        onClick = {
-                                            onOverlay(
-                                                HomeOverlay.RenameSession(
-                                                    host.id,
-                                                    row.session.id,
-                                                    row.session.label,
-                                                ),
-                                            )
-                                        },
-                                    )
-                                    GlassPopoverAction(
-                                        label = stringResource(R.string.menu_kill_session),
-                                        icon = R.drawable.ic_close,
-                                        color = Colors.danger,
-                                        onClick = {
-                                            onOverlay(
-                                                HomeOverlay.CloseSession(
-                                                    host.id,
-                                                    row.session.id,
-                                                    row.session.label,
-                                                    sessionAnchor,
-                                                ),
-                                            )
-                                        },
-                                    )
-                                }
+                                GlassPopoverAction(
+                                    label = stringResource(R.string.menu_rename_session),
+                                    icon = R.drawable.ic_edit,
+                                    color = Colors.ink,
+                                    onClick = {
+                                        onOverlay(
+                                            HomeOverlay.RenameSession(
+                                                host.id,
+                                                row.session.id,
+                                                row.session.label,
+                                            ),
+                                        )
+                                    },
+                                )
+                                GlassPopoverAction(
+                                    label = stringResource(R.string.menu_kill_session),
+                                    icon = R.drawable.ic_close,
+                                    color = Colors.danger,
+                                    onClick = {
+                                        onOverlay(
+                                            HomeOverlay.CloseSession(
+                                                host.id,
+                                                row.session.id,
+                                                row.session.label,
+                                                sessionAnchor,
+                                            ),
+                                        )
+                                    },
+                                )
                             }
                         }
                     }

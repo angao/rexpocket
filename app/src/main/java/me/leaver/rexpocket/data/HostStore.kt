@@ -190,7 +190,6 @@ class HostStore internal constructor(
 
     fun upsert(host: SavedHost): Boolean = synchronized(lock) {
         val current = readHostsLocked()
-        if (hostsState is VaultState.Corrupt) return false
         val existing = current.firstOrNull { it.id == host.id }
         // Preserve already-stored pairing credentials when an editor submits a stale snapshot read
         // during transient Keystore unavailability (or before a background relay rotation landed).
@@ -225,7 +224,6 @@ class HostStore internal constructor(
     fun updatePairingAddress(hostId: String, newAddress: String): Boolean = synchronized(lock) {
         if (newAddress.isBlank()) return false
         val current = readHostsLocked()
-        if (hostsState is VaultState.Corrupt) return false
         val existing = current.firstOrNull { it.id == hostId } ?: return false
         if (!existing.hasPairingCredentials || existing.pairingAddress == newAddress) return false
         val updated = existing.copy(pairingAddress = newAddress)
@@ -237,7 +235,6 @@ class HostStore internal constructor(
 
     fun delete(id: String): Boolean = synchronized(lock) {
         val current = readHostsLocked()
-        if (hostsState is VaultState.Corrupt) return false
         if (!writeHostsLocked(current.filter { it.id != id }, current.associateBy { it.id })) return false
         editState { remove(lastKey(id)).remove(panesKey(id)).remove(sessionsKey(id)) }
         cachedSessionsByHost.remove(id)
@@ -638,10 +635,7 @@ class HostStore internal constructor(
                 val oldSealed = existingRaw[h.id]?.optString(field, "").orEmpty()
                 return when {
                     value.isEmpty() -> {
-                        val keepTransient = oldSealed.isNotEmpty() && (
-                            h.id in knownTransient ||
-                                openSecret(oldSealed) == SecretBox.OpenResult.Transient
-                            )
+                        val keepTransient = oldSealed.isNotEmpty() && h.id in knownTransient
                         if (keepTransient) {
                             nextTransient += h.id
                             oldSealed

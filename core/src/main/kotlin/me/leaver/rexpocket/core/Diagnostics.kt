@@ -105,9 +105,7 @@ class DiagnosticReport(
     private val secretRules: List<SecretRule> = secrets.asSequence()
         .map { it.trim() }
         .filter { secret ->
-            secret.length >= MIN_ASCII_SECRET ||
-                (secret.length == MIN_SHORT_ASCII_SECRET && secret.all { it.code < 0x80 }) ||
-                (secret.isNotEmpty() && secret.any { it.code >= 0x80 })
+            secret.length >= MIN_SHORT_ASCII_SECRET || (secret.isNotEmpty() && secret[0].code >= 0x80)
         }
         .distinctBy { it.lowercase() }
         .sortedByDescending { it.length }

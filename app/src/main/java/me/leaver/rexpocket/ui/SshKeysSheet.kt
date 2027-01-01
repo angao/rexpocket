@@ -310,15 +310,12 @@ private fun TrustedHostSwipeRow(hostTitle: String, fingerprint: String, onForget
     }
 
     val swipeHandle = rememberSwipeDismissHandle(offsetX, dir) { settle(open = false) }
-    val rowAnchor = rememberAnchorBounds()
+    val rowAnchor = swipeHandle.rowAnchor
 
     Box(
         Modifier
             .fillMaxWidth()
-            .onGloballyPositioned { coords ->
-                swipeHandle.updateRowBounds(coords)
-                rowAnchor.coords = coords
-            }
+            .onGloballyPositioned(swipeHandle::updateRowBounds)
             .clipToBounds()
             .drawBehind {
                 val exposed = (offsetX.value * dir).coerceAtLeast(0f)

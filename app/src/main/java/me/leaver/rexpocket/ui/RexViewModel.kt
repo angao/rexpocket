@@ -1117,9 +1117,9 @@ class RexViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     private fun shownPane(st: PocketState): Pair<String, String>? {
-        val sid = st.activeSessionId ?: return null
-        val block = st.view?.takeIf { it.sessionId == sid }?.focusedBlock()?.id ?: return null
-        return sid to block
+        val view = st.view ?: return null
+        val block = view.focusedBlock()?.id ?: return null
+        return view.sessionId to block
     }
 
     /** Cancel actions before releasing a pane; a late Take over must not reclaim it. */
@@ -1236,14 +1236,18 @@ class RexViewModel(app: Application) : AndroidViewModel(app) {
         val c = connections[target.id]
         val liveState = c?.session?.state?.value
         val view = liveState?.view
-        val targetWindow = view?.takeIf { it.sessionId == sessionId }?.windows?.firstOrNull { it.id == windowId }
+        val targetWindow = if (liveState?.activeSessionId == sessionId) {
+            view?.windows?.firstOrNull { it.id == windowId }
+        } else {
+            null
+        }
         if (c != null &&
             c === selectedConnection &&
             currentRoute == Route.Term &&
             openingJob == null &&
             liveState != null &&
             liveState.phase == Phase.Live &&
-            liveState.activeSessionId == sessionId &&
+            view != null &&
             targetWindow != null
         ) {
             val targetBlockId = blockId?.takeIf { id -> targetWindow.blocks.any { it.id == id } }
@@ -1478,12 +1482,10 @@ class RexViewModel(app: Application) : AndroidViewModel(app) {
      * The shown pane's bytes for as long as the screen collects them; see [PocketSession.watchPane].
      * Only the visible terminal collects a data stream; all other hosts keep their control links.
      */
-    fun watchPane(epoch: Long, target: TerminalTarget?, blockId: String): Flow<TerminalFeed> {
+    fun watchPane(epoch: Long, target: TerminalTarget?): Flow<TerminalFeed> {
         val c = selectedConnection ?: return emptyFlow()
         val s = c.session ?: return emptyFlow()
-        if (!isCurrentTerminal(epoch) || target == null || target.hostId != c.target.id ||
-            target.blockId != blockId
-        ) {
+        if (!isCurrentTerminal(epoch) || target == null || target.hostId != c.target.id) {
             return emptyFlow()
         }
         val pane = target.sessionId to target.blockId
@@ -1500,7 +1502,7 @@ class RexViewModel(app: Application) : AndroidViewModel(app) {
                     ) {
                         return@stream
                     }
-                    s.watchPane(blockId).collect { send(it) }
+                    s.watchPane(target.blockId).collect { send(it) }
                 }
                 try {
                     job.await()
@@ -1744,13 +1746,17 @@ class RexViewModel(app: Application) : AndroidViewModel(app) {
         runOnHost(hostId) { renameSession(trimmed, sessionId) }
     }
 
-    /** Closes/destroys a session on [hostId] without switching the active terminal to it. */
-    fun destroySessionOnHost(hostId: String, sessionId: String) {
-        if (pendingTabCloseFlow.value?.undoable?.let { it.hostId == hostId && it.sessionId == sessionId } == true) {
+    private fun dropPendingTabCloses(predicate: (TabCloseTarget) -> Boolean) {
+        if (pendingTabCloseFlow.value?.undoable?.let(predicate) == true) {
             pendingTabCloseJob?.cancel()
             pendingTabCloseJob = null
         }
-        pendingTabCloseFlow.update { it?.without { t -> t.hostId == hostId && t.sessionId == sessionId } }
+        pendingTabCloseFlow.update { it?.without(predicate) }
+    }
+
+    /** Closes/destroys a session on [hostId] without switching the active terminal to it. */
+    fun destroySessionOnHost(hostId: String, sessionId: String) {
+        dropPendingTabCloses { it.hostId == hostId && it.sessionId == sessionId }
         runOnHost(hostId) { destroySession(sessionId) }
     }
 
@@ -1782,7 +1788,6 @@ class RexViewModel(app: Application) : AndroidViewModel(app) {
             selectedHostId == hostId &&
             liveState?.activeSessionId == sessionId &&
             activeView != null &&
-            activeView.sessionId == sessionId &&
             activeView.activeWindow()?.id == windowId
         var focusShifted = false
         if (closingDisplayed) {
@@ -1828,7 +1833,7 @@ class RexViewModel(app: Application) : AndroidViewModel(app) {
         val c = connections[target.hostId]
         val s = c?.session
         if (s == null) {
-            clearCommittingTabClose(target)
+            pendingTabCloseFlow.update { it?.without { t -> t == target } }
             return
         }
         viewModelScope.launch {
@@ -1849,19 +1854,7 @@ class RexViewModel(app: Application) : AndroidViewModel(app) {
             } catch (e: Exception) {
                 s.note(e.toProblem())
             } finally {
-                clearCommittingTabClose(target)
-            }
-        }
-    }
-
-    private fun clearCommittingTabClose(target: TabCloseTarget) {
-        pendingTabCloseFlow.update { current ->
-            if (current == null) return@update null
-            val remaining = current.committing - target
-            if (current.undoable == null && remaining.isEmpty()) {
-                null
-            } else {
-                current.copy(committing = remaining)
+                pendingTabCloseFlow.update { it?.without { t -> t == target } }
             }
         }
     }
@@ -1974,9 +1967,9 @@ class RexViewModel(app: Application) : AndroidViewModel(app) {
     fun retryUpload(epoch: Long, target: TerminalTarget?) = uploadController.retry(epoch, target)
 
     /** Cancel the captured attempt; late progress or failure must not write into a replacement. */
-    fun cancelUpload(epoch: Long, target: TerminalTarget?) = uploadController.cancel(epoch, target)
+    fun cancelUpload(epoch: Long) = uploadController.cancel(epoch)
 
-    fun dismissUpload(epoch: Long, target: TerminalTarget?) = uploadController.dismiss(epoch, target)
+    fun dismissUpload(epoch: Long) = uploadController.dismiss(epoch)
 
     fun writeTerminalInput(epoch: Long, target: TerminalTarget?, bytes: ByteArray) {
         if (bytes.isEmpty()) return
@@ -2140,20 +2133,10 @@ class RexViewModel(app: Application) : AndroidViewModel(app) {
         }
         connections.remove(c, terminalRetired)
         clipboardReadGate.clearHost(hostId)
-        if (pendingTabCloseFlow.value?.undoable?.hostId == hostId) {
-            pendingTabCloseJob?.cancel()
-            pendingTabCloseJob = null
-        }
-        pendingTabCloseFlow.update { it?.without { t -> t.hostId == hostId } }
+        dropPendingTabCloses { it.hostId == hostId }
         if (_clipboardReadPrompt.value?.scope?.hostId == hostId) _clipboardReadPrompt.value = null
         if (clearAlerts) {
-            activityReadStampsFlow.update { stamps ->
-                if (stamps.keys.none { it.hostId == hostId }) {
-                    stamps
-                } else {
-                    stamps.filterKeys { it.hostId != hostId }
-                }
-            }
+            activityReadStampsFlow.update { stamps -> pruneActivityReadStamps(stamps, hostId, emptySet()) }
             Alerts.clearHost(getApplication(), hostId)
         }
     }
@@ -2267,9 +2250,9 @@ internal fun shouldCancelOnBrowse(
  */
 internal fun shouldLeaveTerminal(state: PocketState): Boolean {
     if (state.phase != Phase.Live) return false
-    val active = state.activeSessionId ?: return true
+    state.activeSessionId ?: return true
     val view = state.view ?: return false
-    return view.sessionId == active && view.focusedBlock() == null
+    return view.focusedBlock() == null
 }
 
 /** Connection diagnostics: `adb logcat -s RexPocketConn`. */

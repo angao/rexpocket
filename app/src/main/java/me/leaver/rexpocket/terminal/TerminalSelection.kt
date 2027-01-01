@@ -78,10 +78,8 @@ internal class TerminalSelection(frame: TerminalFrame, column: Int, viewportRow:
     /** Selects the entire logical line (following soft wraps) around the anchor in [frame]. */
     fun line(frame: TerminalFrame) {
         val r = (anchor.screenRow - frame.scrollOffset).coerceIn(0, frame.rows - 1)
-        var top = r
-        while (top > 0 && frame.wrapped(top - 1)) top--
-        var bottom = r
-        while (bottom < frame.rows - 1 && frame.wrapped(bottom)) bottom++
+        val top = frame.logicalLineTop(r)
+        val bottom = frame.logicalLineBottom(r)
         anchor = point(frame, 0, top)
         extent = point(frame, frame.columns - 1, bottom)
     }

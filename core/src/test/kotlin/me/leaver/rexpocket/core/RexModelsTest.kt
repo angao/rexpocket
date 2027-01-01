@@ -98,18 +98,21 @@ class RexModelsTest {
         val working = org.json.JSONObject(
             """{"id":"","record":{"state":"working","updated_at":"2026-12-26T11:19:00Z"},"reason":"report"}""",
         )
-        val records = applyStatusEvent(emptyMap(), working)
+        val records = mutableMapOf<String, ProgramRecord>()
+        applyStatusEvent(records, working)
         val workingSummary = summarizeStatus(records.values.toList())
         assertEquals("working", workingSummary?.state)
         assertEquals(1798283940000L, workingSummary?.updatedAtMs)
         val idle = org.json.JSONObject(
             """{"id":"","record":{"state":"idle","updated_at":"2026-12-26T19:24:00+08:00"},"reason":"report"}""",
         )
-        val idleSummary = summarizeStatus(applyStatusEvent(records, idle).values.toList())
+        applyStatusEvent(records, idle)
+        val idleSummary = summarizeStatus(records.values.toList())
         assertEquals("idle", idleSummary?.state)
         assertEquals(1798284240000L, idleSummary?.updatedAtMs)
         val cleared = org.json.JSONObject("""{"id":"","record":null,"reason":"clear"}""")
-        assertNull(summarizeStatus(applyStatusEvent(records, cleared).values.toList()))
+        applyStatusEvent(records, cleared)
+        assertNull(summarizeStatus(records.values.toList()))
     }
 
     @Test

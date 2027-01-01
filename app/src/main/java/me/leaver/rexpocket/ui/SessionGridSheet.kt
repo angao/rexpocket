@@ -118,6 +118,7 @@ internal fun SessionGridSheet(
     view: SessionView,
     hostId: String?,
     hosts: List<SavedHost>,
+    hostStatesFlow: StateFlow<Map<String, PocketState>>,
     hostLabel: String,
     onDismiss: () -> Unit,
     onSelectTab: (sessionId: String, windowId: String) -> Unit,
@@ -127,7 +128,6 @@ internal fun SessionGridSheet(
     onSelectHost: (SavedHost) -> Unit,
     onAddHost: () -> Unit,
     onOpenActions: (sessionId: String) -> Unit,
-    hostStatesFlow: StateFlow<Map<String, PocketState>>? = null,
     hostIcon: HostIcon = HostIcon.Desktop,
 ) {
     var hostMenuOpen by remember { mutableStateOf(false) }
@@ -477,13 +477,11 @@ internal fun SessionGridSheet(
     }
 }
 
-private val HostMenuRowShape = RoundedCornerShape(Radius.card)
-
 @Composable
 private fun HostSwitcherPopover(
     expanded: Boolean,
     hosts: List<SavedHost>,
-    hostStatesFlow: StateFlow<Map<String, PocketState>>?,
+    hostStatesFlow: StateFlow<Map<String, PocketState>>,
     currentHostId: String?,
     overlay: SheetOverlayState,
     onSelectHost: (SavedHost) -> Unit,
@@ -500,7 +498,7 @@ private fun HostSwitcherPopover(
         anchorGap = 12.dp,
         dimScale = 0.45f,
     ) {
-        val hostStates = hostStatesFlow?.collectAsStateWithLifecycle()?.value.orEmpty()
+        val hostStates by hostStatesFlow.collectAsStateWithLifecycle()
         Column(
             Modifier
                 .fillMaxWidth()
@@ -578,15 +576,12 @@ private fun HostSwitcherRow(
             onClick = onClick,
         )
     }
-    Row(
-        Modifier
-            .fillMaxWidth()
-            .glassPressScale(interaction, pressedScale = 0.97f)
-            .heightIn(min = 48.dp)
-            .clip(HostMenuRowShape)
+    GlassPopoverRow(
+        interaction = interaction,
+        pressedScale = 0.97f,
+        modifier = Modifier
             .then(clickModifier)
             .padding(horizontal = 12.dp, vertical = 10.dp),
-        verticalAlignment = Alignment.CenterVertically,
     ) {
         Glyph(icon, iconTint, size = 20.dp)
         Spacer(Modifier.width(12.dp))

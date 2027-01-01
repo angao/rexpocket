@@ -98,7 +98,7 @@ import kotlin.time.Duration.Companion.milliseconds
  */
 @Composable
 internal fun TermBanner(state: PocketState, onRetry: () -> Unit, onDismiss: (Long) -> Unit) {
-    val problem = rememberSettledProblem(state.phase, state.problem.takeIf { state.phase != Phase.Live })
+    val problem = rememberSettledProblem(state.phase, state.problem)
     val notice = state.notice
     val currentOnDismiss by rememberUpdatedState(onDismiss)
     LaunchedEffect(notice?.id) {

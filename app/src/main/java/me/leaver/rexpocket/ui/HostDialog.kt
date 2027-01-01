@@ -516,24 +516,19 @@ private fun HostIconInlineSelector(
         GlassDropdownMenu(
             expanded = expanded,
             onDismissRequest = onDismiss,
+            modifier = Modifier
+                .heightIn(max = 368.dp)
+                .verticalScroll(rememberScrollState())
+                .selectableGroup(),
             maxWidth = 176.dp,
         ) {
-            Column(
-                Modifier
-                    .heightIn(max = 368.dp)
-                    .verticalScroll(rememberScrollState())
-                    .padding(horizontal = 6.dp)
-                    .selectableGroup(),
-                verticalArrangement = Arrangement.spacedBy(2.dp),
-            ) {
-                for (option in HostIcon.entries) {
-                    GlassPopoverOption(
-                        label = stringResource(option.labelRes),
-                        icon = option.drawableRes,
-                        selected = option == icon,
-                        onClick = { onSelect(option) },
-                    )
-                }
+            for (option in HostIcon.entries) {
+                GlassPopoverOption(
+                    label = stringResource(option.labelRes),
+                    icon = option.drawableRes,
+                    selected = option == icon,
+                    onClick = { onSelect(option) },
+                )
             }
         }
     }

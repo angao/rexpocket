@@ -71,7 +71,6 @@ private enum class EyeMenuPage { Root, GroupBy }
 
 private val EYE_MENU_WIDTH = 256.dp
 private val EYE_MENU_ANCHOR_GAP = 12.dp
-private val EyeMenuRowShape = RoundedCornerShape(Radius.card)
 
 /**
  * Floating Eye activity button on the Home dock. Tapping toggles Activity View (turning the orb
@@ -313,15 +312,12 @@ private fun EyeMenuRow(
             onClick = onClick,
         )
     }
-    Row(
-        Modifier
-            .fillMaxWidth()
-            .glassPressScale(interaction, pressedScale = 0.97f)
-            .heightIn(min = 48.dp)
-            .clip(EyeMenuRowShape)
+    GlassPopoverRow(
+        interaction = interaction,
+        pressedScale = 0.97f,
+        modifier = Modifier
             .then(actionModifier)
             .padding(horizontal = 10.dp, vertical = 10.dp),
-        verticalAlignment = Alignment.CenterVertically,
     ) {
         Box(Modifier.width(20.dp), contentAlignment = Alignment.Center) {
             if (checked == true) Glyph(R.drawable.ic_check, Colors.accent, size = 16.dp)
@@ -348,12 +344,10 @@ private fun EyeMenuRow(
 @Composable
 private fun EyeGroupChoiceRow(selected: Boolean, label: String, onClick: () -> Unit) {
     val interaction = remember { MutableInteractionSource() }
-    Row(
-        Modifier
-            .fillMaxWidth()
-            .glassPressScale(interaction, pressedScale = 0.97f)
-            .heightIn(min = 48.dp)
-            .clip(EyeMenuRowShape)
+    GlassPopoverRow(
+        interaction = interaction,
+        pressedScale = 0.97f,
+        modifier = Modifier
             .selectable(
                 selected = selected,
                 interactionSource = interaction,
@@ -362,7 +356,6 @@ private fun EyeGroupChoiceRow(selected: Boolean, label: String, onClick: () -> U
                 onClick = onClick,
             )
             .padding(horizontal = 10.dp, vertical = 10.dp),
-        verticalAlignment = Alignment.CenterVertically,
     ) {
         Box(Modifier.width(20.dp), contentAlignment = Alignment.Center) {
             if (selected) Glyph(R.drawable.ic_check, Colors.accent, size = 17.dp)

@@ -109,25 +109,42 @@ private val ACTIVITY_ITEM_ORDER = Comparator<ActivityItem> { a, b ->
     PROGRAM_RECORD_PRIORITY.compare(a.record, b.record)
 }
 
+private inline fun forEachVisibleWindow(
+    hosts: List<SavedHost>,
+    hostStates: Map<String, PocketState>,
+    pendingTabClose: PendingTabClose?,
+    action: (
+        host: SavedHost,
+        state: PocketState,
+        session: ListedSession,
+        view: SessionView,
+        window: WindowInfo,
+    ) -> Unit,
+) {
+    for (host in hosts) {
+        val state = hostStates[host.id] ?: continue
+        if (!shouldShowHostViews(state)) continue
+        for (session in state.sessions) {
+            val view = state.views[session.id] ?: continue
+            for (window in view.windows) {
+                if (pendingTabClose?.hides(host.id, session.id, window.id) == true) continue
+                action(host, state, session, view, window)
+            }
+        }
+    }
+}
+
 internal fun collectUnreadActivityStamps(
     hosts: List<SavedHost>,
     hostStates: Map<String, PocketState>,
     pendingTabClose: PendingTabClose? = null,
 ): Map<ActivityBlockKey, String> {
     val stamps = LinkedHashMap<ActivityBlockKey, String>()
-    for (host in hosts) {
-        val state = hostStates[host.id] ?: continue
-        if (!shouldShowHostViews(state)) continue
-        for (session in state.sessions) {
-            val view = state.views[session.id] ?: continue
-            for ((windowId, _, _, blocks) in view.windows) {
-                if (pendingTabClose?.hides(host.id, session.id, windowId) == true) continue
-                for (block in blocks) {
-                    val record = state.blockStatus[block.id] ?: continue
-                    if (isActivityReadableState(record.state)) {
-                        stamps[ActivityBlockKey(host.id, block.id)] = activityReadStamp(record)
-                    }
-                }
+    forEachVisibleWindow(hosts, hostStates, pendingTabClose) { host, state, _, _, window ->
+        for (block in window.blocks) {
+            val record = state.blockStatus[block.id] ?: continue
+            if (isActivityReadableState(record.state)) {
+                stamps[ActivityBlockKey(host.id, block.id)] = activityReadStamp(record)
             }
         }
     }
@@ -140,23 +157,15 @@ internal fun hasHomeActivityBadge(
     readStamps: Map<ActivityBlockKey, String>,
     pendingTabClose: PendingTabClose? = null,
 ): Boolean {
-    for (host in hosts) {
-        val state = hostStates[host.id] ?: continue
-        if (!shouldShowHostViews(state)) continue
-        for (session in state.sessions) {
-            val view = state.views[session.id] ?: continue
-            for (window in view.windows) {
-                if (pendingTabClose?.hides(host.id, session.id, window.id) == true) continue
-                if (state.summarizeTabActivity(
-                        host.id,
-                        window,
-                        showIdleProcesses = false,
-                        readStamps = readStamps,
-                    ) != null
-                ) {
-                    return true
-                }
-            }
+    forEachVisibleWindow(hosts, hostStates, pendingTabClose) { host, state, _, _, window ->
+        if (state.summarizeTabActivity(
+                host.id,
+                window,
+                showIdleProcesses = false,
+                readStamps = readStamps,
+            ) != null
+        ) {
+            return true
         }
     }
     return false
@@ -167,8 +176,18 @@ internal fun hasUnreadHomeActivity(
     hostStates: Map<String, PocketState>,
     readStamps: Map<ActivityBlockKey, String>,
     pendingTabClose: PendingTabClose? = null,
-): Boolean = collectUnreadActivityStamps(hosts, hostStates, pendingTabClose).any { (key, stamp) ->
-    readStamps[key] != stamp
+): Boolean {
+    forEachVisibleWindow(hosts, hostStates, pendingTabClose) { host, state, _, _, window ->
+        for (block in window.blocks) {
+            val record = state.blockStatus[block.id] ?: continue
+            if (isActivityReadableState(record.state) &&
+                readStamps[ActivityBlockKey(host.id, block.id)] != activityReadStamp(record)
+            ) {
+                return true
+            }
+        }
+    }
+    return false
 }
 
 internal fun buildActivityGroups(
@@ -184,41 +203,33 @@ internal fun buildActivityGroups(
 ): List<ActivityGroup> {
     val q = query.trim()
     val items = ArrayList<ActivityItem>()
-    for (host in visibleHosts) {
-        val state = hostStates[host.id] ?: continue
-        if (!shouldShowHostViews(state)) continue
-        for (session in state.sessions) {
-            val view = state.views[session.id] ?: continue
-            for (window in view.windows) {
-                if (pendingTabClose?.hides(host.id, session.id, window.id) == true) continue
-                val (blockId, record) = state.summarizeTabActivity(
-                    hostId = host.id,
-                    window = window,
-                    showIdleProcesses = showIdleProcesses,
-                    readStamps = readStamps,
-                ) ?: continue
-                val title = resolveTabTitle(view, window, state, numberFallback = numberFallback)
-                if (q.isNotEmpty()) {
-                    val matches = title.fullText.contains(q, ignoreCase = true) ||
-                        session.label.contains(q, ignoreCase = true) ||
-                        host.label.contains(q, ignoreCase = true) ||
-                        record.msg?.contains(q, ignoreCase = true) == true
-                    if (!matches) continue
-                }
-                items.add(
-                    ActivityItem(
-                        host = host,
-                        session = session,
-                        view = view,
-                        window = window,
-                        state = state,
-                        recordBlockId = blockId,
-                        record = record,
-                        title = title,
-                    ),
-                )
-            }
+    forEachVisibleWindow(visibleHosts, hostStates, pendingTabClose) { host, state, session, view, window ->
+        val (blockId, record) = state.summarizeTabActivity(
+            hostId = host.id,
+            window = window,
+            showIdleProcesses = showIdleProcesses,
+            readStamps = readStamps,
+        ) ?: return@forEachVisibleWindow
+        val title = resolveTabTitle(view, window, state, numberFallback = numberFallback)
+        if (q.isNotEmpty()) {
+            val matches = title.fullText.contains(q, ignoreCase = true) ||
+                session.label.contains(q, ignoreCase = true) ||
+                host.label.contains(q, ignoreCase = true) ||
+                record.msg?.contains(q, ignoreCase = true) == true
+            if (!matches) return@forEachVisibleWindow
         }
+        items.add(
+            ActivityItem(
+                host = host,
+                session = session,
+                view = view,
+                window = window,
+                state = state,
+                recordBlockId = blockId,
+                record = record,
+                title = title,
+            ),
+        )
     }
     if (items.isEmpty()) return emptyList()
 

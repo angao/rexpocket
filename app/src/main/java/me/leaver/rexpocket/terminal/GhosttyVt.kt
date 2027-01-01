@@ -111,7 +111,7 @@ internal object GhosttyVt {
 
     /** What the program reads for an Android key, in its current modes; null if the key is not one it encodes. */
     @JvmStatic
-    external fun nativeKey(handle: Long, keyCode: Int, repeat: Boolean, metaState: Int, text: String?): ByteArray?
+    external fun nativeKey(handle: Long, keyCode: Int, repeat: Boolean, metaState: Int, text: ByteArray?): ByteArray?
 
     /**
      * Copies a stored Kitty image's raw pixel bytes into a standalone native buffer so the caller

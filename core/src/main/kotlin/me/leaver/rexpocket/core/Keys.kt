@@ -194,3 +194,5 @@ fun keyPressFor(text: String): KeyPress? {
             }
     }
 }
+
+internal fun asciiKeyPress(text: String): KeyPress = requireNotNull(keyPressFor(text))

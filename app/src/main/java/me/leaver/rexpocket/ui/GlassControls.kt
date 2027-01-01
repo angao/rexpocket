@@ -25,6 +25,7 @@ import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.indication
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
@@ -438,6 +439,7 @@ internal fun GlassPopover(
 internal fun GlassDropdownMenu(
     expanded: Boolean,
     onDismissRequest: () -> Unit,
+    modifier: Modifier = Modifier,
     maxWidth: Dp = 248.dp,
     overlay: SheetOverlayState? = null,
     content: @Composable ColumnScope.() -> Unit,
@@ -450,7 +452,8 @@ internal fun GlassDropdownMenu(
         maxWidth = maxWidth,
     ) {
         Column(
-            Modifier.padding(vertical = 6.dp),
+            modifier.padding(horizontal = 6.dp, vertical = 6.dp),
+            verticalArrangement = Arrangement.spacedBy(2.dp),
             content = content,
         )
     }
@@ -864,16 +867,18 @@ internal fun GlassTextButton(onClick: () -> Unit, content: @Composable () -> Uni
 private val PopoverItemShape = RoundedCornerShape(Radius.card)
 
 @Composable
-private fun GlassPopoverRow(
+internal fun GlassPopoverRow(
     interaction: MutableInteractionSource,
     modifier: Modifier = Modifier,
+    minHeight: Dp = 48.dp,
+    pressedScale: Float = 0.96f,
     content: @Composable RowScope.() -> Unit,
 ) {
     Row(
         Modifier
             .fillMaxWidth()
-            .glassPressScale(interaction, pressedScale = 0.96f)
-            .heightIn(min = 48.dp)
+            .glassPressScale(interaction, pressedScale = pressedScale)
+            .heightIn(min = minHeight)
             .clip(PopoverItemShape)
             .then(modifier),
         verticalAlignment = Alignment.CenterVertically,

@@ -148,13 +148,7 @@ internal fun SheetScope.KeyBarCustomizerBody(
             )
         }
     } else {
-        Text(
-            stringResource(R.string.keybar_empty_hint),
-            color = Colors.muted,
-            fontSize = TextStyles.label,
-            lineHeight = labelLeading,
-            modifier = Modifier.padding(horizontal = Space.l, vertical = Space.m),
-        )
+        SheetFooter(stringResource(R.string.keybar_empty_hint), verticalPadding = Space.m)
     }
 
     for (category in KeyBarCategory.entries) {

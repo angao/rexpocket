@@ -122,7 +122,7 @@ internal fun ServerPromptSheet(
                 SheetGlassCircleButton(
                     icon = R.drawable.ic_close,
                     spoken = stringResource(R.string.action_cancel),
-                    onClick = { if (dismiss != null) dismiss() else finish(PromptReply.Cancelled) },
+                    onClick = dismiss,
                     state = SheetOrbState.Muted,
                 )
                 Spacer(Modifier.width(12.dp))

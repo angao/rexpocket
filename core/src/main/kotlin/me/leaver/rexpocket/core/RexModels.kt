@@ -38,7 +38,6 @@ data class Endpoint(
                 break
             }
         }
-        h = h.trimEnd('/')
         val slash = h.indexOf('/')
         if (slash >= 0) h = h.substring(0, slash)
         if (h.startsWith('[') && h.contains(']')) return h.substring(0, h.indexOf(']') + 1)
@@ -350,13 +349,14 @@ internal fun parseRfc3339Millis(raw: String?): Long? {
 }
 
 /**
- * A pane's status records, keyed by record id, after Rex's `program_status_changed` [event]: each
- * report replaces its record, and an event without one clears it.
+ * Updates a pane's status [records], keyed by record id, from Rex's `program_status_changed`
+ * [event]: each report replaces its record, and an event without one clears it. Returns the record id.
  */
-internal fun applyStatusEvent(records: Map<String, ProgramRecord>, event: JSONObject): Map<String, ProgramRecord> {
+internal fun applyStatusEvent(records: MutableMap<String, ProgramRecord>, event: JSONObject): String {
     val id = event.optNullableString("id") ?: ""
-    val record = event.optJSONObject("record") ?: return records - id
-    return records + (id to parseProgramRecord(record, id))
+    val record = event.optJSONObject("record")
+    if (record == null) records.remove(id) else records[id] = parseProgramRecord(record, id)
+    return id
 }
 
 private val PAGERS = setOf("less", "more", "most", "pg", "delta", "bat", "moar", "moor", "ov")

@@ -1,7 +1,5 @@
 package me.leaver.rexpocket.terminal
 
-import java.nio.IntBuffer
-
 /**
  * One picture of the viewport, as libghostty-vt's render state reported it: every cell with its
  * resolved colours, flags and text. The words come from `nativeFrame` in native/ghostty/jni.c,
@@ -119,6 +117,20 @@ internal class TerminalFrame(
     val atBottom: Boolean get() = scrollOffset + scrollVisible >= scrollTotal
 
     fun row(row: Int): Row = rowData[row]
+
+    /** First viewport row of the soft-wrapped logical line containing [row]. */
+    fun logicalLineTop(row: Int): Int {
+        var top = row
+        while (top > 0 && wrapped(top - 1)) top--
+        return top
+    }
+
+    /** Last viewport row of the soft-wrapped logical line containing [row]. */
+    fun logicalLineBottom(row: Int): Int {
+        var bottom = row
+        while (bottom < rows - 1 && wrapped(bottom)) bottom++
+        return bottom
+    }
 
     /**
      * Whether this frame draws the exact same grid (cells, images, background, and geometry) as
@@ -245,15 +257,6 @@ internal class TerminalFrame(
         private const val DIRTY_NONE = 0
         private const val DIRTY_PARTIAL = 1
         private const val DIRTY_FULL = 2
-
-        /** Reads [wordCount] native-order ints written by `nativeFrame` into a direct [IntBuffer]. */
-        fun parse(words: IntBuffer, wordCount: Int, previous: TerminalFrame? = null): TerminalFrame {
-            require(wordCount in HEADER..words.limit()) { "frame header is $wordCount words" }
-            val copy = IntArray(wordCount)
-            words.position(0)
-            words.get(copy, 0, wordCount)
-            return parse(copy, wordCount, previous)
-        }
 
         /** Reads [wordCount] words copied from `nativeFrame` into a caller-owned [IntArray]. */
         fun parse(words: IntArray, wordCount: Int, previous: TerminalFrame? = null): TerminalFrame {

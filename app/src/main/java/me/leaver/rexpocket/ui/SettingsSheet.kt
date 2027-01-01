@@ -51,6 +51,8 @@ import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.layout.Layout
+import androidx.compose.ui.layout.Placeable
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalResources
@@ -67,6 +69,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.util.lerp
@@ -172,7 +175,6 @@ internal fun SettingsSheet(
     }
     var search by remember { mutableStateOf("") }
     val recording by Diagnostics.captureState.collectSelectedAsState { it != null }
-    LaunchedEffect(context) { Diagnostics.capture(context) }
     var showConnectChooser by remember { mutableStateOf(false) }
     val current = stack.last()
 
@@ -504,9 +506,7 @@ private fun SheetScope.SettingsSearchResults(
     val quickCommands by model.quickCommands.collectAsStateWithLifecycle()
     val tailscaleDetail = resolveTailscaleDetail(tailscale, tailscaleStatus, tailnetError)
     val languageLabel = appLanguageLabel(appLanguage)
-    val sshKeySummary = stringResource(
-        if (sshKey != null) R.string.ssh_key_status_created else R.string.ssh_key_status_none,
-    )
+    val sshKeySummary = resolveSshKeySummary(resources, hasKey = sshKey != null)
     val entries = remember(
         resources,
         tailscaleDetail,
@@ -542,7 +542,7 @@ private fun SheetScope.SettingsSearchResults(
                     SettingsSearchAction.ToggleAlerts,
                     resources.getString(R.string.alerts_title),
                     R.drawable.ic_notifications,
-                    detail = resources.getString(if (alerts) R.string.alerts_on else R.string.alerts_off),
+                    detail = resolveAlertsDetail(resources, alerts),
                 ),
             )
             if (alerts) {
@@ -551,7 +551,7 @@ private fun SheetScope.SettingsSearchResults(
                         SettingsSearchAction.ToggleAlertOnFinished,
                         resources.getString(R.string.alerts_on_finished_title),
                         R.drawable.ic_notifications,
-                        detail = resources.getString(if (alertOnFinished) R.string.alerts_on else R.string.alerts_off),
+                        detail = resolveAlertsDetail(resources, alertOnFinished),
                         searchTerms = listOf("done", "idle", "finish", "完成", "空闲"),
                     ),
                 )
@@ -616,7 +616,7 @@ private fun SheetScope.SettingsSearchResults(
                     SettingsSearchAction.ToggleKeyBar,
                     keyBarLabel,
                     R.drawable.ic_keyboard,
-                    detail = resources.getString(if (keyBar) R.string.keybar_always else R.string.keybar_auto),
+                    detail = resolveKeyBarDetail(resources, keyBar),
                 ),
             )
             add(
@@ -624,13 +624,7 @@ private fun SheetScope.SettingsSearchResults(
                     SettingsSearchAction.ToggleKeyboardDoubleTap,
                     resources.getString(R.string.keyboard_activation_title),
                     R.drawable.ic_keyboard,
-                    detail = resources.getString(
-                        if (keyboardDoubleTap) {
-                            R.string.keyboard_activation_double_tap
-                        } else {
-                            R.string.keyboard_activation_single_tap
-                        },
-                    ),
+                    detail = resolveKeyboardActivationDetail(resources, keyboardDoubleTap),
                     searchTerms = listOf("tap", "double", "keyboard", "双击", "单击"),
                 ),
             )
@@ -835,13 +829,14 @@ private fun SheetScope.SettingsGeneralPage(
     onOpenLanguage: () -> Unit,
 ) {
     val model = rexViewModel()
+    val resources = LocalResources.current
     val alerts by model.alerts.collectAsStateWithLifecycle()
     val alertOnFinished by model.alertOnFinished.collectAsStateWithLifecycle()
     Group {
         SheetItem(
             label = stringResource(R.string.alerts_title),
             icon = R.drawable.ic_notifications,
-            detail = stringResource(if (alerts) R.string.alerts_on else R.string.alerts_off),
+            detail = resolveAlertsDetail(resources, alerts),
             keepOpen = true,
             onClick = { onToggleAlerts(alerts) },
         )
@@ -849,7 +844,7 @@ private fun SheetScope.SettingsGeneralPage(
             SheetItem(
                 label = stringResource(R.string.alerts_on_finished_title),
                 icon = R.drawable.ic_notifications,
-                detail = stringResource(if (alertOnFinished) R.string.alerts_on else R.string.alerts_off),
+                detail = resolveAlertsDetail(resources, alertOnFinished),
                 keepOpen = true,
                 onClick = { model.setAlertOnFinished(!alertOnFinished) },
             )
@@ -899,12 +894,11 @@ private fun SheetScope.SettingsRemoteHostsPage(
     onOpenSshKeys: () -> Unit,
 ) {
     val model = rexViewModel()
+    val resources = LocalResources.current
     val hosts by model.hosts.collectAsStateWithLifecycle()
     val hostStates by model.hostStates.collectAsStateWithLifecycle()
     val sshKey by model.sshKey.collectAsStateWithLifecycle()
-    val sshKeySummary = stringResource(
-        if (sshKey != null) R.string.ssh_key_status_created else R.string.ssh_key_status_none,
-    )
+    val sshKeySummary = resolveSshKeySummary(resources, hasKey = sshKey != null)
     var confirmDeleteHost by remember { mutableStateOf<Pair<SavedHost, AnchorBounds>?>(null) }
     if (hosts.isNotEmpty()) {
         GroupCaption(stringResource(R.string.remote_hosts_section))
@@ -1088,6 +1082,7 @@ private fun SheetScope.SettingsTerminalPage(onOpenFont: () -> Unit) {
 @Composable
 private fun SheetScope.SettingsKeyboardPage(onOpenKeyBar: () -> Unit, onOpenQuickCommands: () -> Unit) {
     val model = rexViewModel()
+    val resources = LocalResources.current
     val keyBar by model.keyBar.collectAsStateWithLifecycle()
     val keyboardDoubleTap by model.keyboardDoubleTap.collectAsStateWithLifecycle()
     val keyBarItems by model.keyBarItems.collectAsStateWithLifecycle()
@@ -1096,20 +1091,14 @@ private fun SheetScope.SettingsKeyboardPage(onOpenKeyBar: () -> Unit, onOpenQuic
         SheetItem(
             label = stringResource(R.string.keybar_title),
             icon = R.drawable.ic_keyboard,
-            detail = stringResource(if (keyBar) R.string.keybar_always else R.string.keybar_auto),
+            detail = resolveKeyBarDetail(resources, keyBar),
             keepOpen = true,
             onClick = { model.setKeyBar(!keyBar) },
         )
         SheetItem(
             label = stringResource(R.string.keyboard_activation_title),
             icon = R.drawable.ic_keyboard,
-            detail = stringResource(
-                if (keyboardDoubleTap) {
-                    R.string.keyboard_activation_double_tap
-                } else {
-                    R.string.keyboard_activation_single_tap
-                },
-            ),
+            detail = resolveKeyboardActivationDetail(resources, keyboardDoubleTap),
             keepOpen = true,
             onClick = { model.setKeyboardDoubleTap(!keyboardDoubleTap) },
         )
@@ -1392,7 +1381,6 @@ private fun CategoryNavRow(
                     )
                 },
                 gap = 12.dp,
-                fillWidth = true,
                 modifier = Modifier.weight(1f),
             )
             Spacer(Modifier.width(6.dp))
@@ -1747,3 +1735,70 @@ private val ClipboardReadPolicy.label: Int
         ClipboardReadPolicy.Ask -> R.string.clipboard_read_ask
         ClipboardReadPolicy.Always -> R.string.clipboard_read_always
     }
+
+private fun resolveAlertsDetail(resources: Resources, enabled: Boolean): String =
+    resources.getString(if (enabled) R.string.alerts_on else R.string.alerts_off)
+
+private fun resolveKeyBarDetail(resources: Resources, always: Boolean): String =
+    resources.getString(if (always) R.string.keybar_always else R.string.keybar_auto)
+
+private fun resolveKeyboardActivationDetail(resources: Resources, doubleTap: Boolean): String = resources.getString(
+    if (doubleTap) R.string.keyboard_activation_double_tap else R.string.keyboard_activation_single_tap,
+)
+
+private fun resolveSshKeySummary(resources: Resources, hasKey: Boolean): String =
+    resources.getString(if (hasKey) R.string.ssh_key_status_created else R.string.ssh_key_status_none)
+
+/**
+ * Lays out two labels side by side separated by [gap]. Both keep their natural width when they fit;
+ * otherwise the shorter label is capped at half the available width and the longer keeps the rest.
+ */
+@Composable
+private fun TwoLabelRow(
+    leading: @Composable () -> Unit,
+    trailing: @Composable () -> Unit,
+    modifier: Modifier = Modifier,
+    gap: Dp = 8.dp,
+) {
+    Layout(
+        content = {
+            leading()
+            trailing()
+        },
+        modifier = modifier,
+    ) { measurables, constraints ->
+        require(measurables.size == 2) { "TwoLabelRow requires exactly 2 children" }
+        val leadM = measurables[0]
+        val trailM = measurables[1]
+        val gapPx = gap.roundToPx()
+        val loose = constraints.copy(minWidth = 0, minHeight = 0)
+        val lead: Placeable
+        val trail: Placeable
+        if (!constraints.hasBoundedWidth) {
+            lead = leadM.measure(loose)
+            trail = trailM.measure(loose)
+        } else {
+            val avail = (constraints.maxWidth - gapPx).coerceAtLeast(0)
+            val half = avail / 2
+            val leadIntrinsic = leadM.maxIntrinsicWidth(constraints.maxHeight)
+            val trailIntrinsic = trailM.maxIntrinsicWidth(constraints.maxHeight)
+            if (leadIntrinsic <= trailIntrinsic) {
+                lead = leadM.measure(loose.copy(maxWidth = half))
+                trail = trailM.measure(loose.copy(maxWidth = (avail - lead.width).coerceAtLeast(0)))
+            } else {
+                trail = trailM.measure(loose.copy(maxWidth = half))
+                lead = leadM.measure(loose.copy(maxWidth = (avail - trail.width).coerceAtLeast(0)))
+            }
+        }
+        val width = if (constraints.hasBoundedWidth) {
+            constraints.maxWidth
+        } else {
+            (lead.width + gapPx + trail.width).coerceIn(constraints.minWidth, constraints.maxWidth)
+        }
+        val height = maxOf(lead.height, trail.height).coerceIn(constraints.minHeight, constraints.maxHeight)
+        layout(width, height) {
+            lead.placeRelative(0, Alignment.CenterVertically.align(lead.height, height))
+            trail.placeRelative(width - trail.width, Alignment.CenterVertically.align(trail.height, height))
+        }
+    }
+}

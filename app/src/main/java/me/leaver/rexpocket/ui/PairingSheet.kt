@@ -73,89 +73,77 @@ internal fun ConnectHostChooserSheet(
     onDismiss: () -> Unit,
 ) {
     ActionSheet(onDismiss = onDismiss) {
-        ConnectHostFlowContent(
-            onManual = onManual,
-            onScanned = onScanned,
-            onRequestCameraPermission = onRequestCameraPermission,
-        )
-    }
-}
+        val context = LocalContext.current
+        fun hasCameraPermissionNow(): Boolean =
+            ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) ==
+                PackageManager.PERMISSION_GRANTED
 
-@Composable
-private fun ConnectHostFlowContent(
-    onManual: () -> Unit,
-    onScanned: (PairingLink) -> Unit,
-    onRequestCameraPermission: ((Boolean) -> Unit) -> Unit,
-) {
-    val context = LocalContext.current
-    fun hasCameraPermissionNow(): Boolean = ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) ==
-        PackageManager.PERMISSION_GRANTED
-
-    var step by remember { mutableStateOf(ConnectChooserStep.Choose) }
-    var cameraPermission by remember {
-        mutableStateOf(if (hasCameraPermissionNow()) CameraPermission.Granted else CameraPermission.Denied)
-    }
-
-    fun canShowCameraRationale(): Boolean {
-        val activity = context.findActivity() ?: return false
-        return ActivityCompat.shouldShowRequestPermissionRationale(activity, Manifest.permission.CAMERA)
-    }
-
-    fun resolvePermission(granted: Boolean): CameraPermission = when {
-        granted -> CameraPermission.Granted
-        canShowCameraRationale() -> CameraPermission.Denied
-        else -> CameraPermission.PermanentlyDenied
-    }
-
-    LifecycleResumeEffect(Unit) {
-        if (hasCameraPermissionNow()) {
-            cameraPermission = CameraPermission.Granted
-        } else if (cameraPermission == CameraPermission.Granted) {
-            cameraPermission = CameraPermission.Denied
+        var step by remember { mutableStateOf(ConnectChooserStep.Choose) }
+        var cameraPermission by remember {
+            mutableStateOf(if (hasCameraPermissionNow()) CameraPermission.Granted else CameraPermission.Denied)
         }
-        onPauseOrDispose {}
-    }
 
-    fun requestCameraAndScan() {
-        if (hasCameraPermissionNow()) {
-            cameraPermission = CameraPermission.Granted
-            step = ConnectChooserStep.ScanQr
-        } else {
-            onRequestCameraPermission { ok ->
-                cameraPermission = resolvePermission(ok)
+        fun canShowCameraRationale(): Boolean {
+            val activity = context.findActivity() ?: return false
+            return ActivityCompat.shouldShowRequestPermissionRationale(activity, Manifest.permission.CAMERA)
+        }
+
+        fun resolvePermission(granted: Boolean): CameraPermission = when {
+            granted -> CameraPermission.Granted
+            canShowCameraRationale() -> CameraPermission.Denied
+            else -> CameraPermission.PermanentlyDenied
+        }
+
+        LifecycleResumeEffect(Unit) {
+            if (hasCameraPermissionNow()) {
+                cameraPermission = CameraPermission.Granted
+            } else if (cameraPermission == CameraPermission.Granted) {
+                cameraPermission = CameraPermission.Denied
+            }
+            onPauseOrDispose {}
+        }
+
+        fun requestCameraAndScan() {
+            if (hasCameraPermissionNow()) {
+                cameraPermission = CameraPermission.Granted
                 step = ConnectChooserStep.ScanQr
+            } else {
+                onRequestCameraPermission { ok ->
+                    cameraPermission = resolvePermission(ok)
+                    step = ConnectChooserStep.ScanQr
+                }
             }
         }
-    }
 
-    BackHandler(enabled = step == ConnectChooserStep.ScanQr) {
-        step = ConnectChooserStep.Choose
-    }
+        BackHandler(enabled = step == ConnectChooserStep.ScanQr) {
+            step = ConnectChooserStep.Choose
+        }
 
-    AnimatedContent(
-        targetState = step,
-        transitionSpec = {
-            sheetPageTransition(forward = targetState == ConnectChooserStep.ScanQr)
-        },
-        label = "connectHostStep",
-    ) { active ->
-        when (active) {
-            ConnectChooserStep.Choose -> ConnectHostChooserContent(
-                onManual = onManual,
-                onPairQr = ::requestCameraAndScan,
-            )
+        AnimatedContent(
+            targetState = step,
+            transitionSpec = {
+                sheetPageTransition(forward = targetState == ConnectChooserStep.ScanQr)
+            },
+            label = "connectHostStep",
+        ) { active ->
+            when (active) {
+                ConnectChooserStep.Choose -> ConnectHostChooserContent(
+                    onManual = onManual,
+                    onPairQr = ::requestCameraAndScan,
+                )
 
-            ConnectChooserStep.ScanQr -> QrScannerSheetContent(
-                cameraPermission = cameraPermission,
-                onRequestCameraPermission = {
-                    onRequestCameraPermission { ok -> cameraPermission = resolvePermission(ok) }
-                },
-                onOpenAppSettings = { openAppSettings(context) },
-                onBack = { step = ConnectChooserStep.Choose },
-                onScanned = { link ->
-                    if (step == ConnectChooserStep.ScanQr) onScanned(link)
-                },
-            )
+                ConnectChooserStep.ScanQr -> QrScannerSheetContent(
+                    cameraPermission = cameraPermission,
+                    onRequestCameraPermission = {
+                        onRequestCameraPermission { ok -> cameraPermission = resolvePermission(ok) }
+                    },
+                    onOpenAppSettings = { openAppSettings(context) },
+                    onBack = { step = ConnectChooserStep.Choose },
+                    onScanned = { link ->
+                        if (step == ConnectChooserStep.ScanQr) onScanned(link)
+                    },
+                )
+            }
         }
     }
 }
@@ -269,7 +257,7 @@ internal fun PairingSheetHost() {
     val active = state ?: return
 
     ActionSheet(onDismiss = model::dismissPairing) {
-        val dismissSheet = LocalSheetDismiss.current ?: model::dismissPairing
+        val dismissSheet = LocalSheetDismiss.current
         LaunchedEffect(active.progress) {
             if (active.progress is PairingProgress.Allowed) {
                 delay(1_200.milliseconds)

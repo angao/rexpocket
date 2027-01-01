@@ -55,24 +55,10 @@ internal class BlockOwnership {
         pending = null
     }
 
-    /** Takes the owners of a connection's first snapshot; events take over from there. */
-    @Synchronized
-    fun seed(snapshot: Map<String, String?>) {
-        owners.putAll(snapshot)
-    }
-
     /** Takes the owners of a connection's first snapshot directly from [view] without a temporary map. */
     @Synchronized
     fun seed(view: SessionView) {
         view.forEachBlock { owners[it.id] = it.owner }
-    }
-
-    /** Fills in blocks the events have not named yet; a later view never overrides one that they have. */
-    @Synchronized
-    fun noteOwners(view: Map<String, String?>) {
-        for ((block, owner) in view) {
-            if (!owners.containsKey(block)) owners[block] = owner
-        }
     }
 
     /** Fills in blocks from [view] that events have not named yet without allocating an intermediate map. */

@@ -76,20 +76,11 @@ object Diagnostics {
 
     private fun snapshotCapture(s: DiagnosticsSession): Capture = Capture(s.startedAtMillis, s.lines)
 
-    private fun retireExpiredSession(expired: DiagnosticsSession, app: Context? = appContext, asyncPrefs: Boolean) {
+    private fun retireExpiredSession(expired: DiagnosticsSession) {
         synchronized(sessionLock) {
             if (!session.compareAndSet(expired, null)) return
             _captureState.value = null
-            if (app == null) return
-            if (asyncPrefs) {
-                ioExecutor.execute {
-                    synchronized(sessionLock) {
-                        if (session.get() == null) setRecording(app, false)
-                    }
-                }
-            } else {
-                setRecording(app, false)
-            }
+            appContext?.let { setRecording(it, false) }
         }
     }
 
@@ -103,7 +94,7 @@ object Diagnostics {
                 val current = session.get()
                 if (current != null) {
                     if (!current.line(line)) {
-                        retireExpiredSession(current, asyncPrefs = false)
+                        retireExpiredSession(current)
                     } else if (session.get() === current) {
                         val nowMs = SystemClock.uptimeMillis()
                         if (current.lines <= 1 || nowMs - lastCaptureEmitMs >= CAPTURE_UI_THROTTLE_MS) {
@@ -130,14 +121,9 @@ object Diagnostics {
     }
 
     /** The recording running now, or null. */
-    fun capture(context: Context): Capture? {
-        val current = session.get() ?: return null
-        if (!current.running) {
-            // It ended by itself - full, or out of time - and says so in the file.
-            retireExpiredSession(current, app = context.applicationContext, asyncPrefs = true)
-            return null
-        }
-        return snapshotCapture(current).also { _captureState.value = it }
+    fun capture(): Capture? = synchronized(sessionLock) {
+        val current = session.get()?.takeIf { it.running } ?: return null
+        snapshotCapture(current).also { _captureState.value = it }
     }
 
     /** Starts a recording off the main thread; calls [onStarted] on Main once running. */
@@ -157,8 +143,13 @@ object Diagnostics {
                 )
             }
             if (onStarted != null) {
-                val sameGen = synchronized(sessionLock) { startGen == gen }
-                val current = if (sameGen) capture(app) else null
+                val current = synchronized(sessionLock) {
+                    if (startGen == gen) {
+                        session.get()?.takeIf { it.running }?.let(::snapshotCapture)
+                    } else {
+                        null
+                    }
+                }
                 mainHandler.post { onStarted(current) }
             }
         }

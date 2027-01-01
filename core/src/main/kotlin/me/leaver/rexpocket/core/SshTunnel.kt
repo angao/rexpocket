@@ -351,17 +351,13 @@ class SshTunnel(
         } finally {
             runCatching { jsch.removeAllIdentity() }
         }
-        val (installed, replaced) = synchronized(lock) {
+        val installed = synchronized(lock) {
             if (resetGeneration != generation || closed.get()) {
-                false to null
+                false
             } else {
-                val prev = session
                 session = next
-                true to prev
+                true
             }
-        }
-        if (replaced != null && replaced !== next) {
-            Dispatchers.IO.dispatch(EmptyCoroutineContext) { runCatching { replaced.disconnect() } }
         }
         if (!installed) {
             runCatching { next.disconnect() }

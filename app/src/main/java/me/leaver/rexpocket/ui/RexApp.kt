@@ -117,11 +117,11 @@ private val RouteSlideOutSpring = spring(
 
 @Suppress("StateFlowValueCalledInComposition")
 @Composable
-internal fun <T, R> StateFlow<T>.collectSelectedAsState(key: Any? = Unit, selector: (T) -> R): State<R> {
+internal fun <T, R> StateFlow<T>.collectSelectedAsState(selector: (T) -> R): State<R> {
     val lifecycleOwner = LocalLifecycleOwner.current
     val currentSelector by rememberUpdatedState(selector)
-    val state = remember(this, key) { mutableStateOf(selector(value)) }
-    LaunchedEffect(this, key, lifecycleOwner) {
+    val state = remember(this) { mutableStateOf(selector(value)) }
+    LaunchedEffect(this, lifecycleOwner) {
         lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
             map { currentSelector(it) }.distinctUntilChanged().collect { state.value = it }
         }
@@ -297,7 +297,7 @@ fun RexPocketApp(modifier: Modifier = Modifier) {
                     )
 
                     is RootModal.Host -> ActionSheet(onDismiss = { rootModal = null }, imeAware = true) {
-                        val dismissSheet = LocalSheetDismiss.current ?: { rootModal = null }
+                        val dismissSheet = LocalSheetDismiss.current
                         HostEditorHost(
                             initial = activeRootModal.edit.host,
                             initialDraft = activeRootModal.edit.draft,
@@ -310,8 +310,7 @@ fun RexPocketApp(modifier: Modifier = Modifier) {
                     }
 
                     is RootModal.Tailscale -> ActionSheet(onDismiss = dismissCurrent, imeAware = true) {
-                        val dismissSheet = LocalSheetDismiss.current ?: dismissCurrent
-                        TailscaleEditorHost(onDismiss = dismissSheet)
+                        TailscaleEditorHost(onDismiss = LocalSheetDismiss.current)
                     }
                 }
             }
@@ -471,14 +470,14 @@ private fun TerminalPaneHost(
             onUndoCloseTab = { model.undoCloseTab(epoch) },
             onSelectHost = { target -> model.selectHost(epoch, target) },
             onAddHost = onAddHost,
-            watchPane = { model.watchPane(epoch, target, it) },
+            watchPane = { model.watchPane(epoch, target) },
             onRetry = { terminalHostId?.let(model::retryNow) },
             onDismissNotice = { model.dismissNotice(epoch, it) },
             onInput = { model.writeTerminalInput(epoch, target, it) },
             onAct = { model.act(epoch, target, it) },
             onAttach = { model.attachUpload(epoch, target, it) },
-            onCancelUpload = { model.cancelUpload(epoch, target) },
-            onDismissUpload = { model.dismissUpload(epoch, target) },
+            onCancelUpload = { model.cancelUpload(epoch) },
+            onDismissUpload = { model.dismissUpload(epoch) },
             onRetryUpload = { model.retryUpload(epoch, target) },
             rttMs = { model.smoothedRttMs(terminalHostId) },
             canReadClipboard = {

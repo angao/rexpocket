@@ -112,7 +112,6 @@ class PocketSession(
     val state: StateFlow<PocketState> = _state
 
     private val clientRef = AtomicReference<RexClient?>(null)
-    internal val currentClientId: String? get() = clientRef.get()?.welcome?.clientId
 
     // Serialize structural snapshots and event application on this host only. Other hosts have
     // independent locks. A delayed attach/view cannot resurrect a session removed by an event.
@@ -141,7 +140,6 @@ class PocketSession(
         state = _state,
         liveClientFlow = liveClientFlow,
         trace = trace,
-        currentClient = { clientRef.get() },
         activeScope = { activeRunner?.scope },
         rpc = ::rpc,
     )
@@ -150,7 +148,6 @@ class PocketSession(
         state = _state,
         trace = trace,
         onBlockForgotten = ownershipCoordinator::forgetBlock,
-        blockPayload = ::blockPayload,
         rpc = ::rpc,
         loadSessionViews = ::loadSessionViews,
         isViewRefreshed = { it in viewsRefreshed },
@@ -432,9 +429,6 @@ class PocketSession(
     suspend fun deactivateTerminal() = ownershipCoordinator.deactivateTerminal()
 
     private fun sessionPayload(sid: String): JSONObject = JSONObject().put("session_id", sid)
-
-    private fun blockPayload(sid: String, blockId: String, args: JSONObject? = null): JSONObject =
-        sessionPayload(sid).put("block_id", blockId).apply { if (args != null) put("args", args) }
 
     private fun shellLayout(): JSONObject =
         JSONObject().put("block", JSONObject().put("flavor", "com.superlogical.terminal.shell"))
@@ -1389,6 +1383,9 @@ private fun formatCauseChain(e: Throwable): String = buildString {
         cur = cur.cause
     }
 }
+
+internal fun blockPayload(sid: String, blockId: String, args: JSONObject? = null): JSONObject =
+    JSONObject().put("session_id", sid).put("block_id", blockId).apply { if (args != null) put("args", args) }
 
 private fun SessionView.blockIds(): List<String> = buildList { forEachBlock { add(it.id) } }
 

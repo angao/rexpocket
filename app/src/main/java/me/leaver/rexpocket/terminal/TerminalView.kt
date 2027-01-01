@@ -326,7 +326,6 @@ internal class TerminalView(context: Context) : View(context) {
     private var cellWidth = 1f
     private var cellHeight = 1f
     private var baseline = 0f
-    private var lastReportedFrame: TerminalFrame? = null
     private var lastReportedBottomRow = Int.MIN_VALUE
     private var lastReportedCellHeight = -1f
     private var lastReportedUnscaledCellHeight = -1f
@@ -794,13 +793,6 @@ internal class TerminalView(context: Context) : View(context) {
     private fun reportContentBounds(frame: TerminalFrame, scale: Float) {
         val callback = onContentBoundsChanged ?: return
         val effectiveCellHeight = cellHeight * scale
-        if (frame === lastReportedFrame &&
-            effectiveCellHeight == lastReportedCellHeight &&
-            cellHeight == lastReportedUnscaledCellHeight
-        ) {
-            return
-        }
-        lastReportedFrame = frame
         val bottomRow = frame.contentBottomRow()
         if (bottomRow == lastReportedBottomRow &&
             effectiveCellHeight == lastReportedCellHeight &&
@@ -845,8 +837,7 @@ internal class TerminalView(context: Context) : View(context) {
     /** Releases cached bitmaps and offscreen display lists under memory pressure. */
     fun trimMemory() {
         dropBitmaps()
-        discardGridDisplayList(notify = false)
-        gridCacheFrame = null
+        invalidateGridCache()
     }
 
     /** Replays the hardware-cached terminal cell grid into a Liquid Glass backdrop canvas. */
@@ -874,18 +865,15 @@ internal class TerminalView(context: Context) : View(context) {
 
     /** Clears per-pane visual, echo-prediction, and gesture state when reusing this view for a different pane. */
     fun resetForPaneSwitch() {
-        val hadSession = session != null
-        session = null
-        cancelGridNotify()
-        if (!hadSession) {
-            clearFrameMeta()
-            resetTransientState()
-            invalidateGridCache()
-        }
-        echoPredictor.reset()
         lastFrame = null
         previewFrame = null
-        lastReportedFrame = null
+        session = null
+        cancelGridNotify()
+        clearFrameMeta()
+        resetTransientState()
+        echoPredictor.reset()
+        reportScrollState(false)
+        lastReportedAlternateScreen = null
         lastReportedBottomRow = Int.MIN_VALUE
         lastReportedCellHeight = -1f
         lastReportedUnscaledCellHeight = -1f
@@ -896,7 +884,8 @@ internal class TerminalView(context: Context) : View(context) {
         axis = Axis.None
         handled.clear()
         composing = ""
-        if (!hadSession) invalidate()
+        invalidateGridCache()
+        invalidate()
     }
 
     private fun currentFrame(): TerminalFrame? {
@@ -1100,6 +1089,20 @@ internal class TerminalView(context: Context) : View(context) {
         dirtySpanBottomPx = min(fullBottom, (maxRow + 1) * scaledCellH)
     }
 
+    private fun logicalLineWebLinks(frame: TerminalFrame): (Int) -> BooleanArray? {
+        var top = -1
+        var bottom = -1
+        var masks: Array<BooleanArray?>? = null
+        return { row ->
+            if (row !in top..bottom) {
+                top = frame.logicalLineTop(row)
+                bottom = frame.logicalLineBottom(row)
+                masks = TerminalLinks.webUrlColumnsForLogicalLine(frame, top, bottom)
+            }
+            masks?.get(row - top)
+        }
+    }
+
     private fun drawGrid(
         canvas: Canvas,
         frame: TerminalFrame,
@@ -1111,21 +1114,7 @@ internal class TerminalView(context: Context) : View(context) {
     ) {
         canvas.drawColor(frame.background)
         val useRowCache = canvas.isHardwareAccelerated && rows > 0 && columns > 0
-        var wrappedTop = -1
-        var wrappedBottom = -1
-        var wrappedMasks: Array<BooleanArray?>? = null
-        fun wrappedWebLinks(row: Int): BooleanArray? {
-            if (row !in wrappedTop..wrappedBottom) {
-                var top = row
-                while (top > 0 && frame.wrapped(top - 1)) top--
-                var bottom = row
-                while (bottom < frame.rows - 1 && frame.wrapped(bottom)) bottom++
-                wrappedTop = top
-                wrappedBottom = bottom
-                wrappedMasks = TerminalLinks.webUrlColumnsForLogicalLine(frame, top, bottom)
-            }
-            return wrappedMasks?.get(row - wrappedTop)
-        }
+        val webLinksForRow = logicalLineWebLinks(frame)
         canvas.withScale(scale) {
             drawImages(canvas, frame, images, TerminalImage.LAYER_BELOW_BACKGROUND)
             for (row in 0 until rows) drawBackgrounds(canvas, frame, row, columns, remapDarkBg)
@@ -1153,7 +1142,7 @@ internal class TerminalView(context: Context) : View(context) {
                     if (wrappedNeighbor) {
                         // Soft-wrapped rows cannot reuse per-row RenderNodes across frames because
                         // adjacent rows affect URL spans; draw directly into gridNode without pooling churn.
-                        val webLinks = if (rowData.textUsed > 0) wrappedWebLinks(row) else null
+                        val webLinks = if (rowData.textUsed > 0) webLinksForRow(row) else null
                         drawText(
                             canvas,
                             frame,
@@ -1183,10 +1172,8 @@ internal class TerminalView(context: Context) : View(context) {
                             target.setPosition(0, 0, rowW, rowH)
                             val rec = target.beginRecording(rowW, rowH)
                             try {
-                                val webLinks = if (rowData.textUsed >
-                                    0
-                                ) {
-                                    TerminalLinks.webUrlColumnsForRow(frame, row)
+                                val webLinks = if (rowData.textUsed > 0) {
+                                    TerminalLinks.webUrlColumnsForLogicalLine(frame, row, row)?.get(0)
                                 } else {
                                     null
                                 }
@@ -1227,15 +1214,7 @@ internal class TerminalView(context: Context) : View(context) {
                 for (row in 0 until rows) {
                     val rowData = frame.row(row)
                     if (rowData.textUsed != 0 || rowData.hasDecorations) {
-                        val webLinks = if (rowData.textUsed > 0) {
-                            if (frame.wrapped(row) || (row > 0 && frame.wrapped(row - 1))) {
-                                wrappedWebLinks(row)
-                            } else {
-                                TerminalLinks.webUrlColumnsForRow(frame, row)
-                            }
-                        } else {
-                            null
-                        }
+                        val webLinks = if (rowData.textUsed > 0) webLinksForRow(row) else null
                         drawText(
                             canvas,
                             frame,
@@ -1270,9 +1249,7 @@ internal class TerminalView(context: Context) : View(context) {
         val toRow = selEndRow.coerceAtMost(rows - 1)
         val selBg = theme.selection
         val selFg = theme.selectionForeground
-        var wrappedTop = -1
-        var wrappedBottom = -1
-        var wrappedMasks: Array<BooleanArray?>? = null
+        val webLinksForRow = logicalLineWebLinks(frame)
         for (row in fromRow..toRow) {
             val start = (if (row == selStartRow) selStartCol else 0).coerceIn(0, columns)
             val end = (if (row == selEndRow) selEndColExcl else columns).coerceIn(start, columns)
@@ -1287,24 +1264,7 @@ internal class TerminalView(context: Context) : View(context) {
                 if (rowData.isBlank(col)) continue
                 if (!isCellHidden(f)) drawGlyph(canvas, rowData, col, top, selFg)
             }
-            val webLinkCols = if (rowData.textUsed > 0) {
-                if (frame.wrapped(row) || (row > 0 && frame.wrapped(row - 1))) {
-                    if (row !in wrappedTop..wrappedBottom) {
-                        var t = row
-                        while (t > 0 && frame.wrapped(t - 1)) t--
-                        var b = row
-                        while (b < frame.rows - 1 && frame.wrapped(b)) b++
-                        wrappedTop = t
-                        wrappedBottom = b
-                        wrappedMasks = TerminalLinks.webUrlColumnsForLogicalLine(frame, t, b)
-                    }
-                    wrappedMasks?.get(row - wrappedTop)
-                } else {
-                    TerminalLinks.webUrlColumnsForRow(frame, row)
-                }
-            } else {
-                null
-            }
+            val webLinkCols = if (rowData.textUsed > 0) webLinksForRow(row) else null
             if (rowData.hasDecorations || webLinkCols != null) {
                 drawRowDecorations(
                     canvas,
@@ -2497,9 +2457,8 @@ internal class TerminalView(context: Context) : View(context) {
         clearFrameMeta()
         resetTransientState()
         handled.clear()
-        discardGridDisplayList(notify = false)
         gridBackdropPopulated = false
-        gridCacheFrame = null
+        invalidateGridCache()
         scroller.abortAnimation()
         super.onDetachedFromWindow()
     }

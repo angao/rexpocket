@@ -18,6 +18,25 @@ class BlockOwnershipTest {
     private fun change(owner: String?, previous: String? = null, isLoss: Boolean = false) =
         OwnerChange(block, owner, previous, isLoss)
 
+    private fun BlockOwnership.seed(snapshot: Map<String, String?>) = seed(ownersView(snapshot))
+
+    private fun BlockOwnership.noteOwners(snapshot: Map<String, String?>) = noteOwners(ownersView(snapshot))
+
+    private fun ownersView(snapshot: Map<String, String?>) = SessionView(
+        revision = 1L,
+        sessionId = "s1",
+        label = "main",
+        activeWindowId = "w1",
+        windows = listOf(
+            WindowInfo(
+                id = "w1",
+                label = "1",
+                focusedBlockId = snapshot.keys.firstOrNull(),
+                blocks = snapshot.map { (id, owner) -> BlockInfo(id, id, creator = null, owner = owner) },
+            ),
+        ),
+    )
+
     @Test
     fun aShownPaneIsTakenWhenRexNamesNoOwner() {
         val ownership = BlockOwnership()

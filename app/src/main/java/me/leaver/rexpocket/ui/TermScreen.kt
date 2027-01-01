@@ -197,7 +197,7 @@ internal class TerminalActions(
     val onUndoCloseTab: () -> Unit,
     val onSelectHost: (SavedHost) -> Unit = {},
     val onAddHost: () -> Unit = {},
-    val watchPane: (String) -> Flow<TerminalFeed>,
+    val watchPane: () -> Flow<TerminalFeed>,
     val onRetry: () -> Unit,
     val onDismissNotice: (Long) -> Unit,
     val onInput: (ByteArray) -> Unit,
@@ -237,12 +237,12 @@ internal fun TermScreen(
     settingsSheet: @Composable (start: SettingsStart, onDismiss: () -> Unit) -> Unit,
     /** Interaction generation for the active pane; passed to [TerminalPane] so views stay mounted across switches. */
     epoch: Long,
+    hostStatesFlow: StateFlow<Map<String, PocketState>>,
     /** True when double-tapping the terminal raises the soft keyboard instead of a single tap. */
     keyboardDoubleTap: Boolean = false,
     /** Host ID of this terminal for filtering any pending undo-able tab close. */
     hostId: String? = null,
     hosts: List<SavedHost> = emptyList(),
-    hostStatesFlow: StateFlow<Map<String, PocketState>>? = null,
     pendingTabClose: PendingTabClose? = null,
     /** False when the Home sidebar is already showing the undo pill beside this terminal. */
     showTabClosedUndo: Boolean = true,
@@ -890,9 +890,7 @@ internal fun TermScreen(
         }
     }
 
-    val tabActionView = (sheet as? Sheet.TabActions)?.let { open ->
-        visibleState.views[open.sessionId] ?: visibleState.view?.takeIf { it.sessionId == open.sessionId }
-    }
+    val tabActionView = (sheet as? Sheet.TabActions)?.let { open -> visibleState.views[open.sessionId] }
     val tabActionWindow = (sheet as? Sheet.TabActions)?.let { open ->
         tabActionView?.windows?.firstOrNull { it.id == open.windowId }
     }

@@ -85,7 +85,7 @@ import kotlin.time.Duration.Companion.seconds
 @Composable
 internal fun TerminalPane(
     blockId: String,
-    feeds: (String) -> Flow<TerminalFeed>,
+    feeds: () -> Flow<TerminalFeed>,
     fontSizeSp: Float,
     terminalTypeface: Typeface,
     onFont: (Float) -> Unit,
@@ -152,29 +152,19 @@ internal fun TerminalPane(
     var attempt by remember(epoch, sessionId, blockId) { mutableIntStateOf(0) }
     val currentFeeds = rememberUpdatedState(feeds)
     val currentTyped = rememberUpdatedState(onTyped)
-    val currentLink = rememberUpdatedState(onLink)
-    val currentLinkTap = rememberUpdatedState(onLinkTap)
     val currentResize = rememberUpdatedState(onResize)
-    val currentSwipe = rememberUpdatedState(onSwipe)
-    val currentContentBounds = rememberUpdatedState(onContentBounds)
-    val currentScrolledBack = rememberUpdatedState(onScrolledBack)
-    val currentAlternateScreen = rememberUpdatedState(onAlternateScreen)
-    val currentVisualTranslationY = rememberUpdatedState(visualTranslationY)
     val currentKeyboard = rememberUpdatedState(onKeyboard)
-    val currentFont = rememberUpdatedState(onFont)
     val currentRttMs = rememberUpdatedState(rttMs)
     val currentProbeEcho = rememberUpdatedState(onProbeEcho)
     val currentOnSession = rememberUpdatedState(onSession)
     val currentCanReadClipboard = rememberUpdatedState(canReadClipboard)
     val currentOnError = rememberUpdatedState(onError)
-    val currentBackdrop = rememberUpdatedState(terminalBackdrop)
     val paneKey = Triple(epoch, sessionId, blockId)
     val currentPaneKey = rememberUpdatedState(paneKey)
     val sendForPane = remember(epoch, sessionId, blockId) { onInput }
     val input = remember(epoch, sessionId, blockId) { InputBatcher(mainHandler, sendForPane) }
     val currentBatcher = rememberUpdatedState(input)
     val echoProbeRequests = remember(epoch, sessionId, blockId) { Channel<Long>(Channel.CONFLATED) }
-    val currentEchoProbeRequests = rememberUpdatedState(echoProbeRequests)
     val lastTypingAtMs = remember(epoch, sessionId, blockId) { AtomicLong(0L) }
     val lastProbeAtMs = remember(epoch, sessionId, blockId) { AtomicLong(0L) }
     fun scheduleEchoProbe(delayMs: Long) {
@@ -193,27 +183,7 @@ internal fun TerminalPane(
     val currentHandleLocal = rememberUpdatedState<(ByteArray, TerminalView) -> Unit> { bytes, paneView ->
         handleLocalInput(bytes, paneView)
     }
-    val pane = remember(context) {
-        TerminalView(context).also { view ->
-            view.onFontSizeChanged = { currentFont.value(it) }
-            // A long press on a link offers it instead of selecting its text: agents print the pull
-            // requests and sign-in pages they want you to open.
-            view.onLink = { currentLink.value(it) }
-            view.onLinkTap = { currentLinkTap.value(it) }
-            // A horizontal swipe moves between the panes of a split. Vertical drags stay the
-            // pane's own: history, or the program's wheel.
-            view.onSwipe = { forward -> currentSwipe.value(forward) }
-            view.onContentBoundsChanged = { bottomRow, cellHeightPx, unscaledCellHeightPx ->
-                currentContentBounds.value(bottomRow, cellHeightPx, unscaledCellHeightPx)
-            }
-            view.onScrollStateChanged = { currentScrolledBack.value(it) }
-            view.onAlternateScreenChanged = { currentAlternateScreen.value(it) }
-            view.visualTranslationYProvider = { currentVisualTranslationY.value() }
-            view.rttMsProvider = { currentRttMs.value() }
-            view.onEchoStalled = { currentEchoProbeRequests.value.trySend(0L) }
-            view.onGridRecorded = { topPx, bottomPx -> currentBackdrop.value.notifyGridUpdated(topPx, bottomPx) }
-        }
-    }
+    val pane = remember(context) { TerminalView(context) }
     LaunchedEffect(epoch, sessionId, blockId, echoProbeTrigger) {
         if (blockId.isBlank() || echoProbeTrigger == 0) return@LaunchedEffect
         scheduleEchoProbe(maxOf(currentRttMs.value() + ECHO_PROBE_RTT_MARGIN_MS, ECHO_PROBE_DEBOUNCE_MS))
@@ -234,7 +204,7 @@ internal fun TerminalPane(
         val stream = StreamMeter(blockId)
         // Resolve the flow on Main so ViewModel/HostConnectionManager state stays Main-confined,
         // then collect and decode snapshots/output on Dispatchers.Default.
-        val feedFlow = currentFeeds.value(blockId)
+        val feedFlow = currentFeeds.value()
         try {
             var activeSession: TerminalSession? = sessionState.value
             collectTerminalFeeds(
@@ -358,8 +328,6 @@ internal fun TerminalPane(
         // transition on switch never emits a spurious resize for the pane we just left.
         pane.bottomOccludedPx = bottomOccludedPx
     }
-    // Published before the terminal view exists, so the key row can raise the keyboard at once.
-    LaunchedEffect(keyboard) { currentKeyboard.value(keyboard) }
     Box(modifier) {
         AndroidView(factory = { keyboard }, modifier = Modifier.fillMaxSize())
         AndroidView(
@@ -377,6 +345,21 @@ internal fun TerminalPane(
                 view.cjkFallbackTypeface = cjkFallbackTypeface
                 view.fontSizeSp = fontSizeSp
                 view.hardwareKeys = hardwareKeyboard
+                view.onFontSizeChanged = onFont
+                // A long press on a link offers it instead of selecting its text: agents print the pull
+                // requests and sign-in pages they want you to open.
+                view.onLink = onLink
+                view.onLinkTap = onLinkTap
+                // A horizontal swipe moves between the panes of a split. Vertical drags stay the
+                // pane's own: history, or the program's wheel.
+                view.onSwipe = onSwipe
+                view.onContentBoundsChanged = onContentBounds
+                view.onScrollStateChanged = onScrolledBack
+                view.onAlternateScreenChanged = onAlternateScreen
+                view.visualTranslationYProvider = visualTranslationY
+                view.rttMsProvider = rttMs
+                view.onEchoStalled = { echoProbeRequests.trySend(0L) }
+                view.onGridRecorded = terminalBackdrop::notifyGridUpdated
             },
         )
         // Until the first live snapshot arrives, offer status and retry: invisible during normal
@@ -413,7 +396,9 @@ internal fun TerminalPane(
         }
     }
 
-    DisposableEffect(Unit) {
+    // Published synchronously before layout completes so the key row can raise the keyboard at once.
+    DisposableEffect(keyboard, pane) {
+        currentKeyboard.value(keyboard)
         onDispose {
             keyboard.pane = null
             pane.onEchoStalled = null

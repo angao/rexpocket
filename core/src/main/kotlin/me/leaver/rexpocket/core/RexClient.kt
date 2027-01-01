@@ -218,7 +218,6 @@ class RexClient(
         val args = payload.getJSONObject("args")
         // Fast path: most writes (typing, short commands) fit in a single frame without a throwaway sizing pass.
         if (text.length <= limit / 6) {
-            if (!stillCurrent()) throw NotReadyException("Terminal input was cancelled by navigation")
             val id = ids.incrementAndGet().toString()
             args.put("data", text)
             val wire = request(id, TERMINAL_WRITE, payload).toString()
@@ -234,7 +233,6 @@ class RexClient(
         forEachChunk(
             text,
             budgetForNext = {
-                if (!stillCurrent()) throw NotReadyException("Terminal input was cancelled by navigation")
                 id = ids.incrementAndGet().toString()
                 limit - baseOverhead - id.length
             },

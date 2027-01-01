@@ -27,7 +27,6 @@ internal class PaneOwnershipCoordinator(
     private val state: MutableStateFlow<PocketState>,
     private val liveClientFlow: StateFlow<RexClient?>,
     private val trace: (String) -> Unit,
-    private val currentClient: () -> RexClient?,
     private val activeScope: () -> CoroutineScope?,
     private val rpc: suspend (method: String, payload: JSONObject) -> JSONObject,
 ) {
@@ -110,7 +109,8 @@ internal class PaneOwnershipCoordinator(
 
     suspend fun onBlockClosed(client: RexClient, sid: String, blockId: String) {
         ownership.withLock {
-            if (currentClient() === client && trackedClaim.value?.matches(sid, blockId) == true) {
+            val claim = trackedClaim.value
+            if (claim != null && claim.client === client && claim.matches(sid, blockId)) {
                 trackedClaim.value = null
             }
         }
@@ -126,7 +126,7 @@ internal class PaneOwnershipCoordinator(
 
     suspend fun deactivateTerminal() {
         ownership.withLock {
-            releaseTrackedClaimLocked(currentClient())
+            releaseTrackedClaimLocked()
             shownPane = null
             state.update { if (!it.owning) it else it.copy(owning = false) }
         }
@@ -202,7 +202,7 @@ internal class PaneOwnershipCoordinator(
             // A takeOver() that landed before this lock wins: do not disown the pane we just retook.
             if (block !in releasedBlocks) return@withLock
             if (trackedClaim.value?.matches(sid, block) == true) {
-                releaseTrackedClaimLocked(currentClient())
+                releaseTrackedClaimLocked()
             } else {
                 // No tracked claim on this pane; explicitly leaving its line is still safe.
                 val client = liveClientFlow.liveClient()
@@ -319,17 +319,15 @@ internal class PaneOwnershipCoordinator(
                 sizeSync.sync { size ->
                     rpc(
                         "com.superlogical.terminal.resize",
-                        JSONObject()
-                            .put("session_id", sid)
-                            .put("block_id", blockId)
-                            .put(
-                                "args",
-                                JSONObject()
-                                    .put("columns", size.cols)
-                                    .put("rows", size.rows)
-                                    .put("cell_width_px", size.cellWidthPx)
-                                    .put("cell_height_px", size.cellHeightPx),
-                            ),
+                        blockPayload(
+                            sid,
+                            blockId,
+                            JSONObject()
+                                .put("columns", size.cols)
+                                .put("rows", size.rows)
+                                .put("cell_width_px", size.cellWidthPx)
+                                .put("cell_height_px", size.cellHeightPx),
+                        ),
                     )
                 }
             }
@@ -481,12 +479,12 @@ internal class PaneOwnershipCoordinator(
     }
 
     /** Called under [ownership]. Issues a single best-effort `session.disown_block` for [trackedClaim]. */
-    private suspend fun releaseTrackedClaimLocked(client: RexClient?) {
+    private suspend fun releaseTrackedClaimLocked(client: RexClient? = null) {
         val claim = trackedClaim.value ?: return
         if (client != null && claim.client !== client) return
         if (!trackedClaim.compareAndSet(claim, null)) return
-        if (client == null) return
-        disownBestEffort(client, claim.sessionId, claim.blockId, "disown")
+        if (claim.client.isClosed()) return
+        disownBestEffort(claim.client, claim.sessionId, claim.blockId, "disown")
     }
 
     private suspend fun disownBestEffort(client: RexClient, sid: String, blockId: String, label: String) {

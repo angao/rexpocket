@@ -823,10 +823,9 @@ internal fun Modifier.accentGlassOrb(
     enabled: Boolean = true,
     shape: Shape = CapsuleShape,
     fillAlpha: Float = 0.92f,
-    baseFill: Color = Colors.accentFill,
 ): Modifier {
     val dark = Colors.isDark
-    val fill = if (enabled) baseFill.copy(alpha = fillAlpha) else Colors.glassOrb
+    val fill = if (enabled) Colors.accentFill.copy(alpha = fillAlpha) else Colors.glassOrb
     val shadowColor = Color.Black.copy(
         alpha = if (dark) {
             0.34f

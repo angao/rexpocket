@@ -731,59 +731,23 @@ JNIEXPORT jbyteArray JNICALL FN(nativeMouseEvent)(JNIEnv *env, jclass cls, jlong
   return to_bytes(env, out, len);
 }
 
-// Encodes UTF-16 code units from a Java string into standard RFC-3629 UTF-8 (avoiding JNI's
-// Modified UTF-8 surrogates and overlong NUL). Returns bytes written.
-static size_t utf16_to_utf8(const jchar *src, jsize src_len, char *dst, size_t cap) {
-  size_t out = 0;
-  for (jsize i = 0; i < src_len; i++) {
-    uint32_t cp = src[i];
-    if (cp >= 0xd800u && cp <= 0xdbffu && i + 1 < src_len &&
-        src[i + 1] >= 0xdc00u && src[i + 1] <= 0xdfffu) {
-      cp = 0x10000u + (((cp - 0xd800u) << 10) | ((uint32_t)src[i + 1] - 0xdc00u));
-      i++;
-    } else if (cp >= 0xd800u && cp <= 0xdfffu) {
-      cp = 0xfffdu;
-    }
-    if (cp <= 0x7fu) {
-      if (out + 1 > cap) break;
-      dst[out++] = (char)cp;
-    } else if (cp <= 0x7ffu) {
-      if (out + 2 > cap) break;
-      dst[out++] = (char)(0xc0u | (cp >> 6));
-      dst[out++] = (char)(0x80u | (cp & 0x3fu));
-    } else if (cp <= 0xffffu) {
-      if (out + 3 > cap) break;
-      dst[out++] = (char)(0xe0u | (cp >> 12));
-      dst[out++] = (char)(0x80u | ((cp >> 6) & 0x3fu));
-      dst[out++] = (char)(0x80u | (cp & 0x3fu));
-    } else {
-      if (out + 4 > cap) break;
-      dst[out++] = (char)(0xf0u | (cp >> 18));
-      dst[out++] = (char)(0x80u | ((cp >> 12) & 0x3fu));
-      dst[out++] = (char)(0x80u | ((cp >> 6) & 0x3fu));
-      dst[out++] = (char)(0x80u | (cp & 0x3fu));
-    }
-  }
-  return out;
-}
-
 // Null when the key is not one the terminal encodes; empty when it encodes to nothing.
 JNIEXPORT jbyteArray JNICALL FN(nativeKey)(JNIEnv *env, jclass cls, jlong handle, jint keycode,
-                                           jboolean repeat, jint meta, jstring text) {
+                                           jboolean repeat, jint meta, jbyteArray text) {
   (void)cls;
   if (!handle) return NULL;
   char utf8[64];
   size_t utf8_len = 0;
   if (text) {
-    jsize chars_len = (*env)->GetStringLength(env, text);
-    if (chars_len > 0) {
-      const jchar *chars = (*env)->GetStringChars(env, text, NULL);
-      if (!chars) {
-        if ((*env)->ExceptionCheck(env)) (*env)->ExceptionClear(env);
+    jsize len = (*env)->GetArrayLength(env, text);
+    if (len > 0) {
+      jsize copy = len > (jsize)sizeof(utf8) ? (jsize)sizeof(utf8) : len;
+      (*env)->GetByteArrayRegion(env, text, 0, copy, (jbyte *)utf8);
+      if ((*env)->ExceptionCheck(env)) {
+        (*env)->ExceptionClear(env);
         return NULL;
       }
-      utf8_len = utf16_to_utf8(chars, chars_len, utf8, sizeof(utf8));
-      (*env)->ReleaseStringChars(env, text, chars);
+      utf8_len = (size_t)copy;
     }
   }
   uint8_t out[128];

@@ -189,7 +189,9 @@ internal class SheetScope(val close: (() -> Unit) -> Unit)
  * - Detached rounded glass card with dual-specular Fresnel rim, spring entrance, tap-outside and
  *   swipe-down-on-handle dismissal.
  */
-internal val LocalSheetDismiss = staticCompositionLocalOf<(() -> Unit)?> { null }
+internal val LocalSheetDismiss = staticCompositionLocalOf<() -> Unit> {
+    error("LocalSheetDismiss requires an enclosing RexModalSheet")
+}
 
 /**
  * Coordinates dirty-form dismissal protection across scrim taps, pull-down gestures, and back
@@ -1311,7 +1313,6 @@ internal fun SheetListRow(
     modifier: Modifier = Modifier,
     subtitle: String? = null,
     detail: String? = null,
-    titleColor: Color = Colors.ink,
     subtitleMaxLines: Int = 1,
     leading: @Composable () -> Unit,
 ) {
@@ -1327,7 +1328,7 @@ internal fun SheetListRow(
         Column(Modifier.weight(1f)) {
             Text(
                 title,
-                color = titleColor,
+                color = Colors.ink,
                 fontSize = TextStyles.body,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,

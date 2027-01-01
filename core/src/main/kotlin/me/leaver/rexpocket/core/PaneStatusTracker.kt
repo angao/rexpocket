@@ -28,7 +28,6 @@ internal class PaneStatusTracker(
     private val state: MutableStateFlow<PocketState>,
     private val trace: (String) -> Unit,
     private val onBlockForgotten: (String) -> Unit,
-    private val blockPayload: (sid: String, blockId: String, args: JSONObject) -> JSONObject,
     private val rpc: suspend (method: String, payload: JSONObject) -> JSONObject,
     private val loadSessionViews: suspend (List<String>) -> Unit,
     private val isViewRefreshed: (String) -> Boolean,
@@ -91,10 +90,7 @@ internal class PaneStatusTracker(
             fun entry(): PaneStatusEntry = paneStatus.getOrPut(block) { PaneStatusEntry() }
             when (name) {
                 "program_status_changed" -> {
-                    val e = entry()
-                    val id = body.optNullableString("id") ?: ""
-                    val rec = body.optJSONObject("record")
-                    if (rec == null) e.records.remove(id) else e.records[id] = parseProgramRecord(rec, id)
+                    val id = applyStatusEvent(entry().records, body)
                     reported?.programRecordIds?.add(id)
                 }
 
@@ -439,59 +435,19 @@ internal fun parseReportedPwd(pwd: String?): String? {
     } else {
         5
     }
-    var needsEscape = false
+    var escaped: StringBuilder? = null
     for (i in pathStart until raw.length) {
-        if (needsUriEscape(raw, i)) {
-            needsEscape = true
-            break
-        }
-    }
-    val encoded = if (!needsEscape) {
-        raw
-    } else {
-        buildString(raw.length + 8) {
-            append(raw, 0, pathStart)
-            for (i in pathStart until raw.length) {
-                when (val c = raw[i]) {
-                    ' ' -> append("%20")
-
-                    '"' -> append("%22")
-
-                    '#' -> append("%23")
-
-                    '%' -> if (i + 2 < raw.length && isHexDigit(raw[i + 1]) && isHexDigit(raw[i + 2])) {
-                        append('%')
-                    } else {
-                        append("%25")
-                    }
-
-                    '<' -> append("%3C")
-
-                    '>' -> append("%3E")
-
-                    '?' -> append("%3F")
-
-                    '[' -> append("%5B")
-
-                    '\\' -> append("%5C")
-
-                    ']' -> append("%5D")
-
-                    '^' -> append("%5E")
-
-                    '`' -> append("%60")
-
-                    '{' -> append("%7B")
-
-                    '|' -> append("%7C")
-
-                    '}' -> append("%7D")
-
-                    else -> append(c)
-                }
+        val replacement = uriEscape(raw, i)
+        if (replacement != null) {
+            if (escaped == null) {
+                escaped = StringBuilder(raw.length + 8).append(raw, 0, i)
             }
+            escaped.append(replacement)
+        } else {
+            escaped?.append(raw[i])
         }
     }
+    val encoded = escaped?.toString() ?: raw
     return try {
         URI(encoded).path?.takeIf { it.isNotEmpty() }
     } catch (_: URISyntaxException) {
@@ -499,10 +455,23 @@ internal fun parseReportedPwd(pwd: String?): String? {
     }
 }
 
-private fun needsUriEscape(raw: String, i: Int): Boolean = when (raw[i]) {
-    ' ', '"', '#', '<', '>', '?', '[', '\\', ']', '^', '`', '{', '|', '}' -> true
-    '%' -> !(i + 2 < raw.length && isHexDigit(raw[i + 1]) && isHexDigit(raw[i + 2]))
-    else -> false
+private fun uriEscape(raw: String, i: Int): String? = when (raw[i]) {
+    ' ' -> "%20"
+    '"' -> "%22"
+    '#' -> "%23"
+    '%' -> if (i + 2 < raw.length && isHexDigit(raw[i + 1]) && isHexDigit(raw[i + 2])) null else "%25"
+    '<' -> "%3C"
+    '>' -> "%3E"
+    '?' -> "%3F"
+    '[' -> "%5B"
+    '\\' -> "%5C"
+    ']' -> "%5D"
+    '^' -> "%5E"
+    '`' -> "%60"
+    '{' -> "%7B"
+    '|' -> "%7C"
+    '}' -> "%7D"
+    else -> null
 }
 
 private fun isHexDigit(c: Char): Boolean = c in '0'..'9' || c in 'a'..'f' || c in 'A'..'F'

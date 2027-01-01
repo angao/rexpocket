@@ -126,10 +126,7 @@ internal class TerminalInputQueue {
                         } else {
                             buildString(coalescedLen) { for (item in coalesced) append(item.data) }
                         }
-                        val writePayload = JSONObject()
-                            .put("session_id", first.sessionId)
-                            .put("block_id", first.blockId)
-                            .put("args", JSONObject())
+                        val writePayload = blockPayload(first.sessionId, first.blockId, JSONObject())
                         client.writeTerminal(writePayload, text, ::current)
                     }
 
@@ -164,7 +161,6 @@ internal class TerminalInputQueue {
         val template = pastePayload(sessionId, blockId, "")
         val chunks = client.chunkPaste(template, text)
         if (chunks.size == 1) {
-            if (!stillCurrent()) throw NotReadyException("Terminal input was cancelled by navigation")
             template.getJSONObject("event").getJSONObject("payload").put("text", chunks[0])
             client.call("block.event", template)
             return
