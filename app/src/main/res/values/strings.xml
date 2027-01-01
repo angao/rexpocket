@@ -471,6 +471,10 @@
     <string name="confirm_discard_body">Your unsaved edits will be lost.</string>
     <string name="action_discard">Discard</string>
     <string name="action_keep_editing">Keep editing</string>
+    <string name="quick_command_drag">Reorder %1$s</string>
+    <string name="quick_command_move_up">Move %1$s up</string>
+    <string name="quick_command_move_down">Move %1$s down</string>
+    <string name="keybar_drag">Reorder %1$s</string>
     <string name="clipboard_read_title">Clipboard read</string>
     <string name="clipboard_read_off">Off</string>
     <string name="clipboard_read_ask">Ask each session</string>

@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -58,7 +59,6 @@ import me.leaver.rexpocket.core.defaultKeyBarItems
 import me.leaver.rexpocket.core.defaultShortcutLabel
 import me.leaver.rexpocket.core.describeShortcutAction
 import me.leaver.rexpocket.core.lastCodePointText
-import me.leaver.rexpocket.core.moveItem
 import me.leaver.rexpocket.core.removeById
 import me.leaver.rexpocket.core.shortcutKeyDisplayName
 import me.leaver.rexpocket.core.shortcutKeyPressForChar
@@ -84,6 +84,7 @@ internal fun SheetScope.KeyBarCustomizerBody(
     onReset: () -> Unit,
 ) {
     var confirmReset by remember { mutableStateOf(false) }
+    var dragPreview by remember { mutableStateOf<List<KeyBarItem>?>(null) }
     val resetAnchor = rememberAnchorBounds()
     val activeBuiltins = remember(items) {
         items.mapNotNullTo(HashSet()) { (it as? KeyBarItem.Builtin)?.key }
@@ -92,7 +93,7 @@ internal fun SheetScope.KeyBarCustomizerBody(
     val hasCustomKeys = remember(items) { items.any { it is KeyBarItem.Custom } }
 
     Spacer(Modifier.height(Space.s))
-    KeyBarPreviewCard(items = items)
+    KeyBarPreviewCard(items = dragPreview ?: items)
 
     Group {
         SheetItem(
@@ -129,24 +130,22 @@ internal fun SheetScope.KeyBarCustomizerBody(
     }
 
     if (items.isNotEmpty()) {
-        Group(label = stringResource(R.string.keybar_active_keys), icons = false) {
-            items.forEachIndexed { index, item ->
-                key(item.id) {
-                    ActiveKeyRow(
-                        item = item,
-                        onMoveUp = if (index > 0) ({ onChange(items.moveItem(index, index - 1)) }) else null,
-                        onMoveDown = if (index <
-                            items.lastIndex
-                        ) {
-                            ({ onChange(items.moveItem(index, index + 1)) })
-                        } else {
-                            null
-                        },
-                        onRemove = { onChange(items.removeById(item.id)) },
-                        onEdit = (item as? KeyBarItem.Custom)?.let { custom -> { onEditCustom(custom) } },
-                    )
-                }
-            }
+        ReorderableSheetGroup(
+            items = items,
+            itemKey = { it.id },
+            dragHandleDescription = { item -> stringResource(R.string.keybar_drag, activeKeyTitle(item)) },
+            moveUpLabel = { item -> stringResource(R.string.keybar_move_up, activeKeyTitle(item)) },
+            moveDownLabel = { item -> stringResource(R.string.keybar_move_down, activeKeyTitle(item)) },
+            onReorder = onChange,
+            label = stringResource(R.string.keybar_active_keys),
+            onPreviewOrder = { dragPreview = it },
+        ) { item, canDrag ->
+            ActiveKeyRowContent(
+                item = item,
+                hasLeadingHandle = canDrag,
+                onRemove = { onChange(items.removeById(item.id)) },
+                onEdit = (item as? KeyBarItem.Custom)?.let { custom -> { onEditCustom(custom) } },
+            )
         }
     } else {
         Text(
@@ -275,17 +274,19 @@ private fun KeyCapBadge(item: KeyBarItem, height: androidx.compose.ui.unit.Dp = 
 }
 
 @Composable
-private fun ActiveKeyRow(
+private fun activeKeyTitle(item: KeyBarItem): String = when (item) {
+    is KeyBarItem.Builtin -> builtinKeyFullName(item.key)
+    is KeyBarItem.Custom -> item.label
+}
+
+@Composable
+private fun RowScope.ActiveKeyRowContent(
     item: KeyBarItem,
-    onMoveUp: (() -> Unit)?,
-    onMoveDown: (() -> Unit)?,
+    hasLeadingHandle: Boolean,
     onRemove: () -> Unit,
     onEdit: (() -> Unit)?,
 ) {
-    val title = when (item) {
-        is KeyBarItem.Builtin -> builtinKeyFullName(item.key)
-        is KeyBarItem.Custom -> item.label
-    }
+    val title = activeKeyTitle(item)
     val subtitle = when (item) {
         is KeyBarItem.Builtin -> builtinKeyHint(item.key)
 
@@ -297,10 +298,15 @@ private fun ActiveKeyRow(
     val monoSubtitle = item is KeyBarItem.Custom
     Row(
         Modifier
-            .fillMaxWidth()
+            .weight(1f)
             .heightIn(min = if (subtitle != null) 64.dp else 56.dp)
             .then(if (onEdit != null) Modifier.clickable(role = Role.Button, onClick = onEdit) else Modifier)
-            .padding(start = Space.l, end = Space.s, top = 10.dp, bottom = 10.dp),
+            .padding(
+                start = if (hasLeadingHandle) 0.dp else Space.l,
+                end = Space.s,
+                top = 10.dp,
+                bottom = 10.dp,
+            ),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         KeyCapBadge(item = item)
@@ -334,34 +340,14 @@ private fun ActiveKeyRow(
             }
         }
         Spacer(Modifier.width(Space.xs))
-        RowIconButton(
-            icon = R.drawable.ic_arrow_up,
-            spoken = stringResource(R.string.keybar_move_up, title),
-            onClick = onMoveUp,
-        )
-        RowIconButton(
-            icon = R.drawable.ic_arrow_down,
-            spoken = stringResource(R.string.keybar_move_down, title),
-            onClick = onMoveDown,
-        )
-        RowIconButton(
+        RoundButton(
             icon = R.drawable.ic_close,
             spoken = stringResource(R.string.keybar_remove_key, title),
             onClick = onRemove,
+            tint = Colors.muted,
+            iconSize = 18.dp,
         )
     }
-}
-
-@Composable
-private fun RowIconButton(icon: Int, spoken: String, onClick: (() -> Unit)?) {
-    RoundButton(
-        icon = icon,
-        spoken = spoken,
-        onClick = onClick ?: {},
-        tint = if (onClick != null) Colors.muted else Colors.muted.copy(alpha = 0.28f),
-        iconSize = 18.dp,
-        enabled = onClick != null,
-    )
 }
 
 @Composable

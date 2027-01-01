@@ -468,6 +468,10 @@
     <string name="confirm_discard_body">未保存的编辑内容将会丢失。</string>
     <string name="action_discard">放弃</string>
     <string name="action_keep_editing">继续编辑</string>
+    <string name="quick_command_drag">拖动排序 %1$s</string>
+    <string name="quick_command_move_up">上移 %1$s</string>
+    <string name="quick_command_move_down">下移 %1$s</string>
+    <string name="keybar_drag">拖动排序 %1$s</string>
     <string name="clipboard_read_title">读取剪贴板</string>
     <string name="clipboard_read_off">关闭</string>
     <string name="clipboard_read_ask">每次会话询问</string>

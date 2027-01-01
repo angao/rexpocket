@@ -1177,6 +1177,7 @@ private fun SheetScope.SettingsQuickCommandsPage(onEdit: (QuickCommand) -> Unit)
         commands = quickCommands,
         onEdit = onEdit,
         onDelete = model::deleteQuickCommand,
+        onReorder = model::reorderQuickCommands,
     )
 }
 

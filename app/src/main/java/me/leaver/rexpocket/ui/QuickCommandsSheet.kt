@@ -4,6 +4,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -11,7 +12,6 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -85,6 +85,7 @@ internal fun SheetScope.QuickCommandsList(
     commands: List<QuickCommand>,
     onEdit: (QuickCommand) -> Unit,
     onDelete: (String) -> Unit,
+    onReorder: (List<QuickCommand>) -> Unit,
 ) {
     var pendingDelete by remember { mutableStateOf<Pair<QuickCommand, AnchorBounds>?>(null) }
 
@@ -100,16 +101,20 @@ internal fun SheetScope.QuickCommandsList(
         )
     }
     if (commands.isNotEmpty()) {
-        Group(icons = false) {
-            for (cmd in commands) {
-                key(cmd.id) {
-                    QuickCommandRow(
-                        cmd = cmd,
-                        onTap = { onEdit(cmd) },
-                        onRequestDelete = { anchor -> pendingDelete = cmd to anchor },
-                    )
-                }
-            }
+        ReorderableSheetGroup(
+            items = commands,
+            itemKey = { it.id },
+            dragHandleDescription = { stringResource(R.string.quick_command_drag, it.label) },
+            moveUpLabel = { stringResource(R.string.quick_command_move_up, it.label) },
+            moveDownLabel = { stringResource(R.string.quick_command_move_down, it.label) },
+            onReorder = onReorder,
+        ) { cmd, canDrag ->
+            QuickCommandRowContent(
+                cmd = cmd,
+                hasLeadingHandle = canDrag,
+                onTap = { onEdit(cmd) },
+                onRequestDelete = { anchor -> pendingDelete = cmd to anchor },
+            )
         }
     } else {
         SheetFooter(stringResource(R.string.quick_commands_empty), verticalPadding = Space.m)
@@ -132,13 +137,18 @@ internal fun SheetScope.QuickCommandsList(
 }
 
 @Composable
-private fun QuickCommandRow(cmd: QuickCommand, onTap: () -> Unit, onRequestDelete: (AnchorBounds) -> Unit) {
+private fun RowScope.QuickCommandRowContent(
+    cmd: QuickCommand,
+    hasLeadingHandle: Boolean,
+    onTap: () -> Unit,
+    onRequestDelete: (AnchorBounds) -> Unit,
+) {
     val deleteAnchor = rememberAnchorBounds()
     val deleteSpoken = stringResource(R.string.quick_command_delete, cmd.label)
 
     Row(
         Modifier
-            .fillMaxWidth()
+            .weight(1f)
             .clickable(role = Role.Button, onClick = onTap),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -146,7 +156,12 @@ private fun QuickCommandRow(cmd: QuickCommand, onTap: () -> Unit, onRequestDelet
             Modifier
                 .weight(1f)
                 .heightIn(min = 64.dp)
-                .padding(start = Space.l, end = Space.xs, top = 10.dp, bottom = 10.dp),
+                .padding(
+                    start = if (hasLeadingHandle) 0.dp else Space.l,
+                    end = Space.xs,
+                    top = 10.dp,
+                    bottom = 10.dp,
+                ),
             verticalArrangement = Arrangement.Center,
         ) {
             Text(

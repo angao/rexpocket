@@ -1913,6 +1913,11 @@ class RexViewModel(app: Application) : AndroidViewModel(app) {
         store.setQuickCommands(next)
     }
 
+    fun reorderQuickCommands(commands: List<QuickCommand>) {
+        quickCommands.value = commands
+        store.setQuickCommands(commands)
+    }
+
     fun saveSshKey(key: SavedSshKey) = updateSshKey(
         key = key,
         logMessage = "Could not save SSH key; check Android Keystore",
