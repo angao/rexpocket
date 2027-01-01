@@ -374,10 +374,13 @@ internal class TerminalView(context: Context) : View(context) {
     private val rowNodePool = ArrayDeque<RenderNode>(64)
     private var rowNodesColumns = 0
     private var rowNodesBlinkOn = true
+    private var rowNodesBackground = 0
+    private var rowNodesRemapDarkBg = false
     private var gridCacheFrame: TerminalFrame? = null
     private var gridCacheWidth = 0
     private var gridCacheHeight = 0
     private var gridCacheBlinkOn = true
+    private var gridCacheRemapDarkBg = false
     private var gridNotifyPosted = false
     private var gridBackdropPopulated = false
     private var lastGridNotifyMs = 0L
@@ -994,18 +997,19 @@ internal class TerminalView(context: Context) : View(context) {
                 blinkDirty ||
                 !node.hasDisplayList()
             ) {
+                val remapDarkBg = TerminalColorContrast.shouldRemapDarkSurfaces(frame, rows, columns)
                 computeDirtySpanPx(
                     prev,
                     frame,
                     rows,
                     scale,
-                    blinkDirty,
+                    blinkDirty || remapDarkBg != gridCacheRemapDarkBg,
                     node.hasDisplayList(),
                 )
                 node.setPosition(0, 0, width, height)
                 val rec = node.beginRecording(width, height)
                 try {
-                    drawGrid(rec, frame, images, rows, columns, scale)
+                    drawGrid(rec, frame, images, rows, columns, scale, remapDarkBg)
                 } finally {
                     node.endRecording()
                 }
@@ -1013,12 +1017,14 @@ internal class TerminalView(context: Context) : View(context) {
                 gridCacheWidth = width
                 gridCacheHeight = height
                 gridCacheBlinkOn = textBlinkOn
+                gridCacheRemapDarkBg = remapDarkBg
                 gridBackdropPopulated = true
                 scheduleGridRecordedNotification(dirtySpanTopPx, dirtySpanBottomPx)
             }
             canvas.drawRenderNode(node)
         } else {
-            drawGrid(canvas, frame, images, rows, columns, scale)
+            val remapDarkBg = TerminalColorContrast.shouldRemapDarkSurfaces(frame, rows, columns)
+            drawGrid(canvas, frame, images, rows, columns, scale, remapDarkBg)
         }
 
         canvas.withScale(scale) {
@@ -1056,13 +1062,13 @@ internal class TerminalView(context: Context) : View(context) {
         frame: TerminalFrame,
         rows: Int,
         scale: Float,
-        blinkDirty: Boolean,
+        fullDirty: Boolean,
         hasDisplayList: Boolean,
     ) {
         val fullBottom = height.toFloat().coerceAtLeast(1f)
         if (prev == null ||
             !hasDisplayList ||
-            blinkDirty ||
+            fullDirty ||
             gridCacheWidth != width ||
             gridCacheHeight != height ||
             prev.columns != frame.columns ||
@@ -1103,18 +1109,22 @@ internal class TerminalView(context: Context) : View(context) {
         rows: Int,
         columns: Int,
         scale: Float,
+        remapDarkBg: Boolean,
     ) {
         canvas.drawColor(frame.background)
         val useRowCache = canvas.isHardwareAccelerated && rows > 0 && columns > 0
         canvas.withScale(scale) {
             drawImages(canvas, frame, images, TerminalImage.LAYER_BELOW_BACKGROUND)
-            for (row in 0 until rows) drawBackgrounds(canvas, frame, row, columns)
+            for (row in 0 until rows) drawBackgrounds(canvas, frame, row, columns, remapDarkBg)
             drawImages(canvas, frame, images, TerminalImage.LAYER_BELOW_TEXT)
             if (useRowCache) {
                 val rowW = ceil(columns * cellWidth).toInt().coerceAtLeast(1)
                 val rowH = ceil(cellHeight).toInt().coerceAtLeast(1)
                 val blinkChanged = rowNodesBlinkOn != textBlinkOn
-                if (rowNodesColumns != columns) {
+                if (rowNodesColumns != columns ||
+                    rowNodesBackground != frame.background ||
+                    rowNodesRemapDarkBg != remapDarkBg
+                ) {
                     for (node in rowNodeMap.values) {
                         node.discardDisplayList()
                         if (rowNodePool.size < MAX_ROW_NODE_POOL) rowNodePool.addLast(node)
@@ -1145,7 +1155,7 @@ internal class TerminalView(context: Context) : View(context) {
                             target.setPosition(0, 0, rowW, rowH)
                             val rec = target.beginRecording(rowW, rowH)
                             try {
-                                drawText(rec, frame, row, columns, top = 0f)
+                                drawText(rec, frame, row, columns, top = 0f, remapDarkBg = remapDarkBg)
                             } finally {
                                 target.endRecording()
                             }
@@ -1168,11 +1178,13 @@ internal class TerminalView(context: Context) : View(context) {
                 nextRowNodeMap = swap
                 rowNodesColumns = columns
                 rowNodesBlinkOn = textBlinkOn
+                rowNodesBackground = frame.background
+                rowNodesRemapDarkBg = remapDarkBg
             } else {
                 for (row in 0 until rows) {
                     val rowData = frame.row(row)
                     if (rowData.textUsed != 0 || rowData.hasDecorations) {
-                        drawText(canvas, frame, row, columns, top = row * cellHeight)
+                        drawText(canvas, frame, row, columns, top = row * cellHeight, remapDarkBg = remapDarkBg)
                     }
                 }
             }
@@ -1380,7 +1392,13 @@ internal class TerminalView(context: Context) : View(context) {
         }
     }
 
-    private fun drawBackgrounds(canvas: Canvas, frame: TerminalFrame, row: Int, columns: Int) {
+    private fun resolveCellBg(frame: TerminalFrame, flags: Int, fg: Int, bg: Int, remapDarkBg: Boolean): Int = when {
+        flags and TerminalFrame.FLAG_INVERSE != 0 -> fg
+        flags and TerminalFrame.FLAG_BG_DEFAULT != 0 -> frame.background
+        else -> TerminalColorContrast.adaptBackground(bg, remapDarkBg)
+    }
+
+    private fun drawBackgrounds(canvas: Canvas, frame: TerminalFrame, row: Int, columns: Int, remapDarkBg: Boolean) {
         val rowData = frame.row(row)
         if (!rowData.hasBackground) return
         val top = row * cellHeight
@@ -1409,7 +1427,7 @@ internal class TerminalView(context: Context) : View(context) {
 
                 else -> {
                     hasColor = true
-                    nextColor = bgArr[column]
+                    nextColor = TerminalColorContrast.adaptBackground(bgArr[column], remapDarkBg)
                 }
             }
             if (!hasColor) {
@@ -1437,7 +1455,14 @@ internal class TerminalView(context: Context) : View(context) {
         return allTextPaints[base + boldBit + italicBit]
     }
 
-    private fun drawText(canvas: Canvas, frame: TerminalFrame, row: Int, columns: Int, top: Float) {
+    private fun drawText(
+        canvas: Canvas,
+        frame: TerminalFrame,
+        row: Int,
+        columns: Int,
+        top: Float,
+        remapDarkBg: Boolean,
+    ) {
         val y = top + baseline
         val rowData = frame.row(row)
         val flagsArr = rowData.flags
@@ -1447,15 +1472,48 @@ internal class TerminalView(context: Context) : View(context) {
         var runLength = 0
         var runKey = 0
         var runColor = 0
+        var hasCachedColor = false
+        var cachedRawFg = 0
+        var cachedRawBg = 0
+        var cachedColorFlags = 0
+        var cachedAdaptedColor = 0
 
         if (rowData.textUsed > 0) {
             for (column in 0 until columns) {
                 val width = rowData.width(column)
                 if (width == 0) continue
                 val flags = flagsArr[column]
-                val color = if (flags and TerminalFrame.FLAG_INVERSE != 0) bgArr[column] else fgArr[column]
                 val invisible = isCellHidden(flags)
                 val blank = rowData.isBlank(column)
+                val rawFg = fgArr[column]
+                val rawBg = bgArr[column]
+                val colorFlags = flags and (
+                    TerminalFrame.FLAG_INVERSE or TerminalFrame.FLAG_BG_DEFAULT or TerminalFrame.FLAG_FAINT
+                    )
+                val color = if (!invisible && !blank) {
+                    if (hasCachedColor && rawFg == cachedRawFg && rawBg == cachedRawBg &&
+                        colorFlags == cachedColorFlags
+                    ) {
+                        cachedAdaptedColor
+                    } else {
+                        val effectiveFg = if (flags and TerminalFrame.FLAG_INVERSE != 0) rawBg else rawFg
+                        val effectiveBg = resolveCellBg(frame, flags, rawFg, rawBg, remapDarkBg)
+                        val adapted = TerminalColorContrast.adaptForeground(
+                            effectiveFg,
+                            effectiveBg,
+                            faint = flags and TerminalFrame.FLAG_FAINT != 0,
+                            faintAlpha = FAINT_ALPHA,
+                        )
+                        hasCachedColor = true
+                        cachedRawFg = rawFg
+                        cachedRawBg = rawBg
+                        cachedColorFlags = colorFlags
+                        cachedAdaptedColor = adapted
+                        adapted
+                    }
+                } else {
+                    0
+                }
                 val point = rowData.singleCodePoint(column)
                 val key = flags and (TerminalFrame.FLAG_BOLD or TerminalFrame.FLAG_ITALIC or TerminalFrame.FLAG_FAINT)
 
@@ -1463,7 +1521,7 @@ internal class TerminalView(context: Context) : View(context) {
                 val isSpace = blank && width == 1
                 val isAscii = !invisible && !blank && width == 1 && point in ' '.code + 1..'~'.code
                 val continues = runLength in 1 until glyphs.size &&
-                    key == runKey && color == runColor && column == runStart + runLength
+                    key == runKey && column == runStart + runLength && (isSpace || color == runColor)
                 if (isAscii || (isSpace && continues)) {
                     if (!continues) {
                         if (runLength > 0) {
@@ -1496,6 +1554,7 @@ internal class TerminalView(context: Context) : View(context) {
                 overrideColor = null,
                 top = top,
                 webLinkColumns = webLinkCols,
+                remapDarkBg = remapDarkBg,
             )
         }
     }
@@ -1526,6 +1585,7 @@ internal class TerminalView(context: Context) : View(context) {
         overrideColor: Int?,
         top: Float,
         webLinkColumns: BooleanArray? = null,
+        remapDarkBg: Boolean = false,
     ) {
         val rowData = frame.row(row)
         val flagsArr = rowData.flags
@@ -1549,13 +1609,6 @@ internal class TerminalView(context: Context) : View(context) {
             if (width == 0) continue
             val flags = flagsArr[column]
             val hidden = isCellHidden(flags)
-            val baseColor =
-                overrideColor ?: if (flags and TerminalFrame.FLAG_INVERSE != 0) bgArr[column] else fgArr[column]
-            val color = if (overrideColor == null && flags and TerminalFrame.FLAG_FAINT != 0) {
-                withFaintAlpha(baseColor)
-            } else {
-                baseColor
-            }
             val explicitUl = if (hidden) TerminalFrame.UNDERLINE_NONE else rowData.underlineStyle(column)
             val isWebLink = webLinkColumns != null && column < webLinkColumns.size && webLinkColumns[column]
             val nextUlStyle = when {
@@ -1564,19 +1617,47 @@ internal class TerminalView(context: Context) : View(context) {
                 rowData.hasLink(column) || isWebLink -> TerminalFrame.UNDERLINE_DOTTED
                 else -> TerminalFrame.UNDERLINE_NONE
             }
-            val nextUlColor = when {
-                explicitUl != TerminalFrame.UNDERLINE_NONE -> {
-                    val ul = rowData.underlineColor(column, color)
-                    if (overrideColor == null && flags and TerminalFrame.FLAG_FAINT != 0 && ul != color) {
-                        withFaintAlpha(ul)
-                    } else {
-                        ul
-                    }
+            val hasSt = !hidden && flags and TerminalFrame.FLAG_STRIKETHROUGH != 0
+            val hasOv = !hidden && flags and TerminalFrame.FLAG_OVERLINE != 0
+
+            val color: Int
+            val nextUlColor: Int
+            if (nextUlStyle != TerminalFrame.UNDERLINE_NONE || hasSt || hasOv) {
+                val faint = flags and TerminalFrame.FLAG_FAINT != 0
+                val effectiveBg = if (overrideColor == null) {
+                    resolveCellBg(frame, flags, fgArr[column], bgArr[column], remapDarkBg)
+                } else {
+                    0
                 }
+                val baseColor = overrideColor ?: run {
+                    val rawFg = if (flags and TerminalFrame.FLAG_INVERSE != 0) bgArr[column] else fgArr[column]
+                    TerminalColorContrast.adaptForeground(rawFg, effectiveBg, faint = faint, faintAlpha = FAINT_ALPHA)
+                }
+                color = if (overrideColor == null && faint) withFaintAlpha(baseColor) else baseColor
+                nextUlColor = when {
+                    explicitUl != TerminalFrame.UNDERLINE_NONE -> {
+                        val rawUl = rowData.underlineColor(column, baseColor)
+                        val adaptedUl = if (overrideColor == null && rawUl != baseColor) {
+                            TerminalColorContrast.adaptForeground(
+                                rawUl,
+                                effectiveBg,
+                                faint = faint,
+                                faintAlpha = FAINT_ALPHA,
+                            )
+                        } else {
+                            rawUl
+                        }
+                        if (overrideColor == null && faint) withFaintAlpha(adaptedUl) else adaptedUl
+                    }
 
-                nextUlStyle != TerminalFrame.UNDERLINE_NONE -> (color and 0x00FFFFFF) or (LINK_UNDERLINE_ALPHA shl 24)
+                    nextUlStyle != TerminalFrame.UNDERLINE_NONE ->
+                        (color and 0x00FFFFFF) or (LINK_UNDERLINE_ALPHA shl 24)
 
-                else -> 0
+                    else -> 0
+                }
+            } else {
+                color = 0
+                nextUlColor = 0
             }
             if (nextUlStyle != ulStyle || nextUlColor != ulColor || column != ulEnd) {
                 if (ulStyle != TerminalFrame.UNDERLINE_NONE) {
@@ -1591,7 +1672,6 @@ internal class TerminalView(context: Context) : View(context) {
             }
             if (nextUlStyle != TerminalFrame.UNDERLINE_NONE) ulEnd = column + width
 
-            val hasSt = !hidden && flags and TerminalFrame.FLAG_STRIKETHROUGH != 0
             if (!hasSt || !stOpen || stColor != color || column != stEnd) {
                 if (stOpen) {
                     drawStrikeRun(canvas, stColor, stStart, stEnd, top)
@@ -1605,7 +1685,6 @@ internal class TerminalView(context: Context) : View(context) {
             }
             if (hasSt) stEnd = column + width
 
-            val hasOv = !hidden && flags and TerminalFrame.FLAG_OVERLINE != 0
             if (!hasOv || !ovOpen || ovColor != color || column != ovEnd) {
                 if (ovOpen) {
                     drawOverlineRun(canvas, ovColor, ovStart, ovEnd, top)
