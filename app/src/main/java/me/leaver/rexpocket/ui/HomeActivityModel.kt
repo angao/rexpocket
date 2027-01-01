@@ -182,7 +182,7 @@ internal fun buildActivityGroups(
     bucketTitle: (ActivityBucket) -> String,
     numberFallback: (Int) -> String,
 ): List<ActivityGroup> {
-    val q = query.trim().lowercase()
+    val q = query.trim()
     val items = ArrayList<ActivityItem>()
     for (host in visibleHosts) {
         val state = hostStates[host.id] ?: continue

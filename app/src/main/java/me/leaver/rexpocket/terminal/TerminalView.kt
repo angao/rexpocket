@@ -555,7 +555,6 @@ internal class TerminalView(context: Context) : View(context) {
 
     private var touchOwner = TouchOwner.Idle
     private var downPointerId = MotionEvent.INVALID_POINTER_ID
-    private var mouseDragActive = false
     private var mouseDragPointerId = MotionEvent.INVALID_POINTER_ID
     private var mouseDragCol = 0
     private var mouseDragRow = 0
@@ -867,7 +866,6 @@ internal class TerminalView(context: Context) : View(context) {
         tapCandidate = false
         tapCount = 0
         downPointerId = MotionEvent.INVALID_POINTER_ID
-        mouseDragActive = false
         mouseDragPointerId = MotionEvent.INVALID_POINTER_ID
         touchOwner = TouchOwner.Idle
         // Image ids belong to one emulator; a new session's image 1 is another picture.
@@ -1113,6 +1111,21 @@ internal class TerminalView(context: Context) : View(context) {
     ) {
         canvas.drawColor(frame.background)
         val useRowCache = canvas.isHardwareAccelerated && rows > 0 && columns > 0
+        var wrappedTop = -1
+        var wrappedBottom = -1
+        var wrappedMasks: Array<BooleanArray?>? = null
+        fun wrappedWebLinks(row: Int): BooleanArray? {
+            if (row !in wrappedTop..wrappedBottom) {
+                var top = row
+                while (top > 0 && frame.wrapped(top - 1)) top--
+                var bottom = row
+                while (bottom < frame.rows - 1 && frame.wrapped(bottom)) bottom++
+                wrappedTop = top
+                wrappedBottom = bottom
+                wrappedMasks = TerminalLinks.webUrlColumnsForLogicalLine(frame, top, bottom)
+            }
+            return wrappedMasks?.get(row - wrappedTop)
+        }
         canvas.withScale(scale) {
             drawImages(canvas, frame, images, TerminalImage.LAYER_BELOW_BACKGROUND)
             for (row in 0 until rows) drawBackgrounds(canvas, frame, row, columns, remapDarkBg)
@@ -1137,11 +1150,26 @@ internal class TerminalView(context: Context) : View(context) {
                     if (rowData.textUsed == 0 && !rowData.hasDecorations) continue
                     val top = row * cellHeight
                     val wrappedNeighbor = frame.wrapped(row) || (row > 0 && frame.wrapped(row - 1))
-                    val existing = if (wrappedNeighbor) null else nextRowNodeMap[rowData]
+                    if (wrappedNeighbor) {
+                        // Soft-wrapped rows cannot reuse per-row RenderNodes across frames because
+                        // adjacent rows affect URL spans; draw directly into gridNode without pooling churn.
+                        val webLinks = if (rowData.textUsed > 0) wrappedWebLinks(row) else null
+                        drawText(
+                            canvas,
+                            frame,
+                            row,
+                            columns,
+                            top = top,
+                            remapDarkBg = remapDarkBg,
+                            webLinkColumns = webLinks,
+                        )
+                        continue
+                    }
+                    val existing = nextRowNodeMap[rowData]
                     val node = if (existing != null) {
                         existing
                     } else {
-                        val cached = if (wrappedNeighbor) null else rowNodeMap.remove(rowData)
+                        val cached = rowNodeMap.remove(rowData)
                         val validCached = cached != null &&
                             !(blinkChanged && rowData.hasBlinkingCells) &&
                             cached.hasDisplayList()
@@ -1155,11 +1183,26 @@ internal class TerminalView(context: Context) : View(context) {
                             target.setPosition(0, 0, rowW, rowH)
                             val rec = target.beginRecording(rowW, rowH)
                             try {
-                                drawText(rec, frame, row, columns, top = 0f, remapDarkBg = remapDarkBg)
+                                val webLinks = if (rowData.textUsed >
+                                    0
+                                ) {
+                                    TerminalLinks.webUrlColumnsForRow(frame, row)
+                                } else {
+                                    null
+                                }
+                                drawText(
+                                    rec,
+                                    frame,
+                                    row,
+                                    columns,
+                                    top = 0f,
+                                    remapDarkBg = remapDarkBg,
+                                    webLinkColumns = webLinks,
+                                )
                             } finally {
                                 target.endRecording()
                             }
-                            if (!wrappedNeighbor) nextRowNodeMap[rowData] = target
+                            nextRowNodeMap[rowData] = target
                             target
                         }
                     }
@@ -1184,7 +1227,24 @@ internal class TerminalView(context: Context) : View(context) {
                 for (row in 0 until rows) {
                     val rowData = frame.row(row)
                     if (rowData.textUsed != 0 || rowData.hasDecorations) {
-                        drawText(canvas, frame, row, columns, top = row * cellHeight, remapDarkBg = remapDarkBg)
+                        val webLinks = if (rowData.textUsed > 0) {
+                            if (frame.wrapped(row) || (row > 0 && frame.wrapped(row - 1))) {
+                                wrappedWebLinks(row)
+                            } else {
+                                TerminalLinks.webUrlColumnsForRow(frame, row)
+                            }
+                        } else {
+                            null
+                        }
+                        drawText(
+                            canvas,
+                            frame,
+                            row,
+                            columns,
+                            top = row * cellHeight,
+                            remapDarkBg = remapDarkBg,
+                            webLinkColumns = webLinks,
+                        )
                     }
                 }
             }
@@ -1210,6 +1270,9 @@ internal class TerminalView(context: Context) : View(context) {
         val toRow = selEndRow.coerceAtMost(rows - 1)
         val selBg = theme.selection
         val selFg = theme.selectionForeground
+        var wrappedTop = -1
+        var wrappedBottom = -1
+        var wrappedMasks: Array<BooleanArray?>? = null
         for (row in fromRow..toRow) {
             val start = (if (row == selStartRow) selStartCol else 0).coerceIn(0, columns)
             val end = (if (row == selEndRow) selEndColExcl else columns).coerceIn(start, columns)
@@ -1224,7 +1287,24 @@ internal class TerminalView(context: Context) : View(context) {
                 if (rowData.isBlank(col)) continue
                 if (!isCellHidden(f)) drawGlyph(canvas, rowData, col, top, selFg)
             }
-            val webLinkCols = if (rowData.textUsed > 0) TerminalLinks.webUrlColumnsForRow(frame, row) else null
+            val webLinkCols = if (rowData.textUsed > 0) {
+                if (frame.wrapped(row) || (row > 0 && frame.wrapped(row - 1))) {
+                    if (row !in wrappedTop..wrappedBottom) {
+                        var t = row
+                        while (t > 0 && frame.wrapped(t - 1)) t--
+                        var b = row
+                        while (b < frame.rows - 1 && frame.wrapped(b)) b++
+                        wrappedTop = t
+                        wrappedBottom = b
+                        wrappedMasks = TerminalLinks.webUrlColumnsForLogicalLine(frame, t, b)
+                    }
+                    wrappedMasks?.get(row - wrappedTop)
+                } else {
+                    TerminalLinks.webUrlColumnsForRow(frame, row)
+                }
+            } else {
+                null
+            }
             if (rowData.hasDecorations || webLinkCols != null) {
                 drawRowDecorations(
                     canvas,
@@ -1462,6 +1542,7 @@ internal class TerminalView(context: Context) : View(context) {
         columns: Int,
         top: Float,
         remapDarkBg: Boolean,
+        webLinkColumns: BooleanArray? = null,
     ) {
         val y = top + baseline
         val rowData = frame.row(row)
@@ -1543,8 +1624,7 @@ internal class TerminalView(context: Context) : View(context) {
             }
             if (runLength > 0) flushGlyphRun(canvas, runStart, runLength, runKey, runColor, y)
         }
-        val webLinkCols = if (rowData.textUsed > 0) TerminalLinks.webUrlColumnsForRow(frame, row) else null
-        if (rowData.hasDecorations || webLinkCols != null) {
+        if (rowData.hasDecorations || webLinkColumns != null) {
             drawRowDecorations(
                 canvas,
                 frame,
@@ -1553,7 +1633,7 @@ internal class TerminalView(context: Context) : View(context) {
                 columns,
                 overrideColor = null,
                 top = top,
-                webLinkColumns = webLinkCols,
+                webLinkColumns = webLinkColumns,
                 remapDarkBg = remapDarkBg,
             )
         }
@@ -1994,7 +2074,6 @@ internal class TerminalView(context: Context) : View(context) {
         val startRow = downRow
         cancelGestureDetectors(event, includePinch = false)
         touchOwner = TouchOwner.MouseDrag
-        mouseDragActive = true
         mouseDragPointerId = downPointerId
         mouseDragCol = startCol
         mouseDragRow = startRow
@@ -2016,8 +2095,8 @@ internal class TerminalView(context: Context) : View(context) {
     }
 
     private fun finishMouseDrag() {
-        val wasActive = mouseDragActive
-        mouseDragActive = false
+        val wasActive = touchOwner == TouchOwner.MouseDrag
+        touchOwner = TouchOwner.Idle
         mouseDragPointerId = MotionEvent.INVALID_POINTER_ID
         if (!wasActive) return
         val active = session ?: return
@@ -2030,7 +2109,7 @@ internal class TerminalView(context: Context) : View(context) {
         val frame = currentFrame()
         when (event.actionMasked) {
             MotionEvent.ACTION_MOVE -> {
-                if (!mouseDragActive || frame == null) return
+                if (frame == null) return
                 val active = session ?: return
                 val idx = event.findPointerIndex(mouseDragPointerId)
                 if (idx < 0) return
@@ -2050,7 +2129,6 @@ internal class TerminalView(context: Context) : View(context) {
                         mouseDragRow = row
                     }
                     finishMouseDrag()
-                    touchOwner = TouchOwner.Idle
                 }
             }
 
@@ -2064,13 +2142,9 @@ internal class TerminalView(context: Context) : View(context) {
                     }
                 }
                 finishMouseDrag()
-                touchOwner = TouchOwner.Idle
             }
 
-            MotionEvent.ACTION_CANCEL -> {
-                finishMouseDrag()
-                touchOwner = TouchOwner.Idle
-            }
+            MotionEvent.ACTION_CANCEL -> finishMouseDrag()
         }
     }
 
@@ -2596,7 +2670,10 @@ internal fun findVerticalBorderSnapColumn(
     return column
 }
 
-/** True when ([column], [row]) sits on a horizontal TUI divider spanning at least 3 contiguous cells. */
+/**
+ * True when ([column], [row]) sits on a horizontal TUI split divider spanning from edge or vertical
+ * border junction to edge or vertical border junction (avoiding short inline rules and boxed text).
+ */
 internal fun isHorizontalSplitBorder(frame: TerminalFrame, column: Int, row: Int): Boolean {
     if (column !in 0 until frame.columns || row !in 0 until frame.rows) return false
     val r = frame.row(row)
@@ -2605,7 +2682,15 @@ internal fun isHorizontalSplitBorder(frame: TerminalFrame, column: Int, row: Int
     while (left > 0 && isHorizontalBorderCodePoint(r.singleCodePoint(left - 1))) left--
     var right = column
     while (right + 1 < frame.columns && isHorizontalBorderCodePoint(r.singleCodePoint(right + 1))) right++
-    return right - left + 1 >= HORIZONTAL_BORDER_MIN_RUN
+    val minRun = min(frame.columns, HORIZONTAL_BORDER_MIN_RUN)
+    if (right - left + 1 < minRun) return false
+    val leftAnchored = left == 0 ||
+        isBoxJunction(r.singleCodePoint(left)) ||
+        isVerticalBorderCodePoint(r.singleCodePoint(left - 1))
+    val rightAnchored = right == frame.columns - 1 ||
+        isBoxJunction(r.singleCodePoint(right)) ||
+        isVerticalBorderCodePoint(r.singleCodePoint(right + 1))
+    return leftAnchored && rightAnchored
 }
 
 private fun isVerticalSplitBorder(frame: TerminalFrame, column: Int, row: Int): Boolean {
@@ -2635,4 +2720,4 @@ private fun isHorizontalBorderCodePoint(cp: Int): Boolean = isBoxJunction(cp) ||
     else -> false
 }
 
-private const val HORIZONTAL_BORDER_MIN_RUN = 3
+private const val HORIZONTAL_BORDER_MIN_RUN = 6

@@ -37,6 +37,7 @@ import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
@@ -235,176 +236,182 @@ internal fun SettingsSheet(
         ) { activeStack ->
             val dest = activeStack.last()
             val canGoBack = activeStack.size > 1
-            Column(Modifier.fillMaxWidth()) {
-                when (dest) {
-                    is SettingsDest.FullEditor -> when (dest) {
-                        SettingsDest.SshKeyImport -> SshKeyImportContent(
-                            onCancel = ::pop,
-                            onImported = { saved ->
-                                model.saveSshKey(saved)
-                                pop()
-                            },
-                        )
-
-                        is SettingsDest.QuickCommandDraft -> SettingsQuickCommandEditor(
-                            command = dest.command,
-                            onClose = ::pop,
-                        )
-
-                        is SettingsDest.CustomKeyDraft -> SettingsCustomKeyEditor(
-                            item = dest.item,
-                            onClose = ::pop,
-                        )
-
-                        is SettingsDest.HostDraft -> HostEditorHost(
-                            initial = dest.edit.host,
-                            initialDraft = dest.edit.draft,
-                            onDismiss = ::pop,
-                            onJoinTailnet = { unsavedDraft ->
-                                keyboard?.hide()
-                                stack = buildList {
-                                    addAll(stack.dropLast(1))
-                                    if (unsavedDraft != null) {
-                                        add(dest.copy(edit = dest.edit.copy(draft = unsavedDraft)))
-                                    }
-                                    add(SettingsDest.Tailscale)
-                                }
-                            },
-                        )
-
-                        SettingsDest.Tailscale -> TailscaleEditorHost(
-                            onDismiss = ::pop,
-                        )
-                    }
-
-                    is SettingsDest.Page -> {
-                        val title = when (dest) {
-                            SettingsDest.Root -> stringResource(R.string.settings)
-                            SettingsDest.General -> stringResource(R.string.settings_group_general)
-                            SettingsDest.Language -> stringResource(R.string.settings_language)
-                            SettingsDest.RemoteHosts -> stringResource(R.string.settings_remote_hosts)
-                            SettingsDest.SshKeys -> stringResource(R.string.ssh_keys_title)
-                            SettingsDest.Appearance -> stringResource(R.string.settings_design)
-                            SettingsDest.Themes -> stringResource(R.string.settings_themes)
-                            SettingsDest.Terminal -> stringResource(R.string.settings_group_terminal)
-                            SettingsDest.Font -> stringResource(R.string.terminal_font_title)
-                            SettingsDest.Keyboard -> stringResource(R.string.settings_keyboard)
-                            SettingsDest.KeyBar -> stringResource(R.string.keybar_customize_title)
-                            SettingsDest.QuickCommands -> stringResource(R.string.quick_commands_title)
-                            SettingsDest.Diagnostics -> stringResource(R.string.diagnostics)
-                            is SettingsDest.DiagnosticsPreview -> stringResource(R.string.diagnostics_review)
-                            SettingsDest.About -> stringResource(R.string.settings_group_about)
-                        }
-                        SheetHeader(
-                            title = title,
-                            onBack = if (canGoBack) (::pop) else null,
-                        )
-
-                        val query = search.trim().lowercase()
-                        if (dest == SettingsDest.Root && query.isNotEmpty()) {
-                            SettingsSearchResults(
-                                query = query,
-                                appLanguage = appLanguage,
-                                recording = recording,
-                                onToggleAlerts = onToggleAlerts,
-                                onPush = { next ->
-                                    search = ""
-                                    push(next)
+            // Unregister any exiting editor's dismiss guard immediately when stack pops/pushes
+            // so taps/pulls during the exit animation never trigger a stale discard dialog.
+            CompositionLocalProvider(
+                LocalSheetDismissGuard provides if (activeStack == stack) dismissGuard else null,
+            ) {
+                Column(Modifier.fillMaxWidth()) {
+                    when (dest) {
+                        is SettingsDest.FullEditor -> when (dest) {
+                            SettingsDest.SshKeyImport -> SshKeyImportContent(
+                                onCancel = ::pop,
+                                onImported = { saved ->
+                                    model.saveSshKey(saved)
+                                    pop()
                                 },
                             )
-                        } else {
-                            when (dest) {
-                                SettingsDest.Root -> SettingsRootPage(
-                                    recording = recording,
-                                    onPush = ::push,
-                                )
 
-                                SettingsDest.General -> SettingsGeneralPage(
-                                    appLanguage = appLanguage,
-                                    onToggleAlerts = onToggleAlerts,
-                                    onOpenLanguage = { push(SettingsDest.Language) },
-                                )
+                            is SettingsDest.QuickCommandDraft -> SettingsQuickCommandEditor(
+                                command = dest.command,
+                                onClose = ::pop,
+                            )
 
-                                SettingsDest.Language -> {
-                                    Group(icons = false, selectable = true) {
-                                        for (option in AppLanguage.entries) {
-                                            SheetItem(
-                                                label = appLanguageLabel(option),
-                                                marked = option == appLanguage,
-                                                keepOpen = true,
-                                                onClick = { onAppLanguage(option) },
-                                            )
+                            is SettingsDest.CustomKeyDraft -> SettingsCustomKeyEditor(
+                                item = dest.item,
+                                onClose = ::pop,
+                            )
+
+                            is SettingsDest.HostDraft -> HostEditorHost(
+                                initial = dest.edit.host,
+                                initialDraft = dest.edit.draft,
+                                onDismiss = ::pop,
+                                onJoinTailnet = { unsavedDraft ->
+                                    keyboard?.hide()
+                                    stack = buildList {
+                                        addAll(stack.dropLast(1))
+                                        if (unsavedDraft != null) {
+                                            add(dest.copy(edit = dest.edit.copy(draft = unsavedDraft)))
                                         }
+                                        add(SettingsDest.Tailscale)
                                     }
-                                }
+                                },
+                            )
 
-                                SettingsDest.RemoteHosts -> SettingsRemoteHostsPage(
-                                    onEditHost = { push(SettingsDest.HostDraft(PendingHostEdit(it))) },
-                                    onAddHost = { showConnectChooser = true },
-                                    onOpenSshKeys = { push(SettingsDest.SshKeys) },
-                                )
-
-                                SettingsDest.Appearance -> SettingsAppearancePage()
-
-                                SettingsDest.Themes -> SettingsThemesPage()
-
-                                SettingsDest.Terminal -> SettingsTerminalPage(
-                                    onOpenFont = { push(SettingsDest.Font) },
-                                )
-
-                                SettingsDest.Keyboard -> SettingsKeyboardPage(
-                                    onOpenKeyBar = { push(SettingsDest.KeyBar) },
-                                    onOpenQuickCommands = { push(SettingsDest.QuickCommands) },
-                                )
-
-                                SettingsDest.KeyBar -> SettingsKeyBarPage(
-                                    onEditCustom = { push(SettingsDest.CustomKeyDraft(it)) },
-                                )
-
-                                SettingsDest.Font -> SettingsFontPage(
-                                    onImportFont = onImportFont,
-                                )
-
-                                SettingsDest.SshKeys -> SettingsSshKeysPage(
-                                    onImport = { push(SettingsDest.SshKeyImport) },
-                                )
-
-                                SettingsDest.QuickCommands -> SettingsQuickCommandsPage(
-                                    onEdit = { push(SettingsDest.QuickCommandDraft(it)) },
-                                )
-
-                                SettingsDest.Diagnostics -> {
-                                    DiagnosticsBody(
-                                        buildReport = model::buildDiagnosticReport,
-                                        onReview = { text ->
-                                            if (stack.last() == SettingsDest.Diagnostics) {
-                                                push(SettingsDest.DiagnosticsPreview(text))
-                                            }
-                                        },
-                                    )
-                                }
-
-                                is SettingsDest.DiagnosticsPreview -> {
-                                    ReportPreviewBody(
-                                        text = dest.text,
-                                        buildReport = model::buildDiagnosticReport,
-                                    )
-                                }
-
-                                SettingsDest.About -> SettingsAboutPage(
-                                    onUpdate = onUpdate,
-                                )
-                            }
+                            SettingsDest.Tailscale -> TailscaleEditorHost(
+                                onDismiss = ::pop,
+                            )
                         }
 
-                        // Bottom search bar on the root settings page
-                        if (dest == SettingsDest.Root) {
-                            Spacer(Modifier.height(16.dp))
-                            SheetSearchBar(
-                                value = search,
-                                onValueChange = { search = it },
-                                placeholder = stringResource(R.string.settings_search_hint),
+                        is SettingsDest.Page -> {
+                            val title = when (dest) {
+                                SettingsDest.Root -> stringResource(R.string.settings)
+                                SettingsDest.General -> stringResource(R.string.settings_group_general)
+                                SettingsDest.Language -> stringResource(R.string.settings_language)
+                                SettingsDest.RemoteHosts -> stringResource(R.string.settings_remote_hosts)
+                                SettingsDest.SshKeys -> stringResource(R.string.ssh_keys_title)
+                                SettingsDest.Appearance -> stringResource(R.string.settings_design)
+                                SettingsDest.Themes -> stringResource(R.string.settings_themes)
+                                SettingsDest.Terminal -> stringResource(R.string.settings_group_terminal)
+                                SettingsDest.Font -> stringResource(R.string.terminal_font_title)
+                                SettingsDest.Keyboard -> stringResource(R.string.settings_keyboard)
+                                SettingsDest.KeyBar -> stringResource(R.string.keybar_customize_title)
+                                SettingsDest.QuickCommands -> stringResource(R.string.quick_commands_title)
+                                SettingsDest.Diagnostics -> stringResource(R.string.diagnostics)
+                                is SettingsDest.DiagnosticsPreview -> stringResource(R.string.diagnostics_review)
+                                SettingsDest.About -> stringResource(R.string.settings_group_about)
+                            }
+                            SheetHeader(
+                                title = title,
+                                onBack = if (canGoBack) (::pop) else null,
                             )
+
+                            val query = search.trim()
+                            if (dest == SettingsDest.Root && query.isNotEmpty()) {
+                                SettingsSearchResults(
+                                    query = query,
+                                    appLanguage = appLanguage,
+                                    recording = recording,
+                                    onToggleAlerts = onToggleAlerts,
+                                    onPush = { next ->
+                                        search = ""
+                                        push(next)
+                                    },
+                                )
+                            } else {
+                                when (dest) {
+                                    SettingsDest.Root -> SettingsRootPage(
+                                        recording = recording,
+                                        onPush = ::push,
+                                    )
+
+                                    SettingsDest.General -> SettingsGeneralPage(
+                                        appLanguage = appLanguage,
+                                        onToggleAlerts = onToggleAlerts,
+                                        onOpenLanguage = { push(SettingsDest.Language) },
+                                    )
+
+                                    SettingsDest.Language -> {
+                                        Group(icons = false, selectable = true) {
+                                            for (option in AppLanguage.entries) {
+                                                SheetItem(
+                                                    label = appLanguageLabel(option),
+                                                    marked = option == appLanguage,
+                                                    keepOpen = true,
+                                                    onClick = { onAppLanguage(option) },
+                                                )
+                                            }
+                                        }
+                                    }
+
+                                    SettingsDest.RemoteHosts -> SettingsRemoteHostsPage(
+                                        onEditHost = { push(SettingsDest.HostDraft(PendingHostEdit(it))) },
+                                        onAddHost = { showConnectChooser = true },
+                                        onOpenSshKeys = { push(SettingsDest.SshKeys) },
+                                    )
+
+                                    SettingsDest.Appearance -> SettingsAppearancePage()
+
+                                    SettingsDest.Themes -> SettingsThemesPage()
+
+                                    SettingsDest.Terminal -> SettingsTerminalPage(
+                                        onOpenFont = { push(SettingsDest.Font) },
+                                    )
+
+                                    SettingsDest.Keyboard -> SettingsKeyboardPage(
+                                        onOpenKeyBar = { push(SettingsDest.KeyBar) },
+                                        onOpenQuickCommands = { push(SettingsDest.QuickCommands) },
+                                    )
+
+                                    SettingsDest.KeyBar -> SettingsKeyBarPage(
+                                        onEditCustom = { push(SettingsDest.CustomKeyDraft(it)) },
+                                    )
+
+                                    SettingsDest.Font -> SettingsFontPage(
+                                        onImportFont = onImportFont,
+                                    )
+
+                                    SettingsDest.SshKeys -> SettingsSshKeysPage(
+                                        onImport = { push(SettingsDest.SshKeyImport) },
+                                    )
+
+                                    SettingsDest.QuickCommands -> SettingsQuickCommandsPage(
+                                        onEdit = { push(SettingsDest.QuickCommandDraft(it)) },
+                                    )
+
+                                    SettingsDest.Diagnostics -> {
+                                        DiagnosticsBody(
+                                            buildReport = model::buildDiagnosticReport,
+                                            onReview = { text ->
+                                                if (stack.last() == SettingsDest.Diagnostics) {
+                                                    push(SettingsDest.DiagnosticsPreview(text))
+                                                }
+                                            },
+                                        )
+                                    }
+
+                                    is SettingsDest.DiagnosticsPreview -> {
+                                        ReportPreviewBody(
+                                            text = dest.text,
+                                            buildReport = model::buildDiagnosticReport,
+                                        )
+                                    }
+
+                                    SettingsDest.About -> SettingsAboutPage(
+                                        onUpdate = onUpdate,
+                                    )
+                                }
+                            }
+
+                            // Bottom search bar on the root settings page
+                            if (dest == SettingsDest.Root) {
+                                Spacer(Modifier.height(16.dp))
+                                SheetSearchBar(
+                                    value = search,
+                                    onValueChange = { search = it },
+                                    placeholder = stringResource(R.string.settings_search_hint),
+                                )
+                            }
                         }
                     }
                 }

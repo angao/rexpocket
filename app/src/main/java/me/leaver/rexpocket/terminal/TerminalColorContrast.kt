@@ -20,6 +20,7 @@ import kotlin.math.roundToInt
  */
 internal object TerminalColorContrast {
     private const val LIGHT_SURFACE_LUMINANCE = 0.5f
+    private const val CONTRAST_MIDPOINT_LUMINANCE = 0.179f
     private const val NEUTRAL_MAX_CHROMA = 28
     private const val DARK_SURFACE_MAX_LUMINANCE = 0.14f
     private const val DEFAULT_PAPER_MIN_RATIO = 0.10f
@@ -115,11 +116,11 @@ internal object TerminalColorContrast {
         }
         if (visibleContrast(fgArgb, effectiveBgArgb, bgLum, faint, faintAlpha) >= minContrast) return fgArgb
 
-        if (lightBg) {
+        if (bgLum > CONTRAST_MIDPOINT_LUMINANCE) {
             val r = (fgArgb ushr 16) and 0xFF
             val g = (fgArgb ushr 8) and 0xFF
             val b = fgArgb and 0xFF
-            val start = if (chroma(r, g, b) <= NEUTRAL_MAX_CHROMA &&
+            val start = if (lightBg && chroma(r, g, b) <= NEUTRAL_MAX_CHROMA &&
                 relativeLuminance(fgArgb) > NEUTRAL_LIGHT_FG_MIN_LUMINANCE
             ) {
                 val lightness = (r + g + b) / (3f * 255f)

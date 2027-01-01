@@ -177,13 +177,16 @@ class AppUpdateTest {
     }
 
     @Test
-    fun `the feed rejects non-https apk download urls`() {
+    fun `the feed rejects non-https and malformed apk download urls`() {
         val releases = AppRelease.parseFeed(
             feed(
                 """{"tag_name":"v1.2.0","prerelease":false,"draft":false,"assets":[{"name":"RexPocket.apk","browser_download_url":"http://example.test/a.apk","size":10}]}""",
+                """{"tag_name":"v1.2.1","prerelease":false,"draft":false,"assets":[{"name":"RexPocket.apk","browser_download_url":"https://","size":10}]}""",
+                """{"tag_name":"v1.2.2","prerelease":false,"draft":false,"assets":[{"name":"RexPocket.apk","browser_download_url":"https://bad host/a.apk","size":10}]}""",
+                """{"tag_name":"v1.2.3","prerelease":false,"draft":false,"assets":[{"name":"RexPocket.apk","browser_download_url":"https://example.test:99999/a.apk","size":10}]}""",
             ),
         )
-        assertEquals(1, releases.size)
-        assertNull(releases.single().apk)
+        assertEquals(4, releases.size)
+        assertTrue(releases.all { it.apk == null })
     }
 }

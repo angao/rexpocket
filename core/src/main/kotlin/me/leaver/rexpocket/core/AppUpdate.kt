@@ -2,6 +2,7 @@ package me.leaver.rexpocket.core
 
 import org.json.JSONArray
 import org.json.JSONObject
+import java.net.URI
 
 /**
  * A version as the app writes them in its tags: `0.0.16`, `0.1.0-alpha1`. Numeric parts compare as
@@ -155,7 +156,7 @@ data class AppRelease(val tag: String, val version: AppVersion, val preRelease: 
                 val name = asset.optNullableString("name") ?: return@forEachObject
                 if (!name.endsWith(".apk")) return@forEachObject
                 val url = asset.optNullableString("browser_download_url") ?: return@forEachObject
-                if (!url.startsWith("https://", ignoreCase = true)) return@forEachObject
+                if (!isValidHttpsUrl(url)) return@forEachObject
                 return UpdateApk(
                     name = name,
                     url = url,
@@ -164,6 +165,13 @@ data class AppRelease(val tag: String, val version: AppVersion, val preRelease: 
                 )
             }
             return null
+        }
+
+        private fun isValidHttpsUrl(url: String): Boolean {
+            val uri = runCatching { URI(url) }.getOrNull() ?: return false
+            return uri.scheme.equals("https", ignoreCase = true) &&
+                !uri.host.isNullOrBlank() &&
+                (uri.port == -1 || uri.port in 1..65535)
         }
     }
 }

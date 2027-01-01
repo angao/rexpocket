@@ -501,11 +501,19 @@ internal fun CustomKeyEditor(
     val initialMode = if (initialKeyAction != null) CustomKeyMode.Shortcut else CustomKeyMode.Text
     val initialText = initialTextAction?.text.orEmpty()
     val initialMods = initialKeyAction?.mods ?: setOf(Mod.Ctrl)
-    val isDirty = mode != initialMode ||
-        label != initial.label ||
-        textValue != initialText ||
-        shortcutMods != initialMods ||
-        shortcutTarget != initialTarget
+    val isDirty = label != initial.label || when (mode) {
+        CustomKeyMode.Text -> if (initialMode == CustomKeyMode.Text) {
+            textValue != initialText
+        } else {
+            textValue.isNotEmpty()
+        }
+
+        CustomKeyMode.Shortcut -> if (initialMode == CustomKeyMode.Shortcut) {
+            shortcutMods != initialMods || shortcutTarget != initialTarget
+        } else {
+            shortcutTarget != null || shortcutMods != setOf(Mod.Ctrl)
+        }
+    }
     val guardedCancel = rememberUnsavedDraftGuard(isDirty = isDirty, onCancel = onCancel)
 
     Column(Modifier.fillMaxWidth()) {

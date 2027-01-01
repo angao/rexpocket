@@ -101,6 +101,18 @@ class TerminalColorContrastTest {
         // Near-invisible dark-on-dark is rescued.
         val rescued = TerminalColorContrast.adaptForeground(0xFF101216.toInt(), darkPaper, faint = false)
         assertTrue(TerminalColorContrast.contrastRatio(rescued, darkPaper) >= 2.0f)
+
+        // Mid-tone gray (lum ~0.48, below light-paper 0.50 but above WCAG 0.179 midpoint) darkens
+        // illegible white ink toward black instead of getting stuck at white (< 2:1).
+        val midGray = 0xFFB8B8B8.toInt()
+        val rescuedOnMidGray = TerminalColorContrast.adaptForeground(white, midGray, faint = false)
+        assertTrue(
+            "expected >= 2.0 contrast on mid-gray, got ${TerminalColorContrast.contrastRatio(
+                rescuedOnMidGray,
+                midGray,
+            )}",
+            TerminalColorContrast.contrastRatio(rescuedOnMidGray, midGray) >= 2.0f,
+        )
     }
 
     @Test

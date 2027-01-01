@@ -206,14 +206,6 @@ fun List<KeyBarItem>.activeModifiers(): Set<Mod> =
 
 fun List<KeyBarItem>.hasBuiltin(key: BuiltinKey): Boolean = any { it is KeyBarItem.Builtin && it.key == key }
 
-fun List<KeyBarItem>.moveItem(fromIndex: Int, toIndex: Int): List<KeyBarItem> {
-    if (fromIndex !in indices || toIndex !in indices || fromIndex == toIndex) return this
-    val copy = toMutableList()
-    val item = copy.removeAt(fromIndex)
-    copy.add(toIndex, item)
-    return copy
-}
-
 fun List<KeyBarItem>.toggleBuiltin(key: BuiltinKey): List<KeyBarItem> = if (hasBuiltin(key)) {
     filterNot { it is KeyBarItem.Builtin && it.key == key }
 } else {

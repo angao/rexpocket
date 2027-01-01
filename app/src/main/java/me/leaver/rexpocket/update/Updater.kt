@@ -222,10 +222,19 @@ class Updater(context: Context, private val baseHttp: () -> OkHttpClient = { OkH
         try {
             commitIfActive { _state.value = UpdateState.Downloading(tag, 0) }
             try {
+                if (apk.size > MAX_APK_BYTES) {
+                    throw IOException("declared APK size exceeded maximum allowed size ($MAX_APK_BYTES bytes)")
+                }
                 withGet(apk.url) { response ->
                     if (!response.isSuccessful) throw IOException("download answered HTTP ${response.code}")
                     val body = response.body
-                    val total = body.contentLength().takeIf { it > 0 } ?: apk.size
+                    val contentLength = body.contentLength()
+                    if (contentLength > MAX_APK_BYTES) {
+                        throw IOException(
+                            "response content length exceeded maximum allowed size ($MAX_APK_BYTES bytes)",
+                        )
+                    }
+                    val total = contentLength.takeIf { it > 0 } ?: apk.size
                     part.outputStream().use { out ->
                         body.byteStream().use { input ->
                             val buffer = ByteArray(64 * 1024)
@@ -292,7 +301,11 @@ class Updater(context: Context, private val baseHttp: () -> OkHttpClient = { OkH
     }
 
     private suspend fun <T> withGet(url: String, block: suspend (okhttp3.Response) -> T): T {
-        val request = Request.Builder().url(url).header("User-Agent", USER_AGENT).build()
+        val request = try {
+            Request.Builder().url(url).header("User-Agent", USER_AGENT).build()
+        } catch (e: IllegalArgumentException) {
+            throw IOException("invalid download url", e)
+        }
         return client.executeCancellable(request, block)
     }
 

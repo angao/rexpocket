@@ -207,13 +207,16 @@ private fun HostEditor(
     )
 
     val initialLabel = initial?.label ?: ""
-    val initialIcon = initial?.icon
+    val initialIcon = initial?.icon ?: HostIcon.Desktop
     val initialAddress = remember(initial) { initial?.let(::formatHostAddress) ?: "" }
-    val initialSshUser = initial?.sshUser.orEmpty()
+    val initialSshUser = if (initial?.viaSsh == true) initial.sshUser else ""
     val isDirty = if (editingPaired) {
-        label != initialLabel || pickedIcon != initialIcon
+        label != initialLabel || icon != initialIcon
     } else {
-        label != initialLabel || pickedIcon != initialIcon || address != initialAddress || sshUser != initialSshUser
+        label != initialLabel ||
+            icon != initialIcon ||
+            address != initialAddress ||
+            (ssh && sshUser != initialSshUser)
     }
     val guardedCancel = rememberUnsavedDraftGuard(isDirty = isDirty, onCancel = onCancel)
 

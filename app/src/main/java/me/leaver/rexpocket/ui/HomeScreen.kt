@@ -288,7 +288,7 @@ internal fun HomeScreen(
                     .collect { actions.onBrowse() }
             }
         }
-        val q = query.trim().lowercase()
+        val q = query.trim()
         // Visibility is independent from the connections and alerts owned by the model.
         val visibleHosts = remember(hosts, hostStates, hostFilter) {
             filterHomeHosts(hosts, hostStates, hostFilter)

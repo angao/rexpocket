@@ -30,12 +30,13 @@ class DragReorderTest {
         // Fast drag down past both row 1 (120) and row 2 midpoint (40): jumps straight to index 2.
         assertEquals(DragSwapStep(2, -10f), resolveDragSwap(currentIndex = 0, offsetY = 190f, rowHeights = heights))
 
-        // Upward drag from index 2 past row 1 (120) and row 0 midpoint (50): jumps to index 0.
+        // Upward drag from index 2 past row 1 (120) and row 0 midpoint (50): jumps to index 0 and clamps above top.
         assertEquals(DragSwapStep(0, 20f), resolveDragSwap(currentIndex = 2, offsetY = -200f, rowHeights = heights))
+        assertEquals(DragSwapStep(0, 0f), resolveDragSwap(currentIndex = 2, offsetY = -300f, rowHeights = heights))
 
-        // Boundary drags beyond first/last keep index clamped.
-        assertEquals(DragSwapStep(0, -50f), resolveDragSwap(currentIndex = 0, offsetY = -50f, rowHeights = heights))
-        assertEquals(DragSwapStep(2, 90f), resolveDragSwap(currentIndex = 2, offsetY = 90f, rowHeights = heights))
+        // Boundary drags beyond first/last keep index and offset clamped inside the card.
+        assertEquals(DragSwapStep(0, 0f), resolveDragSwap(currentIndex = 0, offsetY = -50f, rowHeights = heights))
+        assertEquals(DragSwapStep(2, 0f), resolveDragSwap(currentIndex = 2, offsetY = 90f, rowHeights = heights))
     }
 
     @Test

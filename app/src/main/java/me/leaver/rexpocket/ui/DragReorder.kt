@@ -1,6 +1,6 @@
 package me.leaver.rexpocket.ui
 
-import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.animate
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.foundation.background
@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -32,7 +33,7 @@ import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.zIndex
-import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import me.leaver.rexpocket.R
 
@@ -69,6 +70,8 @@ internal fun resolveDragSwap(currentIndex: Int, offsetY: Float, rowHeights: List
         remaining += neighborHeight
         index--
     }
+    if (index == 0 && remaining < 0f) remaining = 0f
+    if (index == rowHeights.lastIndex && remaining > 0f) remaining = 0f
     return DragSwapStep(index, remaining)
 }
 
@@ -98,7 +101,8 @@ internal fun <T> SheetScope.ReorderableSheetGroup(
     var draftOrder by remember { mutableStateOf<List<T>?>(null) }
     var draggingKey by remember { mutableStateOf<Any?>(null) }
     var elevatedKey by remember { mutableStateOf<Any?>(null) }
-    val dragOffsetY = remember { Animatable(0f) }
+    var dragOffsetY by remember { mutableFloatStateOf(0f) }
+    val settleJob = remember { MutableRef<Job?>(null) }
     val rowHeights = remember { HashMap<Any, Int>() }
 
     val visibleItems = draftOrder ?: items
@@ -157,7 +161,7 @@ internal fun <T> SheetScope.ReorderableSheetGroup(
                         .zIndex(if (isElevated) 1f else 0f)
                         .onSizeChanged { rowHeights[id] = it.height }
                         .graphicsLayer {
-                            translationY = if (isElevated) dragOffsetY.value else 0f
+                            translationY = if (isElevated) dragOffsetY else 0f
                             scaleX = liftScale
                             scaleY = liftScale
                         }
@@ -187,23 +191,31 @@ internal fun <T> SheetScope.ReorderableSheetGroup(
                                         if (finalOrder != null && finalOrder != currentItems) {
                                             currentOnReorder(finalOrder)
                                         }
-                                        scope.launch {
-                                            dragOffsetY.animateTo(
-                                                targetValue = 0f,
-                                                animationSpec = spring(dampingRatio = 0.82f, stiffness = 480f),
-                                            )
+                                        val startOffset = dragOffsetY
+                                        settleJob.value?.cancel()
+                                        if (startOffset == 0f) {
+                                            settleJob.value = null
                                             if (elevatedKey == id) elevatedKey = null
+                                        } else {
+                                            settleJob.value = scope.launch {
+                                                animate(
+                                                    initialValue = startOffset,
+                                                    targetValue = 0f,
+                                                    animationSpec = spring(dampingRatio = 0.82f, stiffness = 480f),
+                                                ) { value, _ -> dragOffsetY = value }
+                                                if (elevatedKey == id) elevatedKey = null
+                                            }
                                         }
                                     }
                                     try {
                                         detectVerticalDragGestures(
                                             onDragStart = {
+                                                settleJob.value?.cancel()
+                                                settleJob.value = null
                                                 draggingKey = id
                                                 elevatedKey = id
                                                 draftOrder = currentItems
-                                                scope.launch(start = CoroutineStart.UNDISPATCHED) {
-                                                    dragOffsetY.snapTo(0f)
-                                                }
+                                                dragOffsetY = 0f
                                                 haptics.performHapticFeedback(HapticFeedbackType.LongPress)
                                             },
                                             onDragEnd = ::finishDrag,
@@ -217,12 +229,10 @@ internal fun <T> SheetScope.ReorderableSheetGroup(
                                                 val heights = list.map { rowHeights[itemKey(it)] ?: 1 }
                                                 val step = resolveDragSwap(
                                                     currentIndex = currentIndex,
-                                                    offsetY = dragOffsetY.value + dragAmount,
+                                                    offsetY = dragOffsetY + dragAmount,
                                                     rowHeights = heights,
                                                 )
-                                                scope.launch(start = CoroutineStart.UNDISPATCHED) {
-                                                    dragOffsetY.snapTo(step.adjustedOffsetY)
-                                                }
+                                                dragOffsetY = step.adjustedOffsetY
                                                 if (step.targetIndex != currentIndex) {
                                                     val next = list.reorderItem(currentIndex, step.targetIndex)
                                                     draftOrder = next

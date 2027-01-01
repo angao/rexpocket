@@ -512,6 +512,7 @@ internal fun RenameDialog(
             keyboard?.hide()
             dismissSheet()
         }
+        val guardedCancel = rememberUnsavedDraftGuard(isDirty = text != currentLabel, onCancel = closeSheet)
         val submit: () -> Unit = {
             val trimmed = text.trim()
             if (allowBlank || trimmed.isNotEmpty()) {
@@ -522,7 +523,7 @@ internal fun RenameDialog(
         SheetActionHeader(
             title = title,
             canConfirm = canConfirm,
-            onCancel = closeSheet,
+            onCancel = guardedCancel,
             onConfirm = submit,
         )
         Spacer(Modifier.height(Space.m))

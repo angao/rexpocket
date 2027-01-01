@@ -7,9 +7,11 @@ import androidx.compose.animation.ContentTransform
 import androidx.compose.animation.SizeTransform
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.AnimationSpec
 import androidx.compose.animation.core.AnimationVector1D
 import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.VisibilityThreshold
+import androidx.compose.animation.core.animate
 import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
@@ -59,6 +61,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -113,7 +116,6 @@ import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.util.lerp
 import com.kyant.backdrop.backdrops.layerBackdrop
-import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import me.leaver.rexpocket.R
@@ -227,6 +229,10 @@ internal fun rememberUnsavedDraftGuard(isDirty: Boolean, onCancel: () -> Unit): 
     var pendingDiscard by remember { mutableStateOf<(() -> Unit)?>(null) }
 
     DisposableEffect(guard) {
+        if (guard == null) {
+            pendingDiscard = null
+            return@DisposableEffect onDispose {}
+        }
         val handler: (onConfirmed: () -> Unit) -> Boolean = { onConfirmed ->
             if (currentDirty) {
                 pendingDiscard = onConfirmed
@@ -235,8 +241,11 @@ internal fun rememberUnsavedDraftGuard(isDirty: Boolean, onCancel: () -> Unit): 
                 true
             }
         }
-        guard?.register(handler)
-        onDispose { guard?.unregister(handler) }
+        guard.register(handler)
+        onDispose {
+            pendingDiscard = null
+            guard.unregister(handler)
+        }
     }
 
     val confirmAction = pendingDiscard
@@ -346,7 +355,8 @@ internal fun RexModalSheet(
     val dismissThresholdPx = with(density) { 100.dp.toPx() }
     val flingThresholdPx = with(density) { 900.dp.toPx() }
     val enterOffsetPx = with(density) { 76.dp.toPx() }
-    val dragOffset = remember { Animatable(enterOffsetPx) }
+    var dragOffset by remember { mutableFloatStateOf(enterOffsetPx) }
+    val dragAnimJob = remember { MutableRef<Job?>(null) }
     val visibility = remember { Animatable(0f) }
     val scope = rememberCoroutineScope()
     val scrimInteraction = remember { MutableInteractionSource() }
@@ -355,25 +365,48 @@ internal fun RexModalSheet(
     var dismissing by remember { mutableStateOf(false) }
     val userDragging = remember { MutableRef(false) }
 
+    fun setDragOffset(target: Float) {
+        dragAnimJob.value?.cancel()
+        dragAnimJob.value = null
+        dragOffset = target
+    }
+
+    fun animateDragOffset(target: Float, spec: AnimationSpec<Float>) {
+        dragAnimJob.value?.cancel()
+        dragAnimJob.value = scope.launch {
+            animate(
+                initialValue = dragOffset,
+                targetValue = target,
+                animationSpec = spec,
+            ) { value, _ -> dragOffset = value }
+        }
+    }
+
     fun snapBack() {
         userDragging.value = false
         if (dismissing) return
-        scope.launch {
-            dragOffset.animateTo(0f, spring(dampingRatio = 0.84f, stiffness = 360f))
-        }
+        animateDragOffset(0f, spring(dampingRatio = 0.84f, stiffness = 360f))
     }
 
     fun dismissAnimated() {
         userDragging.value = false
         if (dismissing) return
         dismissing = true
-        val startY = dragOffset.value.coerceAtLeast(0f)
+        dragAnimJob.value?.cancel()
+        dragAnimJob.value = null
+        val startY = dragOffset.coerceAtLeast(0f)
         // Always travel downward from the current drag position (never bounce back upward when
         // released past dismissThresholdPx).
         val targetY = if (startY > enterOffsetPx) startY + enterOffsetPx else enterOffsetPx
         scope.launch {
             kotlinx.coroutines.coroutineScope {
-                launch { dragOffset.animateTo(targetY, tween(160, easing = SheetEaseOut)) }
+                launch {
+                    animate(
+                        initialValue = startY,
+                        targetValue = targetY,
+                        animationSpec = tween(160, easing = SheetEaseOut),
+                    ) { value, _ -> dragOffset = value }
+                }
                 launch { visibility.animateTo(0f, tween(150, easing = SheetEaseOut)) }
             }
             currentOnDismiss()
@@ -401,20 +434,14 @@ internal fun RexModalSheet(
         }
     }
 
-    fun snapDragOffset(target: Float) {
-        scope.launch(start = CoroutineStart.UNDISPATCHED) {
-            dragOffset.snapTo(target)
-        }
-    }
-
     val sheetNestedScroll = remember(dismissThresholdPx, flingThresholdPx) {
         object : NestedScrollConnection {
             override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
                 if (!userDragging.value || dismissing || source != NestedScrollSource.UserInput) return Offset.Zero
-                val current = dragOffset.value
+                val current = dragOffset
                 if (current > 0f && available.y < 0f) {
                     val next = (current + available.y).coerceAtLeast(0f)
-                    snapDragOffset(next)
+                    setDragOffset(next)
                     if (next == 0f) userDragging.value = false
                     return Offset(0f, next - current)
                 }
@@ -425,8 +452,8 @@ internal fun RexModalSheet(
                 if (dismissing || source != NestedScrollSource.UserInput) return Offset.Zero
                 if (available.y > 0f) {
                     userDragging.value = true
-                    val next = (dragOffset.value + available.y).coerceAtLeast(0f)
-                    snapDragOffset(next)
+                    val next = (dragOffset + available.y).coerceAtLeast(0f)
+                    setDragOffset(next)
                     return Offset(0f, available.y)
                 }
                 return Offset.Zero
@@ -434,7 +461,7 @@ internal fun RexModalSheet(
 
             override suspend fun onPreFling(available: Velocity): Velocity {
                 if (!userDragging.value || dismissing) return Velocity.Zero
-                val current = dragOffset.value
+                val current = dragOffset
                 if (current <= 0f) {
                     userDragging.value = false
                     return Velocity.Zero
@@ -444,18 +471,19 @@ internal fun RexModalSheet(
             }
 
             override suspend fun onPostFling(consumed: Velocity, available: Velocity): Velocity {
-                if (userDragging.value && dragOffset.value > 0f && !dismissing) snapBack()
+                if (userDragging.value && dragOffset > 0f && !dismissing) snapBack()
                 return Velocity.Zero
             }
         }
     }
 
     LaunchedEffect(Unit) {
-        launch {
-            dragOffset.animateTo(
+        dragAnimJob.value = launch {
+            animate(
+                initialValue = dragOffset,
                 targetValue = 0f,
                 animationSpec = spring(dampingRatio = 0.86f, stiffness = 340f),
-            )
+            ) { value, _ -> dragOffset = value }
         }
         launch {
             visibility.animateTo(
@@ -481,7 +509,7 @@ internal fun RexModalSheet(
             try {
                 progress.collect { event ->
                     val p = event.progress.coerceIn(0f, 1f)
-                    dragOffset.snapTo(p * dismissThresholdPx * 0.9f)
+                    setDragOffset(p * dismissThresholdPx * 0.9f)
                     visibility.snapTo(1f - 0.25f * p)
                 }
                 attemptDismiss()
@@ -505,7 +533,7 @@ internal fun RexModalSheet(
                     .fillMaxSize()
                     .then(if (sheetBackdrop != null) Modifier.layerBackdrop(sheetBackdrop) else Modifier)
                     .drawBehind {
-                        val dragFade = 1f - (dragOffset.value / (dismissThresholdPx * 3f)).coerceIn(0f, 0.45f)
+                        val dragFade = 1f - (dragOffset / (dismissThresholdPx * 3f)).coerceIn(0f, 0.45f)
                         drawRect(scrimColor.copy(alpha = scrimColor.alpha * visibility.value * dragFade))
                     }
                     .clickable(
@@ -551,7 +579,7 @@ internal fun RexModalSheet(
                         .graphicsLayer {
                             val v = visibility.value
                             val s = lerp(0.965f, 1f, v)
-                            translationY = dragOffset.value.coerceAtLeast(0f)
+                            translationY = dragOffset.coerceAtLeast(0f)
                             scaleX = s
                             scaleY = s
                             alpha = v
@@ -571,8 +599,8 @@ internal fun RexModalSheet(
                                     onDragStart = {
                                         if (dismissing) return@detectVerticalDragGestures
                                         dragging = true
-                                        dragY = dragOffset.value.coerceAtLeast(0f)
-                                        snapDragOffset(dragY)
+                                        dragY = dragOffset.coerceAtLeast(0f)
+                                        setDragOffset(dragY)
                                         velocityTracker.resetTracking()
                                     },
                                     onDragEnd = {
@@ -592,7 +620,7 @@ internal fun RexModalSheet(
                                             change.uptimeMillis,
                                             Offset(0f, dragY),
                                         )
-                                        snapDragOffset(dragY)
+                                        setDragOffset(dragY)
                                     },
                                 )
                             } finally {

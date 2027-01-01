@@ -292,6 +292,14 @@ class TerminalSessionTest {
         // File path row and plain text row get no web URL underline mask.
         assertNull(TerminalLinks.webUrlColumnsForRow(frame, 2))
         assertNull(TerminalLinks.webUrlColumnsForRow(frame, 3))
+
+        // Logical-line API returns both wrapped rows in one pass and null for wrapped plain prose.
+        val logicalMasks = requireNotNull(TerminalLinks.webUrlColumnsForLogicalLine(frame, 0, 1))
+        assertEquals(2, logicalMasks.size)
+        assertArrayEquals(row0, logicalMasks[0])
+        assertArrayEquals(row1, logicalMasks[1])
+        val plainWrapped = terminal(10, 3, "abcdefghijklmnopqrst").frameOf()
+        assertNull(TerminalLinks.webUrlColumnsForLogicalLine(plainWrapped, 0, 1))
     }
 
     @Test
@@ -557,18 +565,28 @@ class TerminalSessionTest {
     }
 
     @Test
-    fun horizontalSplitBorderDetectsContinuousDividerRunsOnly() {
+    fun horizontalSplitBorderDetectsAnchoredSplitDividersOnly() {
         val screen = listOf(
             "top window",
             "────────────────────",
-            "a ── b",
+            "left │──────────────",
+            "tree ├──────────────",
+            "────────────┤ editor",
+            "  ┌──────────┐  ",
+            "  ──────────  ",
+            "a ─── b",
         ).joinToString("\r\n")
-        val frame = terminal(20, 3, screen).frameOf()
+        val frame = terminal(20, 8, screen).frameOf()
 
         assertTrue(isHorizontalSplitBorder(frame, 5, 1))
+        assertTrue(isHorizontalSplitBorder(frame, 10, 2))
+        assertTrue(isHorizontalSplitBorder(frame, 10, 3))
+        assertTrue(isHorizontalSplitBorder(frame, 5, 4))
         assertFalse(isHorizontalSplitBorder(frame, 5, 0))
-        // A 2-cell dash run in normal text does not hijack vertical scrolling.
-        assertFalse(isHorizontalSplitBorder(frame, 2, 2))
+        // Decorative boxes, indented rules, and short inline dashes do not hijack vertical scrolling.
+        assertFalse(isHorizontalSplitBorder(frame, 6, 5))
+        assertFalse(isHorizontalSplitBorder(frame, 5, 6))
+        assertFalse(isHorizontalSplitBorder(frame, 3, 7))
     }
 
     @Test

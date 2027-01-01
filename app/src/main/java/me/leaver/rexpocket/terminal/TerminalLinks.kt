@@ -80,76 +80,92 @@ internal object TerminalLinks {
     }
 
     /**
-     * Returns a per-column mask marking cells on [row] that belong to a plain-text web URL
-     * (including URLs soft-wrapped across adjacent rows), or null when no web URL falls on [row].
+     * Returns per-row column masks for the soft-wrapped logical line spanning [top]..[bottom]
+     * (indexed by `row - top`), or null when no web URL falls anywhere on that logical line.
      */
-    fun webUrlColumnsForRow(frame: TerminalFrame, row: Int): BooleanArray? {
+    fun webUrlColumnsForLogicalLine(frame: TerminalFrame, top: Int, bottom: Int): Array<BooleanArray?>? {
         val columns = frame.columns
-        if (columns <= 0 || row !in 0 until frame.rows) return null
-        val rowData = frame.row(row)
-        if (rowData.textUsed == 0) return null
-        val wrapped = frame.wrapped(row) || (row > 0 && frame.wrapped(row - 1))
-        if (!wrapped && !rowMayContainWebUrl(rowData, columns)) return null
+        if (columns <= 0 || top < 0 || bottom < top || bottom >= frame.rows) return null
+        if (!logicalLineMayContainWebUrl(frame, top, bottom, columns)) return null
 
-        var top = row
-        while (top > 0 && frame.wrapped(top - 1)) top--
-        var bottom = row
-        while (bottom < frame.rows - 1 && frame.wrapped(bottom)) bottom++
-
-        val text = StringBuilder((bottom - top + 1) * columns)
-        val cellStarts = IntArray(columns) { -1 }
-        val cellEnds = IntArray(columns)
+        val rowCount = bottom - top + 1
+        val text = StringBuilder(rowCount * columns)
+        val cellStarts = IntArray(rowCount * columns) { -1 }
+        val cellEnds = IntArray(rowCount * columns)
         for (r in top..bottom) {
             val rd = frame.row(r)
+            val rowBase = (r - top) * columns
             for (c in 0 until columns) {
                 val width = rd.width(c)
                 if (width == 0) continue
                 val startIndex = text.length
                 if (rd.isBlank(c)) text.append(' ') else rd.appendCellText(c, text)
-                if (r == row) {
-                    cellStarts[c] = startIndex
-                    cellEnds[c] = text.length
-                }
+                cellStarts[rowBase + c] = startIndex
+                cellEnds[rowBase + c] = text.length
             }
         }
         val lineText = text.toString()
         if (!lineText.contains("://") && !lineText.contains("www.", ignoreCase = true)) return null
 
-        var mask: BooleanArray? = null
+        var masks: Array<BooleanArray?>? = null
         for (match in webCandidate.findAll(lineText)) {
             val value = trimTail(match.value)
             if (webUrl(value) == null) continue
             val urlStart = match.range.first
             val urlEnd = urlStart + value.length
-            for (c in 0 until columns) {
-                val cs = cellStarts[c]
-                if (cs < 0) continue
-                val ce = cellEnds[c]
-                if (ce > urlStart && cs < urlEnd) {
-                    val out = mask ?: BooleanArray(columns).also { mask = it }
-                    val width = rowData.width(c).coerceAtLeast(1)
-                    val endCol = (c + width).coerceAtMost(columns)
-                    for (k in c until endCol) out[k] = true
+            for (r in top..bottom) {
+                val rd = frame.row(r)
+                val rowIdx = r - top
+                val rowBase = rowIdx * columns
+                for (c in 0 until columns) {
+                    val cs = cellStarts[rowBase + c]
+                    if (cs < 0) continue
+                    val ce = cellEnds[rowBase + c]
+                    if (ce > urlStart && cs < urlEnd) {
+                        val all = masks ?: arrayOfNulls<BooleanArray>(rowCount).also { masks = it }
+                        val out = all[rowIdx] ?: BooleanArray(columns).also { all[rowIdx] = it }
+                        val width = rd.width(c).coerceAtLeast(1)
+                        val endCol = (c + width).coerceAtMost(columns)
+                        for (k in c until endCol) out[k] = true
+                    }
                 }
             }
         }
-        return mask
+        return masks
     }
 
-    private fun rowMayContainWebUrl(rowData: TerminalFrame.Row, columns: Int): Boolean {
+    /**
+     * Returns a per-column mask marking cells on [row] that belong to a plain-text web URL
+     * (including URLs soft-wrapped across adjacent rows), or null when no web URL falls on [row].
+     */
+    fun webUrlColumnsForRow(frame: TerminalFrame, row: Int): BooleanArray? {
+        if (frame.columns <= 0 || row !in 0 until frame.rows) return null
+        if (frame.row(row).textUsed == 0) return null
+        var top = row
+        while (top > 0 && frame.wrapped(top - 1)) top--
+        var bottom = row
+        while (bottom < frame.rows - 1 && frame.wrapped(bottom)) bottom++
+        return webUrlColumnsForLogicalLine(frame, top, bottom)?.get(row - top)
+    }
+
+    private fun logicalLineMayContainWebUrl(frame: TerminalFrame, top: Int, bottom: Int, columns: Int): Boolean {
         var sawColon = false
         var sawW = false
-        for (c in 0 until columns) {
-            if (rowData.width(c) == 0 || rowData.isBlank(c)) continue
-            val cp = rowData.singleCodePoint(c)
-            if (cp == ':'.code) {
-                sawColon = true
-            } else if (cp == '/'.code && sawColon) {
-                return true
-            } else if (cp == 'w'.code || cp == 'W'.code) {
-                sawW = true
-            } else if (cp == '.'.code && sawW) {
-                return true
+        for (r in top..bottom) {
+            val rowData = frame.row(r)
+            if (rowData.textUsed == 0) continue
+            for (c in 0 until columns) {
+                if (rowData.width(c) == 0 || rowData.isBlank(c)) continue
+                val cp = rowData.singleCodePoint(c)
+                if (cp == ':'.code) {
+                    sawColon = true
+                } else if (cp == '/'.code && sawColon) {
+                    return true
+                } else if (cp == 'w'.code || cp == 'W'.code) {
+                    sawW = true
+                } else if (cp == '.'.code && sawW) {
+                    return true
+                }
             }
         }
         return false

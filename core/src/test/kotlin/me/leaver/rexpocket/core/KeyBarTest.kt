@@ -133,23 +133,12 @@ class KeyBarTest {
     }
 
     @Test
-    fun listMutationsReorderToggleUpsertAndRemoveCleanly() {
+    fun listMutationsToggleUpsertAndRemoveCleanly() {
         val initial = listOf(
             KeyBarItem.Builtin(BuiltinKey.Escape),
             KeyBarItem.Builtin(BuiltinKey.Tab),
             KeyBarItem.Builtin(BuiltinKey.Ctrl),
         )
-
-        assertEquals(
-            listOf(
-                KeyBarItem.Builtin(BuiltinKey.Tab),
-                KeyBarItem.Builtin(BuiltinKey.Escape),
-                KeyBarItem.Builtin(BuiltinKey.Ctrl),
-            ),
-            initial.moveItem(0, 1),
-        )
-        assertEquals(initial, initial.moveItem(-1, 1))
-        assertEquals(initial, initial.moveItem(0, 5))
 
         val withShift = initial.toggleBuiltin(BuiltinKey.Shift)
         assertTrue(withShift.hasBuiltin(BuiltinKey.Shift))

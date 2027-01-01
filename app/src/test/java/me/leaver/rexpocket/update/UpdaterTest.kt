@@ -64,7 +64,7 @@ class UpdaterTest {
                     val payload =
                         """[{"tag_name":"v99.0.0","prerelease":false,"draft":false,""" +
                             """"assets":[{"name":"app.apk","browser_download_url":""" +
-                            """"http://127.0.0.1/app.apk","size":10}]}]"""
+                            """"https://127.0.0.1/app.apk","size":10}]}]"""
                     val payloadBytes = payload.toByteArray()
                     val out = socket.getOutputStream()
                     val headers = "HTTP/1.1 200 OK\r\n" +
@@ -179,6 +179,48 @@ class UpdaterTest {
             assertFalse(updater.state.value is UpdateState.Checking)
         } finally {
             release.countDown()
+            server.close()
+            executor.shutdownNow()
+        }
+    }
+
+    @Test
+    fun downloadRejectsOversizedApkBeforeTransfer() {
+        assumeTrue(BuildConfig.SELF_UPDATE)
+        val server = ServerSocket(0, 1, InetAddress.getByName("127.0.0.1"))
+        val executor = Executors.newSingleThreadExecutor()
+        val oversized = 256L * 1024L * 1024L + 1L
+        executor.execute {
+            runCatching {
+                server.accept().use { socket ->
+                    val reader = BufferedReader(InputStreamReader(socket.getInputStream()))
+                    while (!reader.readLine().isNullOrEmpty()) {}
+                    val payload =
+                        """[{"tag_name":"v99.0.0","prerelease":false,"draft":false,""" +
+                            """"assets":[{"name":"app.apk","browser_download_url":""" +
+                            """"https://example.test/app.apk","size":$oversized}]}]"""
+                    val payloadBytes = payload.toByteArray()
+                    val out = socket.getOutputStream()
+                    val headers = "HTTP/1.1 200 OK\r\n" +
+                        "Content-Type: application/json\r\n" +
+                        "Content-Length: ${payloadBytes.size}\r\n" +
+                        "Connection: close\r\n\r\n"
+                    out.write(headers.toByteArray())
+                    out.write(payloadBytes)
+                    out.flush()
+                }
+            }
+        }
+        try {
+            val prefs = FakeSharedPreferences()
+            val updater = newUpdater(prefs, "http://127.0.0.1:${server.localPort}")
+            runBlocking {
+                updater.check(force = true)
+                assertTrue(updater.state.value is UpdateState.Available)
+                updater.download()
+            }
+            assertEquals(UpdateState.Failed, updater.state.value)
+        } finally {
             server.close()
             executor.shutdownNow()
         }
