@@ -151,17 +151,13 @@ private fun SheetScope.RenameCloseItems(
 internal sealed interface Sheet {
     val imeAware: Boolean get() = false
 
-    data object Sessions : Sheet
     data object Actions : Sheet
     data class SessionActions(val sessionId: String) : Sheet
     data object Navigator : Sheet
     data object CommandPalette : Sheet {
         override val imeAware: Boolean get() = true
     }
-    data object Settings : Sheet {
-        override val imeAware: Boolean get() = true
-    }
-    data object QuickCommands : Sheet {
+    data class Settings(val start: SettingsStart = SettingsStart.Root) : Sheet {
         override val imeAware: Boolean get() = true
     }
     data class TabActions(val sessionId: String, val windowId: String) : Sheet
@@ -222,7 +218,6 @@ internal fun TermScreen(
     cjkFallbackTypeface: android.graphics.Typeface?,
     cursorSettings: TerminalCursorSettings,
     quickCommands: List<QuickCommand>,
-    quickCommandsSheet: @Composable (onDismiss: () -> Unit) -> Unit,
     actions: TerminalActions,
     upload: StateFlow<UploadStatus?>,
     /** True when the key bar is kept even with a keyboard on the desk. */
@@ -239,7 +234,7 @@ internal fun TermScreen(
     /** True just after the shown pane changed: draw where the pane sits in its tab for a moment. */
     paneHint: Boolean,
     /** Renders the app settings sheet inside the terminal's shared modal window so transitions never flash. */
-    settingsSheet: @Composable (onDismiss: () -> Unit) -> Unit,
+    settingsSheet: @Composable (start: SettingsStart, onDismiss: () -> Unit) -> Unit,
     /** Interaction generation for the active pane; passed to [TerminalPane] so views stay mounted across switches. */
     epoch: Long,
     /** True when double-tapping the terminal raises the soft keyboard instead of a single tap. */
@@ -940,13 +935,6 @@ internal fun TermScreen(
             systemBarsDark = modalSystemBarsDark,
         ) {
             when (modalSheet) {
-                Sheet.Sessions -> SessionSheet(
-                    state = visibleState,
-                    onDismiss = { sheet = null },
-                    onOpen = { id -> if (id != visibleState.activeSessionId) onOpenSession(id) },
-                    onCreate = { onAct { createShell() } },
-                )
-
                 Sheet.Actions -> {
                     val uploadRunning by upload.collectSelectedAsState { it?.running == true }
                     ActionSheet(onDismiss = { sheet = null }) {
@@ -995,7 +983,7 @@ internal fun TermScreen(
                         }
                         Group {
                             SheetItem(stringResource(R.string.settings), icon = R.drawable.ic_settings) {
-                                sheet = Sheet.Settings
+                                sheet = Sheet.Settings()
                             }
                         }
                         if (visibleView != null) {
@@ -1005,11 +993,6 @@ internal fun TermScreen(
                                     onRename = { sheet = Sheet.RenameTarget(it) },
                                     onClose = { sheet = Sheet.ConfirmKillSession(visibleView.label) },
                                 )
-                            }
-                        }
-                        Group {
-                            SheetItem(stringResource(R.string.quick_commands_title), icon = R.drawable.ic_bolt) {
-                                sheet = Sheet.QuickCommands
                             }
                         }
                         // The bar's keys are the only way to these while it is there; a hardware keyboard
@@ -1045,32 +1028,27 @@ internal fun TermScreen(
 
                 Sheet.CommandPalette -> {
                     val uploadRunning by upload.collectSelectedAsState { it?.running == true }
-                    val visibleView = visibleState.view
-                    val tabTitles = visibleView?.windows?.associate {
-                        it.id to
-                            tabTitle(visibleView, it, visibleState).fullText
-                    }.orEmpty()
+                    val showComposeInPalette = !dock
+                    val showPasteInPalette = !dock || !keyBarItems.hasBuiltin(BuiltinKey.Paste)
+                    val showAttachInPalette =
+                        (!dock || !keyBarItems.hasBuiltin(BuiltinKey.Attach)) && !uploadRunning
                     val commands = remember(
                         context,
                         resources,
                         ime,
                         onAct,
                         onOpenSession,
-                        onCloseTab,
                         onToggleSidebar,
                         quickCommands,
                         sidebarCollapsed,
-                        visibleView,
                         visibleState.sessions,
                         visibleState.activeSessionId,
                         visibleState.phase,
                         visibleState.owning,
                         visibleState.serverActions,
-                        visibleState.titles,
-                        visibleState.programs,
-                        visibleState.directories,
-                        tabTitles,
-                        uploadRunning,
+                        showComposeInPalette,
+                        showPasteInPalette,
+                        showAttachInPalette,
                         launchFilePicker,
                         hardwareKeys,
                         hostView,
@@ -1078,18 +1056,16 @@ internal fun TermScreen(
                         buildTerminalPaletteCommands(
                             resources = resources,
                             state = visibleState,
-                            tabTitles = tabTitles,
                             quickCommands = quickCommands,
                             sidebarCollapsed = sidebarCollapsed,
                             onToggleSidebar = onToggleSidebar,
                             onOpenSession = onOpenSession,
-                            onCloseTab = onCloseTab,
                             onAct = onAct,
                             onRunQuickCommand = ::runQuickCommand,
                             onOpenSheet = { sheet = it },
-                            onToggleCompose = ::toggleCompose,
-                            onPaste = ::pasteClipboard,
-                            onAttach = if (uploadRunning) null else launchFilePicker,
+                            onToggleCompose = if (showComposeInPalette) (::toggleCompose) else null,
+                            onPaste = if (showPasteInPalette) (::pasteClipboard) else null,
+                            onAttach = if (showAttachInPalette) launchFilePicker else null,
                             currentTermSession = { termSession },
                         )
                     }
@@ -1099,9 +1075,7 @@ internal fun TermScreen(
                     )
                 }
 
-                Sheet.Settings -> settingsSheet { sheet = null }
-
-                Sheet.QuickCommands -> quickCommandsSheet { sheet = null }
+                is Sheet.Settings -> settingsSheet(modalSheet.start) { sheet = null }
 
                 Sheet.Navigator -> {
                     val activeView = checkNotNull(visibleState.view)
@@ -1171,7 +1145,7 @@ internal fun TermScreen(
                         }
                         Group {
                             SheetItem(stringResource(R.string.settings), icon = R.drawable.ic_settings) {
-                                sheet = Sheet.Settings
+                                sheet = Sheet.Settings()
                             }
                         }
                     }

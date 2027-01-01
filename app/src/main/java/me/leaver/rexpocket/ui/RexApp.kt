@@ -204,8 +204,9 @@ fun RexPocketApp(modifier: Modifier = Modifier) {
                 )
         )
     RexTheme(designMode, terminalThemePreset, terminalFullWindow = terminalFullWindow) {
-        val renderSettings: @Composable (() -> Unit) -> Unit = { dismissSettings ->
+        val renderSettings: @Composable (SettingsStart, () -> Unit) -> Unit = { start, dismissSettings ->
             SettingsSheetHost(
+                start = start,
                 onImportFont = { fontPicker.launch(arrayOf("*/*")) },
                 onRequestNotificationPermission = { askNotifications.launch(Manifest.permission.POST_NOTIFICATIONS) },
                 onRequestCameraPermission = requestCameraPermission,
@@ -316,7 +317,7 @@ fun RexPocketApp(modifier: Modifier = Modifier) {
             }
         }
         if (settingsOpen) {
-            renderSettings { settingsOpen = false }
+            renderSettings(SettingsStart.Root) { settingsOpen = false }
         }
         ExternalPairingConfirmHost()
         PairingSheetHost()
@@ -399,7 +400,7 @@ private fun HomePaneHost(
 private fun TerminalPaneHost(
     embedded: Boolean,
     onAddHost: () -> Unit,
-    settingsSheet: @Composable (() -> Unit) -> Unit,
+    settingsSheet: @Composable (SettingsStart, () -> Unit) -> Unit,
 ) {
     val model = rexViewModel()
     val hosts by model.hosts.collectAsStateWithLifecycle()
@@ -518,14 +519,6 @@ private fun TerminalPaneHost(
             cjkFallbackTypeface = terminalCjkTypeface,
             cursorSettings = terminalCursor,
             quickCommands = quickCommands,
-            quickCommandsSheet = { dismissQuickCommands ->
-                QuickCommandsSheet(
-                    commands = quickCommands,
-                    onSave = model::saveQuickCommand,
-                    onDelete = model::deleteQuickCommand,
-                    onDismiss = dismissQuickCommands,
-                )
-            },
             actions = actions,
             upload = model.upload,
             settingsSheet = settingsSheet,
@@ -695,6 +688,7 @@ private fun SettingsSheetHost(
     onRequestNotificationPermission: () -> Unit,
     onRequestCameraPermission: ((Boolean) -> Unit) -> Unit,
     onDismiss: () -> Unit,
+    start: SettingsStart = SettingsStart.Root,
 ) {
     val model = rexViewModel()
     val context = LocalContext.current
@@ -716,6 +710,7 @@ private fun SettingsSheetHost(
         }
     }
     SettingsSheet(
+        start = start,
         appLanguage = appLanguage,
         onToggleAlerts = toggleAlerts,
         onAppLanguage = { language ->

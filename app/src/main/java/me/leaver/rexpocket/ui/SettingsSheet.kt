@@ -90,6 +90,7 @@ import me.leaver.rexpocket.data.ClipboardReadPolicy
 import me.leaver.rexpocket.data.DEFAULT_FONT_SIZE_SP
 import me.leaver.rexpocket.data.DesignMode
 import me.leaver.rexpocket.data.FontCatalog
+import me.leaver.rexpocket.data.HostStore
 import me.leaver.rexpocket.data.ImportedFont
 import me.leaver.rexpocket.data.MAX_FONT_SIZE_SP
 import me.leaver.rexpocket.data.MIN_FONT_SIZE_SP
@@ -108,6 +109,8 @@ import kotlin.time.Duration.Companion.milliseconds
 
 /** Where the credit for the interface goes; the README carries the long version. */
 private const val SOURCE_URL = "https://github.com/angao/rexpocket"
+
+internal enum class SettingsStart { Root, QuickCommands, AddQuickCommand }
 
 private sealed interface SettingsDest {
     sealed interface Page : SettingsDest
@@ -145,11 +148,27 @@ internal fun SettingsSheet(
     onUpdate: (UpdateState) -> Unit,
     onRequestCameraPermission: ((Boolean) -> Unit) -> Unit,
     onDismiss: () -> Unit,
+    start: SettingsStart = SettingsStart.Root,
 ) {
     val model = rexViewModel()
     val context = LocalContext.current
     val keyboard = LocalSoftwareKeyboardController.current
-    var stack by remember { mutableStateOf<List<SettingsDest>>(listOf(SettingsDest.Root)) }
+    var stack by remember(start) {
+        mutableStateOf<List<SettingsDest>>(
+            when (start) {
+                SettingsStart.Root -> listOf(SettingsDest.Root)
+
+                SettingsStart.QuickCommands -> listOf(SettingsDest.QuickCommands)
+
+                SettingsStart.AddQuickCommand -> listOf(
+                    SettingsDest.QuickCommands,
+                    SettingsDest.QuickCommandDraft(
+                        QuickCommand(id = HostStore.newId(), label = "", command = "", submit = true),
+                    ),
+                )
+            },
+        )
+    }
     var search by remember { mutableStateOf("") }
     val recording by Diagnostics.captureState.collectSelectedAsState { it != null }
     LaunchedEffect(context) { Diagnostics.capture(context) }

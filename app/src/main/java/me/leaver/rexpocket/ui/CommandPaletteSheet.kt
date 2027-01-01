@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -29,14 +30,13 @@ internal data class PaletteCommand(
     val subtitle: String? = null,
     val detail: String? = null,
     @DrawableRes val icon: Int,
-    val danger: Boolean = false,
     val keywords: String = "",
     val onRun: () -> Unit,
 )
 
 /**
- * Liquid Glass command palette inspired by Rex iOS: instant search across terminal actions,
- * tabs, panes, and sessions without leaving the active pane.
+ * Liquid Glass command palette inspired by Rex iOS: instant search across quick commands,
+ * terminal actions, sessions, and server actions without leaving the active pane.
  */
 @Composable
 internal fun CommandPaletteSheet(commands: List<PaletteCommand>, onDismiss: () -> Unit) {
@@ -98,10 +98,16 @@ internal fun CommandPaletteSheet(commands: List<PaletteCommand>, onDismiss: () -
                     )
                 }
             } else {
+                val listState = rememberLazyListState()
                 LazyColumn(
-                    Modifier
+                    state = listState,
+                    modifier = Modifier
                         .fillMaxWidth()
-                        .weight(1f, fill = false),
+                        .weight(1f, fill = false)
+                        .verticalScrollEdgeFade(
+                            canScrollBackward = { listState.canScrollBackward },
+                            canScrollForward = { listState.canScrollForward },
+                        ),
                 ) {
                     items(
                         items = grouped,
@@ -120,11 +126,10 @@ internal fun CommandPaletteSheet(commands: List<PaletteCommand>, onDismiss: () -
                                     title = cmd.label,
                                     subtitle = cmd.subtitle,
                                     detail = cmd.detail,
-                                    titleColor = if (cmd.danger) Colors.danger else Colors.ink,
                                     subtitleMaxLines = 2,
                                     modifier = Modifier.clickable(role = Role.Button) { dismissAndRun(cmd.onRun) },
                                 ) {
-                                    Glyph(cmd.icon, if (cmd.danger) Colors.danger else Colors.muted, size = 24.dp)
+                                    Glyph(cmd.icon, Colors.muted, size = 24.dp)
                                 }
                             }
                         }

@@ -119,10 +119,6 @@
     <string name="sessions">Sessions</string>
     <string name="session_new">New session</string>
     <string name="session_opening">Opening…</string>
-    <plurals name="session_window_count">
-        <item quantity="one">%1$d tab</item>
-        <item quantity="other">%1$d tabs</item>
-    </plurals>
 
     <string name="status_idle">Disconnected</string>
     <string name="status_connecting">Connecting to %1$s</string>
@@ -403,20 +399,13 @@
     <string name="command_palette">Command palette</string>
     <string name="command_palette_search">Search commands, sessions…</string>
     <string name="command_group_navigation">Navigation</string>
-    <string name="command_group_tabs">Tabs</string>
-    <string name="command_group_panes">Panes</string>
     <string name="command_group_terminal">Terminal</string>
-    <string name="command_prev_tab">Previous tab</string>
-    <string name="command_next_tab">Next tab</string>
     <string name="command_scroll_top">Scroll to top</string>
     <string name="command_scroll_bottom">Scroll to bottom</string>
     <string name="command_prev_prompt">Previous prompt</string>
     <string name="command_next_prompt">Next prompt</string>
-    <string name="command_switch_session">Switch session</string>
-    <string name="command_tabs_overview">Tabs overview</string>
     <string name="rename_restore_default_hint">Leave empty to restore the default.</string>
     <string name="host_already_saved">\"%1$s\" is already in your hosts.</string>
-    <string name="level_tab">Tab</string>
     <string name="action_run">Run</string>
     <string name="prompt_filter_placeholder">Filter…</string>
     <string name="prompt_input_placeholder">Enter a value…</string>

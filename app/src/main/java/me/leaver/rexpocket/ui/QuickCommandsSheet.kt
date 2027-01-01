@@ -1,7 +1,5 @@
 package me.leaver.rexpocket.ui
 
-import androidx.activity.compose.BackHandler
-import androidx.compose.animation.AnimatedContent
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -19,7 +17,6 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontFamily
@@ -29,52 +26,6 @@ import androidx.compose.ui.unit.dp
 import me.leaver.rexpocket.R
 import me.leaver.rexpocket.data.HostStore
 import me.leaver.rexpocket.data.QuickCommand
-
-@Composable
-internal fun QuickCommandsSheet(
-    commands: List<QuickCommand>,
-    onSave: (QuickCommand) -> Unit,
-    onDelete: (String) -> Unit,
-    onDismiss: () -> Unit,
-) {
-    val keyboard = LocalSoftwareKeyboardController.current
-    var editing by remember { mutableStateOf<QuickCommand?>(null) }
-    fun closeEditor() {
-        keyboard?.hide()
-        editing = null
-    }
-
-    ActionSheet(onDismiss = onDismiss, imeAware = true, scrollKey = editing?.id) {
-        BackHandler(enabled = editing != null) { closeEditor() }
-        AnimatedContent(
-            targetState = editing,
-            contentKey = { it != null },
-            transitionSpec = { sheetPageTransition(forward = targetState != null) },
-            label = "quickCommandsMode",
-        ) { target ->
-            Column(Modifier.fillMaxWidth()) {
-                if (target != null) {
-                    QuickCommandsEditor(
-                        initial = target,
-                        isNew = commands.none { it.id == target.id },
-                        onCancel = ::closeEditor,
-                        onSave = { saved ->
-                            onSave(saved)
-                            closeEditor()
-                        },
-                    )
-                } else {
-                    SheetHeader(title = stringResource(R.string.quick_commands_title))
-                    QuickCommandsList(
-                        commands = commands,
-                        onEdit = { editing = it },
-                        onDelete = onDelete,
-                    )
-                }
-            }
-        }
-    }
-}
 
 @Composable
 internal fun SheetScope.QuickCommandsEditor(

@@ -99,7 +99,6 @@ import androidx.compose.ui.node.invalidateDraw
 import androidx.compose.ui.platform.InspectorInfo
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalWindowInfo
-import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -118,40 +117,10 @@ import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import me.leaver.rexpocket.R
-import me.leaver.rexpocket.core.PocketState
 import me.leaver.rexpocket.terminal.TerminalLink
 import kotlin.math.roundToInt
 
-// Bottom sheets: the session switcher and the grouped action menus.
-
-/**
- * Every session on this Rex, nothing more. Picking one opens it on the pane the phone showed
- * there last time; the tab bar and pane strip take over from there.
- */
-@Composable
-internal fun SessionSheet(state: PocketState, onDismiss: () -> Unit, onOpen: (String) -> Unit, onCreate: () -> Unit) {
-    ActionSheet(onDismiss = onDismiss, title = stringResource(R.string.sessions)) {
-        Group(icons = false) {
-            state.sessions.forEach { session ->
-                val active = session.id == state.activeSessionId
-                val tabs = state.views[session.id]?.windows?.size
-                SheetItem(
-                    label = session.label,
-                    detail = tabs?.let { pluralStringResource(R.plurals.session_window_count, it, it) },
-                    marked = active,
-                ) { onOpen(session.id) }
-            }
-        }
-        Group {
-            SheetItem(
-                stringResource(R.string.session_new),
-                color = Colors.accent,
-                icon = R.drawable.ic_add,
-                onClick = onCreate,
-            )
-        }
-    }
-}
+// Bottom sheets: grouped action menus, form sheets, and modal chrome.
 
 /**
  * A link or document path long-pressed in the pane: web URLs can be opened in the browser, shared,
