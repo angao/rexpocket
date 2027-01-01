@@ -803,6 +803,7 @@ private fun SshHostKeyDialogHost() {
                 fingerprint,
             ),
             confirmLabel = stringResource(R.string.action_trust),
+            dismissLabel = stringResource(R.string.action_disconnect),
             destructive = changed,
             onDismiss = { model.disconnect(sshHost.id) },
             onConfirm = { model.trustSshHostKey(sshHost.id, fingerprint) },

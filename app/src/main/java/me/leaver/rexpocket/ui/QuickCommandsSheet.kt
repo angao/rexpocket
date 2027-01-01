@@ -64,11 +64,7 @@ internal fun QuickCommandsSheet(
                         },
                     )
                 } else {
-                    val dismiss = LocalSheetDismiss.current
-                    SheetHeader(
-                        title = stringResource(R.string.quick_commands_title),
-                        onClose = { if (dismiss != null) dismiss() else close {} },
-                    )
+                    SheetHeader(title = stringResource(R.string.quick_commands_title))
                     QuickCommandsList(
                         commands = commands,
                         onEdit = { editing = it },
@@ -92,11 +88,13 @@ internal fun SheetScope.QuickCommandsEditor(
     var command by remember(initial.id) { mutableStateOf(initial.command) }
     var submit by remember(initial.id) { mutableStateOf(initial.submit) }
     val canSave = command.isNotBlank()
+    val isDirty = label != initial.label || command != initial.command || submit != initial.submit
+    val guardedCancel = rememberUnsavedDraftGuard(isDirty = isDirty, onCancel = onCancel)
 
     SheetActionHeader(
         title = stringResource(if (initialIsNew) R.string.quick_command_add else R.string.quick_command_edit),
         canConfirm = canSave,
-        onCancel = onCancel,
+        onCancel = guardedCancel,
         onConfirm = {
             val trimmedCommand = command.trimEnd('\r', '\n')
             val resolvedLabel = label.trim().ifEmpty { QuickCommand.defaultLabel(trimmedCommand) }

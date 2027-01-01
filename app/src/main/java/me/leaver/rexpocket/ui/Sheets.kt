@@ -29,7 +29,6 @@ import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.indication
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -55,7 +54,9 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.Stable
 import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -69,13 +70,22 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.geometry.toRect
+import androidx.compose.ui.graphics.BlendMode
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Paint
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.graphics.drawscope.ContentDrawScope
+import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.layout.Measurable
@@ -100,6 +110,7 @@ import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.LayoutDirection
+import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.util.lerp
 import com.kyant.backdrop.backdrops.layerBackdrop
@@ -209,6 +220,136 @@ internal class SheetScope(val close: (() -> Unit) -> Unit)
  */
 internal val LocalSheetDismiss = staticCompositionLocalOf<(() -> Unit)?> { null }
 
+/**
+ * Coordinates dirty-form dismissal protection across scrim taps, pull-down gestures, and back
+ * presses inside [RexModalSheet]. Active form editors register via [rememberUnsavedDraftGuard].
+ */
+@Stable
+internal class SheetDismissGuard {
+    private var interceptor: ((onConfirmed: () -> Unit) -> Boolean)? = null
+
+    fun register(handler: (onConfirmed: () -> Unit) -> Boolean) {
+        interceptor = handler
+    }
+
+    fun unregister(handler: (onConfirmed: () -> Unit) -> Boolean) {
+        if (interceptor === handler) interceptor = null
+    }
+
+    /**
+     * Returns true if dismissal may proceed immediately; otherwise triggers the registered discard
+     * confirmation wired to [onConfirmed] and returns false.
+     */
+    fun allowDismiss(onConfirmed: () -> Unit): Boolean = interceptor?.invoke(onConfirmed) ?: true
+}
+
+internal val LocalSheetDismissGuard = staticCompositionLocalOf<SheetDismissGuard?> { null }
+
+/**
+ * Registers an unsaved-draft guard with the enclosing [RexModalSheet] and returns a guarded
+ * cancel handler for the form's `×` button. When [isDirty] is false, all dismiss paths proceed
+ * immediately without prompting.
+ */
+@Composable
+internal fun rememberUnsavedDraftGuard(isDirty: Boolean, onCancel: () -> Unit): () -> Unit {
+    val guard = LocalSheetDismissGuard.current
+    val currentDirty by rememberUpdatedState(isDirty)
+    val currentCancel by rememberUpdatedState(onCancel)
+    var pendingDiscard by remember { mutableStateOf<(() -> Unit)?>(null) }
+
+    DisposableEffect(guard) {
+        val handler: (onConfirmed: () -> Unit) -> Boolean = { onConfirmed ->
+            if (currentDirty) {
+                pendingDiscard = onConfirmed
+                false
+            } else {
+                true
+            }
+        }
+        guard?.register(handler)
+        onDispose { guard?.unregister(handler) }
+    }
+
+    val confirmAction = pendingDiscard
+    if (confirmAction != null) {
+        ConfirmDialog(
+            title = stringResource(R.string.confirm_discard_title),
+            body = stringResource(R.string.confirm_discard_body),
+            confirmLabel = stringResource(R.string.action_discard),
+            dismissLabel = stringResource(R.string.action_keep_editing),
+            destructive = true,
+            onDismiss = { pendingDiscard = null },
+            onConfirm = {
+                pendingDiscard = null
+                confirmAction()
+            },
+        )
+    }
+
+    return {
+        if (currentDirty) {
+            pendingDiscard = currentCancel
+        } else {
+            currentCancel()
+        }
+    }
+}
+
+/**
+ * Soft alpha fade along the top/bottom edges of a scrollable sheet list while content extends
+ * beyond the viewport, matching [KeyBar]'s horizontal edge fade without repainting frosted glass.
+ */
+internal fun Modifier.verticalScrollEdgeFade(
+    canScrollBackward: () -> Boolean,
+    canScrollForward: () -> Boolean,
+    fadeHeight: Dp = 20.dp,
+): Modifier = drawWithCache {
+    val fadePx = fadeHeight.toPx()
+    val topBrush = Brush.verticalGradient(
+        colors = listOf(Color.Transparent, Color.Black),
+        startY = 0f,
+        endY = fadePx,
+    )
+    val bottomBrush = Brush.verticalGradient(
+        colors = listOf(Color.Black, Color.Transparent),
+        startY = (size.height - fadePx).coerceAtLeast(0f),
+        endY = size.height,
+    )
+    val layerPaint = Paint()
+    onDrawWithContent {
+        val fadeTop = canScrollBackward()
+        val fadeBottom = canScrollForward()
+        if (!fadeTop && !fadeBottom) {
+            drawContent()
+            return@onDrawWithContent
+        }
+        drawIntoCanvas { canvas ->
+            canvas.saveLayer(size.toRect(), layerPaint)
+            try {
+                drawContent()
+                val h = fadePx.coerceAtMost(size.height)
+                if (fadeTop) {
+                    drawRect(
+                        brush = topBrush,
+                        size = size.copy(height = h),
+                        blendMode = BlendMode.DstIn,
+                    )
+                }
+                if (fadeBottom) {
+                    drawRect(
+                        brush = bottomBrush,
+                        topLeft = Offset(0f, (size.height - h).coerceAtLeast(0f)),
+                        size = size.copy(height = h),
+                        blendMode = BlendMode.DstIn,
+                    )
+                }
+            } finally {
+                canvas.restore()
+            }
+        }
+    }
+}
+
 internal const val SHEET_THREE_QUARTER_HEIGHT = 0.75f
 
 @Composable
@@ -234,15 +375,19 @@ internal fun RexModalSheet(
     val sheetShape = RoundedCornerShape(Radius.sheet)
     val density = LocalDensity.current
     val dismissThresholdPx = with(density) { 100.dp.toPx() }
+    val flingThresholdPx = with(density) { 900.dp.toPx() }
     val enterOffsetPx = with(density) { 76.dp.toPx() }
     val dragOffset = remember { Animatable(enterOffsetPx) }
     val visibility = remember { Animatable(0f) }
     val scope = rememberCoroutineScope()
     val scrimInteraction = remember { MutableInteractionSource() }
     val currentOnDismiss by rememberUpdatedState(onDismissRequest)
+    val dismissGuard = remember { SheetDismissGuard() }
     var dismissing by remember { mutableStateOf(false) }
+    val userDragging = remember { MutableRef(false) }
 
     fun snapBack() {
+        userDragging.value = false
         if (dismissing) return
         scope.launch {
             dragOffset.animateTo(0f, spring(dampingRatio = 0.84f, stiffness = 360f))
@@ -250,6 +395,7 @@ internal fun RexModalSheet(
     }
 
     fun dismissAnimated() {
+        userDragging.value = false
         if (dismissing) return
         dismissing = true
         val startY = dragOffset.value.coerceAtLeast(0f)
@@ -262,6 +408,76 @@ internal fun RexModalSheet(
                 launch { visibility.animateTo(0f, tween(150, easing = SheetEaseOut)) }
             }
             currentOnDismiss()
+        }
+    }
+
+    fun attemptDismiss() {
+        userDragging.value = false
+        if (dismissing) return
+        if (dismissGuard.allowDismiss(::dismissAnimated)) {
+            dismissAnimated()
+        } else {
+            snapBack()
+            scope.launch {
+                visibility.animateTo(1f, spring(dampingRatio = 0.88f, stiffness = 360f))
+            }
+        }
+    }
+
+    fun settleDrag(offset: Float, velocityY: Float) {
+        if (offset >= dismissThresholdPx || (offset > 0f && velocityY >= flingThresholdPx)) {
+            attemptDismiss()
+        } else {
+            snapBack()
+        }
+    }
+
+    fun snapDragOffset(target: Float) {
+        scope.launch(start = CoroutineStart.UNDISPATCHED) {
+            dragOffset.snapTo(target)
+        }
+    }
+
+    val sheetNestedScroll = remember(dismissThresholdPx, flingThresholdPx) {
+        object : NestedScrollConnection {
+            override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
+                if (!userDragging.value || dismissing || source != NestedScrollSource.UserInput) return Offset.Zero
+                val current = dragOffset.value
+                if (current > 0f && available.y < 0f) {
+                    val next = (current + available.y).coerceAtLeast(0f)
+                    snapDragOffset(next)
+                    if (next == 0f) userDragging.value = false
+                    return Offset(0f, next - current)
+                }
+                return Offset.Zero
+            }
+
+            override fun onPostScroll(consumed: Offset, available: Offset, source: NestedScrollSource): Offset {
+                if (dismissing || source != NestedScrollSource.UserInput) return Offset.Zero
+                if (available.y > 0f) {
+                    userDragging.value = true
+                    val next = (dragOffset.value + available.y).coerceAtLeast(0f)
+                    snapDragOffset(next)
+                    return Offset(0f, available.y)
+                }
+                return Offset.Zero
+            }
+
+            override suspend fun onPreFling(available: Velocity): Velocity {
+                if (!userDragging.value || dismissing) return Velocity.Zero
+                val current = dragOffset.value
+                if (current <= 0f) {
+                    userDragging.value = false
+                    return Velocity.Zero
+                }
+                settleDrag(current, available.y)
+                return available
+            }
+
+            override suspend fun onPostFling(consumed: Velocity, available: Velocity): Velocity {
+                if (userDragging.value && dragOffset.value > 0f && !dismissing) snapBack()
+                return Velocity.Zero
+            }
         }
     }
 
@@ -280,7 +496,7 @@ internal fun RexModalSheet(
         }
     }
 
-    HostedModalWindow(onDismissRequest = ::dismissAnimated, imeAware = imeAware) { blurSupported ->
+    HostedModalWindow(onDismissRequest = ::attemptDismiss, imeAware = imeAware) { blurSupported ->
         val dark = Colors.isDark
         val containerFill = if (blurSupported) Colors.glassSheet else Colors.glassSheetOpaque
         val rim = glassSheetRimBrush(dark)
@@ -299,7 +515,7 @@ internal fun RexModalSheet(
                     dragOffset.snapTo(p * dismissThresholdPx * 0.9f)
                     visibility.snapTo(1f - 0.25f * p)
                 }
-                dismissAnimated()
+                attemptDismiss()
             } catch (_: kotlinx.coroutines.CancellationException) {
                 if (!dismissing) {
                     snapBack()
@@ -326,7 +542,8 @@ internal fun RexModalSheet(
                     .clickable(
                         interactionSource = scrimInteraction,
                         indication = null,
-                        onClick = ::dismissAnimated,
+                        onClickLabel = stringResource(R.string.action_close),
+                        onClick = ::attemptDismiss,
                     ),
                 contentAlignment = Alignment.BottomCenter,
             ) {
@@ -375,81 +592,64 @@ internal fun RexModalSheet(
                         .clip(sheetShape)
                         .background(containerFill)
                         .border(0.5.dp, rim, sheetShape)
+                        .nestedScroll(sheetNestedScroll)
+                        .pointerInput(dismissThresholdPx, flingThresholdPx) {
+                            var dragY = 0f
+                            var dragging = false
+                            val velocityTracker = androidx.compose.ui.input.pointer.util.VelocityTracker()
+                            try {
+                                detectVerticalDragGestures(
+                                    onDragStart = {
+                                        if (dismissing) return@detectVerticalDragGestures
+                                        dragging = true
+                                        dragY = dragOffset.value.coerceAtLeast(0f)
+                                        snapDragOffset(dragY)
+                                        velocityTracker.resetTracking()
+                                    },
+                                    onDragEnd = {
+                                        dragging = false
+                                        if (dismissing) return@detectVerticalDragGestures
+                                        settleDrag(dragY, velocityTracker.calculateVelocity().y)
+                                    },
+                                    onDragCancel = {
+                                        dragging = false
+                                        snapBack()
+                                    },
+                                    onVerticalDrag = { change, dragAmount ->
+                                        if (dismissing) return@detectVerticalDragGestures
+                                        change.consume()
+                                        dragY = (dragY + dragAmount).coerceAtLeast(0f)
+                                        velocityTracker.addPosition(
+                                            change.uptimeMillis,
+                                            Offset(0f, dragY),
+                                        )
+                                        snapDragOffset(dragY)
+                                    },
+                                )
+                            } finally {
+                                if (dragging && !dismissing) snapBack()
+                            }
+                        }
                         .consumeTaps(),
                 ) {
                     // Reset LocalModalWindowBlur so dialogs stacked inside a sheet still open their own window.
                     CompositionLocalProvider(
                         LocalSheetOverlay provides overlayState,
                         LocalSheetDismiss provides ::dismissAnimated,
+                        LocalSheetDismissGuard provides dismissGuard,
                         LocalModalWindowBlur provides null,
                     ) {
                         content()
                     }
-                    // Drag handle overlaid at top-center within the top 22 dp headroom so content
-                    // below (e.g. CommandPaletteSheet search bar at top = 22 dp, untitled ActionSheet
-                    // first item at y = 26 dp) never has its taps intercepted.
+                    // Visual grab handle centered within the top headroom; dragging works across
+                    // the entire header and scrolled-to-top content via nestedScroll + card gesture.
                     Box(
                         Modifier
                             .align(Alignment.TopCenter)
-                            .size(width = 140.dp, height = 22.dp)
-                            .pointerInput(dismissThresholdPx) {
-                                var dragY = 0f
-                                var dragging = false
-                                val velocityTracker = androidx.compose.ui.input.pointer.util.VelocityTracker()
-                                val flingThresholdPx = 900.dp.toPx()
-                                try {
-                                    detectVerticalDragGestures(
-                                        onDragStart = {
-                                            if (dismissing) return@detectVerticalDragGestures
-                                            dragging = true
-                                            dragY = dragOffset.value.coerceAtLeast(0f)
-                                            scope.launch(start = CoroutineStart.UNDISPATCHED) {
-                                                dragOffset.snapTo(dragY)
-                                            }
-                                            velocityTracker.resetTracking()
-                                        },
-                                        onDragEnd = {
-                                            dragging = false
-                                            if (dismissing) return@detectVerticalDragGestures
-                                            val velocityY = velocityTracker.calculateVelocity().y
-                                            if (dragY >= dismissThresholdPx ||
-                                                (dragY > 0f && velocityY >= flingThresholdPx)
-                                            ) {
-                                                dismissAnimated()
-                                            } else {
-                                                snapBack()
-                                            }
-                                        },
-                                        onDragCancel = {
-                                            dragging = false
-                                            snapBack()
-                                        },
-                                        onVerticalDrag = { change, dragAmount ->
-                                            if (dismissing) return@detectVerticalDragGestures
-                                            change.consume()
-                                            dragY = (dragY + dragAmount).coerceAtLeast(0f)
-                                            velocityTracker.addPosition(
-                                                change.uptimeMillis,
-                                                androidx.compose.ui.geometry.Offset(0f, dragY),
-                                            )
-                                            scope.launch(start = CoroutineStart.UNDISPATCHED) {
-                                                dragOffset.snapTo(dragY)
-                                            }
-                                        },
-                                    )
-                                } finally {
-                                    if (dragging && !dismissing) snapBack()
-                                }
-                            },
-                        contentAlignment = Alignment.TopCenter,
-                    ) {
-                        Box(
-                            Modifier
-                                .padding(top = 8.dp)
-                                .size(width = 38.dp, height = 4.dp)
-                                .background(if (dark) Color(0x38FFFFFF) else Color(0x2E0E1A16), CircleShape),
-                        )
-                    }
+                            .padding(top = 8.dp)
+                            .size(width = 38.dp, height = 4.dp)
+                            .background(if (dark) Color(0x38FFFFFF) else Color(0x2E0E1A16), CircleShape),
+                    )
                 }
             }
             SheetOverlayHost(overlayState, sheetBackdrop)
@@ -493,12 +693,16 @@ internal fun ActionSheet(
                     .dismissSwipeOnTapOutside(swipeController)
                     .smoothSheetHeight()
                     .heightIn(max = maxHeight)
+                    .verticalScrollEdgeFade(
+                        canScrollBackward = { scrollState.canScrollBackward },
+                        canScrollForward = { scrollState.canScrollForward },
+                    )
                     .graphicsLayer()
                     .verticalScroll(scrollState)
                     .padding(14.dp),
             ) {
                 if (title != null) {
-                    SheetHeader(title = title, onClose = LocalSheetDismiss.current ?: onDismiss)
+                    SheetHeader(title = title)
                 }
                 rows.content()
             }
@@ -616,7 +820,7 @@ internal fun sheetPageTransition(forward: Boolean): ContentTransform {
  * internal catchlight sheen, airy elevation shadow, and spring press physics without stacking
  * a second real-time backdrop blur layer over the already-blurred sheet window.
  */
-internal enum class SheetOrbState { Neutral, Prominent, Disabled }
+internal enum class SheetOrbState { Neutral, Muted, Prominent, Disabled }
 
 @Composable
 internal fun SheetGlassCircleButton(
@@ -639,6 +843,7 @@ internal fun SheetGlassCircleButton(
         targetValue = when (state) {
             SheetOrbState.Prominent -> Colors.onAccent
             SheetOrbState.Neutral -> Colors.ink
+            SheetOrbState.Muted -> Colors.muted
             SheetOrbState.Disabled -> Colors.muted.copy(alpha = 0.65f)
         },
         animationSpec = tween(160),
@@ -680,9 +885,9 @@ internal fun SheetGlassCircleButton(
     }
 }
 
-/** Multi-page sheet header: optional Liquid Glass back orb on the left, centred title, close orb on the right. */
+/** Multi-page sheet header: optional Liquid Glass back orb on the left and centred title. */
 @Composable
-internal fun SheetHeader(title: String, onClose: () -> Unit, onBack: (() -> Unit)? = null) {
+internal fun SheetHeader(title: String, onBack: (() -> Unit)? = null) {
     val currentOnBack by rememberUpdatedState(onBack)
     Box(
         Modifier
@@ -720,7 +925,7 @@ internal fun SheetHeader(title: String, onClose: () -> Unit, onBack: (() -> Unit
             label = "sheetHeaderTitle",
             modifier = Modifier
                 .align(Alignment.Center)
-                .padding(horizontal = 60.dp),
+                .padding(horizontal = if (onBack != null) 60.dp else 16.dp),
         ) { shownTitle ->
             Text(
                 shownTitle,
@@ -731,37 +936,6 @@ internal fun SheetHeader(title: String, onClose: () -> Unit, onBack: (() -> Unit
                 overflow = TextOverflow.Ellipsis,
             )
         }
-        SheetGlassCircleButton(
-            icon = R.drawable.ic_close,
-            spoken = stringResource(R.string.action_close),
-            onClick = onClose,
-            modifier = Modifier.align(Alignment.CenterEnd),
-        )
-    }
-}
-
-/** Shared 48.dp sheet navigation bar: optional leading/trailing glass orbs and centered title. */
-@Composable
-internal fun SheetTopBar(
-    title: String,
-    titleHorizontalPadding: Dp = 60.dp,
-    leading: (@Composable BoxScope.() -> Unit)? = null,
-    trailing: (@Composable BoxScope.() -> Unit)? = null,
-) {
-    Box(Modifier.fillMaxWidth().height(48.dp)) {
-        leading?.invoke(this)
-        Text(
-            title,
-            color = Colors.ink,
-            fontSize = TextStyles.title,
-            fontWeight = FontWeight.SemiBold,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-            modifier = Modifier
-                .align(Alignment.Center)
-                .padding(horizontal = titleHorizontalPadding),
-        )
-        trailing?.invoke(this)
     }
 }
 
@@ -777,26 +951,33 @@ internal fun SheetActionHeader(
     onConfirm: () -> Unit,
     confirmLabel: String = stringResource(R.string.action_save),
 ) {
-    SheetTopBar(
-        title = title,
-        leading = {
-            SheetGlassCircleButton(
-                icon = R.drawable.ic_close,
-                spoken = stringResource(R.string.action_cancel),
-                onClick = onCancel,
-                modifier = Modifier.align(Alignment.CenterStart),
-            )
-        },
-        trailing = {
-            SheetGlassCircleButton(
-                icon = R.drawable.ic_check,
-                spoken = confirmLabel,
-                onClick = onConfirm,
-                state = if (canConfirm) SheetOrbState.Prominent else SheetOrbState.Disabled,
-                modifier = Modifier.align(Alignment.CenterEnd),
-            )
-        },
-    )
+    Box(Modifier.fillMaxWidth().height(48.dp)) {
+        SheetGlassCircleButton(
+            icon = R.drawable.ic_close,
+            spoken = stringResource(R.string.action_cancel),
+            onClick = onCancel,
+            state = SheetOrbState.Muted,
+            modifier = Modifier.align(Alignment.CenterStart),
+        )
+        Text(
+            title,
+            color = Colors.ink,
+            fontSize = TextStyles.title,
+            fontWeight = FontWeight.SemiBold,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier
+                .align(Alignment.Center)
+                .padding(horizontal = 60.dp),
+        )
+        SheetGlassCircleButton(
+            icon = R.drawable.ic_check,
+            spoken = confirmLabel,
+            onClick = onConfirm,
+            state = if (canConfirm) SheetOrbState.Prominent else SheetOrbState.Disabled,
+            modifier = Modifier.align(Alignment.CenterEnd),
+        )
+    }
 }
 
 /** Muted group caption above grouped cards in sheets and palettes. */

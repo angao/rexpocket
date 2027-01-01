@@ -91,11 +91,13 @@ private fun TailscaleEditor(
     val confirmLabel = stringResource(
         if (mode == TailscaleMode.BuiltIn && !builtInJoined) R.string.tailscale_join else R.string.action_save,
     )
+    val isDirty = mode != initial.mode || hostname != initial.hostname || controlUrl != initial.controlUrl
+    val guardedCancel = rememberUnsavedDraftGuard(isDirty = isDirty, onCancel = onCancel)
     Column(Modifier.fillMaxWidth()) {
         SheetActionHeader(
             title = stringResource(R.string.tailscale_title),
             canConfirm = canConfirm,
-            onCancel = onCancel,
+            onCancel = guardedCancel,
             onConfirm = {
                 if (mode == TailscaleMode.BuiltIn) {
                     normalizedUrl?.let { onJoin(hostname, it) }

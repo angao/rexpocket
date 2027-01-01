@@ -6,10 +6,13 @@ import android.content.res.Resources
 import android.graphics.Typeface
 import android.os.PowerManager
 import android.provider.Settings
-import androidx.activity.compose.BackHandler
+import androidx.activity.BackEventCompat
+import androidx.activity.compose.PredictiveBackHandler
 import androidx.annotation.DrawableRes
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.background
@@ -65,11 +68,13 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.util.lerp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.repeatOnLifecycle
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import me.leaver.rexpocket.BuildConfig
 import me.leaver.rexpocket.R
@@ -113,7 +118,6 @@ private sealed interface SettingsDest {
     data object Language : Page
     data object RemoteHosts : Page
     data object SshKeys : Page
-    data object SshKeyImport : Page
     data object Appearance : Page
     data object Themes : Page
     data object Terminal : Page
@@ -125,6 +129,7 @@ private sealed interface SettingsDest {
     data class DiagnosticsPreview(val text: String) : Page
     data object About : Page
 
+    data object SshKeyImport : FullEditor
     data class QuickCommandDraft(val command: QuickCommand) : FullEditor
     data class CustomKeyDraft(val item: KeyBarItem.Custom) : FullEditor
     data class HostDraft(val edit: PendingHostEdit) : FullEditor
@@ -161,7 +166,7 @@ internal fun SettingsSheet(
         if (stack.size > 1) stack = stack.dropLast(1)
     }
 
-    val goBack: (() -> Unit)? = if (stack.size > 1) (::pop) else null
+    val canPop = stack.size > 1
 
     ActionSheet(
         onDismiss = onDismiss,
@@ -169,7 +174,25 @@ internal fun SettingsSheet(
         maxHeightFraction = if (current == SettingsDest.KeyBar) SHEET_THREE_QUARTER_HEIGHT else 1f,
         scrollKey = current,
     ) {
-        BackHandler(enabled = goBack != null) { goBack?.invoke() }
+        val dismissGuard = LocalSheetDismissGuard.current
+        val backProgress = remember { Animatable(0f) }
+        val backEdge = remember { MutableRef(BackEventCompat.EDGE_LEFT) }
+        PredictiveBackHandler(enabled = canPop) { progress ->
+            try {
+                progress.collect { event ->
+                    backEdge.value = event.swipeEdge
+                    backProgress.snapTo(event.progress.coerceIn(0f, 1f))
+                }
+                if (dismissGuard == null || dismissGuard.allowDismiss(::pop)) {
+                    backProgress.snapTo(0f)
+                    pop()
+                } else {
+                    backProgress.animateTo(0f, spring(dampingRatio = 0.86f, stiffness = 360f))
+                }
+            } catch (_: CancellationException) {
+                backProgress.animateTo(0f, spring(dampingRatio = 0.86f, stiffness = 360f))
+            }
+        }
         AnimatedContent(
             targetState = stack,
             contentKey = { it.last() },
@@ -179,12 +202,31 @@ internal fun SettingsSheet(
                 sheetPageTransition(forward = forward)
             },
             label = "settingsDest",
+            modifier = Modifier.graphicsLayer {
+                val p = backProgress.value
+                if (p > 0f) {
+                    val dir = if (backEdge.value == BackEventCompat.EDGE_RIGHT) -1f else 1f
+                    translationX = dir * size.width * 0.12f * p
+                    val s = lerp(1f, 0.97f, p)
+                    scaleX = s
+                    scaleY = s
+                    alpha = lerp(1f, 0.86f, p)
+                }
+            },
         ) { activeStack ->
             val dest = activeStack.last()
             val canGoBack = activeStack.size > 1
             Column(Modifier.fillMaxWidth()) {
                 when (dest) {
                     is SettingsDest.FullEditor -> when (dest) {
+                        SettingsDest.SshKeyImport -> SshKeyImportContent(
+                            onCancel = ::pop,
+                            onImported = { saved ->
+                                model.saveSshKey(saved)
+                                pop()
+                            },
+                        )
+
                         is SettingsDest.QuickCommandDraft -> SettingsQuickCommandEditor(
                             command = dest.command,
                             onClose = ::pop,
@@ -217,14 +259,12 @@ internal fun SettingsSheet(
                     }
 
                     is SettingsDest.Page -> {
-                        val dismiss = LocalSheetDismiss.current
                         val title = when (dest) {
                             SettingsDest.Root -> stringResource(R.string.settings)
                             SettingsDest.General -> stringResource(R.string.settings_group_general)
                             SettingsDest.Language -> stringResource(R.string.settings_language)
                             SettingsDest.RemoteHosts -> stringResource(R.string.settings_remote_hosts)
                             SettingsDest.SshKeys -> stringResource(R.string.ssh_keys_title)
-                            SettingsDest.SshKeyImport -> stringResource(R.string.ssh_key_import)
                             SettingsDest.Appearance -> stringResource(R.string.settings_design)
                             SettingsDest.Themes -> stringResource(R.string.settings_themes)
                             SettingsDest.Terminal -> stringResource(R.string.settings_group_terminal)
@@ -239,7 +279,6 @@ internal fun SettingsSheet(
                         SheetHeader(
                             title = title,
                             onBack = if (canGoBack) (::pop) else null,
-                            onClose = { if (dismiss != null) dismiss() else close {} },
                         )
 
                         val query = search.trim().lowercase()
@@ -309,13 +348,6 @@ internal fun SettingsSheet(
 
                                 SettingsDest.SshKeys -> SettingsSshKeysPage(
                                     onImport = { push(SettingsDest.SshKeyImport) },
-                                )
-
-                                SettingsDest.SshKeyImport -> SshKeyImportContent(
-                                    onImported = { saved ->
-                                        model.saveSshKey(saved)
-                                        pop()
-                                    },
                                 )
 
                                 SettingsDest.QuickCommands -> SettingsQuickCommandsPage(

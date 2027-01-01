@@ -98,17 +98,9 @@ internal fun QrScannerSheetContent(
         modifier = Modifier.fillMaxWidth(),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
-        SheetTopBar(
+        SheetHeader(
             title = stringResource(R.string.connect_host_pair_qr),
-            titleHorizontalPadding = 56.dp,
-            leading = {
-                SheetGlassCircleButton(
-                    icon = R.drawable.ic_back,
-                    spoken = stringResource(R.string.action_back),
-                    onClick = onBack,
-                    modifier = Modifier.align(Alignment.CenterStart),
-                )
-            },
+            onBack = onBack,
         )
 
         Spacer(Modifier.height(16.dp))

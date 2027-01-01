@@ -477,7 +477,11 @@
     <string name="qr_scanner_camera_denied">Camera permission is needed to scan QR codes.</string>
     <string name="qr_scanner_open_settings">Open settings</string>
     <string name="qr_scanner_camera_unavailable">Could not start the camera.</string>
-    <string name="action_done">Done</string>
+    <string name="action_decline">Decline</string>
+    <string name="confirm_discard_title">Discard changes?</string>
+    <string name="confirm_discard_body">Your unsaved edits will be lost.</string>
+    <string name="action_discard">Discard</string>
+    <string name="action_keep_editing">Keep editing</string>
     <string name="clipboard_read_title">Clipboard read</string>
     <string name="clipboard_read_off">Off</string>
     <string name="clipboard_read_ask">Ask each session</string>

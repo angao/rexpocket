@@ -315,7 +315,7 @@ internal fun ConfirmDialog(
     onDismiss: () -> Unit,
     onConfirm: () -> Unit,
     destructive: Boolean = false,
-    dismissLabel: String = stringResource(R.string.action_cancel),
+    dismissLabel: String? = null,
     anchor: AnchorBounds? = null,
     overlay: SheetOverlayState? = null,
 ) {
@@ -342,13 +342,14 @@ internal fun ConfirmDialog(
     destructive: Boolean = false,
     imeAware: Boolean = false,
     confirmEnabled: Boolean = true,
-    dismissLabel: String = stringResource(R.string.action_cancel),
+    dismissLabel: String? = null,
     anchor: AnchorBounds? = null,
     overlay: SheetOverlayState? = null,
     content: @Composable () -> Unit,
 ) {
     val keyboard = LocalSoftwareKeyboardController.current
     val resolvedOverlay = if (anchor != null) (overlay ?: LocalSheetOverlay.current) else null
+    val scrimDismissLabel = dismissLabel ?: stringResource(R.string.action_cancel)
     val confirmAction: () -> Unit = {
         if (imeAware) keyboard?.hide()
         onConfirm()
@@ -377,7 +378,7 @@ internal fun ConfirmDialog(
                 surfaceColor = Colors.glassAlert,
                 shape = FloatingDialogShape,
             ),
-            dismissLabel = dismissLabel,
+            dismissLabel = scrimDismissLabel,
             onExitFinished = onDismiss,
         ) {
             ConfirmDialogBody(
@@ -396,6 +397,7 @@ internal fun ConfirmDialog(
             title = title,
             confirmLabel = confirmLabel,
             dismissLabel = dismissLabel,
+            scrimDismissLabel = scrimDismissLabel,
             destructive = destructive,
             imeAware = imeAware,
             confirmEnabled = confirmEnabled,
@@ -413,7 +415,8 @@ internal fun ConfirmDialog(
 private fun CenteredConfirmDialog(
     title: String,
     confirmLabel: String,
-    dismissLabel: String,
+    dismissLabel: String?,
+    scrimDismissLabel: String,
     destructive: Boolean,
     imeAware: Boolean,
     confirmEnabled: Boolean,
@@ -462,7 +465,7 @@ private fun CenteredConfirmDialog(
                 .clickable(
                     interactionSource = scrimInteraction,
                     indication = null,
-                    onClickLabel = dismissLabel,
+                    onClickLabel = scrimDismissLabel,
                     onClick = ::dismissAnimated,
                 )
                 .systemBarsPadding()

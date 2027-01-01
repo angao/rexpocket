@@ -206,6 +206,17 @@ private fun HostEditor(
         lastAppliedAddressUser = lastAppliedAddressUser,
     )
 
+    val initialLabel = initial?.label ?: ""
+    val initialIcon = initial?.icon
+    val initialAddress = remember(initial) { initial?.let(::formatHostAddress) ?: "" }
+    val initialSshUser = initial?.sshUser.orEmpty()
+    val isDirty = if (editingPaired) {
+        label != initialLabel || pickedIcon != initialIcon
+    } else {
+        label != initialLabel || pickedIcon != initialIcon || address != initialAddress || sshUser != initialSshUser
+    }
+    val guardedCancel = rememberUnsavedDraftGuard(isDirty = isDirty, onCancel = onCancel)
+
     Column(Modifier.fillMaxWidth()) {
         SheetActionHeader(
             title = if (initial == null) {
@@ -219,7 +230,7 @@ private fun HostEditor(
             } else {
                 stringResource(R.string.action_save)
             },
-            onCancel = onCancel,
+            onCancel = guardedCancel,
             onConfirm = {
                 if (pairingLink != null) {
                     onPair(pairingLink, label, pickedIcon)

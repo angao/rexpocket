@@ -3,7 +3,6 @@ package me.leaver.rexpocket.ui
 import android.Manifest
 import android.content.pm.PackageManager
 import androidx.activity.compose.BackHandler
-import androidx.annotation.StringRes
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
@@ -257,6 +256,7 @@ internal fun ExternalPairingConfirmHost() {
         title = stringResource(R.string.pairing_external_confirm_title, name),
         body = stringResource(R.string.pairing_external_confirm_body, name),
         confirmLabel = stringResource(R.string.pairing_action_pair),
+        dismissLabel = stringResource(R.string.action_decline),
         onDismiss = model::dismissExternalPairing,
         onConfirm = model::confirmExternalPairing,
     )
@@ -295,18 +295,7 @@ private fun PairingSheetContent(state: PairingUiState, onDismiss: () -> Unit, on
             .padding(horizontal = 4.dp, vertical = 4.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
-        SheetTopBar(
-            title = stringResource(R.string.pairing_title, label),
-            titleHorizontalPadding = 56.dp,
-            leading = {
-                SheetGlassCircleButton(
-                    icon = R.drawable.ic_close,
-                    spoken = stringResource(R.string.action_close),
-                    onClick = onDismiss,
-                    modifier = Modifier.align(Alignment.CenterStart),
-                )
-            },
-        )
+        SheetHeader(title = stringResource(R.string.pairing_title, label))
 
         Spacer(Modifier.height(16.dp))
 
@@ -321,7 +310,7 @@ private fun PairingSheetContent(state: PairingUiState, onDismiss: () -> Unit, on
                     textAlign = TextAlign.Center,
                 )
                 Spacer(Modifier.height(24.dp))
-                PairingDismissButton(R.string.action_cancel, onDismiss)
+                PairingCancelButton(onDismiss)
             }
 
             is PairingProgress.Waiting -> {
@@ -353,7 +342,7 @@ private fun PairingSheetContent(state: PairingUiState, onDismiss: () -> Unit, on
                     modifier = Modifier.padding(horizontal = 12.dp),
                 )
                 Spacer(Modifier.height(20.dp))
-                PairingDismissButton(R.string.action_cancel, onDismiss)
+                PairingCancelButton(onDismiss)
             }
 
             is PairingProgress.Allowed -> {
@@ -374,13 +363,7 @@ private fun PairingSheetContent(state: PairingUiState, onDismiss: () -> Unit, on
                     fontWeight = FontWeight.Medium,
                     textAlign = TextAlign.Center,
                 )
-                Spacer(Modifier.height(20.dp))
-                SheetCapsuleButton(
-                    label = stringResource(R.string.action_done),
-                    icon = R.drawable.ic_check,
-                    color = Colors.ok,
-                    onClick = onDismiss,
-                )
+                Spacer(Modifier.height(12.dp))
             }
 
             PairingProgress.Refused, PairingProgress.Closed -> {
@@ -389,8 +372,6 @@ private fun PairingSheetContent(state: PairingUiState, onDismiss: () -> Unit, on
                     text = stringResource(if (isRefused) R.string.pairing_refused else R.string.pairing_closed, label),
                     color = if (isRefused) Colors.danger else Colors.amber,
                 )
-                Spacer(Modifier.height(16.dp))
-                PairingDismissButton(R.string.action_close, onDismiss)
             }
 
             is PairingProgress.Failed -> {
@@ -407,17 +388,14 @@ private fun PairingSheetContent(state: PairingUiState, onDismiss: () -> Unit, on
                     )
                 }
                 PairingStatusText(text = message, color = Colors.danger)
-                Spacer(Modifier.height(16.dp))
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    if (progress.reason != "not_pairing") {
-                        SheetCapsuleButton(
-                            label = stringResource(R.string.action_retry),
-                            icon = R.drawable.ic_bolt,
-                            color = Colors.accent,
-                            onClick = onRetry,
-                        )
-                    }
-                    PairingDismissButton(R.string.action_close, onDismiss)
+                if (progress.reason != "not_pairing") {
+                    Spacer(Modifier.height(16.dp))
+                    SheetCapsuleButton(
+                        label = stringResource(R.string.action_retry),
+                        icon = R.drawable.ic_bolt,
+                        color = Colors.accent,
+                        onClick = onRetry,
+                    )
                 }
             }
         }
@@ -436,12 +414,12 @@ private fun PairingStatusText(text: String, color: Color) {
 }
 
 @Composable
-private fun PairingDismissButton(@StringRes labelRes: Int, onDismiss: () -> Unit) {
+private fun PairingCancelButton(onCancel: () -> Unit) {
     SheetCapsuleButton(
-        label = stringResource(labelRes),
+        label = stringResource(R.string.action_cancel),
         icon = R.drawable.ic_close,
-        color = Colors.ink,
-        onClick = onDismiss,
+        color = Colors.muted,
+        onClick = onCancel,
     )
 }
 

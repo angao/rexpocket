@@ -10,8 +10,10 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -112,11 +114,19 @@ internal fun ServerPromptSheet(
             Row(
                 Modifier
                     .fillMaxWidth()
-                    .heightIn(min = 50.dp)
-                    .padding(start = 4.dp, end = 2.dp, bottom = 8.dp),
+                    .heightIn(min = 48.dp)
+                    .padding(bottom = 8.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Column(Modifier.weight(1f)) {
+                val dismiss = LocalSheetDismiss.current
+                SheetGlassCircleButton(
+                    icon = R.drawable.ic_close,
+                    spoken = stringResource(R.string.action_cancel),
+                    onClick = { if (dismiss != null) dismiss() else finish(PromptReply.Cancelled) },
+                    state = SheetOrbState.Muted,
+                )
+                Spacer(Modifier.width(12.dp))
+                Column(Modifier.weight(1f).padding(end = 4.dp)) {
                     if (prompt.title.isNotEmpty()) {
                         Text(
                             prompt.title,
@@ -138,12 +148,6 @@ internal fun ServerPromptSheet(
                         )
                     }
                 }
-                val dismiss = LocalSheetDismiss.current
-                SheetGlassCircleButton(
-                    icon = R.drawable.ic_close,
-                    spoken = stringResource(R.string.action_cancel),
-                    onClick = { if (dismiss != null) dismiss() else finish(PromptReply.Cancelled) },
-                )
             }
 
             // Input or filter field.
@@ -222,47 +226,58 @@ internal fun ServerPromptSheet(
                             )
                         }
                     } else {
-                        LazyColumn(
+                        val listState = rememberLazyListState()
+                        Box(
                             Modifier
                                 .weight(1f, fill = false)
                                 .fillMaxWidth()
                                 .heightIn(max = 380.dp)
                                 .glassCard(),
                         ) {
-                            itemsIndexed(
-                                items = filtered,
-                                key = { _, entry -> entry.first },
-                                contentType = { _, _ -> "prompt_item" },
-                            ) { index, (_, item) ->
-                                if (index > 0) SheetInsetDivider()
-                                val isChecked = item.id in selected
-                                val onSelect = {
-                                    if (prompt.multiple) {
-                                        selected = LinkedHashSet(selected).apply {
-                                            if (!add(item.id)) remove(item.id)
+                            LazyColumn(
+                                state = listState,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .verticalScrollEdgeFade(
+                                        canScrollBackward = { listState.canScrollBackward },
+                                        canScrollForward = { listState.canScrollForward },
+                                    ),
+                            ) {
+                                itemsIndexed(
+                                    items = filtered,
+                                    key = { _, entry -> entry.first },
+                                    contentType = { _, _ -> "prompt_item" },
+                                ) { index, (_, item) ->
+                                    if (index > 0) SheetInsetDivider()
+                                    val isChecked = item.id in selected
+                                    val onSelect = {
+                                        if (prompt.multiple) {
+                                            selected = LinkedHashSet(selected).apply {
+                                                if (!add(item.id)) remove(item.id)
+                                            }
+                                        } else {
+                                            finish(PromptReply.Items(listOf(item.id)))
                                         }
-                                    } else {
-                                        finish(PromptReply.Items(listOf(item.id)))
                                     }
-                                }
-                                SheetListRow(
-                                    title = item.title,
-                                    subtitle = item.subtitle,
-                                    detail = item.detail,
-                                    modifier = if (prompt.multiple) {
-                                        Modifier.toggleable(
-                                            value = isChecked,
-                                            role = Role.Checkbox,
-                                            onValueChange = { onSelect() },
-                                        )
-                                    } else {
-                                        Modifier.clickable(role = Role.Button, onClick = onSelect)
-                                    },
-                                ) {
-                                    if (prompt.multiple) {
-                                        GlassSelectionCircle(selected = isChecked)
-                                    } else {
-                                        Glyph(promptIconRes(item.icon), Colors.muted, size = 24.dp)
+                                    SheetListRow(
+                                        title = item.title,
+                                        subtitle = item.subtitle,
+                                        detail = item.detail,
+                                        modifier = if (prompt.multiple) {
+                                            Modifier.toggleable(
+                                                value = isChecked,
+                                                role = Role.Checkbox,
+                                                onValueChange = { onSelect() },
+                                            )
+                                        } else {
+                                            Modifier.clickable(role = Role.Button, onClick = onSelect)
+                                        },
+                                    ) {
+                                        if (prompt.multiple) {
+                                            GlassSelectionCircle(selected = isChecked)
+                                        } else {
+                                            Glyph(promptIconRes(item.icon), Colors.muted, size = 24.dp)
+                                        }
                                     }
                                 }
                             }

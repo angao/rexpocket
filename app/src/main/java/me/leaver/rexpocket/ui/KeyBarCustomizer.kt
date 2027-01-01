@@ -512,11 +512,21 @@ internal fun CustomKeyEditor(
         CustomKeyMode.Shortcut -> resolvedShortcutAction != null
     }
 
+    val initialMode = if (initialKeyAction != null) CustomKeyMode.Shortcut else CustomKeyMode.Text
+    val initialText = initialTextAction?.text.orEmpty()
+    val initialMods = initialKeyAction?.mods ?: setOf(Mod.Ctrl)
+    val isDirty = mode != initialMode ||
+        label != initial.label ||
+        textValue != initialText ||
+        shortcutMods != initialMods ||
+        shortcutTarget != initialTarget
+    val guardedCancel = rememberUnsavedDraftGuard(isDirty = isDirty, onCancel = onCancel)
+
     Column(Modifier.fillMaxWidth()) {
         SheetActionHeader(
             title = stringResource(if (initialIsNew) R.string.keybar_custom_add else R.string.keybar_custom_edit),
             canConfirm = canSave,
-            onCancel = onCancel,
+            onCancel = guardedCancel,
             onConfirm = {
                 val action: CustomKeyAction = when (mode) {
                     CustomKeyMode.Text -> CustomKeyAction.Text(textValue)

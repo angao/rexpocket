@@ -433,7 +433,7 @@ private fun TrustedHostSwipeRow(hostTitle: String, fingerprint: String, onForget
 }
 
 @Composable
-internal fun SshKeyImportContent(onImported: (SavedSshKey) -> Unit) {
+internal fun SshKeyImportContent(onCancel: () -> Unit, onImported: (SavedSshKey) -> Unit) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var label by remember { mutableStateOf("") }
@@ -473,8 +473,24 @@ internal fun SshKeyImportContent(onImported: (SavedSshKey) -> Unit) {
 
     val current = inspection
     val canSave = !inspecting && current != null && current.passphraseValid && !current.publicKey.isNullOrBlank()
+    val isDirty = label.isNotBlank() || privateKey.isNotBlank() || passphrase.isNotBlank()
+    val guardedCancel = rememberUnsavedDraftGuard(isDirty = isDirty, onCancel = onCancel)
     Column(Modifier.fillMaxWidth()) {
-        Spacer(Modifier.height(Space.s))
+        SheetActionHeader(
+            title = stringResource(R.string.ssh_key_import),
+            canConfirm = canSave,
+            onCancel = guardedCancel,
+            onConfirm = {
+                onImported(
+                    SavedSshKey(
+                        label = label.trim().ifBlank { defaultName },
+                        privateKey = privateKey,
+                        passphrase = passphrase,
+                    ),
+                )
+            },
+        )
+        Spacer(Modifier.height(Space.m))
         Field(
             hint = stringResource(R.string.ssh_key_name),
             value = label,
@@ -518,20 +534,6 @@ internal fun SshKeyImportContent(onImported: (SavedSshKey) -> Unit) {
             Spacer(Modifier.height(Space.s))
             Text(stringResource(R.string.ssh_key_passphrase_invalid), color = Colors.amber, fontSize = TextStyles.label)
         }
-        Spacer(Modifier.height(Space.l))
-        PrimaryButton(
-            label = stringResource(R.string.action_save),
-            enabled = canSave,
-        ) {
-            onImported(
-                SavedSshKey(
-                    label = label.trim().ifBlank { defaultName },
-                    privateKey = privateKey,
-                    passphrase = passphrase,
-                ),
-            )
-        }
-        Spacer(Modifier.height(Space.m))
     }
 }
 
