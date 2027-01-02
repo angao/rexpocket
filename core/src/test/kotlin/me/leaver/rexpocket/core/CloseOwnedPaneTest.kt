@@ -1232,6 +1232,96 @@ class CloseOwnedPaneTest {
             }
         }
     }
+
+    @Test
+    fun programTitleClearsWhenPiExitsBackToShellAndDoesNotResurfaceForNextProgram() = runBlocking {
+        FakeRexForClose(
+            sendBlockClosedEvent = true,
+            initialSessions = mapOf("session:1" to listOf("block:1")),
+            reportedProcesses = mapOf("block:1" to JSONObject().put("foreground", JSONObject().put("name", "zsh"))),
+        ).use { rex ->
+            val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+            val session = PocketSession(rex.endpoint)
+            try {
+                session.start(scope)
+                withTimeout(5_000) {
+                    session.state.first { it.programs["block:1"] == "zsh" }
+                }
+
+                // Startup race: pi emits its OSC title slightly before process_changed reports pi.
+                rex.reportTitleChanged("session:1", "block:1", "π - rexpocket", ownerName = "node")
+                rex.reportForegroundProcess("session:1", "block:1", "pi")
+                val runningPi = withTimeout(5_000) {
+                    session.state.first {
+                        it.programs["block:1"] == "pi" && it.titles["block:1"] == "π - rexpocket"
+                    }
+                }
+                assertEquals("π - rexpocket", runningPi.titles["block:1"])
+
+                // pi exits leaving a resting done status and no new OSC title from the shell.
+                rex.reportProgramStatus("session:1", "block:1", "done", app = "pi")
+                rex.reportForegroundProcess("session:1", "block:1", "zsh")
+                val backToShell = withTimeout(5_000) {
+                    session.state.first { it.programs["block:1"] == "zsh" && "block:1" !in it.titles }
+                }
+                assertNull(backToShell.titles["block:1"])
+
+                // Even a trailing title_changed drained from the PTY after foreground returned to zsh
+                // must not show while the shell is in the foreground.
+                rex.reportTitleChanged("session:1", "block:1", "π - rexpocket", ownerName = "node")
+                rex.removeProgramStatuses("session:1", "block:1", listOf("agent"))
+                val stillAtShell = withTimeout(5_000) {
+                    session.state.first { it.blockStatus["block:1"] == null }
+                }
+                assertNull(stillAtShell.titles["block:1"])
+
+                // Running another program after a clean shell exit must not resurrect pi's old title.
+                rex.reportForegroundProcess("session:1", "block:1", "zsh")
+                rex.reportForegroundProcess("session:1", "block:1", "python")
+                val nextProgram = withTimeout(5_000) {
+                    session.state.first { it.programs["block:1"] == "python" }
+                }
+                assertNull(nextProgram.titles["block:1"])
+            } finally {
+                session.stop()
+                scope.cancel()
+            }
+        }
+    }
+
+    @Test
+    fun staleServerTitleIsDroppedOnInitialReadWhenForegroundIsAlreadyShell() = runBlocking {
+        FakeRexForClose(
+            sendBlockClosedEvent = true,
+            initialSessions = mapOf("session:1" to listOf("block:1")),
+            reportedProcesses = mapOf("block:1" to JSONObject().put("foreground", JSONObject().put("name", "zsh"))),
+            reportedTitles = mapOf(
+                "block:1" to JSONObject()
+                    .put("title", "π - rexpocket")
+                    .put("owner", JSONObject().put("pid", 123).put("name", "node")),
+            ),
+        ).use { rex ->
+            val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+            val session = PocketSession(rex.endpoint)
+            try {
+                session.start(scope)
+                val initial = withTimeout(5_000) {
+                    session.state.first { "block:1" in it.statusKnown && it.programs["block:1"] == "zsh" }
+                }
+                assertNull(initial.titles["block:1"])
+
+                // Starting another untitled program later must still not revive the stale server title.
+                rex.reportForegroundProcess("session:1", "block:1", "python")
+                val nextProgram = withTimeout(5_000) {
+                    session.state.first { it.programs["block:1"] == "python" }
+                }
+                assertNull(nextProgram.titles["block:1"])
+            } finally {
+                session.stop()
+                scope.cancel()
+            }
+        }
+    }
 }
 
 private class FakeRexForClose(
@@ -1241,6 +1331,8 @@ private class FakeRexForClose(
     transientDisownErrors: Int = 0,
     private val reportedDirectories: Map<String, String> = emptyMap(),
     private val processDirectories: Map<String, String> = emptyMap(),
+    private val reportedProcesses: Map<String, JSONObject> = emptyMap(),
+    private val reportedTitles: Map<String, JSONObject> = emptyMap(),
     private val processHome: String? = null,
     private val processEventBeforeReply: JSONObject? = null,
     private val sequencedBootstrapEvents: Boolean = false,
@@ -1396,6 +1488,13 @@ private class FakeRexForClose(
     fun reportForegroundProcess(sid: String, block: String, name: String) {
         val event = JSONObject().put("block_id", block).put("name", "process_changed")
             .put("payload", JSONObject().put("foreground", JSONObject().put("name", name)))
+        controlSockets.forEach { it.send(sessionEvent(sid, "block_event", event)) }
+    }
+
+    fun reportTitleChanged(sid: String, block: String, title: String, ownerName: String? = null) {
+        val payload = JSONObject().put("title", title)
+        if (ownerName != null) payload.put("owner", JSONObject().put("name", ownerName))
+        val event = JSONObject().put("block_id", block).put("name", "title_changed").put("payload", payload)
         controlSockets.forEach { it.send(sessionEvent(sid, "block_event", event)) }
     }
 
@@ -1756,9 +1855,12 @@ private class FakeRexForClose(
 
             "com.superlogical.terminal.process" -> {
                 val block = payload.getString("block_id")
-                val dir = processDirectories[block]
-                val foreground = dir?.let { JSONObject().put("name", "zsh").put("cwd", it) }
-                val reply = response(id, JSONObject().put("foreground", foreground).put("home", processHome))
+                val body = reportedProcesses[block] ?: run {
+                    val dir = processDirectories[block]
+                    val foreground = dir?.let { JSONObject().put("name", "zsh").put("cwd", it) }
+                    JSONObject().put("foreground", foreground).put("home", processHome)
+                }
+                val reply = response(id, body)
                 if (processEventBeforeReply != null && heldProcessReply.complete { webSocket.send(reply) }) {
                     val event = JSONObject().put("block_id", block).put("name", "process_changed")
                         .put("payload", processEventBeforeReply)
@@ -1768,7 +1870,10 @@ private class FakeRexForClose(
                 }
             }
 
-            "com.superlogical.terminal.title" -> webSocket.send(response(id, JSONObject()))
+            "com.superlogical.terminal.title" -> {
+                val block = payload.getString("block_id")
+                webSocket.send(response(id, reportedTitles[block] ?: JSONObject()))
+            }
 
             else -> webSocket.send(error(id, "method_not_found", 404, "unknown method $method"))
         }

@@ -48,6 +48,8 @@ internal class PaneStatusTracker(
             val home = processHome?.takeIf { cwd != null && cwd.trimEnd('/') == shell.trimEnd('/') }
             return WorkingDirectory(shell, home)
         }
+
+        fun displayedTitle(): String? = title?.takeUnless { foreground.isShellProgram() }
     }
 
     private class StatusReadUpdates {
@@ -112,6 +114,9 @@ internal class PaneStatusTracker(
                 "process_changed" -> {
                     val e = entry()
                     e.foreground = foregroundProgram(body)
+                    // An exited program's OSC 0/2 title stays on the terminal until overwritten;
+                    // drop it once the foreground returns to a shell.
+                    if (e.foreground.isShellProgram()) e.title = null
                     processCwd(body)?.let {
                         e.processCwd = it
                         reported?.processCwdChanged = true
@@ -234,7 +239,7 @@ internal class PaneStatusTracker(
             null
         }
         val directory = entry?.workingDirectory()
-        val title = entry?.title
+        val title = entry?.displayedTitle()
         val known = block in statusRead
         state.update { st ->
             if (!isBlockVisible(st.views, block)) return@update st
@@ -286,7 +291,7 @@ internal class PaneStatusTracker(
                     paneProgram(sum, entry.foreground)?.let { programs[block] = it }
                 }
                 entry.workingDirectory()?.let { directories[block] = it }
-                entry.title?.let { titles[block] = it }
+                entry.displayedTitle()?.let { titles[block] = it }
             }
             val known = HashSet.newHashSet<String>(statusRead.size)
             for (block in statusRead) {
@@ -366,7 +371,7 @@ internal class PaneStatusTracker(
                         entry.processCwd = null
                     }
                     if ("title_changed" !in reported.events) {
-                        entry.title = titleReply?.let(::programTitle)
+                        entry.title = if (entry.foreground.isShellProgram()) null else titleReply?.let(::programTitle)
                     }
                     statusRead += block
                     true
@@ -420,6 +425,8 @@ internal class PaneStatusTracker(
         const val STATUS_FETCH_CONCURRENCY = 4
     }
 }
+
+private fun String?.isShellProgram(): Boolean = !isNullOrBlank() && programMark(this) == ProgramMark.Shell
 
 private fun <K, V> Map<K, V>.withOrWithout(key: K, value: V?): Map<K, V> = if (value == null) {
     if (key in this) this - key else this
