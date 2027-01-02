@@ -218,6 +218,14 @@ class ThemeTest {
             val dismissPill = p.key.compositeOver(glassAlert)
             val keyOnCard = p.key.compositeOver(glassCard)
             val keyOnSheetCard = p.key.compositeOver(sheetCard)
+            val iconColors = listOf(
+                "iconSlate" to p.iconSlate,
+                "iconBlue" to p.iconBlue,
+                "iconTeal" to p.iconTeal,
+                "iconIndigo" to p.iconIndigo,
+                "iconPurple" to p.iconPurple,
+                "iconOrange" to p.iconOrange,
+            )
             for (surface in listOf(
                 p.bg,
                 p.surface,
@@ -243,6 +251,9 @@ class ThemeTest {
                 assertTrue("dark=$dark ok contrast >= 4.5", contrastRatio(p.ok, surface) >= 4.5f)
                 assertTrue("dark=$dark amber contrast >= 4.5", contrastRatio(p.amber, surface) >= 4.5f)
                 assertTrue("dark=$dark danger contrast >= 4.5", contrastRatio(p.danger, surface) >= 4.5f)
+                for ((name, color) in iconColors) {
+                    assertTrue("dark=$dark $name contrast >= 4.5", contrastRatio(color, surface) >= 4.5f)
+                }
             }
             for (stackedPlate in listOf(
                 keyOnSheetCard,
@@ -255,6 +266,9 @@ class ThemeTest {
                 assertTrue("dark=$dark stacked plate ok >= 4.5", contrastRatio(p.ok, stackedPlate) >= 4.5f)
                 assertTrue("dark=$dark stacked plate amber >= 4.5", contrastRatio(p.amber, stackedPlate) >= 4.5f)
                 assertTrue("dark=$dark stacked plate danger >= 4.5", contrastRatio(p.danger, stackedPlate) >= 4.5f)
+                for ((name, color) in iconColors) {
+                    assertTrue("dark=$dark stacked plate $name >= 4.5", contrastRatio(color, stackedPlate) >= 4.5f)
+                }
             }
             for (plateHost in listOf(p.surface, glassCard, glassPill, glassPillOnCard, glassPillSolid, sheetCard)) {
                 assertTrue(

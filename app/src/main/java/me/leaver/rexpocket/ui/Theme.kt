@@ -70,6 +70,12 @@ internal data class Palette(
     val tile: Color,
     val tileInk: Color,
     val scrim: Color,
+    val iconSlate: Color,
+    val iconBlue: Color,
+    val iconTeal: Color,
+    val iconIndigo: Color,
+    val iconPurple: Color,
+    val iconOrange: Color,
 )
 
 private val Light = Palette(
@@ -110,6 +116,12 @@ private val Light = Palette(
     tile = Color(0xFFF7FBFA),
     tileInk = Color(0xFF1B2420),
     scrim = Color(0x280E1A16),
+    iconSlate = Color(0xFF3D5E7A),
+    iconBlue = Color(0xFF1961BF),
+    iconTeal = Color(0xFF0A6A75),
+    iconIndigo = Color(0xFF4B4DC2),
+    iconPurple = Color(0xFF8238B0),
+    iconOrange = Color(0xFFA8400C),
 )
 
 private val Dark = Palette(
@@ -150,6 +162,12 @@ private val Dark = Palette(
     tile = Color(0xFFF7FBFA),
     tileInk = Color(0xFF1B2420),
     scrim = Color(0x4204060B),
+    iconSlate = Color(0xFF8EB0D4),
+    iconBlue = Color(0xFF64A8FF),
+    iconTeal = Color(0xFF3AD6DE),
+    iconIndigo = Color(0xFF969CFF),
+    iconPurple = Color(0xFFC88DFF),
+    iconOrange = Color(0xFFFC9542),
 )
 
 /** App-wide appearance palette set by [RexTheme], unaffected by [RexSurfaceAppearance] overrides. */
@@ -355,6 +373,36 @@ object Colors {
     val scrim: Color
         @Composable @ReadOnlyComposable
         get() = current().scrim
+
+    /** Functional icon tint for system, general, and info entries. */
+    val iconSlate: Color
+        @Composable @ReadOnlyComposable
+        get() = current().iconSlate
+
+    /** Functional icon tint for connectivity, hosts, language, keyboard, and sharing. */
+    val iconBlue: Color
+        @Composable @ReadOnlyComposable
+        get() = current().iconBlue
+
+    /** Functional icon tint for tailnet mesh, clipboard, and channel switching. */
+    val iconTeal: Color
+        @Composable @ReadOnlyComposable
+        get() = current().iconTeal
+
+    /** Functional icon tint for appearance, inspection, and source links. */
+    val iconIndigo: Color
+        @Composable @ReadOnlyComposable
+        get() = current().iconIndigo
+
+    /** Functional icon tint for themes, palettes, and customization. */
+    val iconPurple: Color
+        @Composable @ReadOnlyComposable
+        get() = current().iconPurple
+
+    /** Functional icon tint for notifications, developer diagnostics, and issue reporting. */
+    val iconOrange: Color
+        @Composable @ReadOnlyComposable
+        get() = current().iconOrange
 
     /** Nothing drawn; the far end of an edge fade. A token rather than a literal at the call site. */
     val clear: Color = Color(0x00000000)

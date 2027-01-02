@@ -39,6 +39,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.ReadOnlyComposable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
@@ -449,6 +450,7 @@ private data class SettingsSearchEntry(
     val action: SettingsSearchAction,
     val label: String,
     @DrawableRes val icon: Int,
+    val iconColor: Palette.() -> Color,
     val detail: String? = null,
     val count: Int? = null,
     val searchTerms: List<String> = emptyList(),
@@ -533,6 +535,7 @@ private fun SheetScope.SettingsSearchResults(
                     SettingsSearchAction.Navigate(SettingsDest.Tailscale),
                     resources.getString(R.string.tailscale_title),
                     R.drawable.ic_tailnet,
+                    Palette::iconTeal,
                     detail = tailscaleDetail,
                     searchTerms = listOf("headscale", "control", "tailnet"),
                 ),
@@ -542,6 +545,7 @@ private fun SheetScope.SettingsSearchResults(
                     SettingsSearchAction.ToggleAlerts,
                     resources.getString(R.string.alerts_title),
                     R.drawable.ic_notifications,
+                    Palette::iconOrange,
                     detail = resolveAlertsDetail(resources, alerts),
                 ),
             )
@@ -550,7 +554,8 @@ private fun SheetScope.SettingsSearchResults(
                     SettingsSearchEntry(
                         SettingsSearchAction.ToggleAlertOnFinished,
                         resources.getString(R.string.alerts_on_finished_title),
-                        R.drawable.ic_notifications,
+                        R.drawable.ic_check_circle,
+                        Palette::ok,
                         detail = resolveAlertsDetail(resources, alertOnFinished),
                         searchTerms = listOf("done", "idle", "finish", "完成", "空闲"),
                     ),
@@ -561,6 +566,7 @@ private fun SheetScope.SettingsSearchResults(
                     SettingsSearchAction.Navigate(SettingsDest.Language),
                     resources.getString(R.string.settings_language),
                     R.drawable.ic_host_globe,
+                    Palette::iconBlue,
                     detail = languageLabel,
                     searchTerms = listOf("language", "语言", "語言", "english", "中文"),
                 ),
@@ -570,6 +576,7 @@ private fun SheetScope.SettingsSearchResults(
                     SettingsSearchAction.Navigate(SettingsDest.Appearance),
                     resources.getString(R.string.settings_design),
                     R.drawable.ic_contrast,
+                    Palette::iconIndigo,
                     detail = resources.getString(designMode.label),
                 ),
             )
@@ -578,6 +585,7 @@ private fun SheetScope.SettingsSearchResults(
                     SettingsSearchAction.Navigate(SettingsDest.Themes),
                     resources.getString(R.string.settings_themes),
                     R.drawable.ic_palette,
+                    Palette::iconPurple,
                     detail = resources.getString(terminalThemePreset.label),
                 ),
             )
@@ -585,7 +593,8 @@ private fun SheetScope.SettingsSearchResults(
                 SettingsSearchEntry(
                     SettingsSearchAction.Navigate(SettingsDest.Font),
                     resources.getString(R.string.terminal_font_title),
-                    R.drawable.ic_settings,
+                    R.drawable.ic_text_fields,
+                    Palette::accent,
                     detail = resolveFontName(resources, terminalFontSelection.first, terminalFontSelection.second),
                 ),
             )
@@ -593,7 +602,8 @@ private fun SheetScope.SettingsSearchResults(
                 SettingsSearchEntry(
                     SettingsSearchAction.Navigate(SettingsDest.Terminal),
                     resources.getString(R.string.settings_cursor),
-                    R.drawable.ic_sessions,
+                    R.drawable.ic_text_select_start,
+                    Palette::accent,
                     detail = resources.getString(cursorSettings.style.label),
                     searchTerms = listOf(
                         resources.getString(R.string.cursor_style),
@@ -607,6 +617,7 @@ private fun SheetScope.SettingsSearchResults(
                     SettingsSearchAction.Navigate(SettingsDest.Terminal),
                     resources.getString(R.string.clipboard_read_title),
                     R.drawable.ic_paste,
+                    Palette::iconTeal,
                     detail = resources.getString(clipboardReadPolicy.label),
                     searchTerms = listOf("clipboard", "osc", "osc52", "剪贴板"),
                 ),
@@ -616,6 +627,7 @@ private fun SheetScope.SettingsSearchResults(
                     SettingsSearchAction.ToggleKeyBar,
                     keyBarLabel,
                     R.drawable.ic_keyboard,
+                    Palette::iconBlue,
                     detail = resolveKeyBarDetail(resources, keyBar),
                 ),
             )
@@ -623,7 +635,8 @@ private fun SheetScope.SettingsSearchResults(
                 SettingsSearchEntry(
                     SettingsSearchAction.ToggleKeyboardDoubleTap,
                     resources.getString(R.string.keyboard_activation_title),
-                    R.drawable.ic_keyboard,
+                    R.drawable.ic_touch_app,
+                    Palette::iconTeal,
                     detail = resolveKeyboardActivationDetail(resources, keyboardDoubleTap),
                     searchTerms = listOf("tap", "double", "keyboard", "双击", "单击"),
                 ),
@@ -633,6 +646,7 @@ private fun SheetScope.SettingsSearchResults(
                     SettingsSearchAction.Navigate(SettingsDest.KeyBar),
                     resources.getString(R.string.keybar_customize_title),
                     R.drawable.ic_edit,
+                    Palette::iconPurple,
                     count = keyBarItems.size,
                     searchTerms = listOf(keyBarLabel, "shift", "alt", "ctrl", "custom", "key", "自定义", "自訂"),
                 ),
@@ -642,6 +656,7 @@ private fun SheetScope.SettingsSearchResults(
                     SettingsSearchAction.Navigate(SettingsDest.QuickCommands),
                     resources.getString(R.string.quick_commands_title),
                     R.drawable.ic_bolt,
+                    Palette::amber,
                     count = quickCommands.size.takeIf { it > 0 },
                 ),
             )
@@ -650,6 +665,7 @@ private fun SheetScope.SettingsSearchResults(
                     SettingsSearchAction.Navigate(SettingsDest.Diagnostics),
                     resources.getString(R.string.diagnostics),
                     R.drawable.ic_build,
+                    Palette::iconOrange,
                     detail = resources.getString(
                         if (recording) R.string.diagnostics_state_on else R.string.diagnostics_state_off,
                     ),
@@ -667,6 +683,7 @@ private fun SheetScope.SettingsSearchResults(
                     SettingsSearchAction.Navigate(SettingsDest.RemoteHosts),
                     resources.getString(R.string.settings_remote_hosts),
                     R.drawable.ic_host,
+                    Palette::iconBlue,
                     count = hosts.size,
                 ),
             )
@@ -675,6 +692,7 @@ private fun SheetScope.SettingsSearchResults(
                     SettingsSearchAction.Navigate(SettingsDest.SshKeys),
                     resources.getString(R.string.ssh_keys_title),
                     R.drawable.ic_key,
+                    Palette::amber,
                     detail = sshKeySummary,
                     searchTerms = listOf("ssh", "key", "trusted", "密钥", "金鑰", "信任"),
                 ),
@@ -684,6 +702,7 @@ private fun SheetScope.SettingsSearchResults(
                     SettingsSearchAction.Navigate(SettingsDest.About),
                     resources.getString(R.string.settings_group_about),
                     R.drawable.ic_info,
+                    Palette::iconSlate,
                     detail = BuildConfig.VERSION_NAME,
                     searchTerms = listOf("about", "version", "update", "关于", "關於", "版本", "更新"),
                 ),
@@ -704,44 +723,42 @@ private fun SheetScope.SettingsSearchResults(
             modifier = Modifier.padding(horizontal = 16.dp, vertical = 24.dp),
         )
     } else {
+        val palette = LocalPalette.current
         Group {
-            for ((action, label, icon, detail, count) in matches) {
+            for ((action, label, icon, resolveColor, detail, count) in matches) {
+                val iconColor = palette.resolveColor()
                 key(action) {
                     when (action) {
-                        SettingsSearchAction.ToggleAlerts -> SheetItem(
-                            label,
-                            icon = icon,
-                            detail = detail,
-                            keepOpen = true,
-                        ) { onToggleAlerts(alerts) }
-
-                        SettingsSearchAction.ToggleAlertOnFinished -> SheetItem(
-                            label,
-                            icon = icon,
-                            detail = detail,
-                            keepOpen = true,
-                        ) { model.setAlertOnFinished(!alertOnFinished) }
-
-                        SettingsSearchAction.ToggleKeyBar -> SheetItem(
-                            label,
-                            icon = icon,
-                            detail = detail,
-                            keepOpen = true,
-                        ) { model.setKeyBar(!keyBar) }
-
-                        SettingsSearchAction.ToggleKeyboardDoubleTap -> SheetItem(
-                            label,
-                            icon = icon,
-                            detail = detail,
-                            keepOpen = true,
-                        ) { model.setKeyboardDoubleTap(!keyboardDoubleTap) }
-
                         is SettingsSearchAction.Navigate -> CategoryNavRow(
                             label,
                             icon,
+                            iconColor = iconColor,
                             detail = detail,
                             count = count,
                         ) { onPush(action.dest) }
+
+                        SettingsSearchAction.ToggleAlerts,
+                        SettingsSearchAction.ToggleAlertOnFinished,
+                        SettingsSearchAction.ToggleKeyBar,
+                        SettingsSearchAction.ToggleKeyboardDoubleTap,
+                        -> SheetItem(
+                            label,
+                            icon = icon,
+                            iconColor = iconColor,
+                            detail = detail,
+                            keepOpen = true,
+                        ) {
+                            when (action) {
+                                SettingsSearchAction.ToggleAlerts -> onToggleAlerts(alerts)
+
+                                SettingsSearchAction.ToggleAlertOnFinished -> model.setAlertOnFinished(!alertOnFinished)
+
+                                SettingsSearchAction.ToggleKeyBar -> model.setKeyBar(!keyBar)
+
+                                SettingsSearchAction.ToggleKeyboardDoubleTap ->
+                                    model.setKeyboardDoubleTap(!keyboardDoubleTap)
+                            }
+                        }
                     }
                 }
             }
@@ -763,17 +780,20 @@ private fun SheetScope.SettingsRootPage(recording: Boolean, onPush: (SettingsDes
         CategoryNavRow(
             label = stringResource(R.string.settings_group_general),
             icon = R.drawable.ic_settings,
+            iconColor = Colors.iconSlate,
             onClick = { onPush(SettingsDest.General) },
         )
         CategoryNavRow(
             label = stringResource(R.string.settings_remote_hosts),
             icon = R.drawable.ic_host,
+            iconColor = Colors.iconBlue,
             count = hosts.size,
             onClick = { onPush(SettingsDest.RemoteHosts) },
         )
         CategoryNavRow(
             label = stringResource(R.string.tailscale_title),
             icon = R.drawable.ic_tailnet,
+            iconColor = Colors.iconTeal,
             detail = tailscaleDetail,
             onClick = { onPush(SettingsDest.Tailscale) },
         )
@@ -782,12 +802,14 @@ private fun SheetScope.SettingsRootPage(recording: Boolean, onPush: (SettingsDes
         CategoryNavRow(
             label = stringResource(R.string.settings_design),
             icon = R.drawable.ic_contrast,
+            iconColor = Colors.iconIndigo,
             detail = stringResource(designMode.label),
             onClick = { onPush(SettingsDest.Appearance) },
         )
         CategoryNavRow(
             label = stringResource(R.string.settings_themes),
             icon = R.drawable.ic_palette,
+            iconColor = Colors.iconPurple,
             detail = stringResource(terminalThemePreset.label),
             onClick = { onPush(SettingsDest.Themes) },
         )
@@ -796,11 +818,13 @@ private fun SheetScope.SettingsRootPage(recording: Boolean, onPush: (SettingsDes
         CategoryNavRow(
             label = stringResource(R.string.settings_group_terminal),
             icon = R.drawable.ic_sessions,
+            iconColor = Colors.accent,
             onClick = { onPush(SettingsDest.Terminal) },
         )
         CategoryNavRow(
             label = stringResource(R.string.settings_keyboard),
             icon = R.drawable.ic_keyboard,
+            iconColor = Colors.iconBlue,
             onClick = { onPush(SettingsDest.Keyboard) },
         )
     }
@@ -808,6 +832,7 @@ private fun SheetScope.SettingsRootPage(recording: Boolean, onPush: (SettingsDes
         CategoryNavRow(
             label = stringResource(R.string.settings_developer),
             icon = R.drawable.ic_build,
+            iconColor = Colors.iconOrange,
             detail = stringResource(if (recording) R.string.diagnostics_state_on else R.string.diagnostics_state_off),
             onClick = { onPush(SettingsDest.Diagnostics) },
         )
@@ -816,6 +841,7 @@ private fun SheetScope.SettingsRootPage(recording: Boolean, onPush: (SettingsDes
         CategoryNavRow(
             label = stringResource(R.string.settings_group_about),
             icon = R.drawable.ic_info,
+            iconColor = Colors.iconSlate,
             detail = BuildConfig.VERSION_NAME,
             onClick = { onPush(SettingsDest.About) },
         )
@@ -836,6 +862,7 @@ private fun SheetScope.SettingsGeneralPage(
         SheetItem(
             label = stringResource(R.string.alerts_title),
             icon = R.drawable.ic_notifications,
+            iconColor = Colors.iconOrange,
             detail = resolveAlertsDetail(resources, alerts),
             keepOpen = true,
             onClick = { onToggleAlerts(alerts) },
@@ -843,7 +870,8 @@ private fun SheetScope.SettingsGeneralPage(
         if (alerts) {
             SheetItem(
                 label = stringResource(R.string.alerts_on_finished_title),
-                icon = R.drawable.ic_notifications,
+                icon = R.drawable.ic_check_circle,
+                iconColor = Colors.ok,
                 detail = resolveAlertsDetail(resources, alertOnFinished),
                 keepOpen = true,
                 onClick = { model.setAlertOnFinished(!alertOnFinished) },
@@ -858,7 +886,8 @@ private fun SheetScope.SettingsGeneralPage(
             }
             SheetItem(
                 label = stringResource(R.string.battery_opt_title),
-                icon = R.drawable.ic_bolt,
+                icon = R.drawable.ic_battery_saver,
+                iconColor = Colors.amber,
                 detail = stringResource(
                     if (ignoringBattery) {
                         R.string.battery_opt_unrestricted
@@ -881,6 +910,7 @@ private fun SheetScope.SettingsGeneralPage(
         CategoryNavRow(
             label = stringResource(R.string.settings_language),
             icon = R.drawable.ic_host_globe,
+            iconColor = Colors.iconBlue,
             detail = appLanguageLabel(appLanguage),
             onClick = onOpenLanguage,
         )
@@ -914,6 +944,7 @@ private fun SheetScope.SettingsRemoteHostsPage(
         SheetItem(
             label = stringResource(R.string.action_add_host),
             icon = R.drawable.ic_add_circle,
+            iconColor = Colors.accent,
             keepOpen = true,
             onClick = onAddHost,
         )
@@ -1020,10 +1051,19 @@ private fun SheetScope.SettingsThemesPage() {
                 marked = preset == terminalThemePreset,
                 keepOpen = true,
                 icon = preset.mark,
+                iconColor = preset.markColor(),
                 onClick = { model.setTerminalThemePreset(preset) },
             )
         }
     }
+}
+
+@Composable
+@ReadOnlyComposable
+private fun TerminalThemePreset.markColor(): Color = when (this) {
+    TerminalThemePreset.Auto -> Colors.accent
+    TerminalThemePreset.SlateDark -> Colors.iconBlue
+    TerminalThemePreset.Dracula -> Colors.iconPurple
 }
 
 @Composable
@@ -1091,13 +1131,15 @@ private fun SheetScope.SettingsKeyboardPage(onOpenKeyBar: () -> Unit, onOpenQuic
         SheetItem(
             label = stringResource(R.string.keybar_title),
             icon = R.drawable.ic_keyboard,
+            iconColor = Colors.iconBlue,
             detail = resolveKeyBarDetail(resources, keyBar),
             keepOpen = true,
             onClick = { model.setKeyBar(!keyBar) },
         )
         SheetItem(
             label = stringResource(R.string.keyboard_activation_title),
-            icon = R.drawable.ic_keyboard,
+            icon = R.drawable.ic_touch_app,
+            iconColor = Colors.iconTeal,
             detail = resolveKeyboardActivationDetail(resources, keyboardDoubleTap),
             keepOpen = true,
             onClick = { model.setKeyboardDoubleTap(!keyboardDoubleTap) },
@@ -1105,12 +1147,14 @@ private fun SheetScope.SettingsKeyboardPage(onOpenKeyBar: () -> Unit, onOpenQuic
         CategoryNavRow(
             label = stringResource(R.string.keybar_customize_title),
             icon = R.drawable.ic_edit,
+            iconColor = Colors.iconPurple,
             count = keyBarItems.size,
             onClick = onOpenKeyBar,
         )
         CategoryNavRow(
             label = stringResource(R.string.quick_commands_title),
             icon = R.drawable.ic_bolt,
+            iconColor = Colors.amber,
             count = quickCommands.size.takeIf { it > 0 },
             onClick = onOpenQuickCommands,
         )
@@ -1188,6 +1232,7 @@ private fun SheetScope.SettingsAboutPage(onUpdate: (UpdateState) -> Unit) {
             SheetItem(
                 label = stringResource(R.string.update_channel),
                 icon = R.drawable.ic_swap,
+                iconColor = Colors.iconTeal,
                 detail = stringResource(
                     if (channel ==
                         UpdateChannel.Preview
@@ -1215,6 +1260,7 @@ private fun SheetScope.SettingsAboutPage(onUpdate: (UpdateState) -> Unit) {
             SheetItem(
                 label = stringResource(R.string.update_title),
                 icon = R.drawable.ic_arrow_down,
+                iconColor = Colors.accent,
                 detail = updateDetail(update),
                 keepOpen = true,
                 onClick = { onUpdate(update) },
@@ -1222,7 +1268,11 @@ private fun SheetScope.SettingsAboutPage(onUpdate: (UpdateState) -> Unit) {
         }
     }
     Group {
-        SheetItem(stringResource(R.string.settings_source), icon = R.drawable.ic_open_in_new) {
+        SheetItem(
+            stringResource(R.string.settings_source),
+            icon = R.drawable.ic_open_in_new,
+            iconColor = Colors.iconIndigo,
+        ) {
             openLink(context, SOURCE_URL)
         }
     }
@@ -1292,7 +1342,7 @@ private fun RemoteHostRow(host: SavedHost, state: PocketState?, onClick: () -> U
             .padding(horizontal = 16.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Glyph(host.icon.drawableRes, Colors.muted, size = 22.dp)
+        Glyph(host.icon.drawableRes, Colors.iconBlue, size = 22.dp)
         Spacer(Modifier.width(16.dp))
         Column(Modifier.weight(1f)) {
             Text(
@@ -1343,6 +1393,7 @@ private fun remoteHostStatusText(state: PocketState?): String = when (state?.pha
 private fun CategoryNavRow(
     label: String,
     @DrawableRes icon: Int? = null,
+    iconColor: Color = Colors.muted,
     detail: String? = null,
     count: Int? = null,
     onClick: () -> Unit,
@@ -1356,7 +1407,7 @@ private fun CategoryNavRow(
         verticalAlignment = Alignment.CenterVertically,
     ) {
         if (icon != null) {
-            Glyph(icon, Colors.muted, size = 24.dp)
+            Glyph(icon, iconColor, size = 24.dp)
             Spacer(Modifier.width(16.dp))
         }
         if (detail != null && count == null) {

@@ -116,6 +116,7 @@ internal fun SheetScope.KeyBarCustomizerBody(
                 label = stringResource(R.string.keybar_reset_defaults),
                 color = if (hasCustomKeys) Colors.danger else Colors.ink,
                 icon = R.drawable.ic_swap,
+                iconColor = if (hasCustomKeys) Colors.danger else Colors.iconOrange,
                 keepOpen = true,
                 modifier = Modifier.popoverAnchor(resetAnchor),
                 onClick = {

@@ -94,11 +94,17 @@ internal fun SheetScope.DiagnosticsBody(buildReport: BuildReport, onReview: (Str
         SheetItem(
             stringResource(if (running != null) R.string.diagnostics_stop_share else R.string.diagnostics_share),
             icon = R.drawable.ic_share,
+            iconColor = Colors.iconBlue,
         ) {
             if (running != null) stop()
             shareReport(context, buildReport)
         }
-        SheetItem(stringResource(R.string.diagnostics_review), icon = R.drawable.ic_eye, keepOpen = true) {
+        SheetItem(
+            stringResource(R.string.diagnostics_review),
+            icon = R.drawable.ic_eye,
+            iconColor = Colors.iconIndigo,
+            keepOpen = true,
+        ) {
             if (buildingReview.value) return@SheetItem
             buildingReview.value = true
             buildReport(PREVIEW_CHARS) { text ->
@@ -107,19 +113,32 @@ internal fun SheetScope.DiagnosticsBody(buildReport: BuildReport, onReview: (Str
                 if (text == null) toast(context, R.string.diagnostics_report_failed) else onReview(text)
             }
         }
-        SheetItem(stringResource(R.string.diagnostics_copy), icon = R.drawable.ic_copy) {
+        SheetItem(
+            stringResource(R.string.diagnostics_copy),
+            icon = R.drawable.ic_copy,
+            iconColor = Colors.iconTeal,
+        ) {
             copyReport(context, buildReport)
         }
         // The report goes on the clipboard first, so it is already there when the issue page
         // opens: pasting it is the only thing left to do.
-        SheetItem(stringResource(R.string.diagnostics_issue), icon = R.drawable.ic_open_in_new) {
+        SheetItem(
+            stringResource(R.string.diagnostics_issue),
+            icon = R.drawable.ic_open_in_new,
+            iconColor = Colors.iconOrange,
+        ) {
             copyReport(context, buildReport) { openLink(context, issueUrl()) }
         }
     }
     Group(stringResource(R.string.diagnostics_group_recording)) {
         // Both rows keep the sheet open: the person should see the recording begin and end.
         if (running != null) {
-            SheetItem(stringResource(R.string.diagnostics_stop), icon = R.drawable.ic_close, keepOpen = true) {
+            SheetItem(
+                stringResource(R.string.diagnostics_stop),
+                icon = R.drawable.ic_close,
+                iconColor = Colors.danger,
+                keepOpen = true,
+            ) {
                 stop()
                 toast(context, R.string.diagnostics_stopped)
             }
@@ -127,6 +146,7 @@ internal fun SheetScope.DiagnosticsBody(buildReport: BuildReport, onReview: (Str
             SheetItem(
                 stringResource(R.string.diagnostics_start),
                 icon = R.drawable.ic_add_circle,
+                iconColor = Colors.accent,
                 keepOpen = true,
             ) {
                 if (starting.value) return@SheetItem
@@ -146,10 +166,18 @@ internal fun SheetScope.ReportPreviewBody(text: String, buildReport: BuildReport
     val context = LocalContext.current
     // The actions come first: a long log would push them out of reach.
     Group {
-        SheetItem(stringResource(R.string.diagnostics_share), icon = R.drawable.ic_share) {
+        SheetItem(
+            stringResource(R.string.diagnostics_share),
+            icon = R.drawable.ic_share,
+            iconColor = Colors.iconBlue,
+        ) {
             shareReport(context, buildReport)
         }
-        SheetItem(stringResource(R.string.diagnostics_copy), icon = R.drawable.ic_copy) {
+        SheetItem(
+            stringResource(R.string.diagnostics_copy),
+            icon = R.drawable.ic_copy,
+            iconColor = Colors.iconTeal,
+        ) {
             copyReport(context, buildReport)
         }
     }

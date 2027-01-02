@@ -1208,6 +1208,7 @@ internal fun SheetScope.SheetItem(
     detail: String? = null,
     marked: Boolean = false,
     icon: Int? = null,
+    iconColor: Color? = null,
     keepOpen: Boolean = false,
     onClick: () -> Unit,
 ) {
@@ -1228,7 +1229,7 @@ internal fun SheetScope.SheetItem(
         verticalAlignment = Alignment.CenterVertically,
     ) {
         if (icon != null) {
-            Glyph(icon, if (color == Colors.ink) Colors.muted else color, size = 24.dp)
+            Glyph(icon, iconColor ?: if (color == Colors.ink) Colors.muted else color, size = 24.dp)
             Spacer(Modifier.width(16.dp))
         }
         SingleLineLabel(

@@ -216,6 +216,7 @@ private fun SheetScope.SshKeyOverviewContent(
                 SheetItem(
                     label = stringResource(R.string.ssh_key_copy_public),
                     icon = R.drawable.ic_copy,
+                    iconColor = Colors.iconTeal,
                     keepOpen = true,
                     onClick = {
                         clipboardSet(context, publicKey)
@@ -225,6 +226,7 @@ private fun SheetScope.SshKeyOverviewContent(
                 SheetItem(
                     label = stringResource(R.string.ssh_key_share_public),
                     icon = R.drawable.ic_share,
+                    iconColor = Colors.iconBlue,
                     keepOpen = true,
                     onClick = { shareText(context, publicKey) },
                 )
@@ -252,6 +254,7 @@ private fun SheetScope.SshKeyOverviewContent(
             SheetItem(
                 label = stringResource(R.string.ssh_key_import),
                 icon = R.drawable.ic_attach_file,
+                iconColor = Colors.amber,
                 keepOpen = true,
                 onClick = onImport,
             )
